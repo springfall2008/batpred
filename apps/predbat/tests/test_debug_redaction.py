@@ -120,6 +120,28 @@ class DebugRedactionTests(unittest.TestCase):
         pattern = compile_log_secret_pattern({"12345678": "account"})
         self.assertEqual(redact_debug_value({"meter": 12345678, "rate": 12345678.0, "flag": True}, pattern), {"meter": "<account>", "rate": 12345678.0, "flag": True})
 
+    def test_short_numeric_secret_keeps_other_numbers(self):
+        """A number or date that only contains a short secret keeps its type, on both write paths."""
+        from io import StringIO
+
+        import yaml
+
+        from userinterface import dump_debug_yaml
+        from utils import compile_log_secret_pattern
+
+        pattern = compile_log_secret_pattern({"1024": "pin"})
+        plain = {"minutes": 10240, "offset": -1024, "pin": 1024, "note": "pin 1024", "series": {1024: 1.5}}
+        masked = {"minutes": 10240, "offset": -1024, "pin": "<pin>", "note": "pin <pin>", "series": {1024: 1.5}}
+        # A datetime sends the whole key through yaml.dump
+        when = datetime(1024, 1, 1, tzinfo=timezone.utc)
+        stream = StringIO()
+        dump_debug_yaml({"direct": plain, "dumped": {**plain, "when": when, "rate": 10240.5}}, stream, pattern)
+        loaded = yaml.safe_load(stream.getvalue())
+        self.assertEqual(loaded["direct"], masked)
+        dumped = loaded["dumped"]
+        self.assertEqual((dumped["minutes"], dumped["offset"], dumped["pin"], dumped["note"]), (10240, -1024, "<pin>", "pin <pin>"))
+        self.assertEqual((dumped["when"], dumped["rate"]), (when, 10240.5))
+
     def test_native_context_rejects_invalid_soc(self):
         """Non-finite sensor values must fall back before a native pointer is constructed."""
         import prediction_kernel

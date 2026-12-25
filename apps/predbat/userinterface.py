@@ -320,7 +320,8 @@ class DebugYamlDumper(yaml.Dumper):
 
     def represent_scalar(self, tag, value, style=None):
         """Redact scalar contents before YAML quoting, escaping or wrapping can hide a match."""
-        redacted = redact_log_line(value, self.secret_pattern)
+        redact = redact_log_line if tag == "tag:yaml.org,2002:str" else redact_whole_scalar
+        redacted = redact(value, self.secret_pattern)
         if redacted != value:
             tag = "tag:yaml.org,2002:str"
         return super().represent_scalar(tag, redacted, style)
@@ -578,6 +579,18 @@ def write_debug_value(key, value, stream):
     return True
 
 
+def redact_whole_scalar(text, secret_pattern):
+    """
+    Redact the YAML text of a non-string scalar only when all of it is a secret.
+
+    A number that merely contains a short secret (10240 with a PIN of 1024) must stay a number, or a replay of
+    the dump would do arithmetic on a string.
+    """
+    if secret_pattern and text in secret_pattern[1]:
+        return redact_log_line(text, secret_pattern)
+    return text
+
+
 def redact_debug_value(value, secret_pattern, active=None):
     """
     Return value with secret_pattern matches redacted from every string inside it, dict keys included.
@@ -595,7 +608,7 @@ def redact_debug_value(value, secret_pattern, active=None):
         # A secret can be written as a bare scalar (an all-digit account number); floats are skipped, as the
         # dump holds millions of them and none is a credential
         text = debug_yaml_scalar(value)
-        redacted = redact_log_line(text, secret_pattern)
+        redacted = redact_whole_scalar(text, secret_pattern)
         return value if redacted == text else redacted
     if kind is not dict and kind is not list and kind is not tuple:
         return value
@@ -609,6 +622,7 @@ def redact_debug_value(value, secret_pattern, active=None):
         result = None
         if kind is dict:
             for index, (key, item) in enumerate(value.items()):
+                # An int key is left alone: it is an index (a minute, a car), and a short PIN would rewrite one in every series
                 new_key = redact_debug_value(key, secret_pattern, active) if type(key) is str else key
                 new_item = redact_debug_value(item, secret_pattern, active)
                 if result is None and (new_key is not key or new_item is not item):
