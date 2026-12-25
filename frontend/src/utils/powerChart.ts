@@ -35,7 +35,7 @@ export function getPowerChartWindow(generatedAt: string, forecastHours: number, 
 
 /** The solar left after clipping, or nothing when the plan expects to clip none, as the two lines would be the same. */
 export function clippedSolar(series: PowerChartSeries): TimestampSeries {
-  const after = series.solar_after_clipping ?? {}
+  const after = series.solar_after_clipping
   return Object.entries(after).some(([timestamp, value]) => value !== series.solar[timestamp]) ? after : {}
 }
 

@@ -155,6 +155,8 @@ There is no predicted SoC per battery, as Predbat plans all your batteries as on
 The actual lines (battery, PV, grid and load, from midnight to now) come from the history of `predbat.battery_power`, `predbat.pv_power`, `predbat.grid_power` and `predbat.load_power`, and share the colour of the forecast line they lead into.
 Battery is positive when discharging and grid is positive when importing, on both the actual and the forecast lines.
 In the modern interface the time before now is shaded, and the peaks above the chart are for the forecast only.
+If the plan expects to lose solar to your inverter or export limit, a **pv forecast after clipping** line (**Solar after clipping** in the modern interface) is added, showing the solar that is left. The gap between it and the **pv forecast** line is the clipped solar.
+The two are the same while the battery can take the solar above the limit, and the line is left out if nothing is clipped (see [Systems that clip](customisation.md#systems-that-clip))
 An actual line only appears if Home Assistant's recorder keeps that sensor's history: if you use a `recorder:` filter that excludes the `predbat` domain, include all four sensors again as shown in the [recorder example in the FAQ](faq.md#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log)
 - **Cost** - Shows the historic import, export and net total cost incurred for today and the predicted cost for the plan duration under the Base/Base10/Best and Best10 scenarios
 - **Rates** - Shows historic and future import and export rates along with historic hourly and today pence per kWh so you can see where you have earned or spent the most on electricity during today

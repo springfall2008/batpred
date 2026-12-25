@@ -29,7 +29,7 @@ function draw(props) {
     getComputedStyle: () => ({ getPropertyValue: () => '' })
   })
   hooks.begin()
-  const series = { battery: {}, solar: {}, grid: {}, load: {}, iboost_energy: {}, ...props.series }
+  const series = { battery: {}, solar: {}, solar_after_clipping: {}, grid: {}, load: {}, iboost_energy: {}, ...props.series }
   const legendAndText = tree => [tree?.props?.children].flat(Infinity).map(child => child && typeof child === 'object' ? typeof child.type === 'function' ? text(child.type(child.props)) : legendAndText(child) : child || child === 0 ? String(child) : '').join(' ')
   const tree = PowerChart({ data: { chart: 'power', ready: true, generated_at: now, ...props, series }, plan: { rows: [] } })
   hooks.flush()

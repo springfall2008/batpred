@@ -28,7 +28,7 @@ export type PowerChartSeries = {
   battery: TimestampSeries
   solar: TimestampSeries
   /** The solar forecast less what the plan expects to lose to the inverter or export limit. */
-  solar_after_clipping?: TimestampSeries
+  solar_after_clipping: TimestampSeries
   grid: TimestampSeries
   load: TimestampSeries
   iboost_energy: TimestampSeries
