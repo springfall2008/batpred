@@ -65,6 +65,15 @@ input_number:
     step: 1
     mode: box
     unit_of_measurement: W
+
+  # The discharge cut-off set for Freeze Charging, so a re-check can tell whether it reached the plant
+  predbat_freeze_cut_off:
+    name: Predbat freeze cut-off
+    min: 0
+    max: 100
+    step: 0.01
+    mode: box
+    unit_of_measurement: "%"
 ```
 
 Add the following automations to `automations.yaml` (or configure via the UI):
@@ -103,14 +112,17 @@ Add the following automations to `automations.yaml` (or configure via the UI):
       {{ "Command Charging (PV First)" if is_state('input_select.predbat_requested_mode', "Charging")
          else "Command Discharging (PV First)" if is_state('input_select.predbat_requested_mode', "Discharging")
          else "Maximum Self Consumption" }}
-    # True when Freeze Charging's discharge cut-off (its "pin") never reached the plant: it is still 0, or hasn't
-    # changed since Freeze Charging was requested. The second test is for plants that hold a minimum such as 3%.
+    # True when Freeze Charging's discharge cut-off (its "pin") never reached the plant, so the plant's value isn't the
+    # one saved in input_number.predbat_freeze_cut_off. Without that helper (or while it is 0) it is judged by whether the plant's value is
+    # still 0, or hasn't changed since Freeze Charging was requested, which misses a lost write if the plant drops out.
     pin_lost: >-
       {% set request = states.input_select.predbat_requested_mode %}
       {% set discharge = states.number.sigen_plant_ess_discharge_cut_off_state_of_charge %}
       {{ request is not none and discharge is not none and request.state == "Freeze Charging" and discharge.state | is_number
          and states('sensor.sigen_plant_battery_state_of_charge') | float(0) > 0.5
-         and (discharge.state | float(0) <= 0.25 or discharge.last_changed < request.last_changed) }}
+         and ((discharge.state | float(0) - states('input_number.predbat_freeze_cut_off') | float(0)) | abs > 0.5
+              if states('input_number.predbat_freeze_cut_off') | float(0) > 0
+              else discharge.state | float(0) <= 0.25 or discharge.last_changed < request.last_changed) }}
     # True when any cut-off write was lost. Outside Freeze Charging, up to 5% is allowed as the plant may not accept a cut-off of 0.
     cut_off_wrong: >-
       {% set mode = states('input_select.predbat_requested_mode') %}
@@ -174,6 +186,14 @@ Add the following automations to `automations.yaml` (or configure via the UI):
                 entity_id: number.sigen_plant_ess_charge_cut_off_state_of_charge
               data:
                 value: 100
+            # Remember the cut-off, so a re-check can tell whether it reached the plant
+            - if: "{{ trigger.id != 'recheck' and states('input_number.predbat_freeze_cut_off') not in ['unknown', 'unavailable'] }}"
+              then:
+                - action: input_number.set_value
+                  target:
+                    entity_id: input_number.predbat_freeze_cut_off
+                  data:
+                    value: "{{ [(states('sensor.sigen_plant_battery_state_of_charge') | float(0)) - 0.25, 0] | max }}"
             - action: number.set_value
               target:
                 entity_id: number.sigen_plant_ess_discharge_cut_off_state_of_charge
@@ -183,7 +203,9 @@ Add the following automations to `automations.yaml` (or configure via the UI):
                 # A re-check keeps a pin that reached the plant, so the target never chases SoC
                 value: >-
                   {% set pinned = states('number.sigen_plant_ess_discharge_cut_off_state_of_charge') %}
-                  {{ pinned if trigger.id == 'recheck' and not pin_lost and pinned | is_number
+                  {% set saved = states('input_number.predbat_freeze_cut_off') %}
+                  {{ saved if saved | float(0) > 0
+                     else pinned if trigger.id == 'recheck' and not pin_lost and pinned | is_number
                      else [(states('sensor.sigen_plant_battery_state_of_charge') | float(0)) - 0.25, 0] | max }}
         # grid_import_limitation is deliberately not set to 0 in either freeze mode - see the note
         # after these automations.
