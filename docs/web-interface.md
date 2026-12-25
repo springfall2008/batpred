@@ -2,7 +2,7 @@
 
 The Predbat Web Interface provides an easy to use way to see and change different aspects of your Predbat system including viewing the current plan, adjusting the configuration, viewing the charts, checking your apps.yaml and viewing the logfiles.
 
-The modern Plan view, the Overview clock and the charts show times in Predbat’s configured time zone (`timezone`), even when you travel. If the plan omits the time zone or your browser does not recognise it, they use your browser’s time zone. The Solar chart still uses your browser’s time zone, and the Savings and Battery degradation charts show calendar dates, which don’t depend on a time zone. Overrides still use the local time recorded in the selected plan slot.
+The modern Plan view, the Overview clock, the Dashboard's control failures and the charts show times in Predbat’s configured time zone (`timezone`), even when you travel. If the plan omits the time zone or your browser does not recognise it, they use your browser’s time zone. The Solar chart still uses your browser’s time zone, and the Savings and Battery degradation charts show calendar dates, which don’t depend on a time zone. Overrides still use the local time recorded in the selected plan slot.
 
 ![image](images/web-interface-plan-view.png)
 
@@ -91,7 +91,7 @@ The Cost and savings cards on the Modern UI Dashboard follow the same colour rul
 - **API & Solar Status** - shows API health (requests, failures and last call) made by Predbat to Axle, Solcast/Forecast.Solar, GivEnergy Cloud, Fox ESS Cloud, Solis Cloud, and Open Meteo (Temperature for LoadML). Data is only shown for components that are active, i.e. if Predbat is not using the GivEnergy Cloud integration, no API call metrics are shown.<BR>
 Solar status shows Solcast API calls (Predbat Solcast direct only) and PV Calibration Scaling (worst day, best day and total)
 - **Control Conflicts** - shows how many inverter settings were changed outside Predbat in the last 24 hours and which controls are being changed repeatedly (sustained controls), with a table of recent changes showing what Predbat set and what the setting now reads
-- **Control Failures** - shows how many charge, export and freeze slots in the last 24 hours (and in total) the battery did not follow Predbat's command, with a table of recent failures - see [control failure data](output-data.md#control-failure-data)
+- **Control Failures** - shows how many charge, export and freeze slots in the last 24 hours (and in total) the battery did not follow Predbat's command, with a table of recent failures - see [control failure data](output-data.md#control-failure-data). The Modern UI Dashboard shows the same figures under **Control failures**
 
 ### Plan View
 
@@ -123,7 +123,7 @@ If Predbat reads your rates directly from Octopus or a Kraken supplier (EDF, E.O
 
 Billing comes from your supplier's half-hourly cost estimate (the same data behind the usage graphs in their app), not the final bill, so expect it to differ from your statement by the odd penny. Predbat's Cost comes from your inverter's readings, so a big difference usually means a meter or reading mismatch - for example a car charger outside the inverter's CT clamp. Users who only get Octopus rates through the Home Assistant Octopus Energy integration, without `octopus_api_key` set in Predbat, don't get billing.
 
-The 'History' view also shows a **Debug** column with a download link on any time slot that has an automatically-captured [debug history snapshot](customisation.md#debug-history) from around that time - useful for grabbing the real Predbat state from the moment something looked wrong, without needing to have had debug mode switched on in advance.
+The 'History' view also shows a **Debug** column with a download link on any time slot that has an automatically-captured [debug history snapshot](customisation.md#debug-history) from around that time - useful for grabbing the real Predbat state from the moment something looked wrong, without needing to have had debug mode switched on in advance. In the modern interface the column only appears when at least one slot shown has a snapshot.
 
 You can easily change Predbat's planned activity for a slot by clicking on the slot time, then selecting Manual Demand, Manual Charge, Manual Export, Manual Freeze Charge or Manual Freeze Export to set the activity.
 If you have previously changed Predbat's planned activity for a slot, choose Clear to return Predbat to its planned activity.
@@ -133,6 +133,12 @@ To change several slots at once in the classic interface, click a slot time and 
 In the modern interface, click a slot's action instead of its time. **Batch select** and **Select period** are at the bottom of the menu. While batching, click anywhere in a row to add or remove that slot, or shift-click to add every slot from the last one you picked. Selected slots are ticked, or on a phone have a white ring round the action's icon. Then choose the action for every selected slot from the bar at the bottom of the page. **Automatic** is offered when any selected slot has a manual override, and returns those slots to Predbat's own plan. **Cancel**, or the Escape key, stops without changing anything. Slots 48 hours or more after the start of the current slot can't be selected, as Predbat doesn't accept overrides that far ahead.
 
 Further details of the columns, what they show, the colour coding, etc can be found in the [Predbat plan card documentation](predbat-plan-card.md#understanding-the-predbat-plan).
+
+Where your car paid a different import rate from the house in a slot, the modern interface shows the car's rate, with a car icon, under the house rate in the Import column. It does so in the 'Yesterday + today' view of 'History' and in the plans on the [Compare view](#compare-view). An older day picked from the day buttons shows only the house rate, as Predbat doesn't rebuild that day's car charging slots. The rates can differ on Intelligent Octopus Go once the day's cheap car charging allowance is used up.
+
+In the modern interface, hover over a slot's PV, load, SOC, cost or total to see what it would be in the plan's [pessimistic and optimistic scenarios](customisation.md#expected-pessimistic-and-optimistic-scenarios). On a touch screen, tap the value instead; the load values can't be shown there, as a tap on the load opens its override. A value that is the same in every scenario shows nothing. Only the current plan has scenarios, so the 'History' and 'Compare' views don't show them.
+
+In the modern interface, click a slot's target to set a **Target SOC** (the least the battery should hold) or a **Maximum SOC** (the most it should hold) for that slot. A maximum is shown beside the target as, for example, **max 80%**, and **Remove maximum** clears it. They are the same overrides as the [manual SoC selectors](customisation.md#manual-control).
 
 You can also [create a Predbat Plan card](predbat-plan-card.md) to show Predbat's plan on your own custom dashboard.
 
@@ -390,6 +396,8 @@ The Components View enables you see the current status of the different [Predbat
 
 You can restart individual Predbat components if required.
 
+Choose a component's **Entities** count to list the entities it provides, with their current states. You can search the list, and each entity links to its history and controls.
+
 Each save first copies the current `apps.yaml` to `apps.yaml.backup`.
 
 #### Editor View
@@ -479,7 +487,14 @@ The Plan page's debug columns follow **HTML Plan Debug** (`switch.predbat_plan_d
 
 The **Status Notify** switch on the Dashboard status card is `switch.predbat_set_status_notify`. It turns on and off the notifications Predbat sends when it changes state, such as Charging or Exporting.
 
+### Compare tariffs in the modern interface
+
+The **Compare** page's **Last compared** column shows when each tariff's results were calculated. If an entry in `compare_list` can't be used, for example because it has no `id` or repeats another tariff's, the page lists it under **Skipped tariffs** with the reason.
+Fix the entry in `apps.yaml` and run the comparison again. See [Comparing Energy Tariffs](compare.md) for how to set up your tariffs.
+
 ### Read the Dashboard Power Flow diagram
+
+**Refresh** asks Predbat to read the inverter now, instead of at its next scheduled read. Use it after changing something on the inverter. The diagram updates by itself once the new readings arrive.
 
 The caption under **Battery** shows whether it is **Charging**, **Discharging** or **Idle**, and a lightning bolt appears on the battery icon while it charges. **Grid** shows ↓ when importing and ↑ when exporting.
 

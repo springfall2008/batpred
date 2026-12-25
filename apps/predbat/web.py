@@ -6305,9 +6305,11 @@ chart.render();
         else:
             actual_no_car = {}
 
+        # Same entries, with the same string ids, as the comparison itself ran on (#5472)
+        compare_list, problems = check_compare_list(self.get_arg("compare_list", []))
         tariffs = []
-        for configured in self.get_arg("compare_list", []):
-            tariff_id = configured.get("id", "")
+        for configured in compare_list:
+            tariff_id = configured["id"]
             result = self.base.comparison.get_comparison(tariff_id) if self.base.comparison else {}
             metric_history = {}
             cost_at_1am = {}
@@ -6329,7 +6331,7 @@ chart.render();
             tariffs.append(
                 {
                     "id": tariff_id,
-                    "name": configured.get("name", ""),
+                    "name": configured["name"],
                     "date": date,
                     "true_cost": dp2(result.get("metric", 0) / 100) if result else None,
                     "cost": dp2(result.get("cost", 0) / 100) if result else None,
@@ -6361,6 +6363,7 @@ chart.render();
             "actual": actual,
             "actual_no_car": actual_no_car,
             "tariffs": tariffs,
+            "problems": problems,
         }
 
     async def html_api_compare(self, request):
