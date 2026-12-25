@@ -18,11 +18,14 @@ guards that otherwise only a full annual integration run reaches.
 """
 
 import contextlib
+import tempfile
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
 import annual
 from annual import DAY_MINUTES, PLAN_MINUTES, START_SOC_KWH
+from annual_load import SyntheticLoadProfile
+from tests.test_annual_integration import StubWeather, make_config
 
 
 @contextlib.contextmanager
@@ -81,6 +84,8 @@ def test_annual_quick(my_predbat=None):
         ("billed_result", _test_billed_result, "_billed_result bills run_prediction through compute_metric"),
         ("prepare_sample", _test_prepare_sample, "prepare_sample injects per-day state with and without a car"),
         ("plan_smart_car", _test_plan_smart_car, "_plan_smart_car configures the car and warns on a shortfall"),
+        ("settle_day", _test_settle_day, "_settle_day repeats a day until it finishes where it started"),
+        ("unpaid_export", _test_unpaid_export, "a real sampled day with unpaid export is never billed below zero"),
         ("run_scenarios", _test_run_scenarios, "_run_scenarios runs all four scenarios, car leg and baseline tariff swap"),
     ]
 
@@ -179,6 +184,55 @@ def _test_billed_result():
     assert result["pv_generated_kwh"] == 3.0
     assert result["battery_throughput_kwh"] == 4.0
     assert result["battery_cycles"] == round(4.0 / (2 * 10.0), 4)
+    assert result["final_soc_kwh"] == 7.0
+
+
+def _test_settle_day():
+    """_settle_day restarts each pass from the last one's finish, and gives up after max_passes."""
+    predbat = SimpleNamespace(soc_max=10.0)
+    starts = []
+
+    def run_to(finish_for):
+        """Return a pass that records its start and finishes where finish_for() says."""
+
+        def run_pass():
+            """Record the level this pass started from."""
+            starts.append(predbat.soc_kw)
+            return {"final_soc_kwh": finish_for(predbat.soc_kw), "cost_p": len(starts)}
+
+        return run_pass
+
+    # Gains 4 kWh a day until it tops out at 6 kWh, and is billed on the pass that starts there
+    result = annual._settle_day(predbat, run_to(lambda soc: min(soc + 4.0, 6.0)), 0.0, 10)
+    assert starts == [0.0, 4.0, 6.0] and result["cost_p"] == 3
+
+    # Already settled: one pass
+    starts.clear()
+    annual._settle_day(predbat, run_to(lambda soc: 2.05), 2.0, 10)
+    assert starts == [2.0]
+
+    # Never settles: stops at the limit
+    starts.clear()
+    annual._settle_day(predbat, run_to(lambda soc: 8.0 - soc), 2.0, 4)
+    assert starts == [2.0, 6.0, 2.0, 6.0]
+
+
+def _test_unpaid_export():
+    """Run real sampled days with unpaid export: no home can be paid for the charge its battery holds at midnight (#7002)."""
+    config = make_config()
+    load_source = SyntheticLoadProfile(annual_kwh=config["load"]["annual_kwh"], shape=config["load"]["shape"], year=config["year"])
+    day = date(2025, 6, 15)
+    midnight = datetime(2025, 6, 15, tzinfo=timezone.utc)
+    with tempfile.TemporaryDirectory() as work_dir:
+        predbat = annual.create_headless_predbat(work_dir, "Europe/London", lambda message: None)
+        # Sunny enough to run the home on solar alone, then too dull to
+        for peak_kw, sunny in ((4.0, True), (0.5, False)):
+            result = annual.run_day(predbat, config, StubWeather(peak_kw), _StubTariff(import_rate=26.0, export_rate=0.0), load_source, day, midnight)
+            for scenario in ("without_predbat", "with_predbat"):
+                cost, import_kwh = result[scenario]["cost_p"], result[scenario]["import_kwh"]
+                # With nothing paid for export, the bill is exactly the import
+                assert abs(cost - import_kwh * 26.0) < 2.0, "{} at {} kW peak: cost {} for {} kWh imported".format(scenario, peak_kw, cost, import_kwh)
+                assert (import_kwh < 0.1) == sunny, "{} at {} kW peak imported {} kWh".format(scenario, peak_kw, import_kwh)
 
 
 def _test_prepare_sample():
@@ -273,9 +327,9 @@ def _test_run_scenarios():
         return {0: 1.0}, {0: 1.0}, {0: 1.0}
 
     def fake_billed(predbat, end_record, pv_step):
-        """Record the billed scenario by its end record and return a marker result."""
-        billed.append(end_record)
-        return {"cost_p": 1.0}
+        """Record the billed scenario by its end record and return a marker result that settles at 4 kWh."""
+        billed.append((end_record, getattr(predbat, "soc_kw", None)))
+        return {"cost_p": 1.0, "final_soc_kwh": 4.0}
 
     def fake_capture(predbat, *args):
         """Record the capture and return a marker plan."""
@@ -323,7 +377,10 @@ def _test_run_scenarios():
         plans = {}
         results = annual._run_scenarios(predbat, config, FakeWeather(), _StubTariff(), None, day, midnight, 0.0, 7.0, plans=plans)
         assert list(results) == ["no_pvbat", "pv_only", "without_predbat", "with_predbat"]
-        assert len(billed) == 4 and len(captured) == 4 and len(prediction_calls) == 4
+        # The timer battery settles in two passes, and Predbat starts from the level it settled at
+        assert [soc for _, soc in billed[2:]] == [START_SOC_KWH, 4.0, 4.0]
+        assert [kwargs["soc_kw"] for _, kwargs in prediction_calls[2:]] == [START_SOC_KWH, 4.0, 4.0]
+        assert len(billed) == 5 and len(captured) == 4 and len(prediction_calls) == 5
         assert predbat.car_charging_slots == [[]] and predbat.num_cars == 0
         assert predbat.pv_forecast_minute90 == predbat.pv_forecast_minute
 
@@ -336,4 +393,4 @@ def _test_run_scenarios():
         assert predbat_car.car_charging_slots == [[{"kwh": 12.0}]]
         assert predbat_car.car_charging_battery_size == [max(12.0 * 2, 50.0)]
         assert predbat_car.car_charging_from_battery is True
-        assert len(billed) == 4
+        assert len(billed) == 5
