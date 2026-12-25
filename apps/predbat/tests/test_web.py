@@ -1845,6 +1845,24 @@ def test_web_api_handlers(my_predbat):
         if payload.get("status_notify") is not True:
             print(f"  ERROR: the status API's status_notify should follow set_status_notify (True), got {payload.get('status_notify')!r}")
             failed = True
+
+        # is_running and debug: a healthy, a stopped and a raising is_running(), none of which may fail the request
+        def _raising_is_running():
+            """Raise, the way a half-started Predbat could."""
+            raise RuntimeError("is_running explosion")
+
+        for is_running, expected in ((lambda: True, True), (lambda: False, False), (_raising_is_running, False)):
+            web_iface.base.is_running = is_running
+            original_get_state = web_iface.get_state_wrapper
+            web_iface.get_state_wrapper = lambda entity_id=None, default=None, attribute=None, **kwargs: "why" if attribute == "debug" else original_get_state(entity_id, default=default, attribute=attribute, **kwargs)
+            response = asyncio.run(web_iface.html_api_get_status(_FakeRequest()))
+            del web_iface.base.__dict__["is_running"]
+            del web_iface.__dict__["get_state_wrapper"]
+            running_payload = json.loads(response.text)
+            if response.status != 200 or running_payload.get("is_running") is not expected or running_payload.get("debug") != "why":
+                print(f"  ERROR: the status API should report is_running {expected} and the debug text, got {response.status} {running_payload}")
+                failed = True
+
         from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
 
         if payload.get("dev_build") is not (THIS_VERSION_DISPLAY != THIS_VERSION):

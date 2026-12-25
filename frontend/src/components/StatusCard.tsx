@@ -5,6 +5,9 @@ import './StatusCard.css'
 
 type StatusCardProps = {
   status: string
+  detail?: string
+  debug?: string
+  running?: boolean
   mode: string
   version: string
   latestVersion: string | null
@@ -13,7 +16,7 @@ type StatusCardProps = {
 
   lastUpdated: string | null
 
-  configOk: boolean
+  configErrors: number
 
   active: boolean
   readOnly: boolean
@@ -73,13 +76,16 @@ function getStatusHealth(status: string) {
 
 function StatusCard({
   status,
+  detail,
+  debug,
+  running = true,
   mode,
   version,
   latestVersion,
   updateAvailable,
   updating,
   lastUpdated,
-  configOk,
+  configErrors,
   active,
   readOnly,
   statusNotify,
@@ -89,7 +95,10 @@ function StatusCard({
   onStatusNotifyChange,
   onUpdate
 }: StatusCardProps) {
-  const statusHealth = getStatusHealth(status)
+  const reportedHealth = getStatusHealth(status)
+  // A warning, an error or a starting Predbat already says why it isn't running normally
+  const unhealthy = !running && reportedHealth === 'ok'
+  const statusHealth = unhealthy ? 'error' : reportedHealth
 
   return (
     <section className="status-card">
@@ -123,8 +132,10 @@ function StatusCard({
         <div className="status-card-status-row">
           <span className={`status-dot status-${statusHealth}`} />
 
-          <strong className="status-card-status">{status}</strong>
+          <strong className="status-card-status" title={debug || undefined}>{status}{unhealthy && ' (unhealthy)'}</strong>
         </div>
+
+        {detail && <div className="status-card-status-detail">{detail}</div>}
       </div>
 
       {/* Runtime/status information */}
@@ -154,7 +165,9 @@ function StatusCard({
         <div className="status-card-detail">
           <span>Config</span>
 
-          <strong className={configOk ? undefined : 'is-error'}>{configOk ? 'OK' : 'Error'}</strong>
+          {configErrors > 0
+            ? <a className="is-error" href="./config" title="See the errors in apps.yaml">{configErrors} {configErrors === 1 ? 'error' : 'errors'}</a>
+            : <strong>OK</strong>}
         </div>
 
         {/* Last update */}

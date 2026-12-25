@@ -597,13 +597,16 @@ function App() {
   const statusCard = statusData && (
     <StatusCard
       status={statusData.status}
+      detail={statusData.detail}
+      debug={statusData.debug}
+      running={statusData.is_running}
       mode={statusData.mode}
       version={statusData.version}
       latestVersion={statusData.latest_version}
       updateAvailable={statusData.update_available}
       updating={updating || updateRequested}
       lastUpdated={planFreshness === 'unavailable' ? null : planData?.plan?.timestamp ?? null}
-      configOk={statusData.config_ok}
+      configErrors={statusData.config_errors}
       active={statusData.active}
       readOnly={statusData.read_only}
       statusNotify={statusData.status_notify}
@@ -636,6 +639,7 @@ function App() {
             socBoundaries={themeSettings.draft.socBoundaries}
             chatEnabled={statusData?.chat_enabled ?? false}
             pluginPages={pluginPages}
+            configErrors={statusData?.config_errors}
             version={statusData?.version ?? ''}
           />
           <div className="app-content"><PageLoadBoundary page={currentPage}>{content}</PageLoadBoundary></div>

@@ -3107,7 +3107,15 @@ chart.render();
 
             detail = self.get_state_wrapper(status_entity, attribute="detail", default="")
 
+            debug = self.get_state_wrapper(status_entity, attribute="debug", default="")
+
             last_updated = self.get_state_wrapper(status_entity, attribute="last_updated", default=None)
+
+            try:
+                is_running = self.base.is_running()
+            except Exception as e:
+                self.log("Error checking if Predbat is running: {}".format(e))
+                is_running = False
 
             # Time Predbat was last started
             last_started = self.get_state_wrapper(self.prefix + ".last_started", default=None)
@@ -3140,6 +3148,8 @@ chart.render();
                 # Dashboard status
                 "status": status,
                 "detail": detail,
+                "debug": str(debug or ""),
+                "is_running": is_running,
                 "last_updated": last_updated,
                 "last_started": last_started,
                 "version": THIS_VERSION_DISPLAY,

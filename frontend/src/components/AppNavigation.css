@@ -144,6 +144,24 @@
   color: var(--color-text-muted);
 }
 
+.navigation-config-warning {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  /* 24px target without making the row taller */
+  min-width: 1.5rem;
+  min-height: 1.5rem;
+  margin-block: -0.15rem;
+  color: var(--color-warning-text);
+  font-size: 0.95rem;
+}
+
+.mobile-app-header .navigation-config-warning {
+  min-width: 44px;
+  min-height: 44px;
+  margin-left: auto;
+}
+
 .navigation-battery-status {
   display: flex;
   align-items: center;

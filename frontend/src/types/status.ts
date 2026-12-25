@@ -13,6 +13,9 @@ export type PredbatStatus = {
 
   status: string
   detail: string
+  debug: string
+  // False when a component has died, the last run had errors or the status is over 15 minutes old
+  is_running: boolean
 
   last_updated: string | null
   last_started: string | null

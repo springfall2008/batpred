@@ -37,6 +37,7 @@ import {
   faXmark,
   faCircleHalfStroke,
   faTableColumns,
+  faTriangleExclamation,
 } from '@fortawesome/free-solid-svg-icons'
 
 import {
@@ -67,6 +68,7 @@ type AppNavigationProps = {
   socBoundaries: { low: number; medium: number }
   chatEnabled: boolean
   pluginPages?: PluginPageSummary[]
+  configErrors?: number
 
   version: string
 }
@@ -283,6 +285,7 @@ export default function AppNavigation({
   socBoundaries,
   chatEnabled,
   pluginPages = [],
+  configErrors = 0,
   version
 }: AppNavigationProps) {
   /*
@@ -362,6 +365,13 @@ export default function AppNavigation({
   const currentPluginHref = currentPage === 'plugin' ? './plugin?id=' + encodeURIComponent(new URLSearchParams(window.location.search).get('id') ?? '') : null
   const groups = withPluginPages(navigationGroups, pluginPages)
   const planStatusLabel = planStatus === 'calculating' ? 'Predbat is calculating' : planStatus === 'ready' ? 'Plan generated' : planStatus === 'stale' ? 'Showing a cached plan' : 'Plan status unavailable'
+  const configWarningLabel = `apps.yaml has ${configErrors} ${configErrors === 1 ? 'error' : 'errors'}`
+  // The Config page lists the errors
+  const configWarning = configErrors > 0 && (
+    <a className="navigation-config-warning" href="./config" title={configWarningLabel} aria-label={configWarningLabel}>
+      <FontAwesomeIcon icon={faTriangleExclamation} />
+    </a>
+  )
 
   return (
     <>
@@ -386,6 +396,7 @@ export default function AppNavigation({
           height="177"
           className="mobile-app-logo"
         />
+        {configWarning}
       </header>
 
       {/*
@@ -457,6 +468,7 @@ export default function AppNavigation({
                 </span>
               )}
               {batterySoc === null && <span className="navigation-battery-status" title="Live battery reading unavailable">Battery —</span>}
+              {configWarning}
             </div>
           </div>
 
