@@ -904,7 +904,8 @@ class Coordinator:
         apps_yaml = {key: value for key, value in snapshot.items() if key not in BASELINE_OVER_SNAPSHOT}
         apps_yaml.update({setting: baseline[setting] for setting in BASELINE_OVER_SNAPSHOT if setting in baseline})
         # A per-inverter list's re: entry Predbat had resolved by the first pass is that entity: an inverter that joins
-        # later takes the snapshot's entry for its slot (bindings._discovered_value()). One that did not resolve stays
+        # later takes the snapshot's entry for its slot (bindings._discovered_value()). One that did not resolve stays a
+        # re: pattern in the snapshot, and that slot is left unset (bindings._unresolved_at_slot())
         for setting in BINDING_SETTINGS - set(BASELINE_OVER_SNAPSHOT):
             if isinstance(apps_yaml.get(setting), list) and isinstance(baseline.get(setting), list):
                 resolved = [slot_value(baseline[setting], index) for index in range(len(apps_yaml[setting]))]
