@@ -785,6 +785,17 @@ def _test_run_follows_heat_pump(my_predbat=None):
                 print("    ERROR: temperature_enable {} with heat_pump {} should {}fetch".format(enable, heat_pump, "" if want else "not "))
                 failed = 1
 
+    # The air conditioning setting switches it on in the same way
+    for enable, air_conditioning, want in ((None, "yes", True), (None, True, True), (None, "auto", False), (None, "no", False), (False, "yes", False)):
+        settings = {"temperature_enable": enable, "heat_pump": "no", "air_conditioning": air_conditioning}
+        temp_api = MockTemperatureAPI(temperature_latitude=51.5, temperature_longitude=-0.1, temperature_url="http://example.com/api")
+        temp_api.get_arg = lambda arg, default=None, **kwargs: default if settings.get(arg) is None else settings[arg]
+        with patch.object(temp_api, "fetch_temperature_data", new_callable=AsyncMock, return_value={"hourly": {}}) as fetch:
+            result = asyncio.run(temp_api.run(seconds=0, first=True))
+            if not result or fetch.called != want or (temp_api.build_discovery() is not None) != want:
+                print("    ERROR: temperature_enable {} with air_conditioning {} should {}fetch".format(enable, air_conditioning, "" if want else "not "))
+                failed = 1
+
     # Choosing yes later starts it on the next cycle, not the next hour, and only once
     settings = {"heat_pump": "auto"}
     temp_api = MockTemperatureAPI(temperature_latitude=51.5, temperature_longitude=-0.1, temperature_url="http://example.com/api")

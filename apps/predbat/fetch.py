@@ -5156,8 +5156,8 @@ class Fetch:
         established install is unaffected. Today's elapsed slots read today's own load, which keeps the in-day
         adjustment neutral rather than letting it scale up a forecast that is already built from today.
 
-        In a home heated by electricity each day is then moved with its outside temperature, today's elapsed slots
-        included so that the in-day adjustment does not count the cold a second time (see heating_load.py).
+        In a home heated or cooled by electricity each day is then moved with its outside temperature, today's elapsed
+        slots included so that the in-day adjustment does not count the cold or heat a second time (see heating_load.py).
 
         Returns a cumulative-from-midnight kWh dict (same format as the ML load forecast), or {} if no data.
         """
@@ -5273,7 +5273,7 @@ class Fetch:
         if today_slots or average_slots:
             self.log("Load forecast: no previous-day history for some times of day, {} slots filled from today's load at the same time and {} from the average of all recorded load".format(today_slots, average_slots))
 
-        # Move each day with its outside temperature in homes heated by electricity
+        # Move each day with its outside temperature in homes heated or cooled by electricity
         per_step = self.heating_correct_forecast(now_utc, per_step, history_weights, num_days, holiday_minutes, max_holiday_index)
 
         # Convert per-step kWh buckets into a cumulative-from-midnight dict, filling every minute by linear
@@ -5546,6 +5546,7 @@ class Fetch:
         self.holiday_days_left = self.get_arg("holiday_days_left")
         self.holiday_load_scaling = self.get_arg("holiday_load_scaling", 0.7)
         self.heat_pump = normalise_setting(self.get_arg("heat_pump", "auto"))
+        self.air_conditioning = normalise_setting(self.get_arg("air_conditioning", "auto"))
         self.load_forecast_only = self.get_arg("load_forecast_only", False)
 
         self.days_previous = self.get_arg("days_previous", [7])

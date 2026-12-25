@@ -359,15 +359,16 @@ Without it, the first cold days after a mild spell are forecast from the milder 
 
 - **auto** (the default) - Predbat works out from your past load whether it rises on cold days. In this release it only reports what it finds, and does not change the forecast.
 - **yes** - Your home is heated by electricity. Each day of the forecast is moved up or down with its forecast temperature, starting from a typical heat pump home and then learning how your own home behaves.
-- **no** - Never change the forecast for temperature.
+- **no** - Never change the forecast for cold weather.
 
 Change it in Home Assistant. A value in `apps.yaml`, such as `heat_pump: "yes"` (keep the quotes), only sets where it starts on a new install.
 
 It needs all of these:
 
 - The outside temperature, from the [Temperature API](components-energy.md#temperature-api-temperature). Choosing **yes** switches this on for you, unless `apps.yaml` has `temperature_enable: false`.
-  For **auto** to find anything you must set `temperature_enable: true` in `apps.yaml`. Your home location is sent to Open-Meteo to get the forecast.
-- The automatic load forecast (**days_previous_auto**, which is on by default). [LoadML](load-ml.md) and [Predheat](predheat.md) allow for the temperature themselves, so this is not used with them.
+  For **auto** to find anything you must set `temperature_enable: true` in `apps.yaml`, unless the [air conditioning](#air-conditioning) setting is **yes**, which also switches it on.
+  Your home location is sent to Open-Meteo to get the forecast.
+- The automatic load forecast (**days_previous_auto**, which is on by default). [LoadML](load-ml.md) allows for the temperature itself and [Predheat](predheat.md) models your heating, so this is not used while LoadML supplies the load forecast (**load_ml_source**) or Predheat is switched on.
 - **days_previous** reaching back at least 5 days. The default is 7.
 
 Learning takes time: expect a few weeks of cold weather before **auto** can tell, and it learns nothing in weather too warm for heating.
@@ -377,6 +378,35 @@ If you already take your heat pump out of the load with **car_charging_energy** 
 
 You can see what it is doing in [predbat.load_heating_adjustment](output-data.md).
 If you choose **yes** and no temperatures arrive within 15 minutes, a warning with what to check is written to the Predbat log, and repeated once a day until they do.
+
+### Air conditioning
+
+**select.predbat_air_conditioning** does the same for a home cooled by air conditioning, where the load rises on hot days.
+Without it, the first hot days after a mild spell are forecast from the milder days before them, so the forecast is too low, and the first mild days after a heatwave are forecast too high.
+
+- **auto** (the default) - Predbat works out from your past load whether it rises on hot days. In this release it only reports what it finds, and does not change the forecast.
+- **yes** - Your home is cooled by air conditioning. Each day of the forecast is moved up or down with its forecast temperature, starting from a typical air-conditioned home and then learning how your own home behaves.
+- **no** - Never change the forecast for hot weather.
+
+It needs the same things as [electric heating](#electric-heating) above, and choosing **yes** switches the Temperature API on in the same way.
+Cooling is taken to start when the average temperature over the day and night is above about 18C, and to rise with each degree above that.
+That average is 70% the day's own and 30% the day before's, as buildings hold heat, so the first day of a hot spell is moved less than the second.
+These are starting assumptions for a typical home, which the share Predbat learns for your home then scales.
+It learns nothing in weather too cool for cooling, so expect a few weeks of warm weather before **auto** can tell, and until then its status is `learning`.
+Days that Predbat had already learnt heating from before you updated to a version with this setting are not used to learn cooling.
+
+A home with a heat pump that also cools in summer can set both settings to **yes**, and a home heated by gas with air conditioning can set only this one.
+When both are **yes** they are learnt together, and a day's forecast is moved by both. While this one has only ever been on **auto** or **no** it has no effect on how the heating is learnt, applied or reported.
+Predbat does not switch your air conditioning on or off, it only allows for its load in the plan.
+
+The whole day's forecast is scaled, keeping the shape of your past days, although air conditioning runs mostly in the afternoon and evening.
+So on a hot day the morning is forecast a little high and the afternoon a little low. It allows for the outside temperature only, not for sunshine or humidity.
+As with heating, it is not used with [LoadML](load-ml.md) or while [Predheat](predheat.md) is switched on.
+If you go back to a version of Predbat from before this setting, what was learnt about cooling is lost when that version next saves what it has learnt, and is learnt again.
+
+If you already take your air conditioning out of the load with **load_exclude_energy**, choose **no**.
+
+You can see what it is doing in [predbat.load_cooling_adjustment](output-data.md).
 
 ## Car Charging
 

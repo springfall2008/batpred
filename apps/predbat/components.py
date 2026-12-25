@@ -742,7 +742,7 @@ COMPONENT_LIST = {
         "name": "External Temperature API",
         "args": {
             # Built unless apps.yaml sets temperature_enable: false. When it is not set the component only fetches while the
-            # heat pump setting is yes, which can be chosen at any time
+            # heat pump or air conditioning setting is yes, which can be chosen at any time
             "temperature_enable": {"required_true": True, "config": "temperature_enable", "default": True},
             "temperature_latitude": {"required": False, "config": "temperature_latitude", "default": None},
             "temperature_longitude": {"required": False, "config": "temperature_longitude", "default": None},

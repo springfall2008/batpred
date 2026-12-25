@@ -936,6 +936,8 @@ def _test_heating_published(my_predbat):
         )
         status = published.get("predbat.load_heating_adjustment", {}).get("status")
         failed = _check(failed, status == ("no temperature data" if save else None), "save={}: the heating adjustment status should follow the run, got {!r}".format(save, status))
+        status = published.get("predbat.load_cooling_adjustment", {}).get("status")
+        failed = _check(failed, status == ("no temperature data" if save else None), "save={}: the cooling adjustment status should follow the run, got {!r}".format(save, status))
 
     def broken():
         """A publish that fails."""
