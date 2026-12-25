@@ -11,10 +11,11 @@
 
 """Fast, quick-suite tests for annual.py paths the slow integration test monopolises.
 
-Everything here is stub-driven in the style of test_annual_run: the PredBat instance,
-tariff, weather and the heavy module helpers are stand-ins, so these run in well under a
-second and pin the per-day injection, scenario orchestration, billing and car-planning
-guards that otherwise only a full annual integration run reaches.
+Nearly everything here is stub-driven in the style of test_annual_run: the PredBat instance,
+tariff, weather and the heavy module helpers are stand-ins, which pins the per-day injection,
+scenario orchestration, billing and car-planning guards that otherwise only a full annual
+integration run reaches. The exception is _test_unpaid_export(), which plans two sampled days
+on a real headless PredBat, as only the real engine shows what a day is billed.
 """
 
 import contextlib
