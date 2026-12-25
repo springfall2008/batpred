@@ -26,6 +26,8 @@ from utils import dp2, dp4, time_string_to_stamp, minutes_to_time, DAY_OF_WEEK_M
 from prediction import Prediction
 from prediction_batch import export_end_soc_from_series, prediction_cache_key
 
+ADDITIONAL_LOAD_FLEXIBLE_SELECTIONS_STORE = "additional_load_flexible_selections"
+
 
 class AdditionalLoad:
     """Mixin providing named additional house load forecast handling for PredBat."""
@@ -791,7 +793,88 @@ class AdditionalLoad:
                 safe_names[safe_name] = name
         return forecast_items
 
-    def additional_load_yaml_selection(self, name, profile, selection, start_minutes, end_minutes, duration_minutes, minutes_now_slot):
+    def load_additional_load_flexible_selections(self):
+        """Restore persisted YAML flexible-load selections once Storage is available."""
+        if self.house_load_additional_flexible_selections_loaded:
+            return True
+        if self.components is None:
+            return True
+        storage = self.components.get_component("storage")
+        if not storage:
+            return False
+        from ha import run_async
+
+        try:
+            data = run_async(storage.load("predbat", ADDITIONAL_LOAD_FLEXIBLE_SELECTIONS_STORE))
+        except Exception as error:
+            self.log("Warn: Failed to load flexible additional-load selections: {}".format(error))
+            return False
+        if data is None:
+            entry_exists = getattr(storage, "entry_exists", None)
+            if entry_exists is None:
+                return False
+            try:
+                exists = run_async(entry_exists("predbat", ADDITIONAL_LOAD_FLEXIBLE_SELECTIONS_STORE))
+            except Exception as error:
+                self.log("Warn: Failed to check flexible additional-load selection storage: {}".format(error))
+                return False
+            if exists is not False:
+                return False
+            self.house_load_additional_flexible_selections_loaded = True
+            return True
+        stored = data.get("selections") if isinstance(data, dict) else None
+        if not isinstance(stored, dict):
+            return False
+        restored = {}
+        for name, saved in stored.items():
+            if not isinstance(name, str) or not isinstance(saved, dict):
+                self.log("Warn: Stored flexible additional-load selections are malformed, waiting for recovery")
+                return False
+            profile = saved.get("profile")
+            metadata = saved.get("metadata")
+            if not isinstance(profile, (list, tuple)) or len(profile) != 7 or not isinstance(metadata, dict):
+                self.log("Warn: Stored flexible additional-load selection {} is malformed, waiting for recovery".format(name))
+                return False
+            if not all(isinstance(saved.get(key), str) for key in ("requested_start", "requested_end", "selected_start", "selected_end")):
+                self.log("Warn: Stored flexible additional-load selection {} has invalid timestamps, waiting for recovery".format(name))
+                return False
+            restored[name] = {
+                "profile": tuple(profile),
+                "requested_start": saved["requested_start"],
+                "requested_end": saved["requested_end"],
+                "selected_start": saved["selected_start"],
+                "selected_end": saved["selected_end"],
+                "metadata": copy.deepcopy(metadata),
+            }
+        self.house_load_additional_flexible_selections_loaded = True
+        restored.update(self.house_load_additional_flexible_selections)
+        self.house_load_additional_flexible_selections = restored
+        return True
+
+    def save_additional_load_flexible_selections(self):
+        """Persist changed YAML flexible-load selections, retrying failed writes later."""
+        if not self.house_load_additional_flexible_selections_save_pending:
+            return True
+        if self.components is None:
+            self.house_load_additional_flexible_selections_save_pending = False
+            return True
+        storage = self.components.get_component("storage")
+        if not storage:
+            return False
+        from ha import run_async
+
+        try:
+            saved = run_async(storage.save("predbat", ADDITIONAL_LOAD_FLEXIBLE_SELECTIONS_STORE, {"selections": self.house_load_additional_flexible_selections}, format="json"))
+        except Exception as error:
+            self.log("Warn: Failed to save flexible additional-load selections: {}".format(error))
+            return False
+        if saved is False:
+            self.log("Warn: Failed to save flexible additional-load selections: storage reported failure")
+            return False
+        self.house_load_additional_flexible_selections_save_pending = False
+        return True
+
+    def additional_load_yaml_selection(self, name, profile, selection, start_minutes, end_minutes, duration_minutes, minutes_now):
         """Keep a YAML selection across update cycles, with absolute times and a matching resolved profile."""
         selections = self.house_load_additional_flexible_selections
         if selection is not None and start_minutes is not None and end_minutes is not None:
@@ -807,14 +890,22 @@ class AdditionalLoad:
         saved = selections.get(name)
         if saved is None:
             return {}
+        selected_start = self.additional_load_stamp_to_minutes(saved["selected_start"])
         selected_end = self.additional_load_stamp_to_minutes(saved["selected_end"])
         requested_end = self.additional_load_stamp_to_minutes(saved["requested_end"])
-        if saved["profile"] != profile or selected_end is None or requested_end is None:
+        if selected_start is None or selected_end is None or requested_end is None:
             selections.pop(name)
             return {}
-        if selected_end <= minutes_now_slot:
-            if minutes_now_slot < requested_end:
+        saved_profile = tuple(saved["profile"])
+        saved["profile"] = saved_profile
+        if saved_profile != profile and minutes_now < selected_start:
+            selections.pop(name)
+            return {}
+        selected_profile = {"_selection_profile": saved_profile} if minutes_now >= selected_start else {}
+        if selected_end <= minutes_now:
+            if minutes_now < requested_end:
                 return {
+                    **selected_profile,
                     "_requested_start_minutes": self.additional_load_stamp_to_minutes(saved["requested_start"]),
                     "_requested_end_minutes": requested_end,
                     "_selection_served": True,
@@ -823,9 +914,10 @@ class AdditionalLoad:
             return {}
         return {
             **saved["metadata"],
+            **selected_profile,
             "_requested_start_minutes": self.additional_load_stamp_to_minutes(saved["requested_start"]),
             "_requested_end_minutes": requested_end,
-            "_selected_start_minutes": self.additional_load_stamp_to_minutes(saved["selected_start"]),
+            "_selected_start_minutes": selected_start,
         }
 
     def fetch_additional_load_forecast(self, selected_flexible=None):
@@ -836,11 +928,16 @@ class AdditionalLoad:
         """
         if selected_flexible is None:
             selected_flexible = {}
+        flexible_selections_ready = self.load_additional_load_flexible_selections()
+        if flexible_selections_ready and not self.save_additional_load_flexible_selections():
+            flexible_selections_ready = False
+        flexible_selections_before = copy.deepcopy(self.house_load_additional_flexible_selections)
         load_adjust = {}
         forecasts = {}
         expired = []
         yaml_flexible_names = set()
         plan_interval = self.get_arg("plan_interval_minutes", 30)
+        _, minutes_now = self.additional_load_time_origin()
         minutes_now_slot = self.additional_load_now_slot()
 
         for load_item in self.get_additional_load_forecast_config():
@@ -878,16 +975,31 @@ class AdditionalLoad:
             start_minutes, end_minutes = self.get_additional_load_window(load_item, mode, duration, plan_interval, minutes_now_slot)
             if mode == "flexible" and source == "yaml" and enabled:
                 yaml_flexible_names.add(name)
-                profile = (
-                    self.get_additional_load_time_minutes(load_item, "start_time") if "start_time" in load_item else None,
-                    self.get_additional_load_time_minutes(load_item, "end_time") if "end_time" in load_item else None,
-                    duration,
-                    energy_total,
-                    slot_energy,
-                    weighting,
-                    plan_interval,
-                )
-                load_item.update(self.additional_load_yaml_selection(name, profile, selected_flexible.get(name), start_minutes, end_minutes, self.additional_load_duration_minutes(duration), minutes_now_slot))
+                if flexible_selections_ready:
+                    profile = (
+                        self.get_additional_load_time_minutes(load_item, "start_time") if "start_time" in load_item else None,
+                        self.get_additional_load_time_minutes(load_item, "end_time") if "end_time" in load_item else None,
+                        duration,
+                        energy_total,
+                        slot_energy,
+                        weighting,
+                        plan_interval,
+                    )
+                    load_item.update(self.additional_load_yaml_selection(name, profile, selected_flexible.get(name), start_minutes, end_minutes, self.additional_load_duration_minutes(duration), minutes_now))
+                    if self.house_load_additional_flexible_selections != flexible_selections_before:
+                        self.house_load_additional_flexible_selections_save_pending = True
+                        if not self.save_additional_load_flexible_selections():
+                            self.house_load_additional_flexible_selections = flexible_selections_before
+                            self.house_load_additional_flexible_selections_save_pending = True
+                            flexible_selections_ready = False
+                            load_item["_selection_storage_pending"] = True
+                        flexible_selections_before = copy.deepcopy(self.house_load_additional_flexible_selections)
+                    selected_profile = load_item.pop("_selection_profile", None)
+                    if selected_profile is not None:
+                        _, _, duration, energy_total, slot_energy, weighting, plan_interval = selected_profile
+                        load_mode = "total_energy" if energy_total is not None else "slot_energy"
+                else:
+                    load_item["_selection_storage_pending"] = True
             requested_start_minutes = load_item.get("_requested_start_minutes", start_minutes)
             requested_end_minutes = load_item.get("_requested_end_minutes", end_minutes)
             if mode == "fixed" and start_minutes is not None and end_minutes is not None and ("end_time" in load_item or (duration <= 0 and not duration_configured)):
@@ -905,7 +1017,7 @@ class AdditionalLoad:
                 if requested_start_minutes is not None and start_minutes < requested_start_minutes:
                     start_minutes = requested_start_minutes
                 end_minutes = start_minutes + duration_minutes
-                selection_locked = mode == "flexible" and minutes_now_slot >= start_minutes and minutes_now_slot < end_minutes
+                selection_locked = mode == "flexible" and minutes_now >= start_minutes and minutes_now < end_minutes
                 if auto_expire:
                     expires_minutes = end_minutes
             if auto_expire and (mode == "fixed" or expires_minutes is None) and end_minutes is not None:
@@ -938,6 +1050,10 @@ class AdditionalLoad:
                 "auto_expire": auto_expire,
                 "expires_minutes": expires_minutes,
             }
+            if mode == "flexible" and load_item.get("_selection_storage_pending", False):
+                forecasts[name] = self.additional_load_forecast_record(**record_args, selection_reason="pending_storage", state="off")
+                forecasts[name]["_selection_storage_pending"] = True
+                continue
             if mode == "flexible" and load_item.get("_selection_served", False):
                 forecasts[name] = self.additional_load_forecast_record(**record_args, selection_reason="completed_window", state="off")
                 forecasts[name]["_selection_served"] = True
@@ -1005,11 +1121,17 @@ class AdditionalLoad:
 
         for name in set(self.house_load_additional_flexible_selections) - yaml_flexible_names:
             self.house_load_additional_flexible_selections.pop(name)
+        if self.house_load_additional_flexible_selections != flexible_selections_before:
+            self.house_load_additional_flexible_selections_save_pending = True
+            self.save_additional_load_flexible_selections()
         if expired:
             for name in expired:
                 self.log("Expired additional load forecast {}".format(name))
                 self.unpublish_additional_load_name(name)
             self.remove_additional_load_api_commands(expired)
+        self.house_load_additional_flexible_storage_pending = any(forecast.get("_selection_storage_pending", False) for forecast in forecasts.values())
+        if self.house_load_additional_flexible_storage_pending:
+            self.plan_valid = False
         return load_adjust, forecasts
 
     def publish_additional_load_forecasts(self):
@@ -1121,6 +1243,24 @@ class AdditionalLoad:
             modified_load[minute_relative] = dp4(max(0.0, modified_load.get(minute_relative, 0.0) + bucket_energy))
         return modified_load
 
+    def apply_flexible_additional_loads(self, selected_flexible):
+        """Commit selected flexible loads to API metadata, YAML storage, and dashboard state."""
+        for name, selection in selected_flexible.items():
+            forecast = self.house_load_additional_forecasts.get(name, {})
+            if forecast.get("auto_expire", False):
+                self.update_additional_load_api_command_metadata(
+                    name,
+                    {
+                        "_requested_start": self.additional_load_minutes_to_stamp(selection["_requested_start_minutes"]),
+                        "_selected_start": self.additional_load_minutes_to_stamp(selection["_selected_start_minutes"]),
+                        "_expires_at": self.additional_load_minutes_to_stamp(selection["_expires_minutes"]),
+                    },
+                )
+        load_adjust, self.house_load_additional_forecasts = self.fetch_additional_load_forecast(selected_flexible=selected_flexible)
+        self.house_load_additional_forecast_adjust = self.additional_load_keep_elapsed(load_adjust)
+        self.publish_additional_load_forecasts()
+        return not self.house_load_additional_flexible_selections_save_pending
+
     def select_flexible_additional_loads(self, load_minutes_step, load_minutes_step10, pv_forecast_minute_step, pv_forecast_minute10_step, persist=True):
         """
         Select flexible additional load start times using full prediction metric impact.
@@ -1128,10 +1268,12 @@ class AdditionalLoad:
         With persist=False the selected profile is returned for a modelling pass without changing live forecast state.
         """
         flexible_forecasts = {
-            name: forecast for name, forecast in self.house_load_additional_forecasts.items() if forecast.get("enabled") and forecast.get("mode") == "flexible" and not forecast.get("selection_locked", False) and not forecast.get("_selection_served", False)
+            name: forecast
+            for name, forecast in self.house_load_additional_forecasts.items()
+            if forecast.get("enabled") and forecast.get("mode") == "flexible" and not forecast.get("selection_locked", False) and not forecast.get("_selection_served", False) and not forecast.get("_selection_storage_pending", False)
         }
         if not flexible_forecasts:
-            return False, load_minutes_step, load_minutes_step10, {}
+            return False, load_minutes_step, load_minutes_step10, {}, {}
 
         selected_flexible = {}
         selected_load_adjust = {}
@@ -1216,28 +1358,17 @@ class AdditionalLoad:
                     "_baseline_metric": dp2(baseline_metric),
                     "_expires_minutes": best_start + duration_minutes if forecast.get("auto_expire", False) else None,
                 }
-                if persist and forecast.get("auto_expire", False):
-                    self.update_additional_load_api_command_metadata(
-                        name,
-                        {
-                            "_requested_start": self.additional_load_minutes_to_stamp(start_minutes),
-                            "_selected_start": self.additional_load_minutes_to_stamp(best_start),
-                            "_expires_at": self.additional_load_minutes_to_stamp(best_start + duration_minutes),
-                        },
-                    )
                 self.log("Flexible additional load {} selected {}-{} using prediction metric {} from {} candidates".format(name, self.time_abs_str(best_start), self.time_abs_str(best_start + duration_minutes), dp2(best_metric), candidate_count))
 
         if not selected_flexible:
-            return False, load_minutes_step, load_minutes_step10, {}
+            return False, load_minutes_step, load_minutes_step10, {}, {}
 
         selected_forecast_adjust = {
             minute: dp4(selected_load_adjust.get(minute, 0.0) - previous_load_adjust.get(minute, 0.0)) for minute in selected_load_adjust.keys() | previous_load_adjust.keys() if selected_load_adjust.get(minute, 0.0) != previous_load_adjust.get(minute, 0.0)
         }
         if persist:
-            load_adjust, self.house_load_additional_forecasts = self.fetch_additional_load_forecast(selected_flexible=selected_flexible)
-            self.house_load_additional_forecast_adjust = self.additional_load_keep_elapsed(load_adjust)
-            self.publish_additional_load_forecasts()
-        return selection_changed, working_load_step, working_load_step10, selected_forecast_adjust
+            self.apply_flexible_additional_loads(selected_flexible)
+        return selection_changed, working_load_step, working_load_step10, selected_forecast_adjust, selected_flexible
 
     def score_flexible_additional_load_prediction(self, prediction, end_record=None):
         """

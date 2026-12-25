@@ -710,6 +710,7 @@ Grep for the named symbol rather than trusting a line number.
 ### Manual load adjust (`fetch.py` `step_data_history()`)
 
 - `manual_load_adjust` (the manual select, kWh per plan slot) is still live: `step_data_history()` adds it to the forecast, floored so the slot's load never goes negative, and the plan HTML marks the slot `&#8526;`. Named additional load forecasts (PR #3885) sit beside it, not in place of it. Free-event load still enters history (GH#4942, open).
+- A flexible YAML load with `end_time` runs once per daily window; without one, its window is the remaining forecast horizon, not a daily occurrence. The selected/served window is Storage-persisted across restarts. Profile changes before the suggested start invalidate it; once started, the selected duration, energy and weighting stay fixed until that occurrence closes.
 
 ### Status health (`output.py`, `predbat.py`)
 

@@ -2788,6 +2788,8 @@ class Plan:
                 self.log("Recompute, previous plan is invalid...")
 
             self.plan_valid = False  # In case of crash, plan is now invalid
+            if publish:
+                metrics().plan_valid.set(0)
 
             self.initialise_best_plan_windows()
         # Show best windows
@@ -2989,20 +2991,9 @@ class Plan:
             # ...and a cancelled dispatch has had its one replan
             self.plan_replace_forced = False
 
-            # Plan is now valid
-            self.log("Plan valid is now true after recompute was {}".format(self.plan_valid))
-            if not self.update_pending:
-                self.plan_valid = True
-                metrics().plan_valid.set(1)
-            else:
-                self.log("Plan is not valid as update is pending, will re-compute on next run...")
-                self.plan_valid = False
-                metrics().plan_valid.set(0)
-            self.plan_last_updated = self.now_utc
-            self.plan_last_updated_minutes = self.minutes_now
-
         if self.calculate_best and recompute:
-            flexible_changed, load_minutes_step, load_minutes_step10, selected_load_adjust = self.select_flexible_additional_loads(load_minutes_step, load_minutes_step10, pv_forecast_minute_step, pv_forecast_minute10_step, persist=publish)
+            flexible_selection_saved = not self.house_load_additional_flexible_storage_pending
+            flexible_changed, load_minutes_step, load_minutes_step10, selected_load_adjust, selected_flexible = self.select_flexible_additional_loads(load_minutes_step, load_minutes_step10, pv_forecast_minute_step, pv_forecast_minute10_step, persist=False)
             if flexible_changed:
                 load_minutes_step90 = self.add_additional_load_to_step_data(load_minutes_step90, selected_load_adjust, allow_negative=True)
                 self.load_minutes_step = load_minutes_step
@@ -3025,6 +3016,22 @@ class Plan:
                 )
                 preclip_new = self.optimise_best_windows_once(metric, metric_keep, debug_mode)
                 self.plan_preclip = self.retain_best_plan(plan_prev, preclip_prev, preclip_new, debug_mode)
+            if publish and selected_flexible:
+                flexible_selection_saved = self.apply_flexible_additional_loads(selected_flexible)
+
+            # The plan is valid only after every optimisation pass has completed.
+            self.log("Plan valid is now true after recompute was {}".format(self.plan_valid))
+            if not self.update_pending and flexible_selection_saved:
+                self.plan_valid = True
+                if publish:
+                    metrics().plan_valid.set(1)
+            else:
+                self.log("Plan is not valid as update or flexible-load persistence is pending, will re-compute on next run...")
+                self.plan_valid = False
+                if publish:
+                    metrics().plan_valid.set(0)
+            self.plan_last_updated = self.now_utc
+            self.plan_last_updated_minutes = self.minutes_now
 
         # The runs from here on publish the plan, so they use the rates with saving sessions valued at their real reward (#2090)
         if publish:
