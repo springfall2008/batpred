@@ -41,7 +41,7 @@ from const import (
     PV_CALIBRATION_LOAD_WAIT_MINUTES,
 )
 from pv_calibration import band_scaling, clean_pv_calibration_evidence, evidence_peak_kw, fit_pv_calibration, merge_pv_calibration_evidence, pv_calibration_scan_length, pv_day
-from utils import dp2, dp4, history_attribute_to_minute_data, minute_data, history_attribute, parse_retry_after, prune_today, str2time, strptime_aware
+from utils import dp2, dp4, exponential_backoff_seconds, history_attribute_to_minute_data, minute_data, history_attribute, parse_retry_after, prune_today, str2time, strptime_aware
 from predbat_metrics import record_api_call, metrics
 from component_base import ComponentBase
 from solar_model import convert_azimuth, gti_hourly_to_period_kwh, pvwatts_cell_temperature  # noqa: F401 - re-exported for tests/test_open_meteo.py parity checks
@@ -279,7 +279,7 @@ class SolarAPI(ComponentBase):
     def start_solcast_backoff(self, url, hash_key, retry_after):
         """Hold off a Solcast URL after an HTTP 429, for longer after each refusal in a row and never for less than its Retry-After header asks, up to a day (#4244)."""
         refusals = self.solcast_backoff.get(hash_key, {}).get("refusals", 0) + 1
-        minutes = min(SOLCAST_BACKOFF_MINUTES * 2 ** min(refusals - 1, 10), SOLCAST_BACKOFF_MAX_MINUTES) - SOLCAST_BACKOFF_SLACK_MINUTES
+        minutes = exponential_backoff_seconds(refusals, SOLCAST_BACKOFF_MINUTES * 60, SOLCAST_BACKOFF_MAX_MINUTES * 60) // 60 - SOLCAST_BACKOFF_SLACK_MINUTES
         retry_after_seconds = parse_retry_after(retry_after)
         if retry_after_seconds is not None:
             minutes = max(minutes, math.ceil(min(retry_after_seconds, SOLCAST_RETRY_AFTER_MAX_MINUTES * 60) / 60))
