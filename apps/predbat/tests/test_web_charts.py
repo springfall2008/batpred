@@ -666,6 +666,25 @@ def run_web_charts_tests(my_predbat):
         if not marginal_data["levels"][0]["cheap"] or marginal_data["currency_unit"] != my_predbat.currency_symbols[1]:
             print(f"  ERROR: marginal cost metadata is incomplete: {marginal_data}")
             failed += 1
+
+        # The heatmaps: forecast windows without the history, on a scale wide enough for everything drawn on it
+        my_predbat.dashboard_values[my_predbat.prefix + ".soc_kw_best"] = {"attributes": {"results": {my_predbat.now_utc.strftime(TIME_FORMAT): 1.0}}}  # The classic page draws nothing without a plan
+        with patch.multiple(my_predbat, create=True, marginal_time_offsets=list(range(0, 13 * 60, 120)), rate_min=-2.0, rate_max=30.0, marginal_costs_min=10, marginal_costs_max=86):
+            marginal_data = web.get_marginal_costs_chart_data()
+            classic_html = web.get_chart("MarginalCosts")
+        windows = marginal_data["windows"]
+        if windows["times"] != time_labels or windows["grid_import"] != list(range(20, 27)) or windows["grid_export"] != list(range(5, 12)):
+            print(f"  ERROR: the marginal heatmap windows are wrong: {windows}")
+            failed += 1
+        if [level["forecast"] for level in marginal_data["levels"]] != [[kwh * 10 + index for index in range(7)] for kwh in (1, 2, 4, 8)]:
+            print(f"  ERROR: the marginal heatmap rows are wrong: {[level['forecast'] for level in marginal_data['levels']]}")
+            failed += 1
+        if (windows["range_min"], windows["range_max"]) != (-2.0, 86):
+            print(f"  ERROR: the marginal heatmap scale should span the rates and every marginal cost, got {windows['range_min']} to {windows['range_max']}")
+            failed += 1
+        if "from: -2.0, to: 15.6" not in classic_html:
+            print("  ERROR: the classic heatmaps should be coloured on the same scale")
+            failed += 1
     finally:
         my_predbat.dashboard_values = original_dashboard_values
         web.get_history_with_now_attrs = original_history_with_now_attrs

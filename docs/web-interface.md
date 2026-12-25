@@ -473,6 +473,8 @@ On the modern interface's **Theme & UI** page, choose a **Default page** under *
 
 The modern interface's marginal costs chart shows at least the next 12 hours. If you set [marginal_forecast_hours](apps-yaml.md#marginal_forecast_hours) higher in `apps.yaml`, the chart extends to the last time window in the forecast. The **24h**, **3d** and **7d** buttons change how much history it shows.
 
+Below the chart is a table of the forecast windows, which shows at a glance when extra energy will be cheapest. It has the marginal cost of using an extra 1, 2, 4 and 8 kWh in the hour from each time, and the grid import and export rates then. Every cell is coloured on one scale, from green (lowest) to red (highest).
+
 ### Restart Predbat and use the Debug panel
 
 To restart Predbat, open the **System** menu and select **Restart Predbat**. Predbat asks you to confirm before it restarts.

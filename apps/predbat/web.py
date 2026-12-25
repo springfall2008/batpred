@@ -4663,6 +4663,18 @@ chart.render();
             "inverters": inverters,
         }
 
+    def get_marginal_cost_range(self, grid_import, grid_export):
+        """
+        The (lowest, highest) rate the marginal cost heatmaps are coloured across, green to red.
+
+        It spans the import rates and every marginal cost as well as the grid rates given, so both
+        heatmaps share one scale and a colour means the same in each.
+        """
+        grid_rates = list(grid_import.values()) + list(grid_export.values())
+        range_min = min(getattr(self.base, "rate_min", 0), getattr(self.base, "marginal_costs_min", 0), min(grid_rates) if grid_rates else 0)
+        range_max = max(getattr(self.base, "rate_max", 100), getattr(self.base, "marginal_costs_max", 100), max(grid_rates) if grid_rates else 0)
+        return range_min, range_max
+
     def get_marginal_costs_chart_data(self):
         """Return historical and forecast marginal energy costs."""
         sensor_id = "sensor." + self.prefix + "_marginal_energy_costs"
@@ -4670,6 +4682,9 @@ chart.render();
         matrix = sensor_attrs.get("matrix", {})
         history = self.get_history_with_now_attrs(sensor_id, 7)
         time_labels = list(next(iter(matrix.values()), {}).keys())
+        grid_import = sensor_attrs.get("grid_import", {})
+        grid_export = sensor_attrs.get("grid_export", {})
+        range_min, range_max = self.get_marginal_cost_range(grid_import, grid_export)
 
         def combined_series(history_key, forecast):
             series = prune_today(history_attribute(history, attributes=True, state_key=history_key), self.now_utc, self.midnight_utc, prune=False, prune_past_days=7, prune_future=True)
@@ -4690,6 +4705,8 @@ chart.render();
                     "cheap": self.base.dashboard_values.get("binary_sensor.{}_marginal_rate_now_{}_is_cheap".format(self.prefix, state_name), {}).get("state") == "on",
                     "moderate": self.base.dashboard_values.get("binary_sensor.{}_marginal_rate_now_{}_is_moderate".format(self.prefix, state_name), {}).get("state") == "on",
                     "series": combined_series("rate_now_{}_consumption".format(state_name), forecast),
+                    # The heatmap's row: the forecast windows alone, one per entry in windows.times
+                    "forecast": [forecast.get(time_label) for time_label in time_labels],
                 }
             )
 
@@ -4699,8 +4716,15 @@ chart.render();
             "generated_at": self.now_utc.strftime(TIME_FORMAT),
             "currency_unit": self.currency_symbols[1],
             "levels": levels,
-            "grid_import": combined_series("grid_import_now", sensor_attrs.get("grid_import", {})),
-            "grid_export": combined_series("grid_export_now", sensor_attrs.get("grid_export", {})),
+            "windows": {
+                "times": time_labels,
+                "grid_import": [grid_import.get(time_label) for time_label in time_labels],
+                "grid_export": [grid_export.get(time_label) for time_label in time_labels],
+                "range_min": range_min,
+                "range_max": range_max,
+            },
+            "grid_import": combined_series("grid_import_now", grid_import),
+            "grid_export": combined_series("grid_export_now", grid_export),
         }
 
     def get_carbon_chart_data(self):
@@ -5191,9 +5215,7 @@ chart.render();
             else:
                 grid_import = sensor_attrs.get("grid_import", {})
                 grid_export = sensor_attrs.get("grid_export", {})
-                all_grid_vals = list(grid_import.values()) + list(grid_export.values())
-                range_min = min(getattr(self.base, "rate_min", 0), getattr(self.base, "marginal_costs_min", 0), min(all_grid_vals) if all_grid_vals else 0)
-                range_max = max(getattr(self.base, "rate_max", 100), getattr(self.base, "marginal_costs_max", 100), max(all_grid_vals) if all_grid_vals else 0)
+                range_min, range_max = self.get_marginal_cost_range(grid_import, grid_export)
                 # Status table — cheap/moderate for each level
                 curr = self.currency_symbols[1]
                 text += "<br><h2>Marginal Energy Costs</h2>\n"

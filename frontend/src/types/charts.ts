@@ -153,6 +153,18 @@ export type MarginalCostLevel = {
   cheap: boolean
   moderate: boolean
   series: TimestampSeries
+  /** The cost in each of the chart's forecast windows. */
+  forecast?: (number | null)[]
+}
+
+/** The forecast windows on their own, for the heatmaps. Rates are in the minor currency unit per kWh. */
+export type MarginalCostWindows = {
+  /** Each window's start as HH:MM. */
+  times: string[]
+  grid_import: (number | null)[]
+  grid_export: (number | null)[]
+  range_min: number
+  range_max: number
 }
 
 export type MarginalCostsChartData = {
@@ -161,6 +173,7 @@ export type MarginalCostsChartData = {
   generated_at: string
   currency_unit: string
   levels: MarginalCostLevel[]
+  windows?: MarginalCostWindows
   grid_import: TimestampSeries
   grid_export: TimestampSeries
 }
