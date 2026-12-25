@@ -20,6 +20,7 @@ trips. No training, no network, all deterministic.
 
 import json
 import os
+import random
 from datetime import datetime, timezone, timedelta
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -28,13 +29,15 @@ import numpy as np
 from const import PREDICT_STEP
 from load_ml_component import LoadMLComponent, DATABASE_VERSION
 import load_ml_component
+from utils import MinuteArray, dp4
 from tests.test_load_ml_component import _make_base, _run_async, _cumulative_load, _write_database_npz, _fixture_dir
 
 
 def test_load_ml_component_quick(my_predbat=None):
     """Run every fast LoadMLComponent sub-test and fail the suite if any of them fails."""
     sub_tests = [
-        ("car_subtraction_interpolation", _test_car_subtraction_interpolation, "car_subtraction gap interpolation and median smoothing"),
+        ("car_subtraction_interpolation", _test_car_subtraction_interpolation, "car_subtraction fills gaps in the car series"),
+        ("car_subtraction_conserves", _test_car_subtraction_conserves, "car_subtraction removes the energy the car meter reported, in the step it reported it"),
         ("iboost_subtraction", _test_iboost_subtraction, "iboost_subtraction floors each step at zero"),
         ("fetch_guards", _test_fetch_guards, "_fetch_load_data no sensor, empty history and exception guards"),
         ("fetch_startup_and_power", _test_fetch_startup_and_power, "_fetch_load_data startup fetch cap and load_power fill"),
@@ -84,21 +87,74 @@ def _cumulative(rising_per_step, max_minute):
 
 
 def _test_car_subtraction_interpolation():
-    """car_subtraction interpolates car gaps, smooths deltas and subtracts no more than the load."""
+    """car_subtraction interpolates a car gap, so its energy comes off over the whole gap, and subtracts no more than the load."""
     base = _make_base(load_today=["sensor.load_today"])
     component = LoadMLComponent(base, load_ml_enable=True)
     load = _cumulative(0.2, 120)
     car = {0: 2.0, 30: 1.4, 35: 1.3, 120: 0.0}  # backwards-cumulative; 30-minute gap between 0 and 30 to interpolate
 
-    result = component.car_subtraction(load, car, step=PREDICT_STEP, interpolate_gaps=True, max_gap_minutes=60, smoothing_window=3)
+    result = component.car_subtraction(load, car, step=PREDICT_STEP, interpolate_gaps=True, max_gap_minutes=60)
 
     assert result
+    # The 0.6 kWh across the 30-minute gap comes off as 0.1 kWh in each of its six 0.2 kWh steps
+    assert all(abs(result[minute] - result[minute + PREDICT_STEP] - 0.1) < 1e-6 for minute in range(0, 30, PREDICT_STEP)), result
     # Built backwards from the oldest minute, so values shrink as minute increases.
     values = [result[minute] for minute in sorted(result)]
     assert values == sorted(values, reverse=True)
     assert result[0] < load[0]  # total load minus car energy is less than the load total
     assert component.car_subtraction(load, {}) is load
     assert component.car_subtraction({}, car) == {}
+
+
+def _backwards_cumulative(kw_by_minute):
+    """Return the per-minute backwards cumulative kWh series minute_data_import_export would give for a list of kW values, oldest first."""
+    minutes = len(kw_by_minute)
+    total = 0.0
+    data = {minutes: 0.0}
+    for index, power in enumerate(kw_by_minute):
+        total += power / 60.0
+        data[minutes - index - 1] = dp4(total)
+    return MinuteArray(data, minutes + 2)
+
+
+def _test_car_subtraction_conserves():
+    """car_subtraction removes what the car meter reported and keeps the house load of every step, charging or idle (GH#6473)."""
+    component = LoadMLComponent(_make_base(load_today=["sensor.load_today"]), load_ml_enable=True)
+    minutes = 12 * 60
+    rng = random.Random(6473)
+    varying = [rng.uniform(4.0, 11.0) for _ in range(minutes)]
+    scenarios = {
+        "steady 11kW session": lambda minute: 11.0 if 120 <= minute < 480 else 0.0,
+        "session varying between 4kW and 11kW": lambda minute: varying[minute // 4] if 120 <= minute < 480 else 0.0,
+        "10 minute session": lambda minute: 11.0 if 300 <= minute < 310 else 0.0,
+    }
+
+    failures = []
+    for name, car_power in scenarios.items():
+        house_kw = [[0.9, 1.4, 1.9][(minute // 30) % 3] for minute in range(minutes)]
+        car_kw = [car_power(minute) for minute in range(minutes)]
+        house = _backwards_cumulative(house_kw)
+        car = _backwards_cumulative(car_kw)
+        load = _backwards_cumulative([house_kw[minute] + car_kw[minute] for minute in range(minutes)])
+
+        result = component.car_subtraction(load, car, step=PREDICT_STEP)
+
+        removed = load.get(0) - result[0]
+        if abs(removed - car.get(0)) > 0.01:
+            failures.append("{}: removed {:.2f}kWh but the car reported {:.2f}kWh".format(name, removed, car.get(0)))
+        wrong_steps = []
+        for minute in range(0, minutes, PREDICT_STEP):
+            left = result[minute] - result[minute + PREDICT_STEP]
+            if abs(left - (house.get(minute) - house.get(minute + PREDICT_STEP))) > 0.001:
+                wrong_steps.append(minute)
+        if wrong_steps:
+            failures.append("{}: {} steps do not keep their house load".format(name, len(wrong_steps)))
+    assert not failures, "; ".join(failures)
+
+    # Car energy above a step's load is dropped, not carried over into the house load of the next step
+    load = {0: 1.5, 5: 1.0, 10: 0.5, 15: 0.0}
+    car = {0: 2.0, 5: 2.0, 10: 0.0, 15: 0.0}
+    assert component.car_subtraction(load, car, step=PREDICT_STEP) == {15: 0.0, 10: 0.5, 5: 0.5, 0: 1.0}
 
 
 def _test_iboost_subtraction():

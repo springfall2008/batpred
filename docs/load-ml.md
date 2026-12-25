@@ -307,6 +307,8 @@ predbat:
 If you have an EV charger set in Predbat then this will be subtracted from predictions.
 If this is not set then the default EV charging threshold is used if **switch.predbat_car_charging_hold** is On.
 
+The energy the charger reports in each 5-minute step is taken off the load in the same step, as in the standard load forecast, so no more is removed than the charger reported.
+
 ```yaml
 predbat:
   # ... other config ...
