@@ -30,7 +30,6 @@ from datetime import datetime, timedelta, timezone
 import json
 import math
 from collections import Counter
-import shutil
 import html as html_module
 import urllib.parse
 import traceback
@@ -86,6 +85,7 @@ from utils import (
     predbat_log_file_prev,
     is_secret_key,
     PackedRates,
+    write_apps_yaml,
 )
 from utils import is_data_numerical, ROOT_YAML_KEY, SECRET_MASK, YAML_DUMP_WIDTH, parse_yaml_path, resolve_nested_yaml_value, update_nested_yaml_value  # noqa: F401 - re-exported: moved to utils.py, agent_tools.py/chat_tools.py must not import from web.py
 from const import (
@@ -2972,7 +2972,8 @@ chart.render();
             return "".join(result_parts)
 
         try:
-            logdata = read_predbat_log()
+            # Off the event loop, so a large log doesn't hold up other requests while it is read
+            logdata = await asyncio.to_thread(read_predbat_log)
 
             # Get query parameters
             args = request.query
@@ -2992,6 +2993,11 @@ chart.render();
             total_search_matches = 0  # Total matches in entire file (used when search is active)
 
             while lineno >= 0:
+                # Every match has to be counted for a search; otherwise stop at the lines the client already has, or
+                # once the reply is full, as the log page polls this every two seconds and the log can reach 20 MB
+                if not search_term and (count_lines >= max_lines or (since_line and lineno <= since_line)):
+                    break
+
                 line = loglines[lineno]
                 line_lower = line.lower()
 
@@ -3323,7 +3329,10 @@ chart.render();
                     soc = self.get_arg("car_charging_soc", default=None, index=index, can_override=False) if index < len(car_socs) else None
                 # The fetch cycle's reading, so each row agrees with the rest of the card
                 charging = charging_states[index] if index < len(charging_states) else None
-                cars.append({"name": name or None, "status": str(status) if status is not None else None, "soc": _optional_float(soc), "charging": charging})
+                # True or False from a car_charging_plugged sensor, None without one or while it is unavailable
+                plug_arg = self.base.car_plug_arg(index)
+                plugged = self.base.car_plugged_in_now(index, plug_arg) if plug_arg else None
+                cars.append({"name": name or None, "status": str(status) if status is not None else None, "soc": _optional_float(soc), "charging": charging, "plugged": plugged})
             # Before the first fetch num_cars is 0, so read car 0 directly, still without get_arg's per-poll override note
             car_soc = cars[0]["soc"] if cars else _optional_float(soc_overrides.get(0, self.get_arg("car_charging_soc", default=None, index=0, can_override=False)))
 
@@ -3501,13 +3510,15 @@ chart.render();
         else:
             return web.Response(content_type="application/json", text='{"result": "error"}')
 
+    def plan_data_hash(self, *data):
+        """Hash of the overrides and the three published snapshots, which a page sends back to ask whether anything changed."""
+        return hashlib.md5(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
     async def html_api_plan_data(self, request):
         """
         JSON API - Return plan data for all three views
-        Supports conditional fetch: if client's last_received is newer than all server data, returns {unchanged: true}
+        Supports conditional fetch: if the client sends back the hash of what it already has, returns {unchanged: true}
         """
-        # Get client's newest data timestamp from query parameters
-        client_newest_timestamp = request.rel_url.query.get("newest_timestamp")
         client_overrides_hash = request.rel_url.query.get("overrides_hash")
 
         # Fetch plan data
@@ -3516,7 +3527,7 @@ chart.render();
         baseline_entity = self.prefix + ".savings_yesterday_predbat"
 
         # Get JSON data (with timestamps embedded in the JSON)
-        plan_json = self.get_state_wrapper(entity_id=plan_entity, attribute="raw", default=None)
+        published_plan = plan_json = self.get_state_wrapper(entity_id=plan_entity, attribute="raw", default=None)
         if plan_json:
             # Work on our own copy rather than modifying the
             # object returned from Home Assistant state.
@@ -3568,28 +3579,11 @@ chart.render();
             "manual_soc_max": manual_soc_max_list,
         }
 
-        # Calculate hash of overrides for change detection
-        overrides_json = json.dumps(overrides, sort_keys=True)
-        overrides_hash = hashlib.md5(overrides_json.encode()).hexdigest()
+        overrides_hash = self.plan_data_hash(overrides, published_plan, yesterday_json, baseline_json)
 
-        # Find the newest timestamp among all data sources
-        newest_timestamp = None
-        for ts in [plan_timestamp, yesterday_timestamp, baseline_timestamp]:
-            if ts:
-                if newest_timestamp is None or ts > newest_timestamp:
-                    newest_timestamp = ts
-
-        # Check if data has changed - compare client's newest timestamp with server's newest
-        data_unchanged = False
-        if client_newest_timestamp and newest_timestamp:
-            # Client has data and server has data - compare timestamps
-            # If client's newest is >= server's newest, and overrides match, nothing changed
-            timestamp_match = client_newest_timestamp >= newest_timestamp
-            overrides_match = client_overrides_hash == overrides_hash
-            data_unchanged = timestamp_match and overrides_match
-        elif not newest_timestamp:
-            # No server data available yet
-            data_unchanged = True
+        # Nothing changed, or there is no server data yet. Timestamps are not compared: one run publishes its plan twice with
+        # the same one, and as text they sort wrongly when the clocks go back
+        data_unchanged = client_overrides_hash == overrides_hash or not (plan_timestamp or yesterday_timestamp or baseline_timestamp)
 
         if data_unchanged:
             return web.json_response({"unchanged": True, "overrides_hash": overrides_hash})
@@ -3707,9 +3701,7 @@ chart.render();
             "manual_soc_max": manual_soc_max_list,
         }
 
-        # Calculate hash of overrides for change detection
-        overrides_json = json.dumps(overrides, sort_keys=True)
-        overrides_hash = hashlib.md5(overrides_json.encode()).hexdigest()
+        overrides_hash = self.plan_data_hash(overrides, plan_json, yesterday_json, baseline_json)
 
         # Embed initial data in script tags
         text += "<script>"
@@ -6135,8 +6127,9 @@ chart.render();
 
             # Write back to the file, preserving comments and formatting
             try:
-                with open(apps_yaml_path, "w") as f:
-                    yaml.dump(data, f)
+                stream = StringIO()
+                yaml.dump(data, stream)
+                write_apps_yaml(stream.getvalue())
 
                 # Only now that the whole batch has validated and the file write has succeeded is
                 # the live config published - in place, so self.args (the same object as
@@ -6312,9 +6305,11 @@ chart.render();
         else:
             actual_no_car = {}
 
+        # Same entries, with the same string ids, as the comparison itself ran on (#5472)
+        compare_list, problems = check_compare_list(self.get_arg("compare_list", []))
         tariffs = []
-        for configured in self.get_arg("compare_list", []):
-            tariff_id = configured.get("id", "")
+        for configured in compare_list:
+            tariff_id = configured["id"]
             result = self.base.comparison.get_comparison(tariff_id) if self.base.comparison else {}
             metric_history = {}
             cost_at_1am = {}
@@ -6336,7 +6331,7 @@ chart.render();
             tariffs.append(
                 {
                     "id": tariff_id,
-                    "name": configured.get("name", ""),
+                    "name": configured["name"],
                     "date": date,
                     "true_cost": dp2(result.get("metric", 0) / 100) if result else None,
                     "cost": dp2(result.get("cost", 0) / 100) if result else None,
@@ -6368,6 +6363,7 @@ chart.render();
             "actual": actual,
             "actual_no_car": actual_no_car,
             "tariffs": tariffs,
+            "problems": problems,
         }
 
     async def html_api_compare(self, request):
@@ -6682,9 +6678,7 @@ chart.render();
                 return web.json_response({"error": "apps.yaml changed on disk; reload before saving"}, status=409)
 
             content = content.replace("\r\n", "\n").replace("\r", "\n")
-            shutil.copy2("apps.yaml", "apps.yaml.backup")
-            with open("apps.yaml", "w") as handle:
-                handle.write(content)
+            write_apps_yaml(content)
             saved_checksum = hashlib.md5(content.encode("utf-8")).hexdigest()
             self.log("Apps.yaml successfully saved to apps.yaml; backup created at apps.yaml.backup")
             return web.json_response({"saved": True, "checksum": saved_checksum})
@@ -6705,22 +6699,11 @@ chart.render();
             # Remove dos line endings
             apps_content = apps_content.replace("\r\n", "\n").replace("\r", "\n")
 
-            # Find the apps.yaml file path
-            apps_yaml_path = "apps.yaml"
-            # Create backup
-            backup_path = "apps.yaml.backup"
-            shutil.copy2(apps_yaml_path, backup_path)
-
-            # Save the new content
-            with open(apps_yaml_path, "w") as f:
-                f.write(apps_content)
-
-            self.log(f"Apps.yaml successfully saved to {apps_yaml_path}")
-            if backup_path:
-                self.log(f"Backup created at {backup_path}")
+            write_apps_yaml(apps_content)
+            self.log("Apps.yaml successfully saved to apps.yaml; backup created at apps.yaml.backup")
 
             # Redirect back to editor with success message
-            success_message = f"Apps.yaml saved successfully. Backup created at {backup_path}."
+            success_message = "Apps.yaml saved successfully. Backup created at apps.yaml.backup."
             encoded_message = urllib.parse.quote(success_message)
             raise web.HTTPFound(f"./apps_editor?success={encoded_message}")
 
@@ -6890,6 +6873,9 @@ location.replace(modern ? './ui/' : DESTINATION);
             try:
                 rate = float(rate)
             except (TypeError, ValueError):
+                rate = math.nan
+            rate_valid = math.isfinite(rate)
+            if not rate_valid:
                 rate = 0.0
 
             # Log the override request
@@ -6899,6 +6885,11 @@ location.replace(modern ? './ui/' : DESTINATION);
             if not time_str or not action:
                 self.log("ERROR: Missing required parameters for override")
                 return web.json_response({"success": False, "message": "Missing required parameters"}, status=400)
+
+            # Clear actions look up the stored value, so only Set needs a number. 0 is a real rate, never a fallback
+            if action.startswith("Set") and not rate_valid:
+                self.log("ERROR: Missing or invalid value for override")
+                return web.json_response({"success": False, "message": "Enter a valid number"}, status=400)
 
             now_utc = self.now_utc
             override_time = get_override_time_from_string(now_utc, time_str, self.plan_interval_minutes)
@@ -7016,14 +7007,14 @@ location.replace(modern ? './ui/' : DESTINATION);
                     return web.json_response({"success": False, "message": f"Override time must be within {max_hours} hours from now."}, status=400)
                 override_times.append(override_time)
 
-            for override_time in override_times:
-                selection_option = "{}".format(override_time.strftime("%a %H:%M"))
-                clear_option = "[{}]".format(override_time.strftime("%a %H:%M"))
-                if action == "Clear":
-                    await self.base.async_manual_select("manual_demand", selection_option)
-                    await self.base.async_manual_select("manual_demand", clear_option)
-                else:
-                    await self.base.async_manual_select(action_selects[action], selection_option)
+            # All the slots in one call, so Predbat can't re-plan with only part of a batch
+            slots = ",".join(override_time.strftime("%a %H:%M") for override_time in override_times)
+            if action == "Clear":
+                # Selecting demand removes the slots from every other dropdown first
+                await self.base.async_manual_select("manual_demand", slots)
+                await self.base.async_manual_select("manual_demand", "[" + slots + "]")
+            else:
+                await self.base.async_manual_select(action_selects[action], slots)
 
             # Return html plan again
             return web.json_response({"success": True}, status=200)
@@ -8077,8 +8068,9 @@ document.addEventListener('DOMContentLoaded', function() {
 
             # Write back to file
             try:
-                with open(apps_yaml_path, "w") as f:
-                    yaml.dump(data, f)
+                stream = StringIO()
+                yaml.dump(data, stream)
+                write_apps_yaml(stream.getvalue())
 
                 self.log(f"Component {component_name} config updated successfully")
 
