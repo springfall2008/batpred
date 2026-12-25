@@ -80,6 +80,18 @@ def test_validate_config(my_predbat):
     blanks = {"kraken_mpan": None, "temperature_latitude": None, "gateway_inverter_serial": None, "gateway_live_display_binding": None, "solax_region": "", "fox_auth_method": ""}
     _run(my_predbat, blanks, expect_clean=list(blanks))
 
+    print("  [blank] a required setting with no value still fails")
+    _run(my_predbat, {"load_today": None}, expect_errors=["load_today"])
+
+    print("  [string_list|integer_list] serial numbers pass quoted or not, alone or in a list")
+    for serials in ("SA123", 12345, ["SA123", 12345]):
+        _run(my_predbat, {"gateway_inverter_serial": serials}, expect_clean=["gateway_inverter_serial"])
+    _run(my_predbat, {"gateway_inverter_serial": [{"serial": 12345}]}, expect_errors=["gateway_inverter_serial"])
+
+    print("  [dict|boolean] dummy_inverter takes its settings or just true")
+    for block in ({"battery_size": 10}, True):
+        _run(my_predbat, {"dummy_inverter": block}, expect_clean=["dummy_inverter"])
+
     print("  [allowed] a value that is not one of the choices fails, and case only matters where the setting reads it")
     _run(my_predbat, {"solax_region": "uk", "fox_auth_method": "OAuth", "myenergi_auth_method": "cloud"}, expect_errors=["solax_region", "fox_auth_method", "myenergi_auth_method"])
     _run(my_predbat, {"solax_region": "us", "myenergi_auth_method": "OAuth"}, expect_clean=["solax_region", "myenergi_auth_method"])

@@ -1627,6 +1627,17 @@ def test_web_config_save_handlers(my_predbat):
                 print(f"  ERROR: {bad} should 400, got {status} {payload}")
                 failed = True
 
+        # A new credential stays out of the log, including one whose name does not look like a credential
+        logged = []
+        saved_log, web_iface.log = web_iface.log, logged.append
+        try:
+            status, payload = _save_component_config(web_iface, {"component_name": "task6", "changes": {"ohme_login": "someone@example.com", "db_days": "42"}})
+        finally:
+            web_iface.log = saved_log
+        if status != 200 or any("someone@example.com" in line for line in logged) or "Setting db_days = 42" not in logged:
+            print(f"  ERROR: only the credential should be hidden in the log, got {status} {logged}")
+            failed = True
+
         # An invalid integer is refused, and the previous file survives
         status, payload = _save_component_config(web_iface, {"component_name": "task6", "changes": {"db_days": "abc"}})
         if status != 400 or payload.get("success") is not False:

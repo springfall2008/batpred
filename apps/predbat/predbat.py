@@ -2292,6 +2292,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                             if required_entries is not None and len(value) > required_entries:
                                 value = value[:required_entries]
                             for item in value:
+                                # A serial number made only of digits is a number unless it is quoted
+                                if "integer_list" in expected_types and self.validate_is_int(item):
+                                    continue
+
                                 if not isinstance(item, str):
                                     self.log("Warn: Validation of apps.yaml found configuration item '{}' element {} is not a string".format(name, item))
                                     self.arg_errors[name] = "Invalid type, expected string item {}".format(item)

@@ -8042,10 +8042,8 @@ document.addEventListener('DOMContentLoaded', function() {
 
                     data[ROOT_YAML_KEY][config_key] = converted_value
 
-                    # Mask password values in log
-                    log_value = converted_value
-                    if any(sensitive in config_key.lower() for sensitive in ["password", "key", "secret", "token"]):
-                        log_value = "***"
+                    # The log's own redaction only knows the values already in use, not this new one
+                    log_value = SECRET_MASK if is_secret_key(config_key) else converted_value
                     self.log(f"Setting {config_key} = {log_value}")
 
                 except ValueError as e:
