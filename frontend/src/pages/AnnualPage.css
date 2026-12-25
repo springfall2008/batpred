@@ -1,48 +1,91 @@
-.app-content > main:has(> .annual-page) {
-  display: flex;
-  max-width: none;
-  height: var(--page-height);
-  margin-block: 0;
-  padding: 1.5rem clamp(0.75rem, 2vw, 2rem);
-  overflow: hidden;
-}
+.app-content > main:has(> .annual-page) { min-width: 0; max-width: none; margin-block: 0; padding: 1.5rem clamp(0.75rem, 2vw, 2rem); }
+.annual-page { display: flex; flex-direction: column; gap: 1rem; min-width: 0; color: var(--color-text-secondary); font-size: 0.85rem; line-height: 1.45; }
+.annual-page p { margin: 0; }
+.annual-header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 0.8rem 1.5rem; }
+.annual-header h1 { margin: 0; color: var(--color-text); font-size: 1.5rem; }
+.annual-header p { margin-top: 0.2rem; color: var(--color-text-muted); font-size: 0.8rem; }
+.annual-header nav { display: flex; gap: 0.25rem; padding: 0.25rem; border: 1px solid var(--color-border); border-radius: 9px; background: var(--color-surface); }
+.annual-header nav a { display: grid; place-items: center; min-height: 2rem; padding: 0.3rem 0.9rem; border-radius: 6px; color: var(--color-text-secondary); font-weight: 700; text-decoration: none; }
+.annual-header nav a[aria-current] { background: var(--color-current); color: var(--color-on-current); }
 
-.annual-page {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 1rem;
-  min-width: 0;
-  min-height: 0;
-}
+.annual-card { min-width: 0; margin: 0; padding: 1rem; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface); }
+.annual-card h2 { margin: 0 0 0.7rem; color: var(--color-text); font-size: 1rem; }
+.annual-card > p + p, .annual-card > .annual-scroll + p { margin-top: 0.5rem; }
+.annual-note { color: var(--color-text-muted); font-size: 0.8rem; }
+.annual-notice { padding: 0.75rem 0.9rem; border: 1px solid color-mix(in srgb, var(--color-current) 45%, var(--color-border)); border-radius: 8px; background: color-mix(in srgb, var(--color-current) 8%, var(--color-surface)); color: var(--color-text); }
+.annual-notice.is-warning { border-color: var(--color-warning); background: color-mix(in srgb, var(--color-warning) 10%, var(--color-surface)); }
+.annual-notice.is-error { border-color: var(--color-danger); background: color-mix(in srgb, var(--color-danger) 8%, var(--color-surface)); }
 
-.annual-page-header h1,
-.annual-page-header p {
-  margin: 0;
-}
+.annual-button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.1rem; padding: 0.4rem 0.8rem; border: 1px solid var(--color-field-border); border-radius: 7px; background: var(--color-surface); color: var(--color-text); font-size: 0.8rem; font-weight: 700; text-decoration: none; cursor: pointer; }
+.annual-button:hover { border-color: var(--color-current); }
+.annual-button.is-primary { border-color: var(--color-current); background: var(--color-current); color: var(--color-on-current); }
+.annual-button:disabled { opacity: 0.5; cursor: not-allowed; }
+.annual-link { padding: 0; border: 0; background: none; color: var(--color-current); font: inherit; font-weight: 700; text-align: left; text-decoration: underline; cursor: pointer; }
+.annual-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
 
-.annual-page-header h1 {
-  color: var(--color-text);
-  font-size: 1.5rem;
-}
+.annual-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.5rem 1rem; }
+.annual-progress > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 1rem; }
+.annual-progress strong { color: var(--color-text); }
+.annual-progress progress { grid-row: 2; width: 100%; height: 0.6rem; accent-color: var(--color-current); }
+.annual-progress button { grid-row: 1 / 3; grid-column: 2; }
 
-.annual-page-header p {
-  margin-top: 0.2rem;
-  color: var(--color-text-muted);
-  font-size: 0.8rem;
-}
+.annual-form { display: grid; gap: 1rem; min-width: 0; }
+.annual-cards { columns: 24rem; column-gap: 1rem; }
+.annual-cards > .annual-card { display: grid; gap: 0.7rem; margin-bottom: 1rem; break-inside: avoid; }
+.annual-card legend, .annual-card > summary { color: var(--color-text); font-size: 0.95rem; font-weight: 700; }
+.annual-card legend { float: left; width: 100%; padding: 0; }
+.annual-card > summary, .annual-results summary { cursor: pointer; }
+.annual-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 12rem); align-items: center; gap: 0.2rem 0.8rem; }
+.annual-field label { color: var(--color-text); }
+.annual-field > span { display: flex; align-items: center; gap: 0.4rem; min-width: 0; }
+.annual-field i { flex: 0 0 auto; color: var(--color-text-muted); font-size: 0.75rem; font-style: normal; }
+.annual-field small { grid-column: 1 / -1; color: var(--color-text-muted); font-size: 0.75rem; }
+.annual-page :is(.annual-field, .annual-run-picker, .annual-plan-controls) :is(input, select) { width: 100%; min-width: 0; padding: 0.45rem 0.55rem; border: 1px solid var(--color-field-border); border-radius: 6px; background: var(--color-bg); color: var(--color-text); }
+.annual-check { display: flex; align-items: center; gap: 0.5rem; min-height: 1.8rem; color: var(--color-text); cursor: pointer; }
+.annual-page .annual-check input { width: auto; margin: 0; accent-color: var(--color-current); }
+.annual-array { display: grid; gap: 0.6rem; padding: 0.7rem; border: 1px solid var(--color-border); border-radius: 8px; background: color-mix(in srgb, var(--color-bg) 50%, var(--color-surface)); }
+.annual-array header { display: flex; align-items: center; justify-content: space-between; color: var(--color-text); }
+.annual-estimate { color: var(--color-text); font-weight: 700; }
+.annual-advanced { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr)); gap: 1rem 2rem; margin-top: 0.9rem; }
+.annual-advanced > div { display: grid; align-content: start; gap: 0.7rem; }
 
-.annual-frame {
-  flex: 1;
-  width: 100%;
-  min-height: 0;
-  border: 1px solid var(--color-border);
-  border-radius: 10px;
-  background: var(--color-surface);
-}
+.annual-results { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+.annual-run-picker, .annual-plan-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.7rem 1rem; }
+.annual-run-picker { justify-content: space-between; }
+.annual-plan-controls { margin-bottom: 0.8rem; }
+.annual-run-picker label, .annual-plan-controls label { display: flex; align-items: center; gap: 0.5rem; min-width: 0; color: var(--color-text); font-weight: 700; }
+.annual-savings { display: flex; flex-wrap: wrap; gap: 0.8rem 2.5rem; margin-bottom: 0.9rem; }
+.annual-savings strong { display: block; color: var(--color-success-text); font-size: 1.5rem; font-variant-numeric: tabular-nums; }
+.annual-swatch { display: inline-block; width: 0.7rem; height: 0.7rem; margin-right: 0.5rem; border-radius: 2px; }
+.annual-chart { height: 20rem; margin-bottom: 0.6rem; }
+.annual-details { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(18rem, 100%), 1fr)); gap: 0.6rem 1.5rem; margin: 0; }
+.annual-details dt { color: var(--color-text-muted); font-size: 0.75rem; }
+.annual-details dd { margin: 0; color: var(--color-text); overflow-wrap: anywhere; }
+.annual-results ul { margin: 0; padding-left: 1.2rem; }
+.annual-results li + li { margin-top: 0.4rem; }
+
+.annual-scroll { overflow-x: auto; }
+.annual-scroll table { width: 100%; border-collapse: collapse; color: var(--color-text); font-size: 0.8rem; }
+.annual-scroll :is(th, td) { padding: 0.5rem 0.65rem; border-bottom: 1px solid var(--color-border); text-align: right; white-space: nowrap; }
+.annual-scroll thead th { color: var(--color-text-muted); vertical-align: bottom; }
+.annual-scroll :is(tr > :first-child, .annual-unavailable) { text-align: left; }
+.annual-scroll :is(th, td) small { display: block; color: var(--color-text-muted); font-size: 0.75rem; font-weight: 400; }
+.annual-months tbody th { vertical-align: top; white-space: normal; }
+.annual-months tr:has(> th) td:nth-child(2), .annual-months tr:not(:has(> th)) td:first-child, .annual-months thead th:nth-child(2) { text-align: left; }
+.annual-compare thead th { min-width: 4.5rem; white-space: normal; }
+.annual-compare tbody th { min-width: 11rem; white-space: normal; }
+/* The tariffs are names, which can be long */
+.annual-compare :is(td, thead th):nth-child(n + 5):nth-child(-n + 7) { min-width: 7rem; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.annual-compare tr.is-selected { background: color-mix(in srgb, var(--color-current) 9%, transparent); }
 
 @media (max-width: 700px) {
-  .app-content > main:has(> .annual-page) {
-    padding: 1rem 0.75rem;
-  }
+  .annual-header nav { width: 100%; }
+  .annual-header nav a { flex: 1; }
+  .annual-field { grid-template-columns: minmax(0, 1fr) minmax(0, 9rem); }
+  .annual-field:has(> select) { grid-template-columns: minmax(0, 1fr); }
+  .annual-actions .annual-button { flex: 1 1 auto; }
 }
+@media (pointer: coarse) {
+  .annual-button, .annual-header nav a, .annual-check { min-height: 44px; }
+}
+.annual-page .is-before { order: -1; }

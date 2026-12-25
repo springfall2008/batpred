@@ -7,7 +7,7 @@ import PlanVisual from '../components/PlanVisual'
 import PlanIconKey from '../components/PlanIconKey'
 
 import type { Plan, PlanOverrides } from '../types/plan'
-import { selectPlanView, shouldShowPlanDebug, type PlanView } from '../utils/plan'
+import { EMPTY_OVERRIDES, selectPlanView, shouldShowPlanDebug, type PlanView } from '../utils/plan'
 
 import { useDebugSnapshots } from '../hooks/useDebugSnapshots'
 
@@ -25,19 +25,6 @@ type PlanPageProps = {
   baseline: Plan | null
   overrides: PlanOverrides
   onOverrideSubmitted: () => void
-}
-
-const EMPTY_OVERRIDES: PlanOverrides = {
-  manual_charge_times: [],
-  manual_export_times: [],
-  manual_freeze_charge_times: [],
-  manual_freeze_export_times: [],
-  manual_demand_times: [],
-  manual_import_rates: [],
-  manual_export_rates: [],
-  manual_load_adjust: [],
-  manual_soc: [],
-  manual_soc_max: []
 }
 
 // The dot is hidden from screen readers, which read the event names instead; the title is for mouse users

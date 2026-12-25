@@ -207,6 +207,8 @@ The Compare View provides access to Predbat's [Compare Energy Tariff feature](co
 The WhatIf view runs Predbat's [What If annual prediction](annual-prediction.md#using-the-whatif-tab), which estimates a year of electricity costs with and without solar, a battery and Predbat's planning, so you can see what each would save.
 It does not change anything in your running Predbat. If you have set a [web login](apps-yaml.md#web-interface), WhatIf asks for it. See [the What If annual prediction page](annual-prediction.md) for how to fill in the form and read the results.
 
+In the modern interface, **Configure**, **Results** and **Compare** are three tabs of one page, so what you have typed into the form is still there after you look at a result.
+
 ### Chat View
 
 The Chat tab gives you a conversational way to ask about your Predbat setup, backed by a large
@@ -226,6 +228,9 @@ in particular, unless you set `web_username` and `web_password` (see
 anyone who can reach it can use the chat and read every saved conversation.
 
 #### Finding your way around
+
+In the modern interface your chats are listed down the left, with the **New chat** button above them and buttons to rename and delete each one.
+On a phone, press **Chats** to show the list. **Settings** is at the top right. The rest of this section describes the classic page; everything below it applies to both.
 
 Across the top of the page are a **Settings** button, a **New chat** button, and the title of the
 conversation you are reading. Click the title to drop down the list of your saved conversations,
@@ -307,7 +312,7 @@ not restart, because every provider is already in the file and which one answers
 preference. Your choice is remembered across restarts. The model list is refetched when you
 switch, since the models on offer belong to the endpoint rather than to Predbat.
 
-A model search box beside it lets you choose a different model for that one
+In the modern interface, press the button showing the model's name to search the models. In the classic interface, a model search box beside it lets you choose a different model for that one
 conversation. Each result shows its price and context window - the price is US dollars per
 million tokens, input then output, so `$2/$10  1000k` means $2 per million tokens in, $10 per
 million out, with a one-million-token context. Models that cost nothing show `free`, and
@@ -371,13 +376,17 @@ Each save first copies the current file to `apps.yaml.backup`.
 Alongside the edit button, each entry of a list and each setting within it can be removed with the **Delete** button, and new ones created with the
 **Add item** and **Add setting** buttons at the end of each group. This is how you add, change or remove a [tariff to compare](compare.md) without hand-editing
 the YAML - **Add item** against `compare_list` asks for the new tariff as one `setting: value` per line, starting from a template of the required `name` and `id`.
-Deletions and additions are only pending until you hit save, so they can be undone first with the **Undo**, **Remove** and **Discard Changes** buttons.
+Deletions and additions are only pending until you hit save, so they can be undone first with the **Undo**, **Remove** and **Discard Changes** buttons (**Discard** in the modern interface).
 
 Predbat validates your `apps.yaml` every time it runs and if there are any configuration issues it displays a count of those errors and highlights the items in error in red:
 
 ![image](images/web-interface-apps-yaml-validation-error.png)
 
 Further details of the `apps.yaml` error can be found in the [Predbat Log](#log-view).
+
+In the modern interface the settings are grouped as they are on the [Config View](#config-view), with your [tariffs to compare](compare.md) in a section of their own.
+The filter finds a setting by its name, description or value. Each value that names a Home Assistant entity shows its current state, and editing one offers your entities as you type.
+Passwords and API keys show as **Hidden** until you press **Edit**. Any settings Predbat does not recognise are listed at the end, which helps to spot a misspelt name.
 
 #### Config View
 

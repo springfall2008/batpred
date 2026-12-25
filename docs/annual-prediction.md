@@ -39,6 +39,10 @@ cost and payback, the plan viewer and the caveats; Compare holds the run-compari
 table described below. Each is a real URL you can bookmark, so the browser's back button
 and a saved link both behave.
 
+The modern interface has the same three parts as tabs of one page, without the arrows. The
+address changes with the tab and the run you are looking at, so links and the back button
+still work. Going to **Results** and back keeps what you have typed into the form.
+
 ### The form
 
 The form prefills from your live Predbat setup wherever it can: location, solar arrays,

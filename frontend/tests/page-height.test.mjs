@@ -10,7 +10,7 @@ test('full-height pages size against the space under the navigation, not the who
     const source = css(`pages/${page}`)
     assert.doesNotMatch(source, /\bheight:\s*(?:100dvh|calc\(100dvh - (?:56px|var\(--mobile-app-header-height))/, `${page} should use var(--page-height)`)
   }
-  for (const page of ['Annual', 'Apps', 'AppsEditor', 'Browse', 'Charts', 'Chat', 'Docs', 'Log', 'Overview']) {
+  for (const page of ['AppsEditor', 'Browse', 'Charts', 'Chat', 'Docs', 'Log', 'Overview']) {
     assert.match(css(`pages/${page}Page.css`), /height: var\(--page-height\)/, `${page}Page.css`)
   }
 })
