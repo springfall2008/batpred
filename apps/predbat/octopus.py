@@ -343,7 +343,7 @@ SMART_CONTROL_PENDING_SECONDS = 300  # How long a Smart Control change Octopus a
 OCTOPUS_SLOT_MIN_MINUTES = 5  # Shorter dispatches are only low rate where the car was seen charging (dispatch_too_short())
 OCTOPUS_CAP_LAG_MINUTES = 2 * PREDICT_STEP  # The minutes before a car charging reading (or no reading) count towards the daily cap too, and so do the latest ones (#6252)
 OCTOPUS_CAP_BRIDGE_MINUTES = PREDICT_STEP  # Two "not charging" readings this close are one stretch of the record of the time no car charged in, across a plan cycle
-OCTOPUS_CAP_KEEP_DAYS = 2  # That record is kept this long, past the start of the previous midday-to-midday period
+OCTOPUS_CAP_KEEP_DAYS = 3  # Yesterday's morning allowance can depend on idle readings nearly 60 hours old
 
 # Per-device settings read from the Octopus intelligent settings query. Kept as a list so a poll
 # whose settings query fails can carry the previous values forward rather than dropping the device.
@@ -4549,8 +4549,8 @@ class Octopus:
         Octopus counts the time the car actually charged towards the daily cap, but reports its completed dispatches in
         whole half hours, so a half hour the car charged for two minutes of would otherwise use thirty (#6252). A minute
         is only idle when it lies wholly inside a stretch of the record, and not within OCTOPUS_CAP_LAG_MINUTES of now, as
-        a late charging reading may still cut the stretch. Nothing before midday yesterday (the earliest start of the
-        current midday-to-midday period) is needed.
+        a late charging reading may still cut the stretch. rate_add_io_slots() also prices yesterday's dispatches
+        for savings. Its morning allowance starts at noon the day before yesterday, just as in the savings replay.
         """
         cars = self.octopus_cap_cars() if self.num_cars and self.octopus_cap_counts() else []
         if not cars:
@@ -4569,7 +4569,7 @@ class Octopus:
             return None
 
         midnight_ts = self.midnight_utc.timestamp()
-        cutoff = midnight_ts - 12 * 60 * 60
+        cutoff = midnight_ts - 36 * 60 * 60
         settled = self.now_utc_real.timestamp() - OCTOPUS_CAP_LAG_MINUTES * 60
         idle = set()
         for start, end in self.octopus_cap_runs:

@@ -716,6 +716,39 @@ def _test_car_outside_clamp_savings(my_predbat, failed):
     return failed
 
 
+def _test_yesterday_car_cap_idle(my_predbat, failed):
+    """Yesterday morning shares a cap with the previous evening, even late today."""
+    pb = copy.copy(my_predbat)
+    pb.args = dict(my_predbat.args, octopus_slot_max=12, octopus_slot_low_rate=True)
+    pb.num_cars = 1
+    pb.car_energy_reported_load = False
+    pb.dynamic_load_car_sensors = {0: "binary_sensor.charging"}
+    pb.rate_min_base, pb.rate_max_base = 7, 30
+    pb.io_adjusted = {}
+    pb.midnight_utc = datetime(2024, 10, 4, tzinfo=UTC)
+    # Of the 18:00-21:00 dispatch two nights ago, only ten minutes counted. That leaves
+    # room under the six-hour cap for both 00:30-05:00 and 09:00-10:00 yesterday.
+    pb.octopus_slots = [[_dispatch(pb, a, b) for a, b in [(-1800, -1620), (-1410, -1140), (-900, -840), (540, 600)]]]
+    pb.octopus_cap_runs = [[pb.midnight_utc.timestamp() + m * 60 for m in (-1790, -1620)]]
+    pb.octopus_cap_last = None
+    pb.octopus_cap_reading = lambda: False
+    for now in (720, 1380):
+        pb.minutes_now = now
+        pb.now_utc_real = pb.now_utc = pb.midnight_utc + timedelta(minutes=now)
+        pb.octopus_cap_record(pb.now_utc_real, save=False)
+        pb.octopus_cap_idle = pb.octopus_cap_idle_load()
+        pb.octopus_cap_idle_midnight = pb.midnight_utc
+        pb.rate_import = pb.rate_add_io_slots(0, dict.fromkeys(range(-2880, 1440), 30), pb.octopus_slots[0])
+        # Isolate the last 7 kWh of yesterday's charge in the metered history.
+        pb.car_charging_energy = {now - m: 7 * min(60, max(0, m + 900)) / 60 for m in range(-1440, now + 1)}
+        steps = pb.yesterday_car_outside_clamp(1440)
+        cost = dp2(sum(price for _, price in steps.values()))
+        if cost != 49 or pb.rate_import[540] != 7:
+            print("ERROR: at minute {}, yesterday's car cost was {}p and today's dispatch rate was {}p/kWh".format(now, cost, pb.rate_import[540]))
+            failed = True
+    return failed
+
+
 def _test_car_slot_from_energy_sensor(my_predbat, failed):
     """Test: car-slot subtraction via the car_charging_energy sensor (non-octopus path).
 
@@ -2830,6 +2863,7 @@ def test_calculate_yesterday(my_predbat):
     failed = _test_car_slot_subtraction(my_predbat, failed)
     failed = _test_car_slot_from_energy_sensor(my_predbat, failed)
     failed = _test_car_outside_clamp_savings(my_predbat, failed)
+    failed = _test_yesterday_car_cap_idle(my_predbat, failed)
     failed = _test_early_exit_respects_day_rollover(my_predbat, failed)
     failed = _test_midnight_replan_rebuilds(my_predbat, failed)
     failed = _test_reconstruct_car_slots(my_predbat, failed)
