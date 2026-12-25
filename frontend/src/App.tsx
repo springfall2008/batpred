@@ -780,7 +780,7 @@ function App() {
             <p className="data-freshness">Live power readings are unavailable. Startup defaults are not shown.</p>
           )}
 
-          <MetricsPanel lastStarted={statusData.last_started} now={freshnessNow} socBoundaries={themeSettings.draft.socBoundaries} />
+          <MetricsPanel lastStarted={statusData.last_started} now={freshnessNow} socBoundaries={themeSettings.draft.socBoundaries} timezone={planData.plan?.timezone} />
 
           <DebugPanel
             planData={planData}

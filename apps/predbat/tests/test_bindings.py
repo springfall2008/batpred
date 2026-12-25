@@ -4,7 +4,7 @@
 
 import copy
 
-from bindings import BINDING_SETTINGS, MAX_INVERTERS, WRITTEN_TUNING, build_bindings, desired_args, manual_slots, replay_bindings, slot_map, slot_serials
+from bindings import BINDING_SETTINGS, MAX_INVERTERS, WRITTEN_TUNING, build_bindings, desired_args, limit_messages, manual_slots, replay_bindings, slot_map, slot_serials
 
 
 def test_manual_slot_type_and_control():
@@ -2015,9 +2015,145 @@ def test_every_per_inverter_setting_kept_by_default():
     return 0
 
 
+def _limited(serial, limit=45):
+    """A record whose only binding is its inverter's own reserve limit, as a Hanchu record binds it."""
+    entities = {} if limit is None else {"inverter_reserve_max": {"value": limit, "access": "r", "unit": "%"}}
+    return dict(_rec(serial, entities, inverter_type="HANCHU"), device_id="hanchu:" + serial)
+
+
+def _hanchu(*limits, **options):
+    """A source named hanchu with one limited record per limit (h00000, h11111, ...)."""
+    return dict(_src([_limited("h{}".format(str(index) * 5), limit) for index, limit in enumerate(limits)], **options), name="hanchu")
+
+
+def _reserve_passes(apps_yaml, phases):
+    """args["inverter_reserve_max"] after each phase from apps_yaml (a phase is a list of sources), each replayed twice to prove it settles."""
+    args = copy.deepcopy(apps_yaml)
+    bindings, results = None, []
+    for sources in phases:
+        bindings, _ = build_bindings(apps_yaml, args, sources, bindings)
+        _apply(bindings, apps_yaml, args)
+        entries = args.get("inverter_reserve_max")
+        for entry in entries if isinstance(entries, list) else [entries]:
+            assert int(entry) > 0, args  # validate_config() takes no blank entry
+        assert replay_bindings(bindings, apps_yaml, args, lambda *call, **kwargs: None) == [], args
+        results.append(copy.deepcopy(entries))
+    return results
+
+
+def test_reserve_limit_table():
+    """Each row of the design's examples table, by its exact result.
+
+    A list of two source lists is two passes: the Hanchu reports first, so it keeps slot 0 when the GE Cloud inverter follows.
+    """
+    cloud = _src([_rec("ce1111g111", {"charge_rate": _rw("number.ce_rate")})])
+    manual = _manual_apps("number.givtcp_sa9999s999_charge_rate")
+    rows = [
+        ({}, [[_hanchu(45)]], [45]),
+        ({"inverter_reserve_max": 98}, [[_hanchu(45)]], [45]),
+        ({"inverter_reserve_max": 30}, [[_hanchu(45)]], [30]),
+        ({}, [[_hanchu(45, 40)]], [45, 40]),
+        ({"inverter_reserve_max": 98}, [[_hanchu(45)], [_hanchu(45), cloud]], [45, 98]),
+        ({}, [[_hanchu(45)], [_hanchu(45), cloud]], [45, 100]),
+        (dict(manual, inverter_reserve_max=98), [[_hanchu(45)]], [98, 45]),
+        (dict(manual, inverter_reserve_max=[90, 30]), [[_hanchu(45)]], [90, 30]),
+        ({"inverter_reserve_max": 98}, [[cloud]], 98),
+    ]
+    for apps, phases, expected in rows:
+        results = _reserve_passes(apps, phases)
+        assert results[-1] == expected, (apps, expected, results)
+    print("PASS: reserve limit examples table")
+    return 0
+
+
+def test_reserve_limit_standby_does_not_count():
+    """The only record with a limit is on standby behind a local endpoint of the same device: apps.yaml is untouched."""
+    local = _src([_group_record("local", "givtcp:ce1111g111", "ce1111g111", entities={"charge_rate": _rw("number.local_rate")})])
+    cloud = _group_record("cloud", "hanchu:ce1111g111", "ce1111g111", entities={"inverter_reserve_max": {"value": 45, "access": "r", "unit": "%"}})
+    sources = [dict(local, name="givtcp"), _group_source("hanchu", cloud)]
+    bindings, _ = build_bindings({}, {}, sources, None)
+    assert [entry["device_id"] for entry in bindings["standby"]] == ["hanchu:ce1111g111"], bindings["standby"]
+    assert _reserve_passes({"inverter_reserve_max": 98}, [sources]) == [98]
+    print("PASS: a standby record's reserve limit does not count")
+    return 0
+
+
+def test_reserve_limit_rises():
+    """The user's value is read from apps.yaml, not from the last pass's result, so an entry rises with the device's limit."""
+    assert _reserve_passes({"inverter_reserve_max": 98}, [[_hanchu(40)], [_hanchu(45)]]) == [[40], [45]]
+    print("PASS: reserve limit rises")
+    return 0
+
+
+def test_reserve_limit_not_a_number():
+    """An apps.yaml value that is not a number cannot be compared: the device's limit is used, with one warning."""
+    for given in ("lots", True, float("nan"), "nan"):
+        apps = {"inverter_reserve_max": given}
+        assert _reserve_passes(apps, [[_hanchu(45)]]) == [[45]], given
+        bindings, _ = build_bindings(apps, dict(apps), [_hanchu(45)], None)
+        warnings, infos = limit_messages(bindings, apps)
+        assert warnings == ["Inverter slot 0: inverter_reserve_max in apps.yaml is {!r}, which is not a number - using the inverter's own limit 45".format(given)], warnings
+        assert infos == [], infos
+    print("PASS: reserve limit with a value that is not a number")
+    return 0
+
+
+def test_reserve_limit_retained_record():
+    """The Hanchu source reports nothing while another source reports: its inverter keeps its limit."""
+    cloud = _src([_rec("ce1111g111", {"charge_rate": _rw("number.ce_rate")})])
+    results = _reserve_passes({"inverter_reserve_max": 98}, [[_hanchu(45)], [_hanchu(45), cloud], [_hanchu(), cloud]])
+    assert results == [[45], [45, 98], [45, 98]], results
+    print("PASS: reserve limit of a retained record")
+    return 0
+
+
+def test_reserve_limit_text_and_short_list():
+    """Text that is a number compares as one, a lower value is kept as written, and a short list leaves later slots their own limit."""
+    assert _reserve_passes({"inverter_reserve_max": "98"}, [[_hanchu(45)]]) == [[45]]
+    assert _reserve_passes({"inverter_reserve_max": "30"}, [[_hanchu(45)]]) == [["30"]]
+    assert _reserve_passes({"num_inverters": 2, "inverter_reserve_max": [30]}, [[_hanchu(45, 40)]]) == [[30, 40]]
+    print("PASS: reserve limit with text and a short list")
+    return 0
+
+
+def test_reserve_limit_info_only_when_lowered():
+    """The Info is for a user value the limit lowers: one equal to the limit, or below it, is silent."""
+    for given in (45, 30):
+        apps = {"inverter_reserve_max": given}
+        bindings, _ = build_bindings(apps, dict(apps), [_hanchu(45)], None)
+        assert limit_messages(bindings, apps) == ([], []), (given, limit_messages(bindings, apps))
+    print("PASS: reserve limit is silent unless it lowers the user's value")
+    return 0
+
+
+def test_reserve_limit_not_cleared():
+    """A record that stops binding a limit leaves the last value written."""
+    assert _reserve_passes({}, [[_hanchu(45)], [_hanchu(None)]]) == [[45], [45]]
+    print("PASS: reserve limit is not cleared")
+    return 0
+
+
+def test_reserve_limit_never_marks_a_slot_manual():
+    """inverter_reserve_max alone in apps.yaml configures no inverter by hand, so the record takes slot 0."""
+    bindings, _ = build_bindings({"inverter_reserve_max": [98]}, {"inverter_reserve_max": [98]}, [_hanchu(45)], None)
+    assert _layout(bindings) == [("discovered", "hanchu:h00000", 0)], _layout(bindings)
+    assert "inverter_reserve_max" not in BINDING_SETTINGS
+    print("PASS: reserve limit never marks a slot manual")
+    return 0
+
+
 def test_bindings_all(my_predbat=None):
     """Run every bindings test, returning the number of failures."""
     failures = 0
+    failures += test_reserve_limit_table()
+    failures += test_reserve_limit_standby_does_not_count()
+    failures += test_reserve_limit_rises()
+    failures += test_reserve_limit_not_a_number()
+    failures += test_reserve_limit_retained_record()
+    failures += test_reserve_limit_text_and_short_list()
+    failures += test_reserve_limit_not_cleared()
+    failures += test_reserve_limit_info_only_when_lowered()
+    failures += test_reserve_limit_never_marks_a_slot_manual()
     failures += test_manual_slot_type_and_control()
     failures += test_manual_slot_type_only()
     failures += test_manual_slot_control_only()

@@ -20,6 +20,7 @@ Alertfeed
 allclose
 allinone
 alphaess
+alphaesscloud
 am2
 anker
 ANMF
@@ -365,7 +366,9 @@ hainterface
 halfhourly
 haléř
 hanchu
+hanchucloud
 hanchuess
+Hanchus
 hanres
 HAOS
 harvi
