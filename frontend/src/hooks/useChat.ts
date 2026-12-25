@@ -245,7 +245,10 @@ export function useChat(onReconnect: () => void) {
       const current = conversationRef.current ?? await create()
       if (!current) return false
       setModel(id || null)
-      return act('model', { conversation: current, id: id || null }, 'Unable to change the model')
+      const changed = await act('model', { conversation: current, id: id || null }, 'Unable to change the model')
+      // Back to the old model, unless another was chosen while waiting
+      if (!changed) setModel((now) => now === (id || null) ? model : now)
+      return changed
     },
     chooseSystemContext: async (enabled: boolean) => { setSystemContext(enabled); if (!await act('system-context', { id: conversation, enabled }, 'Unable to change the system context')) setSystemContext(!enabled) }
   }

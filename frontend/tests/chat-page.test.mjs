@@ -122,6 +122,15 @@ test('Chat settings: a provider can be added, and never takes the key of a remov
   assert.deepEqual({ name, api_key, original_name }, { name: 'openrouter', api_key: '', original_name: '' })
 })
 
+test('Chat: a model Predbat did not take goes back to the one in use', async () => {
+  const { render } = chatHook({ conversations, history: () => reply({ id: 'one', model: 'old/model', use_system_context: true, messages: [], cursor: 0 }), model: () => reply({ error: 'restarting' }, 503) }, 'one')
+  render()
+  await settle()
+  assert.equal(await render().chooseModel('new/model'), false)
+  assert.equal(render().model, 'old/model')
+  assert.match(render().error, /Unable to change the model/)
+})
+
 /** The What If page, asking `answer` for each address it fetches. */
 function whatIf(search, answer) {
   const hooks = fakeHooks()
