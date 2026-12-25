@@ -731,7 +731,7 @@ class CarChargerControl:
         if not slot:
             return False
         smart_control_off = self.base.octopus_smart_control_off(car_n, save=False)
-        planned_slot = self.charger_control_planned_sensor(car_n, slot)
+        planned_slot = self.car_planned_slot_entity(car_n, slot)
         reads = [(planned_slot or slot, "planned_dispatches"), (slot, "completed_dispatches")]
         if planned_slot:
             reads.append((planned_slot, "completed_dispatches"))
@@ -766,25 +766,6 @@ class CarChargerControl:
         if not slot or (isinstance(slot, str) and slot.startswith("re:")):
             return None
         return slot
-
-    def charger_control_planned_sensor(self, car_n, slot):
-        """The sensor this car's planned dispatches come from in place of its slot sensor, or None.
-
-        The same rule as Fetch.car_planned_slot_entity() and its caller: none set, a regex that matched
-        nothing, the slot sensor itself, or octopus_intelligent_slot_action_config in use all leave the
-        slot sensor as the plan.
-        """
-        if "octopus_intelligent_slot_action_config" in self.args:
-            return None
-        planned = self.get_arg("octopus_intelligent_planned_slot", None, indirect=False)
-        if planned and not isinstance(planned, list):
-            planned = [planned]
-        if not planned or car_n >= len(planned):
-            return None
-        planned = planned[car_n]
-        if not planned or not isinstance(planned, str) or planned.startswith("re:") or planned == slot:
-            return None
-        return planned
 
     async def charger_control_tick(self, now):
         """Run one cycle of charger control, releasing rather than just going quiet.

@@ -370,7 +370,7 @@ If you have [multiple electric cars](#multiple-electric-cars) then car_charging_
 goes on supplying the completed ones.
 
 It is for a charger that knows the charge still to come better than Octopus reports it, but keeps no lasting record of the slots already used.
-The [Ohme direct integration](ev-chargers.md#ohme-car-charger-direct-integration) sets it for you; you would only set it by hand for another charger whose sensor has a `planned_dispatches` attribute:
+The [Ohme direct integration](ev-chargers.md#ohme-car-charger-direct-integration) sets it for you; you would only set it by hand for another charger whose sensor has a `planned_dispatches` attribute (the camelCase `plannedDispatches` and `completedDispatches` spellings work too):
 
 ```yaml
   octopus_intelligent_slot: 're:(binary_sensor.octopus_energy([0-9a-z_]+|)_intelligent_dispatching)'

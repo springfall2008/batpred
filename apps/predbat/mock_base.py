@@ -195,6 +195,10 @@ class MockBase:
         value = self.get_state_wrapper(entity_id, attribute=attribute)
         return value if isinstance(value, list) else None
 
+    def car_planned_slot_entity(self, car_n, slot):
+        """Return None - a standalone run reads no octopus_intelligent_planned_slot sensor."""
+        return None
+
     def call_notify(self, message):
         """Print a notification message."""
         print(f"NOTIFY: {message}")
