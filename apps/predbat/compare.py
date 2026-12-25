@@ -650,28 +650,29 @@ class Compare:
             self.log("Warn: Compare tariff name not found")
             return None
         self.log("Compare Tariff: {}".format(name))
-        self.fetch_config(tariff)
-
-        if fetch_sensor:
-            self.pb.fetch_sensor_data(save=False)
-
-        # Override starting SoC so each tariff comparison begins from a fair baseline
-        # rather than the live (mid-run) inverter SoC
-        if start_soc is not None:
-            my_predbat.soc_kw = start_soc
-
-        # Apply optional hardware overrides (battery size, charge rate, inverter limit)
-        self.apply_hardware_overrides(tariff, my_predbat)
-
-        # Fetch rates
+        # Set up the tariff. Whatever this raises must only cost this tariff its result: letting it out ended the
+        # whole comparison, so the tariffs after it kept (and could be named best on) old results. run_all() puts
+        # back what was changed. run_scenario() is left outside, so a fault in the planning engine is still raised
         try:
+            self.fetch_config(tariff)
+
+            if fetch_sensor:
+                self.pb.fetch_sensor_data(save=False)
+
+            # Override starting SoC so each tariff comparison begins from a fair baseline
+            # rather than the live (mid-run) inverter SoC
+            if start_soc is not None:
+                my_predbat.soc_kw = start_soc
+
+            # Apply optional hardware overrides (battery size, charge rate, inverter limit)
+            self.apply_hardware_overrides(tariff, my_predbat)
+
+            # Fetch rates
             existing_tariff = self.fetch_rates(tariff, rate_import_base, rate_export_base, io_adjusted_base, rate_import_match, rate_export_match)
         except Exception as e:
-            # Whatever a badly configured rate raises, it must only cost this tariff its result: letting it out
-            # ended the whole comparison, so the tariffs after it kept (and could be named best on) old results
-            self.log("Warn: Error fetching rates during comparison of tariff {}: {}: {}".format(tariff, type(e).__name__, e))
-            # On the status sensor as well, as basic_rates() does for a bad time: only logged, a tariff that never fetches goes unnoticed
-            self.pb.record_status("Warn: Compare could not fetch rates for tariff {}: {}: {}".format(tariff_id, type(e).__name__, e), had_errors=True)
+            self.log("Warn: Error setting up comparison of tariff {}: {}: {}".format(tariff, type(e).__name__, e))
+            # On the status sensor as well, as basic_rates() does for a bad time: only logged, a tariff that always fails goes unnoticed
+            self.pb.record_status("Warn: Compare could not set up tariff {}: {}: {}".format(tariff_id, type(e).__name__, e), had_errors=True)
             return {}
 
         # Reset totals
@@ -1018,6 +1019,7 @@ class Compare:
                     elif result_data is not None:
                         # The tariff failed. Its old figures must not be compared with today's, so keep only the name:
                         # publish_data() then publishes no cost, and sets the entity_id its history is read by
+                        # Don't keep the date: the Compare pages expect a result with a date to have a cost and metric
                         results[tariff_id] = {"name": tariff["name"]}
                 finally:
                     # Restore hardware settings after each tariff so overrides don't bleed into the next tariff;

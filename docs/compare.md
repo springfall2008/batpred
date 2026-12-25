@@ -171,8 +171,8 @@ Because the conversion folds several characters into one underscore, two differe
 both become **predbat.compare_tariff_igo_prime**. Only the first of them is published, and a warning naming both IDs is written to the Predbat log;
 rename one of them so each tariff gets its own sensor and its own history.
 
-If a tariff's rates can't be fetched, for example because of a mistake in its `rates_import`, the comparison carries on with the other tariffs.
-The failed tariff's sensor reads `unknown` and the Compare tab shows no figures for it, although its earlier history is kept, until a later comparison can fetch its rates.
+If a tariff can't be set up, for example because of a mistake in its `rates_import` or because its rates can't be fetched, the comparison carries on with the other tariffs.
+The failed tariff's sensor reads `unknown` and the Compare tab shows no figures for it, although its earlier history is kept, until a later comparison of it works.
 The reason is shown in **predbat.status** and in the Predbat log.
 
 You can create charts from these sensors to show how the different tariffs compare on a daily basis.

@@ -1737,8 +1737,8 @@ def test_compare(my_predbat):
 
     # ------------------------------------------------------------------
     # T40: run_single()'s containment paths: a tariff with no name is skipped with a warning,
-    #      fetch_sensor=True refreshes the live sensors once per tariff, and a ValueError from
-    #      fetch_rates() ends that tariff's comparison with an empty result instead of the run
+    #      fetch_sensor=True refreshes the live sensors once per tariff, and an error while
+    #      setting the tariff up ends that tariff's comparison with an empty result instead of the run
     # ------------------------------------------------------------------
     t40_errors = []
     # A nameless tariff: warned about and skipped before anything is fetched
@@ -1776,16 +1776,34 @@ def test_compare(my_predbat):
 
     cmp.fetch_rates = raising_fetch_rates
     result = cmp.run_single({"name": "T", "id": "t"}, {}, {}, 48 * 60, fetch_sensor=False)
-    if result != {} or not any("Error fetching rates during comparison" in message for message in logged):
+    if result != {} or not any("Error setting up comparison" in message for message in logged):
         t40_errors.append("a ValueError should be contained to an empty result, got {} / {}".format(result, logged))
-    if pb.statuses != [("Warn: Compare could not fetch rates for tariff t: ValueError: bad rates", True)]:
+    if pb.statuses != [("Warn: Compare could not set up tariff t: ValueError: bad rates", True)]:
         t40_errors.append("a contained failure should be shown on the status sensor, got {}".format(pb.statuses))
+    # The steps before fetch_rates() are contained as well, and stop the tariff there; a fault in the planning engine is not
+    for step in ("fetch_config", "fetch_sensor_data", "apply_hardware_overrides", "run_scenario"):
+        cmp, pb = _make_compare()
+        pb.iboost_enable = False
+        pb.fetch_sensor_data = lambda save=True: None
+        cmp.fetch_config = lambda tariff: None
+        cmp.apply_hardware_overrides = lambda tariff, pb: None
+        cmp.fetch_rates = lambda *args: True
+        cmp.recompute_car_charging = lambda slots: None
+        cmp.run_scenario = lambda end_record: {"cost": 0, "metric": 0}
+        setattr(pb if step == "fetch_sensor_data" else cmp, step, raising_fetch_rates)
+        try:
+            result = cmp.run_single({"name": "T", "id": "t"}, {}, {}, 48 * 60, fetch_sensor=True)
+        except ValueError:
+            result = "raised"
+        expected = ("raised", []) if step == "run_scenario" else ({}, [("Warn: Compare could not set up tariff t: ValueError: bad rates", True)])
+        if (result, pb.statuses) != expected:
+            t40_errors.append("a failure in {} should give {}, got {}".format(step, expected, (result, pb.statuses)))
     if t40_errors:
         for error in t40_errors:
             print("ERROR T40: {}".format(error))
         failed += 1
     else:
-        print("PASS T40: run_single() skips a nameless tariff, fetches sensors when asked and contains a rate fetch failure")
+        print("PASS T40: run_single() skips a nameless tariff, fetches sensors when asked and contains a setup failure")
 
     # ------------------------------------------------------------------
     # T41: load_yaml() contains a corrupt comparisons.yaml: the error is logged, the in-memory
