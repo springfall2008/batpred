@@ -480,7 +480,11 @@ def run_compare_empty_state_tests(my_predbat, web):
         if "Failed tariff" not in text:
             print("  ERROR: expected the failed tariff to still be listed on the classic Compare page")
             failed += 1
-        tariff = web.get_compare_data()["tariffs"][0]
+        data = web.get_compare_data()
+        if not data["ready"]:
+            print("  ERROR: the modern Compare page should show the tariffs when they all failed, not say that no comparison has run")
+            failed += 1
+        tariff = data["tariffs"][0]
         if [tariff[key] for key in ("true_cost", "cost", "cost10")] != [None, None, None]:
             print(f"  ERROR: a failed tariff should have no costs, rather than 0, got {tariff}")
             failed += 1
