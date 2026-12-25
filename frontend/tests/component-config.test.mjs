@@ -7,7 +7,7 @@ import { runTs } from './load-ts.mjs'
 const source = readFileSync(new URL('../src/utils/componentConfig.ts', import.meta.url), 'utf8')
 const { initialFieldState, validateFieldValue, buildConfigSave } = runTs(source, { JSON, Number, Array, String, Object, isFinite })
 
-const arg = (config_key, type, current_value, extra = {}) => ({ config_key, type, current_value, required: false, required_or: false, secret: false, default: null, ...extra })
+const arg = (config_key, type, current_value, extra = {}) => ({ config_key, type, current_value, required: false, required_or: false, secret: false, default: null, options: null, ...extra })
 
 test('starts each field from its current value', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(initialFieldState(arg('wallbox_username', 'text', 'me@example.com')))), { present: true, text: 'me@example.com', checked: false, items: [] })

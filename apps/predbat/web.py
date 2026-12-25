@@ -7949,7 +7949,9 @@ document.addEventListener('DOMContentLoaded', function() {
                 if secret:
                     default = None
 
-                result_args.append({"config_key": config_key, "required": required, "required_or": is_required_or, "secret": secret, "current_value": current_value, "default": default, "type": field_type})
+                result_args.append(
+                    {"config_key": config_key, "required": required, "required_or": is_required_or, "secret": secret, "current_value": current_value, "default": default, "type": field_type, "options": APPS_SCHEMA.get(config_key, {}).get("allowed")}
+                )
 
             return web.json_response({"success": True, "component_name": component_name, "display_name": display_name, "args": result_args})
 

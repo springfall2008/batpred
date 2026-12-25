@@ -134,6 +134,19 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
       )
     }
 
+    if (arg.options) {
+      // A value typed into apps.yaml that is not one of the choices stays selectable, so opening the editor never hides it
+      const options = state.text && !arg.options.includes(state.text) ? [state.text, ...arg.options] : arg.options
+      return (
+        <div className="config-row">
+          <select value={state.text} aria-label={key} onChange={(event) => update(key, { present: event.target.value !== '', text: event.target.value })}>
+            <option value="">Not set</option>
+            {options.map((option) => <option key={option} value={option}>{option}</option>)}
+          </select>
+        </div>
+      )
+    }
+
     if (!state.present) {
       return <button type="button" className="config-add" onClick={() => update(key, { present: true })}><FontAwesomeIcon icon={faPlus} /> Add</button>
     }
@@ -142,7 +155,10 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
       return (
         <div className="config-row">
           <label className="config-toggle">
-            <input type="checkbox" checked={state.checked} aria-label={key} onChange={(event) => update(key, { checked: event.target.checked })} />
+            <span className="toggle-switch">
+              <input type="checkbox" role="switch" checked={state.checked} aria-label={key} onChange={(event) => update(key, { checked: event.target.checked })} />
+              <span className="toggle-slider" aria-hidden="true" />
+            </span>
             <span>{state.checked ? 'On' : 'Off'}</span>
           </label>
           {removeButton(() => update(key, { present: false }))}

@@ -128,6 +128,27 @@ def test_component_config_types(my_predbat):
             if found.get(key) != field_type:
                 print(f"  ERROR: expected {key} to be edited as {field_type}, got {found.get(key)}")
                 failed = True
+    # The choices a dropdown offers, checked against the tables the components read them from
+    from deye_const import DEYE_BASE_URLS
+    from kraken import KRAKEN_BASE_URLS
+    from solax import SOLAX_REGIONS
+    from sunsynk_const import SUNSYNK_REGIONS
+
+    for name, key, choices in (("deye", "deye_data_center", DEYE_BASE_URLS), ("kraken", "kraken_provider", KRAKEN_BASE_URLS), ("solax", "solax_region", SOLAX_REGIONS), ("sunsynk", "sunsynk_region", SUNSYNK_REGIONS), ("solax", "solax_plant_id", None)):
+        _, data = _component_config(my_predbat, name)
+        options = {arg["config_key"]: arg["options"] for arg in data["args"]}[key]
+        if options != (list(choices) if choices else None):
+            print(f"  ERROR: expected {key} to offer {choices and list(choices)}, got {options}")
+            failed = True
+
+    # Every registry default of a dropdown is one of its choices
+    for info in COMPONENT_LIST.values():
+        for arg_info in info["args"].values():
+            allowed = APPS_SCHEMA.get(arg_info["config"], {}).get("allowed")
+            if allowed and arg_info.get("default") is not None and arg_info["default"] not in allowed:
+                print(f"  ERROR: {arg_info['config']} defaults to {arg_info['default']}, which is not in {allowed}")
+                failed = True
+
     if not failed:
         print("PASS: every component setting has the right type")
     return failed

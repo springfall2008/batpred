@@ -8,6 +8,8 @@ export type ComponentConfigArg = {
   current_value: unknown
   default: unknown
   type: 'text' | 'boolean' | 'integer' | 'float' | 'string_list' | 'integer_list' | 'dict'
+  /** The only values the setting takes, shown as a dropdown; null when any value will do. */
+  options: string[] | null
 }
 
 /** What the editor holds for one setting: whether it is in apps.yaml, and its value in the form the input edits. */
