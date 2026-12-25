@@ -20,12 +20,15 @@ trips. No training, no network, all deterministic.
 
 import json
 import os
+import threading
 from datetime import datetime, timezone, timedelta
+from functools import partial
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import numpy as np
 
 from const import PREDICT_STEP
+from fetch import Fetch
 from load_ml_component import LoadMLComponent, DATABASE_VERSION
 import load_ml_component
 from tests.test_load_ml_component import _make_base, _run_async, _cumulative_load, _write_database_npz, _fixture_dir
@@ -40,6 +43,10 @@ def test_load_ml_component_quick(my_predbat=None):
         ("fetch_startup_and_power", _test_fetch_startup_and_power, "_fetch_load_data startup fetch cap and load_power fill"),
         ("fetch_subtractions", _test_fetch_subtractions, "_fetch_load_data iBoost, car and load_exclude_energy subtraction"),
         ("fetch_car_threshold", _test_fetch_car_threshold, "_fetch_load_data car-rate threshold subtraction when no car series"),
+        ("restart_keeps_clean_rows", _test_restart_keeps_clean_rows, "the short fetch after a restart takes the car out of the load, leaving clean stored rows clean"),
+        ("short_series_not_stored", _test_short_series_not_stored, "load older than a subtracted series is not stored and does not replace a stored row"),
+        ("missing_series_not_stored", _test_missing_series_not_stored, "no load is stored while a subtracted sensor has no history, but recent rows are still predicted from"),
+        ("gap_while_charging", _test_gap_while_charging, "a gap filled from load_power while the car charged unmetered is not stored"),
         ("fetch_future_channels", _test_fetch_future_channels, "_fetch_load_data temperature and rate future channels plus rate history merge"),
         ("shift_and_merge_channels", _test_shift_and_merge_channels, "_shift_channel, _merge_channel and _shift_fetch_data"),
         ("get_predictions_success", _test_get_predictions_success, "_get_predictions caches a predictor result"),
@@ -205,6 +212,236 @@ def _test_fetch_car_threshold():
     assert any("Car charging hold True" in message for message in base.log_messages)
     # Each 1.0 kWh step loses the capped car rate (7.5 kW = 0.625 kWh per 5 minutes).
     assert abs(result[0][0] - (1.0 - 7.5 * PREDICT_STEP / 60.0)) < 1e-6
+
+
+HOUSE_STEP = 0.02  # kWh the house uses in 5 minutes (0.24 kW)
+CAR_STEP = 0.3  # kWh the car takes in 5 minutes (3.6 kW, under the 6 kW car_charging_threshold)
+DAY = 24 * 60
+
+
+def _counter(step_energy, oldest, outage=None, reset=False):
+    """
+    A kWh counter as {minutes ago: reading}, rising by step_energy(minute) in each 5 minutes.
+
+    It is neither read nor rising in the outage, (newest, oldest), after which it carries on, or starts again from zero with reset.
+    """
+    readings = {}
+    total = 0.0
+    for minute in range(oldest, -1, -PREDICT_STEP):
+        if outage and outage[0] < minute < outage[1]:
+            continue
+        if outage and reset and minute == outage[0]:
+            total = 0.0
+        readings[minute] = round(total, 4)
+        if not (outage and minute == outage[1]):
+            total += step_energy(minute - PREDICT_STEP)
+    return readings
+
+
+def _recorder_component(sensors, **args):
+    """
+    Build a component whose histories are read by the real Fetch code from sensors, {entity id: (unit, {minutes ago: reading})}.
+
+    As Home Assistant does, a read opens with the state at the start of its window, which is just inside the days asked for.
+    """
+    base = _make_base(load_today=["sensor.load_today"], **args)
+    base.now_utc = datetime(2026, 1, 15, 12, 0, tzinfo=timezone.utc)
+    base.midnight_utc = base.now_utc.replace(hour=0)
+    base.minutes_now = 12 * 60
+    base.load_power_warn_lock = threading.Lock()
+    base.load_power_warned = {}
+
+    def history(entity_id, days=30, required=True, tracked=True):
+        """Return one sensor's records, oldest first, or an empty history for a sensor that is not recorded."""
+        unit, readings = sensors.get(entity_id, ("", {}))
+        window = days * DAY - 1
+        before = [minute for minute in readings if minute > window]
+        kept = {minute: value for minute, value in readings.items() if minute <= window}
+        if before:
+            kept[window] = readings[min(before)]
+        return [[{"state": str(kept[minute]), "last_updated": (base.now_utc - timedelta(minutes=minute)).isoformat(), "attributes": {"unit_of_measurement": unit}} for minute in sorted(kept, reverse=True)]]
+
+    base.get_history_wrapper = history
+    for name in ("minute_data_load", "minute_data_import_export", "fill_load_from_power", "load_counter_quantum", "new_load_power_runs"):
+        setattr(base, name, partial(getattr(Fetch, name), base))
+    return LoadMLComponent(base, load_ml_enable=True)
+
+
+def _store_rows(component, days, energy=HOUSE_STEP):
+    """Give a component the load rows a fetch half an hour ago stored."""
+    component.load_data = {minute: energy for minute in range(0, days * DAY, PREDICT_STEP)}
+    component.last_data_fetch = component.now_utc - timedelta(minutes=30)
+    component.data_ready = True
+
+
+def _coverage_warnings(component):
+    """The warnings logged about a subtracted series falling short of the load."""
+    return [message for message in component.base.log_messages if "is not stored for training" in message]
+
+
+def _test_restart_keeps_clean_rows():
+    """After a restart only two days are read; the car charging in them must come out of the load, not replace clean stored rows (GH#6263)."""
+
+    def charging(minute):
+        """The car charged from five hours ago until two hours ago."""
+        return CAR_STEP if 120 <= minute < 300 else 0.0
+
+    sensors = {
+        "sensor.load_today": ("kWh", _counter(lambda minute: HOUSE_STEP + charging(minute), 9 * DAY)),
+        "sensor.car": ("kWh", _counter(charging, 9 * DAY)),
+    }
+    component = _recorder_component(sensors, car_charging_energy=["sensor.car"])
+    _store_rows(component, 30)
+    component.startup_fetch_days = 2
+    _run_async(component._do_fetch())
+
+    assert len(component.load_data) == 30 * DAY / PREDICT_STEP + 6, "every row should be stored, got {}".format(len(component.load_data))
+    assert max(component.load_data.values()) < 2 * HOUSE_STEP, "car charging was stored: {}".format(max(component.load_data.values()))
+    assert abs(component.load_minutes_now - 144 * HOUSE_STEP) < CAR_STEP, component.load_minutes_now
+    assert not _coverage_warnings(component) and not component.load_data_estimates
+
+
+def _test_short_series_not_stored():
+    """Load older than a car, iBoost or load_exclude_energy series still holds that energy, so is never stored."""
+
+    def running(minute):
+        """The car (or other load) ran for two hours a day ago and again five days ago."""
+        return CAR_STEP if DAY <= minute < DAY + 120 or 5 * DAY <= minute < 5 * DAY + 120 else 0.0
+
+    recorded = 3 * DAY + 600  # a sensor first recorded 3 days and 10 hours ago
+    sensors = {
+        "sensor.load_today": ("kWh", _counter(lambda minute: HOUSE_STEP + running(minute), 9 * DAY)),
+        "sensor.other": ("kWh", _counter(running, recorded)),
+    }
+    for setting, value in (("car_charging_energy", ["sensor.other"]), ("iboost_energy_today", "sensor.other"), ("load_exclude_energy", {"heat_pump": "sensor.other"})):
+        for days_stored in (0, 30):
+            component = _recorder_component(sensors, **{setting: value})
+            if days_stored:
+                _store_rows(component, days_stored)
+            _run_async(component._do_fetch())
+            older = [component.load_data[minute] for minute in range(5 * DAY, 5 * DAY + 120, PREDICT_STEP) if minute in component.load_data]
+            assert older == [HOUSE_STEP] * (24 if days_stored else 0), "{}: energy that could not be subtracted was stored: {}".format(setting, older)
+            # The first reading of a run is spread back over the time the counter was still, so a step of it is not matched
+            covered = sum(component.load_data[minute] for minute in range(DAY, DAY + 120, PREDICT_STEP))
+            assert covered < 24 * HOUSE_STEP + 1.1 * CAR_STEP, "{}: the energy the series does cover should be subtracted: {}".format(setting, covered)
+            # Covered to the minute rather than in whole days, and older rows only as they were stored before
+            assert recorded - PREDICT_STEP in component.load_data, "{}: the load the series covers should be stored".format(setting)
+            assert (recorded in component.load_data) == bool(days_stored), "{}: only rows already stored should reach further back".format(setting)
+            warnings = _coverage_warnings(component)
+            assert len(warnings) == 1 and setting in warnings[0], warnings
+
+    # The warning is logged once until the series recovers
+    _run_async(component._do_fetch())
+    assert len(_coverage_warnings(component)) == 1
+    sensors["sensor.other"] = ("kWh", _counter(running, 9 * DAY))
+    _run_async(component._do_fetch())
+    assert not component.coverage_warned
+
+    # With the car hold off the car is left in the load, so how far back it was recorded does not matter
+    sensors["sensor.other"] = ("kWh", _counter(running, recorded))
+    component = _recorder_component(sensors, car_charging_energy=["sensor.other"], car_charging_hold=False)
+    _run_async(component._do_fetch())
+    assert abs(component.load_data[5 * DAY] - HOUSE_STEP - CAR_STEP) < 0.01 and not _coverage_warnings(component)
+
+
+def _test_missing_series_not_stored():
+    """While a sensor to subtract has no history nothing is stored, but the forecast is not made as if there had been no load."""
+    sensors = {
+        "sensor.load_today": ("kWh", _counter(lambda minute: HOUSE_STEP + (CAR_STEP if minute < 60 else 0.0), 9 * DAY)),
+        "sensor.car": ("kWh", _counter(lambda minute: CAR_STEP if minute < 60 else 0.0, 9 * DAY)),
+    }
+    for cars in (["sensor.gone"], ["sensor.car", "sensor.gone"]):
+        component = _recorder_component(sensors, car_charging_energy=cars)
+        _store_rows(component, 30)
+        _run_async(component._do_fetch())
+        assert min(component.load_data) == 30 and set(component.load_data.values()) == {HOUSE_STEP}, "the stored rows should only have moved on by half an hour"
+        assert len(_coverage_warnings(component)) == 1
+
+        component.model_valid = True
+        component.predictor.predict = Mock(return_value={0: 1.0})
+        component._get_predictions(component.now_utc, component.midnight_utc)
+        rows = component.predictor.predict.call_args.args[0]
+        assert min(rows) == 0 and all(rows[minute] > 0 for minute in range(0, DAY, PREDICT_STEP)), "the last day's load should have no holes to predict from"
+        assert rows[30] == HOUSE_STEP, "a stored row should be used before an estimate"
+        assert min(component.load_data) == 30, "an estimate must not be stored"
+
+    # A new install has nothing stored, so waits for the sensor rather than training on the car
+    component = _recorder_component(sensors, car_charging_energy=["sensor.gone"])
+    _run_async(component._do_fetch())
+    assert component.load_data == {} and component.load_data_age_days == 0
+
+    # A setting that names no sensor has nothing to wait for, nor has a pattern that matched none
+    for cars in ([None], ["re:(sensor.charger_[0-9]+_energy)"]):
+        component = _recorder_component(sensors, car_charging_energy=cars)
+        _run_async(component._do_fetch())
+        assert min(component.load_data) == 0 and not _coverage_warnings(component)
+
+
+def _test_gap_while_charging():
+    """Home Assistant going down while the car charges leaves a gap that load_power fills with the car still in it (GH#6263)."""
+    outage = (300, 420)
+    gap = range(outage[0], outage[1], PREDICT_STEP)
+
+    def charging(minute):
+        """The car charged from nine hours ago until Home Assistant came back five hours ago."""
+        return CAR_STEP if 300 <= minute < 540 else 0.0
+
+    def stopped(minute):
+        """The car charged from nine hours ago until just before the load sensor stopped."""
+        return CAR_STEP if 420 <= minute < 540 else 0.0
+
+    def run(car_energy, car_outage, power_outage, stored, reset=True, newest=0):
+        """
+        Fetch three days of history in which the load sensor stopped for the outage, into a component holding rows of the stored energy.
+
+        With newest, the fetch is made that many minutes earlier in the day.
+        """
+        power = {minute: (HOUSE_STEP + car_energy(minute)) * 12000 for minute in range(0, 3 * DAY + 1, PREDICT_STEP) if not (power_outage and outage[0] < minute < outage[1])}
+        sensors = {
+            "sensor.load_today": ("kWh", _counter(lambda minute: HOUSE_STEP + car_energy(minute), 3 * DAY, outage=outage, reset=reset)),
+            "sensor.car": ("kWh", _counter(car_energy, 3 * DAY, outage=car_outage, reset=reset)),
+            "sensor.load_power": ("W", power),
+        }
+        sensors = {name: (unit, {minute - newest: value for minute, value in readings.items() if minute >= newest}) for name, (unit, readings) in sensors.items()}
+        component = _recorder_component(sensors, car_charging_energy=["sensor.car"], load_power=["sensor.load_power"])
+        _store_rows(component, 1, energy=stored)
+        _run_async(component._do_fetch())
+        filled = any("filling using power integration" in message for message in component.base.log_messages)
+        assert filled == reset, "the gap should only be filled from load_power when the load sensor's reading fell: {}".format(component.base.log_messages)
+        return component
+
+    def left_out(component):
+        """Whether the fetch logged leaving out load filled while the car charged unmetered."""
+        return any("while the car was charging but its meter had stopped" in message for message in component.base.log_messages)
+
+    # The counters carried on from the same reading: the next rise is spread over the gap, so there is nothing to fill (#6649)
+    component = run(charging, outage, True, stored=HOUSE_STEP, reset=False)
+    assert max(component.load_data.values()) < CAR_STEP / 2 and not left_out(component)
+
+    # They started again from zero. What is in the gap was never metered, so it goes, including rows an earlier fetch stored
+    component = run(charging, outage, True, stored=HOUSE_STEP + CAR_STEP)
+    kept = [minute for minute in gap if minute in component.load_data]
+    assert not kept, "rows filled with the car's charging were stored: {}".format({minute: component.load_data[minute] for minute in kept})
+    assert max(component.load_data[minute] for minute in range(0, DAY, PREDICT_STEP) if minute in component.load_data) < CAR_STEP / 2
+    assert len([minute for minute in range(0, DAY, PREDICT_STEP) if minute not in component.load_data]) <= len(gap) + 2, "only the gap and the step either side should go"
+    assert component.load_minutes_now < 150 * HOUSE_STEP, "today's load should not count the charging: {}".format(component.load_minutes_now)
+    assert left_out(component)
+
+    # The sensors are still down, an hour into the gap: the newest rows are predicted from without the charging
+    component = run(charging, outage, True, stored=HOUSE_STEP, newest=360)
+    assert min(component.load_data) == 65, "the gap up to now should not be stored, got {}".format(min(component.load_data))
+    assert all(component.load_data_estimates[minute] < 2 * HOUSE_STEP for minute in range(0, 65, PREDICT_STEP)), component.load_data_estimates
+
+    # Only the load sensor stopped: the car's meter still takes the charging out of the filled load, so the rows are good
+    component = run(charging, None, False, stored=HOUSE_STEP)
+    assert all(component.load_data[minute] < CAR_STEP / 2 for minute in range(0, DAY, PREDICT_STEP)), "the gap should be stored without the car"
+    assert not left_out(component)
+
+    # The car had finished: load_power is the house alone, so the filled rows are good
+    component = run(stopped, outage, False, stored=0.0)
+    assert not left_out(component)
+    # car_subtraction() looks two steps either way, so the first two steps of the gap still lose a little to the charging before it
+    assert all(abs(component.load_data[minute] - HOUSE_STEP) < 0.01 for minute in gap[:-2]), [component.load_data.get(minute) for minute in gap]
 
 
 def _test_fetch_future_channels():

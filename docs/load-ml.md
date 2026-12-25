@@ -318,6 +318,12 @@ predbat:
 
 Other loads listed in [**load_exclude_energy**](apps-yaml.md#excluding-other-loads), such as a heat pump, are subtracted from the load history the model learns from too.
 
+Load is only stored for training where Predbat can take this energy out of it:
+
+- If a sensor you have set for the car, iBoost or an excluded load has less history than your load sensor, the older load is not stored. Any clean load already stored for those days is kept.
+- If one of these sensors has no history at all, no new load is stored until it does, so check that every sensor you list exists and is recorded by Home Assistant. Predbat logs a warning that starts `Warn: ML Component:` and names the setting.
+- If your load sensor stops while the car is charging, such as when Home Assistant is down, `load_power` is used to fill the gap. That power includes the car, so if the car's sensor stopped too, the gap is not stored.
+
 ## Setup Instructions
 
 ### Step 1: Verify Prerequisites

@@ -23,8 +23,8 @@ import asyncio
 import os
 from datetime import datetime, timezone, timedelta
 from component_base import ComponentBase
-from utils import get_now_from_cumulative, dp2, dp4, minute_data, load_exclude_entity_ids, load_exclude_split
-from load_predictor import LoadPredictor, MODEL_VERSION
+from utils import get_now_from_cumulative, dp2, dp4, minute_data, load_exclude_entity_ids, load_exclude_split, is_entity_id, MinuteArray
+from load_predictor import LoadPredictor, MODEL_VERSION, LOOKBACK_STEPS, CHUNK_MINUTES
 from const import TIME_FORMAT, PREDICT_STEP
 import json
 import traceback
@@ -35,6 +35,12 @@ PREDICTION_INTERVAL_SECONDS = 30 * 60  # 30 minutes between predictions
 
 # Database schema version - increment when the saved format changes to force a clean rebuild
 DATABASE_VERSION = 1
+
+# The least rate (kW) the car's meter must show before a gap in the load for the car to count as charging through it
+GAP_CHARGING_MIN_KW = 1.0
+
+# How far (minutes) a subtracted series can fall short of the load history before it is warned about
+COVERAGE_WARN_MINUTES = 60
 
 
 class LoadMLComponent(ComponentBase):
@@ -111,6 +117,12 @@ class LoadMLComponent(ComponentBase):
         self.startup_fetch_days = None
         # The load_exclude_energy sensors last logged as removed, so the line is logged again only when they change
         self.load_exclude_logged = None
+        # Estimates for the last day's load rows the last fetch could not store, only predicted from: never saved or trained on
+        self.load_data_estimates = {}
+        # Rows of the last fetch where load_power filled a gap with car charging that no meter recorded
+        self.load_unmetered = {}
+        # The subtracted series last warned about as not covering the load history, so each is logged once until it recovers
+        self.coverage_warned = set()
         self.load_ml_calculating = False
         # Cumulative load since local midnight, captured at fetch time along with the timestamp
         # it refers to so a stale snapshot can be detected if publishing is delayed across midnight
@@ -322,14 +334,117 @@ class LoadMLComponent(ComponentBase):
         """True when iBoost/diverter energy is to be subtracted from load history, re-read so a switch change is picked up without a restart."""
         return bool(self.get_arg("iboost_energy_subtract", True) and self.get_arg("iboost_energy_today", default=None, indirect=False))
 
+    def subtraction_covered(self, name, series, needed):
+        """
+        How many minutes back a series subtracted from the load really covers, warning once while that is short of needed.
+
+        Load older than this still holds the energy that should have been taken out of it, so it must not be stored (GH#6263).
+        A setting that names no sensor subtracts nothing, so it leaves all the load covered.
+        """
+        entities = self.get_arg(name, None, indirect=False)
+        if isinstance(entities, dict):
+            entities = list(entities.values())
+        elif not isinstance(entities, list):
+            entities = [entities]
+        # An re: pattern still here has matched no sensor, so like None it names none
+        if not any(is_entity_id(entity) and not entity.startswith("re:") for entity in entities):
+            return float("inf")
+
+        if not series:
+            covered = 0
+        elif isinstance(series, MinuteArray) and series.covered_minutes is not None:
+            covered = series.covered_minutes
+        else:
+            covered = max(series.keys())
+
+        if needed - covered < COVERAGE_WARN_MINUTES:
+            self.coverage_warned.discard(name)
+        elif name not in self.coverage_warned:
+            self.coverage_warned.add(name)
+            self.log(
+                "Warn: ML Component: {} ({}) covers {:.1f} of the {:.1f} days of load history, so the rest is not stored for training as that energy cannot be taken out of it. Check each sensor exists and is recorded".format(
+                    name, entities, covered / (24 * 60), needed / (24 * 60)
+                )
+            )
+        return covered
+
+    def find_unmetered_charging(self, load_measured, load_filled, car_energy, max_minute):
+        """
+        Find the load that fill_load_from_power() put in a gap while the car was charging and its meter had stopped too (GH#6263).
+
+        load_power includes the car, so when Home Assistant is down while the car charges the fill adds the charging, and the
+        car series, as good as flat over the same gap, cannot take it out. A gap is a flat run of the measured load long
+        enough for the fill to act on. It is unmetered from the first step where the filled load still holds the charging
+        seen just before the gap but the car's meter does not, through to its end. A car whose meter kept going, or that had
+        really stopped, is left alone. The steps at either side of the unmetered part are only partly in it, so go with it.
+
+        Returns {minute: the charging in that step in kWh}.
+        """
+        gap_size = max(self.get_arg("load_filter_threshold", self.plan_interval_minutes), PREDICT_STEP)
+        unmetered = {}
+        gap = []
+        for minute in range(0, max_minute + PREDICT_STEP, PREDICT_STEP):
+            if minute < max_minute and self.get_from_incrementing(load_measured, minute, PREDICT_STEP) == 0:
+                gap.append(minute)
+                continue
+            # The gap can also take in part of the step at each end, which is then not flat
+            if gap and (len(gap) + 2) * PREDICT_STEP > gap_size:
+                newest, oldest = gap[0], gap[-1]
+                charging = max(self.get_from_incrementing(car_energy, oldest + before, PREDICT_STEP) for before in range(PREDICT_STEP, 30 + PREDICT_STEP, PREDICT_STEP))
+                if charging >= GAP_CHARGING_MIN_KW * PREDICT_STEP / 60.0:
+                    for step in reversed(gap):
+                        if self.get_from_incrementing(car_energy, step, PREDICT_STEP) < charging / 2 <= self.get_from_incrementing(load_filled, step, PREDICT_STEP):
+                            for unmetered_step in range(max(newest - PREDICT_STEP, 0), step + 2 * PREDICT_STEP, PREDICT_STEP):
+                                unmetered[unmetered_step] = charging
+                            break
+            gap = []
+        return unmetered
+
+    def keep_clean_load(self, load_energy, covered, load_minutes_now):
+        """
+        Leave out the load rows that still hold energy that should have been subtracted, so they are never stored (GH#6263).
+
+        These are the rows older than covered and those in load_unmetered. Estimates of the last day's are kept to predict
+        from, as the predictor reads a missing row as no load at all. The load so far today is worked out again if any of
+        them are from today, using the row already stored where there is one.
+
+        Returns (the rows to store, load_minutes_now).
+        """
+        clean = {}
+        estimates = {}
+        for minute, energy in load_energy.items():
+            if minute in self.load_unmetered:
+                estimates[minute] = dp4(max(energy - self.load_unmetered[minute], 0.0))
+            elif minute + PREDICT_STEP > covered:
+                estimates[minute] = energy
+            else:
+                clean[minute] = energy
+        if not estimates:
+            return clean, load_minutes_now
+
+        lookback_minutes = (LOOKBACK_STEPS + 1) * CHUNK_MINUTES
+        self.load_data_estimates = {minute: energy for minute, energy in estimates.items() if minute < lookback_minutes}
+
+        minutes_today = self.minutes_since_day_start()
+        if min(estimates) < minutes_today:
+            stored = {minute: energy for minute, energy in (self.load_data or {}).items() if minute not in self.load_unmetered}
+            rows = {**estimates, **stored, **clean}
+            load_minutes_now = dp4(sum(rows.get(minute, 0.0) for minute in range(0, minutes_today, PREDICT_STEP)))
+        return clean, load_minutes_now
+
     async def _fetch_load_data(self):
         """
         Fetch and process load data from configured sensors.
+
+        Load that still holds energy that should have been subtracted is left out of load_minutes_dict, which can leave it
+        empty. load_data_estimates and load_unmetered are set to describe those rows.
 
         Returns:
             Tuple of (load_minutes_dict, age_days, load_minutes_now, pv_data, temperature_data, import_rates_data, export_rates_data)
             or (None, 0, 0, None, None, None, None) on failure
         """
+        self.load_data_estimates = {}
+        self.load_unmetered = {}
         if not self.ml_load_sensor:
             self.log("Warn: ML Component: No load sensor configured, cannot fetch load data")
             return None, 0, 0, None, None, None, None
@@ -351,7 +466,14 @@ class LoadMLComponent(ComponentBase):
             if not load_minutes:
                 self.log("Warn: ML Component: Failed to convert load history to minute data")
                 return None, 0, 0, None, None, None, None
+            # An N day read starts just inside N days, so N-1 whole days of load are kept. What is subtracted from the load is read
+            # a day deeper than that, as reading it to the same depth would fall just short
+            subtract_days = int(min(days_to_fetch, load_minutes_age + 1))
             days_to_fetch = min(days_to_fetch, load_minutes_age)
+            load_measured = load_minutes
+            load_window = int(min(max(load_minutes.keys()), days_to_fetch * 24 * 60))
+            load_window = (load_window // PREDICT_STEP) * PREDICT_STEP
+            covered = float("inf")  # Minutes back that every series subtracted from the load covers
 
             load_power_data = None
             if self.get_arg("load_power", default=None, indirect=False) and self.get_arg("load_power_fill_enable", True):
@@ -360,13 +482,15 @@ class LoadMLComponent(ComponentBase):
                 # ever-growing cumulative series, inflating fill_load_from_power gap-fills.
                 load_power_data, load_minutes_age = self.base.minute_data_load(load_time, "load_power", days_to_fetch, required_unit="W", load_scaling=1.0, interpolate=True, pad=False, clean_increment=False)
                 load_minutes = self.base.fill_load_from_power(load_minutes, load_power_data, load_time=load_time)
+            load_filled = load_minutes  # Kept as it was before anything is subtracted
 
             # Subtract iBoost/diverter energy as the standard load forecast does (get_filtered_load_window),
             # whether or not Predbat controls the diverter. Done before the car step so the car threshold test
             # judges diverter-free load, the same order as the standard path.
             iboost_energy = {}
             if self.iboost_subtract_active():
-                iboost_energy = self.base.minute_data_import_export(days_to_fetch, self.now_utc, "iboost_energy_today", required_unit="kWh", pad=False)
+                iboost_energy = self.base.minute_data_import_export(subtract_days, self.now_utc, "iboost_energy_today", required_unit="kWh", mark_covered=True)
+                covered = min(covered, self.subtraction_covered("iboost_energy_today", iboost_energy, load_window))
                 if iboost_energy:
                     self.log("ML Component: Applying iBoost energy subtraction")
                     load_minutes = self.iboost_subtraction(load_minutes, iboost_energy, step=PREDICT_STEP)
@@ -384,7 +508,13 @@ class LoadMLComponent(ComponentBase):
 
             car_charging_energy = {}
             if self.get_arg("car_charging_energy", default=None, indirect=False):
-                car_charging_energy = self.base.minute_data_import_export(days_to_fetch, self.now_utc, "car_charging_energy", scale=car_charging_energy_scale, required_unit="kWh", pad=False)
+                car_charging_energy = self.base.minute_data_import_export(subtract_days, self.now_utc, "car_charging_energy", scale=car_charging_energy_scale, required_unit="kWh", mark_covered=True)
+                if car_charging_hold:
+                    covered = min(covered, self.subtraction_covered("car_charging_energy", car_charging_energy, load_window))
+                    if car_charging_energy and load_power_data:
+                        self.load_unmetered = self.find_unmetered_charging(load_measured, load_filled, car_charging_energy, load_window)
+                        if self.load_unmetered:
+                            self.log("ML Component: Not storing {} minutes of load filled from load_power while the car was charging but its meter had stopped".format(len(self.load_unmetered) * PREDICT_STEP))
 
             # Other loads the user takes out of the load history (load_exclude_energy), whatever car_charging_hold
             # is set to, as get_filtered_load_window does. iboost_subtraction() takes any incrementing series.
@@ -400,7 +530,8 @@ class LoadMLComponent(ComponentBase):
             if exclude_entities:
                 # Padded, so a sensor with less history than another holds its oldest value rather than leaving a step
                 # in the summed series that would read as one interval's worth of excluded energy
-                exclude_energy = self.base.minute_data_import_export(int(days_to_fetch), self.now_utc, exclude_entities, required_unit="kWh")
+                exclude_energy = self.base.minute_data_import_export(subtract_days, self.now_utc, exclude_entities, required_unit="kWh", mark_covered=True)
+                covered = min(covered, self.subtraction_covered("load_exclude_energy", exclude_energy, load_window))
                 if exclude_energy:
                     if exclude_entities != self.load_exclude_logged:
                         self.log("ML Component: Removing load_exclude_energy {} from the load history".format(exclude_entities))
@@ -450,7 +581,7 @@ class LoadMLComponent(ComponentBase):
             for m in range(0, load_max_minute, PREDICT_STEP):
                 energy = self.get_from_incrementing(load_minutes_new, m, PREDICT_STEP, backwards=True)
                 load_energy_per_step[m] = dp4(energy)
-            load_minutes_new = load_energy_per_step
+            load_minutes_new, load_minutes_now = self.keep_clean_load(load_energy_per_step, covered, load_minutes_now)
 
             # PV Data
             if self.ml_pv_sensor:
@@ -687,7 +818,10 @@ class LoadMLComponent(ComponentBase):
         async with self.data_lock:
             self._shift_fetch_data()
             load_data, age_days, load_minutes_now, pv_data, temperature_data, import_rates_data, export_rates_data = await self._fetch_load_data()
-            if load_data:
+            if load_data is not None:
+                if self.load_data and self.load_unmetered:
+                    # Nothing ever measured these, so a row an earlier fetch stored for one holds the charging too
+                    self.load_data = {minute: energy for minute, energy in self.load_data.items() if minute not in self.load_unmetered}
                 self._merge_fetch_data(load_data, age_days, load_minutes_now, pv_data, temperature_data, import_rates_data, export_rates_data)
             else:
                 self.log("Warn: ML Component: Failed to fetch load data, no data was returned.")
@@ -756,8 +890,9 @@ class LoadMLComponent(ComponentBase):
             self.log("ML Component: Generating predictions load data age {:.1f} days, {} data points".format(self.load_data_age_days, len(self.load_data) if self.load_data else 0))
             if 0:
                 self._log_prediction_input_table(now_utc)
+            # Stored rows win, the estimates only fill recent rows that could not be stored
             predictions = self.predictor.predict(
-                self.load_data,
+                self._merge_channel(self.load_data_estimates, self.load_data),
                 now_utc,
                 midnight_utc,
                 pv_minutes=self.pv_data,

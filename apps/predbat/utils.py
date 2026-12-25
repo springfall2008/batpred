@@ -320,7 +320,11 @@ class MinuteArray:
     get_from_incrementing and get_now_from_cumulative so no callers need updating.
 
     Only suitable when the key range is contiguous from 0 to size-1 (i.e. after smoothing).
+
+    covered_minutes, only set where the reader asked for it, is how many minutes back every sensor in the series was really read.
     """
+
+    covered_minutes = None
 
     def __init__(self, data, size):
         """Initialise from an existing dense dict, pre-allocated to size entries."""
@@ -1862,6 +1866,29 @@ def convert_temperature(value, unit, required_unit):
     if scale_to == "K":
         return celsius + 273.15
     return celsius
+
+
+def history_depth_minutes(history, now):
+    """
+    How many minutes back from now a sensor's history (oldest record first) starts to say what the sensor read.
+
+    An unavailable record says nothing, so this is the age of the oldest numeric reading. A sensor with no numeric
+    reading at all is a device that was off throughout, so its oldest record of any kind is used.
+    """
+    oldest = None
+    for item in history:
+        try:
+            age = int((now - str2time(item["last_updated"]).replace(second=0, microsecond=0)).total_seconds() / 60)
+        except (KeyError, ValueError, TypeError):
+            continue
+        if oldest is None:
+            oldest = age
+        try:
+            float(item["state"])
+        except (KeyError, ValueError, TypeError):
+            continue
+        return max(age, 0)
+    return max(oldest or 0, 0)
 
 
 def minute_data(
