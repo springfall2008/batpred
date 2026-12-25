@@ -4411,6 +4411,8 @@ chart.render();
         series = {
             "battery": self.get_entity_results(self.prefix + ".battery_power_best"),
             "solar": self.get_entity_results(self.prefix + ".pv_power_best"),
+            # The same forecast less the solar the plan expects to lose to the inverter or export limit
+            "solar_after_clipping": self.get_entity_results(self.prefix + ".pv_power_after_clipping_best"),
             # Prediction stores import as positive, while Predbat's live power
             # convention uses negative import and positive export. Normalise the
             # chart API so forecast and live power use the same direction.
@@ -4887,6 +4889,12 @@ chart.render();
                 {"name": "grid forecast", "data": grid_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#eb2323"},
                 {"name": "load forecast", "data": load_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#3291a8"},
             ]
+            # Solar left after the inverter and export limits, only drawn when the plan expects to lose some. It goes
+            # in ahead of the pv forecast, so the forecast is drawn over it and it shows only where the two part.
+            pv_after_clipping = self.get_entity_results(self.prefix + ".pv_power_after_clipping_best")
+            if pv_after_clipping and pv_after_clipping != pv_power_best:
+                position = [series["name"] for series in series_data].index("pv forecast")
+                series_data.insert(position, {"name": "pv forecast after clipping", "data": pv_after_clipping, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#e8972c"})
             text += self.render_chart(series_data, "kW", "Today and Best Forecast Power", now_str)
         elif chart == "Cost":
             series_data = [
