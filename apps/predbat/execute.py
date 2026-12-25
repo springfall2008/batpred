@@ -998,7 +998,7 @@ class Execute:
                             pv_window_kwh=pv_window_kwh,
                             low_power_pv_threshold_w=self.low_power_pv_threshold_w,
                             solar_full_rate=self.set_charge_low_power_solar_full_rate,
-                            full_hysteresis_active=getattr(inverter, "full_hysteresis_active", False),
+                            full_hysteresis_active=bool(inverter.full_hysteresis_active),
                         )
                         new_charge_rate = int(new_charge_rate * MINUTE_WATT)
 
@@ -1825,8 +1825,7 @@ class Execute:
         This is purely derived from the per-inverter flags (the source of truth, persisted individually
         by each Inverter) - it is not itself restored from a sensor.
         """
-        self.battery_full_hysteresis_active = any(getattr(inverter, "full_hysteresis_active", False) for inverter in self.inverters)
-        # Else: SoC is inside the hysteresis band - leave the existing state alone either way
+        self.battery_full_hysteresis_active = any(inverter.full_hysteresis_active for inverter in self.inverters)
 
     def fetch_inverter_data(self, quick=False):
         """

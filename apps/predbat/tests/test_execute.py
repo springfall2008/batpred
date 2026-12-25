@@ -24,6 +24,7 @@ class ActiveTestInverter:
         # Read every minute, as Inverter leaves it for any type without a reading_interval_minutes_arg
         self.inv_reading_interval_s = None
         self.id = id
+        self.full_hysteresis_active = None  # as Inverter: not computed until update_status() has run
         self.isCharging = False
         self.isExporting = False
         self.pause_charge = False

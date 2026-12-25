@@ -342,6 +342,9 @@ Example charging curve from a GivEnergy 9.5kWh battery with the latest firmware 
     100 : 0.24
 ```
 
+A curve only slows charging down. If your inverter drops the charge current to 0A at 100% SoC and will not charge again until SoC has fallen a few percent, a curve cannot model that, so use
+**input_number.predbat_battery_soc_full_hysteresis** instead (see [Inverter control options](customisation.md#inverter-control-options)).
+
 - **battery_discharge_power_curve** - a tail-off in discharging at low SoC%, entered the same way as a series of steps of % of max discharge rate for each SoC percentage.
 
 - **battery_charge_power_curve_default** / **battery_discharge_power_curve_default** - used in place of the curve above when that curve is not set.

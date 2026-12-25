@@ -14,8 +14,9 @@ Tests for the battery_soc_full_hysteresis feature.
 Some inverters clamp their real max charge current to (near) zero once SoC reaches 100%, and will
 not resume accepting charge current until SoC has dropped a few percent below full. These tests
 cover:
-  - find_charge_rate() and get_charge_rate_curve_cached()'s clamp to 0.0 (the shared choke point
-    used by every charging path: scheduled grid charging, PV self-consumption, export recapture).
+  - find_charge_rate()'s clamp to 0.0 for scheduled charging. The plan simulation's PV and export
+    charging paths apply the same latch themselves (prediction.py, prediction_kernel.cpp) and are
+    covered by the kernel parity test.
   - Inverter.update_full_hysteresis()'s per-inverter state tracking (each inverter's own BMS clamps
     independently, so this cannot be tracked as one fleet-wide flag) and its restart persistence.
   - Kernel vs Python engine parity for the hysteresis-active scenario.
@@ -24,8 +25,9 @@ Every test that mutates the shared my_predbat/ha_interface fixture restores what
 finally block, since the test runner passes the same fixture instance to every test in sequence.
 """
 
-from utils import find_charge_rate, get_charge_rate_curve_cached
+from utils import find_charge_rate
 from const import MINUTE_WATT
+from types import SimpleNamespace
 from inverter import Inverter
 
 
@@ -87,29 +89,6 @@ def test_find_charge_rate_hysteresis_clamps_to_zero(my_predbat):
     )
     if best_rate == 0.0:
         print("**** ERROR: find_charge_rate should not clamp when full_hysteresis_active is not passed (default False) ****")
-        failed = 1
-
-    return failed
-
-
-def test_get_charge_rate_curve_cached_hysteresis_clamps_to_zero(my_predbat):
-    """
-    find_charge_rate() only covers scheduled grid charging. PV self-consumption charging and export
-    recapture in the plan simulation (prediction.py) call get_charge_rate_curve_cached() directly,
-    bypassing find_charge_rate() entirely - so the clamp must also live in get_charge_rate_curve_cached
-    itself, the one function every charging path shares. This proves that directly, independent of
-    which path calls it.
-    """
-    failed = 0
-    rate = get_charge_rate_curve_cached(9.7, 2500 / MINUTE_WATT, 10.0, 2500 / MINUTE_WATT, (), 200 / MINUTE_WATT, full_hysteresis_active=True)
-    if rate != 0.0:
-        print("**** ERROR: get_charge_rate_curve_cached should return 0.0 when full_hysteresis_active, got {} ****".format(rate))
-        failed = 1
-
-    # And confirm it behaves normally (nonzero) when the flag is absent/False - opt-in only.
-    rate_normal = get_charge_rate_curve_cached(9.7, 2500 / MINUTE_WATT, 10.0, 2500 / MINUTE_WATT, (), 200 / MINUTE_WATT)
-    if rate_normal <= 0.0:
-        print("**** ERROR: get_charge_rate_curve_cached should charge normally without full_hysteresis_active, got {} ****".format(rate_normal))
         failed = 1
 
     return failed
@@ -415,51 +394,126 @@ def test_record_status_preserves_hysteresis_when_no_inverters(my_predbat):
 
 def test_dashboard_display_reflects_hysteresis_band(my_predbat):
     """
-    get_charge_rate_kw() (the dashboard's per-window planned-rate display) must:
-      - do nothing when the feature is disabled (default hysteresis=0), even if a window's soc
-        happens to sit at exactly soc_max
-      - show a suppressed (0) rate for a window whose soc, per the plan's own simulation, is
-        anywhere inside the hysteresis band below 100% - not only the exact 100% leading edge -
-        since a suppressed charge leaves soc stuck inside the band rather than pinned at soc_max
+    get_charge_rate_kw() (the dashboard's per-window planned-rate display) must agree with the latch the
+    plan simulation used, not with a spatial test of the SoC:
+      - nothing changes when the feature is disabled (hysteresis=0), even with soc at soc_max
+      - a window at 100% SoC shows 0, and so does a later slot still inside the band after the latch set
+      - a charge that is only passing up through the band (never reached 100%) shows its real rate
+      - once SoC has fallen to 100% minus the band the latch has cleared and the rate is real again
+      - a live seed of active holds the latch while SoC sits inside the band
     """
     failed = 0
     from tests.test_infra import reset_inverter
 
     original_hysteresis = my_predbat.battery_soc_full_hysteresis
+    original_active = my_predbat.battery_full_hysteresis_active
+    original_soc_best = my_predbat.predict_soc_best
     try:
         reset_inverter(my_predbat)
         my_predbat.soc_max = 10.0
         my_predbat.battery_rate_max_charge = 2500 / MINUTE_WATT
-        my_predbat.charge_window_best = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + 30}]
+        my_predbat.charge_window_best = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + 60}]
         my_predbat.charge_limit_best = [my_predbat.soc_max]
         my_predbat.set_charge_low_power = False
+        my_predbat.battery_full_hysteresis_active = False
 
-        # Disabled (default): a window sitting exactly at soc_max must still show a real (nonzero)
-        # planned rate - the feature must have zero effect on everyone who has not opted in.
-        my_predbat.battery_soc_full_hysteresis = 0
-        my_predbat.predict_soc_best = {0: my_predbat.soc_max}
-        rate_disabled = my_predbat.get_charge_rate_kw(0, my_predbat.minutes_now, 0, {})
-        if rate_disabled <= 0:
-            print("**** ERROR: with hysteresis disabled, dashboard rate at soc_max should be nonzero (unaffected), got {} ****".format(rate_disabled))
-            failed = 1
+        def rate_at(minute, soc_by_minute, hysteresis=3.0):
+            my_predbat.battery_soc_full_hysteresis = hysteresis
+            my_predbat.predict_soc_best = soc_by_minute
+            return my_predbat.get_charge_rate_kw(0, my_predbat.minutes_now + minute, minute, {})
 
-        # Enabled, soc stuck at 98% (within a 3% band, not at exactly 100%) - the previous bug only
-        # caught soc==100% exactly, so this is the case it missed.
-        my_predbat.battery_soc_full_hysteresis = 3.0
-        my_predbat.predict_soc_best = {0: 9.8}
-        rate_within_band = my_predbat.get_charge_rate_kw(0, my_predbat.minutes_now, 0, {})
-        if rate_within_band != 0:
-            print("**** ERROR: with hysteresis enabled and soc at 98% (within a 3% band), dashboard rate should be 0, got {} ****".format(rate_within_band))
-            failed = 1
-
-        # Enabled, soc well outside the band (80%) - should show a normal nonzero rate.
-        my_predbat.predict_soc_best = {0: 8.0}
-        rate_outside_band = my_predbat.get_charge_rate_kw(0, my_predbat.minutes_now, 0, {})
-        if rate_outside_band <= 0:
-            print("**** ERROR: with hysteresis enabled and soc at 80% (outside the band), dashboard rate should be nonzero, got {} ****".format(rate_outside_band))
-            failed = 1
+        checks = [
+            ("disabled: soc at soc_max is unaffected", rate_at(0, {0: 10.0}, hysteresis=0), True),
+            ("soc at 100% latches", rate_at(0, {0: 10.0}), False),
+            ("held inside the band after reaching 100%", rate_at(10, {0: 10.0, 5: 9.9, 10: 9.8}), False),
+            ("charging up through the band never latches", rate_at(5, {0: 9.0, 5: 9.8}), True),
+            ("cleared once soc is at 100% minus the band", rate_at(15, {0: 10.0, 5: 9.8, 10: 8.0, 15: 7.0}), True),
+        ]
+        my_predbat.battery_full_hysteresis_active = True
+        checks.append(("live seed active holds the latch inside the band", rate_at(0, {0: 9.8}), False))
+        checks.append(("live seed is cleared once soc is below the band", rate_at(5, {0: 9.8, 5: 6.5}), True))
+        for name, rate, expect_nonzero in checks:
+            if (rate > 0) != expect_nonzero:
+                print("**** ERROR: dashboard rate - {}: expected {}, got {} ****".format(name, "nonzero" if expect_nonzero else "0", rate))
+                failed = 1
     finally:
         my_predbat.battery_soc_full_hysteresis = original_hysteresis
+        my_predbat.battery_full_hysteresis_active = original_active
+        my_predbat.predict_soc_best = original_soc_best
+
+    return failed
+
+
+def test_record_status_keeps_persisted_latch_for_unread_inverter(my_predbat):
+    """
+    An inverter's full_hysteresis_active is None until its first update_status() has run. If record_status()
+    is called in that window (the first cycle raised before update_status) it must carry the persisted entry
+    forward, not publish None or False over the latch the feature exists to keep across a restart. An
+    inverter whose flag has been computed publishes that value.
+    """
+    failed = 0
+    status_entity = my_predbat.prefix + ".status"
+    original_status = my_predbat.ha_interface.dummy_items.get(status_entity)
+    original_inverters = my_predbat.inverters
+
+    try:
+        my_predbat.ha_interface.dummy_items[status_entity] = {"state": "Idle", "battery_full_hysteresis_active": {"0": True, "1": True}}
+        # Only .id and .full_hysteresis_active are read, so light stand-ins avoid needing a second configured inverter
+        unread = SimpleNamespace(id=0, full_hysteresis_active=None)
+        computed = SimpleNamespace(id=1, full_hysteresis_active=False)
+        my_predbat.inverters = [unread, computed]
+        my_predbat.record_status("Error: Exception raised", had_errors=True)
+        published = my_predbat.ha_interface.dummy_items[status_entity].get("battery_full_hysteresis_active")
+        if published != {"0": True, "1": False}:
+            print("**** ERROR: unread inverter should keep its persisted latch and a computed one publish its own, got {} ****".format(published))
+            failed = 1
+
+        # No persisted entry for an unread inverter: not active.
+        my_predbat.ha_interface.dummy_items[status_entity] = {"state": "Idle"}
+        my_predbat.record_status("Error: Exception raised", had_errors=True)
+        published = my_predbat.ha_interface.dummy_items[status_entity].get("battery_full_hysteresis_active")
+        if published != {"0": False, "1": False}:
+            print("**** ERROR: unread inverter with nothing persisted should publish False, got {} ****".format(published))
+            failed = 1
+    finally:
+        my_predbat.inverters = original_inverters
+        if original_status is None:
+            my_predbat.ha_interface.dummy_items.pop(status_entity, None)
+        else:
+            my_predbat.ha_interface.dummy_items[status_entity] = original_status
+
+    return failed
+
+
+def test_battery_full_hysteresis_aggregate(my_predbat):
+    """
+    update_battery_full_hysteresis_aggregate() seeds the single combined simulated battery: active if ANY
+    inverter's latch is set. One inverter full and one at 50% is active; both clear is not; an inverter whose
+    flag has not been computed yet (None) does not count as active.
+    """
+    failed = 0
+    original_inverters = my_predbat.inverters
+    original_active = my_predbat.battery_full_hysteresis_active
+    try:
+        full = SimpleNamespace(id=0, full_hysteresis_active=True)
+        half = SimpleNamespace(id=1, full_hysteresis_active=False)
+        unread = SimpleNamespace(id=2, full_hysteresis_active=None)
+
+        for name, inverters, expect in (
+            ("one full, one at 50%", [full, half], True),
+            ("both clear", [half, half], False),
+            ("an unread inverter is not active", [half, unread], False),
+            ("full alongside an unread one", [unread, full], True),
+            ("no inverters", [], False),
+        ):
+            my_predbat.inverters = inverters
+            my_predbat.update_battery_full_hysteresis_aggregate()
+            if my_predbat.battery_full_hysteresis_active is not expect:
+                print("**** ERROR: hysteresis aggregate - {}: expected {}, got {} ****".format(name, expect, my_predbat.battery_full_hysteresis_active))
+                failed = 1
+    finally:
+        my_predbat.inverters = original_inverters
+        my_predbat.battery_full_hysteresis_active = original_active
 
     return failed
 

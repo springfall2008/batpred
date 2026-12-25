@@ -1363,6 +1363,30 @@ class Output:
 
         return sentence
 
+    def full_hysteresis_latch_at(self, minute_relative):
+        """
+        Whether the battery-full hysteresis latch is set at a forecast minute, as run_prediction() had it.
+
+        The simulation sets the latch when the simulated SoC reaches 100%, holds it while SoC is inside the
+        battery_soc_full_hysteresis band and clears it once SoC is at or below 100% minus the band. It does NOT set it
+        for a charge that is only passing up through the band. This replays that rule over predict_soc_best, from the
+        same live seed, so the plan display agrees with the plan.
+        """
+        hysteresis = self.battery_soc_full_hysteresis
+        if not hysteresis or self.soc_max <= 0:
+            return False
+        latch = bool(self.battery_full_hysteresis_active)
+        for minute in range(0, minute_relative + 1, PREDICT_STEP):
+            soc = self.predict_soc_best.get(minute)
+            if soc is None:
+                continue
+            soc_percent = soc / self.soc_max * 100.0
+            if soc_percent >= 100.0:
+                latch = True
+            elif soc_percent <= (100.0 - hysteresis):
+                latch = False
+        return latch
+
     def get_charge_rate_kw(self, charge_window_n, minute_start, minute_relative_start, pv_forecast_minute_step):
         """
         Work out the actual planned charge rate (kW) for a charge_window_best slot. Unlike export,
@@ -1394,12 +1418,9 @@ class Output:
             pv_window_kwh=pv_window_kwh,
             low_power_pv_threshold_w=self.low_power_pv_threshold_w,
             solar_full_rate=self.set_charge_low_power_solar_full_rate,
-            # Derived from configured hysteresis and this window's soc trajectory (predict_soc_best,
-            # the actual simulation result): treats the whole band below 100% as potentially active,
-            # not just the exact leading edge at soc==100%, since a suppressed charge leaves soc stuck
-            # somewhere inside the band rather than pinned at exactly soc_max. Gated on the feature
-            # actually being enabled, so this has no effect for the default (hysteresis=0) case.
-            full_hysteresis_active=(self.battery_soc_full_hysteresis > 0 and self.soc_max > 0 and (soc / self.soc_max * 100.0) >= (100.0 - self.battery_soc_full_hysteresis)),
+            # The latch the simulation itself used at this minute (see full_hysteresis_latch_at), so a charge
+            # that is merely passing up through the band shows its real rate and only a held latch shows 0.
+            full_hysteresis_active=self.full_hysteresis_latch_at(minute_relative_start),
         )
         # The prediction then clamps the grid side of the charge at the inverter limit (less inverter
         # losses); a hybrid can add DC-coupled PV on top of that, an AC-coupled inverter cannot.
@@ -3182,12 +3203,24 @@ class Output:
         dashboard_item replaces the whole attributes dict on each call, so EVERY write to the status
         sensor must include these or the persisted state is wiped.
         """
+        persisted = self.get_state_wrapper(self.prefix + ".status", attribute="battery_full_hysteresis_active", default={})
+        if not isinstance(persisted, dict):
+            persisted = {}
         if self.inverters:
-            hysteresis_status = {str(inverter.id): getattr(inverter, "full_hysteresis_active", False) for inverter in self.inverters}
+            # An inverter's flag is None until its first update_status() has run (see Inverter.update_full_hysteresis),
+            # e.g. when the first cycle raised before that. That is "not computed yet", not "not active", so carry the
+            # persisted entry forward rather than overwriting the latch this feature exists to keep across a restart.
+            hysteresis_status = {}
+            for inverter in self.inverters:
+                key = str(inverter.id)
+                if inverter.full_hysteresis_active is None:
+                    hysteresis_status[key] = bool(persisted.get(key, False))
+                else:
+                    hysteresis_status[key] = inverter.full_hysteresis_active
         else:
             # Inverters not fetched yet (e.g. an early startup error before the first fetch_inverter_data())
             # - preserve whatever was last persisted rather than overwriting it with an empty dict.
-            hysteresis_status = self.get_state_wrapper(self.prefix + ".status", attribute="battery_full_hysteresis_active", default={})
+            hysteresis_status = persisted
         return {
             "battery_full_hysteresis_active": hysteresis_status,
             "battery_full_hysteresis_active_any": self.battery_full_hysteresis_active,

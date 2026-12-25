@@ -1265,6 +1265,7 @@ CONFIG_ITEMS = [
     {
         "name": "battery_soc_full_hysteresis",
         "friendly_name": "Battery SoC Full Hysteresis",
+        "description": "For inverters that drop their max charge current to 0A at 100% SoC and only accept charge again once SoC has fallen a few percent. The percentage below 100% that SoC must drop to before Predbat plans and commands charging again. 0 turns it off.",
         "type": "input_number",
         "min": 0,
         "max": 20,

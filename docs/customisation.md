@@ -623,6 +623,16 @@ exported and bought back later. Turn it Off if you want low-power charging to ap
 very cheap, since the solar the throttled rate spills then costs nothing to replace. Be aware that on a sunny day this can export or clip a significant amount of
 solar, so leave it On unless you specifically want the slow charge.
 
+**input_number.predbat_battery_soc_full_hysteresis** (expert mode, default 0 which is off) For inverters that drop their maximum charge current to 0A once the battery reaches 100% SoC
+and will not accept charge again until SoC has fallen a few percent (for example below about 97%), as reported on some Fox inverters in
+[#2513](https://github.com/springfall2008/batpred/issues/2513). Set it to the size of that gap in percent, e.g. 3 if charging resumes below 97%.
+Once an inverter's SoC reaches 100% Predbat treats its charge rate as zero, in both the plan and live control, until that inverter's SoC has dropped to 100% minus this
+value. The plan therefore stops counting on charge the inverter will not deliver, and live control stops commanding it. The state is tracked per inverter and kept across a restart.
+Charging a battery up through the band does not trigger it, only reaching 100% does.
+Use this when the inverter really refuses charge current near full. If instead the battery just charges more slowly near the top, a
+[charge curve](apps-yaml-advanced.md#battery-chargedischarge-curves) (**battery_charge_power_curve**) describes that better, and capping **best_soc_max** below 100% is a
+simpler workaround if you do not need the battery to reach full.
+
 **switch.predbat_set_export_low_power** Enables low-power exporting. When it is On, Predbat can plan a forced export at 70%, 50% or 30% of the battery's maximum
 discharge rate as well as at full rate, and uses the lower rate where it still reaches the planned export target, spreading the same export over a longer time. Off by default.
 
