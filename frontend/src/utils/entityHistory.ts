@@ -48,13 +48,22 @@ export type EntityHistoryData = {
 export const HISTORY_DAYS = [1, 2, 3, 4, 5, 7, 10, 14, 21, 30, 60, 90]
 const DEFAULT_DAYS = 7
 
+/** Whether an entity's state (attribute null) or one of its attributes is chosen. */
+export function isSelected(selections: EntitySelection[], entity_id: string, attribute: string | null) {
+  return selections.some((selection) => selection.entity_id === entity_id && selection.attribute === attribute)
+}
+
 /** Read the chosen entities, attributes and days from a page address, which has the same form as the classic page's. */
 export function parseHistoryQuery(search: string): { selections: EntitySelection[], days: number } {
   const query = new URLSearchParams(search)
   const attributes = query.getAll('entity_attribute')
-  const selections = query.getAll('entity_id').flatMap((entity_id, index) => (
-    entity_id ? (attributes[index] ?? '').split(',').map((attribute) => ({ entity_id, attribute: attribute.trim() || null })) : []
-  ))
+  const selections: EntitySelection[] = []
+  query.getAll('entity_id').forEach((entity_id, index) => {
+    for (const name of entity_id ? (attributes[index] ?? '').split(',') : []) {
+      const attribute = name.trim() || null
+      if (!isSelected(selections, entity_id, attribute)) selections.push({ entity_id, attribute })
+    }
+  })
   const days = Number(query.get('days'))
   return { selections, days: HISTORY_DAYS.includes(days) ? days : DEFAULT_DAYS }
 }
@@ -76,6 +85,15 @@ export function historyQuery(selections: EntitySelection[], days: number) {
 export function columnName({ entity_id, attribute }: EntitySelection, entities: HistoryEntity[]) {
   const entity = entities.find((item) => item.entity_id === entity_id)
   return `${entity?.name ?? entity_id}${attribute ? ` - ${attribute}` : ''}${entity?.unit ? ` (${entity.unit})` : ''}`
+}
+
+/** The table as CSV: its half-hour rows, without the hidden unchanged ones or the 5-minute slots, as the classic page's download has. */
+export function historyCsv({ columns, entities, rows }: EntityHistoryData) {
+  const lines = [
+    ['Time', ...columns.map((column) => columnName(column, entities))],
+    ...rows.map(({ time, cells }) => [time, ...cells.map(([value]) => value)])
+  ]
+  return lines.map((line) => line.map((value) => `"${value.replaceAll('"', '""')}"`).join(',')).join('\n')
 }
 
 /** A length of time in ms as days, hours and minutes, such as "1d 2h 5m". */

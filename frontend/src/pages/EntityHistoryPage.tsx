@@ -1,22 +1,33 @@
 import { useCallback, useEffect, useState } from 'react'
 
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
-import { faArrowLeft, faRotate } from '@fortawesome/free-solid-svg-icons'
+import { faArrowLeft, faPlus, faRotate } from '@fortawesome/free-solid-svg-icons'
 
-import EntityControl from '../components/EntityControl'
 import { HistoryLineChart, HistoryTimelineChart } from '../components/EntityHistoryCharts'
+import EntityHistoryCard from '../components/EntityHistoryCard'
 import EntityHistoryTable from '../components/EntityHistoryTable'
-import { HISTORY_DAYS, historyQuery, parseHistoryQuery, type EntityHistoryData } from '../utils/entityHistory'
+import EntityPicker from '../components/EntityPicker'
+import { HISTORY_DAYS, historyCsv, historyQuery, parseHistoryQuery, type EntityHistoryData, type EntitySelection } from '../utils/entityHistory'
 
 import './EntityHistoryPage.css'
 
-/** Chart and list the history of the entity in the page address, with a control to change it. */
+/** Save text as a file from the browser. */
+function download(text: string, type: string, name: string) {
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob([text], { type }))
+  link.download = name
+  link.click()
+  URL.revokeObjectURL(link.href)
+}
+
+/** Chart and list the history of the entities and attributes in the page address, with controls to change them. */
 export default function EntityHistoryPage() {
   const [{ selections, days }, setChoice] = useState(() => parseHistoryQuery(window.location.search))
   const [data, setData] = useState<EntityHistoryData | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [revision, setRevision] = useState(0)
+  const [picking, setPicking] = useState(false)
   const query = historyQuery(selections, days)
 
   useEffect(() => {
@@ -43,7 +54,9 @@ export default function EntityHistoryPage() {
   }, [query, revision])
 
   const refresh = useCallback(() => setRevision((current) => current + 1), [])
-  const single = data?.entities.length === 1 ? data.entities[0] : null
+  const select = (next: EntitySelection[]) => setChoice((current) => ({ ...current, selections: next }))
+  const chosen = [...new Set(selections.map(({ entity_id }) => entity_id))]
+  const single = chosen.length === 1 ? chosen[0] : null
   const hasHistory = Boolean(data && (data.charts.length || data.rows.length))
 
   return (
@@ -51,13 +64,14 @@ export default function EntityHistoryPage() {
       <header className="entity-history-header">
         <div>
           <a href="./entity"><FontAwesomeIcon icon={faArrowLeft} /> Entities</a>
-          <h1>{single?.name ?? selections[0]?.entity_id}</h1>
-          {single && <code>{single.entity_id}</code>}
+          <h1>{single ? data?.entities.find(({ entity_id }) => entity_id === single)?.name ?? single : `${chosen.length} entities`}</h1>
+          {single && <code>{single}</code>}
         </div>
         <div className="entity-history-actions">
           <label>History <select value={days} onChange={(event) => { const next = Number(event.target.value); setChoice((current) => ({ ...current, days: next })) }}>
             {HISTORY_DAYS.map((option) => <option key={option} value={option}>{option} {option === 1 ? 'day' : 'days'}</option>)}
           </select></label>
+          <button type="button" onClick={() => setPicking(true)}><FontAwesomeIcon icon={faPlus} /> Add entity</button>
           <button type="button" onClick={refresh} disabled={loading}><FontAwesomeIcon icon={faRotate} /> Refresh</button>
         </div>
       </header>
@@ -65,19 +79,7 @@ export default function EntityHistoryPage() {
       {error && <div className="entity-history-error" role="alert">Unable to load the history: {error}</div>}
       {!data && !error && <p className="entity-history-message" role="status">Loading history…</p>}
 
-      {single && (
-        <div className="entity-history-card entity-history-current">
-          <strong>{single.state === null ? 'Unavailable' : `${single.state}${single.unit ? ` ${single.unit}` : ''}`}</strong>
-          {single.last_updated && <span>Updated {new Date(single.last_updated).toLocaleString()}</span>}
-          <EntityControl entity={single} onSaved={refresh} />
-          {Object.keys(single.attributes).length > 0 && (
-            <details>
-              <summary>Attributes</summary>
-              <dl>{Object.entries(single.attributes).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
-            </details>
-          )}
-        </div>
-      )}
+      {data?.entities.map((entity) => <EntityHistoryCard key={entity.entity_id} entity={entity} selections={selections} onSelect={select} onSaved={refresh} />)}
 
       {data?.charts.map((chart) => (
         <section className="entity-history-card" key={chart.unit} aria-label={`History chart${chart.unit ? `, ${chart.unit}` : ''}`}>
@@ -87,8 +89,9 @@ export default function EntityHistoryPage() {
         </section>
       ))}
 
-      {data && data.rows.length > 0 && <EntityHistoryTable data={data} key={query} />}
+      {data && data.rows.length > 0 && <EntityHistoryTable data={data} onDownload={() => download(historyCsv(data), 'text/csv', 'entity_history.csv')} key={query} />}
       {data && !hasHistory && <p className="entity-history-message">No history was found. Home Assistant may not record this entity.</p>}
+      {picking && <EntityPicker chosen={chosen} onClose={() => setPicking(false)} onChoose={(entity_id) => { select([...selections, { entity_id, attribute: null }]); setPicking(false) }} />}
     </section>
   )
 }

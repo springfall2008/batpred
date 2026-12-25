@@ -1,6 +1,6 @@
 import { Fragment, useState } from 'react'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
-import { faChevronDown, faChevronRight } from '@fortawesome/free-solid-svg-icons'
+import { faChevronDown, faChevronRight, faDownload } from '@fortawesome/free-solid-svg-icons'
 
 import { columnName, type EntityHistoryData, type HistoryCell } from '../utils/entityHistory'
 import { formatPlanTime } from '../utils/planTime'
@@ -15,7 +15,7 @@ function Cells({ cells }: { cells: HistoryCell[] }) {
 }
 
 /** The value at each half hour, newest first. A row opens to show its 5-minute slots. */
-export default function EntityHistoryTable({ data }: { data: EntityHistoryData }) {
+export default function EntityHistoryTable({ data, onDownload }: { data: EntityHistoryData, onDownload: () => void }) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
   const [shown, setShown] = useState(PAGE_ROWS)
   const time = (value: string) => formatPlanTime(value, data.timezone, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
@@ -30,7 +30,7 @@ export default function EntityHistoryTable({ data }: { data: EntityHistoryData }
 
   return (
     <section className="entity-history-card" aria-labelledby="entity-history-table-heading">
-      <h2 id="entity-history-table-heading">Values</h2>
+      <header><h2 id="entity-history-table-heading">Values</h2><button type="button" onClick={onDownload}><FontAwesomeIcon icon={faDownload} /> Download CSV</button></header>
       <p>Each row shows the value at its time. <mark className="is-changed">Changed</mark> during the half hour up to it, or <mark className="is-reverted">changed and changed back</mark>. Open a row to see its 5-minute slots.</p>
       <div className="entity-history-table-wrap">
         <table>

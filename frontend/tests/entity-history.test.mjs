@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { fakeHooks, loadTs, nodes, settle, text } from './load-ts.mjs'
 
 const url = path => new URL(`../src/${path}`, import.meta.url)
-const { parseHistoryQuery, historyQuery, columnName, formatDuration } = loadTs(url('utils/entityHistory.ts'), { URLSearchParams })
+const { parseHistoryQuery, historyQuery, historyCsv, columnName, formatDuration } = loadTs(url('utils/entityHistory.ts'), { URLSearchParams })
 const plain = value => JSON.parse(JSON.stringify(value))
 
 const row = (time, cells, extra = {}) => ({ time, cells, hidden: 0, details: [], ...extra })
@@ -20,7 +20,7 @@ const DATA = {
 }
 
 test('the page address and the API share one form, which is also the classic page\'s', () => {
-  const chosen = parseHistoryQuery('?entity_id=sensor.a&entity_attribute=,soc&entity_id=&entity_attribute=x&entity_id=sensor.b&days=30')
+  const chosen = parseHistoryQuery('?entity_id=sensor.a&entity_attribute=,soc,soc&entity_id=&entity_attribute=x&entity_id=sensor.b&days=30')
   assert.deepEqual(plain(chosen), { selections: [{ entity_id: 'sensor.a', attribute: null }, { entity_id: 'sensor.a', attribute: 'soc' }, { entity_id: 'sensor.b', attribute: null }], days: 30 })
   const query = historyQuery(chosen.selections, chosen.days)
   assert.equal(decodeURIComponent(query), 'entity_id=sensor.a&entity_attribute=,soc&entity_id=sensor.b&entity_attribute=&days=30')
@@ -32,6 +32,11 @@ test('columns are named from the entity, attribute and unit', () => {
   assert.equal(columnName({ entity_id: 'sensor.soc', attribute: null }, DATA.entities), 'Battery (kWh)')
   assert.equal(columnName({ entity_id: 'sensor.soc', attribute: 'soc_max' }, DATA.entities), 'Battery - soc_max (kWh)')
   assert.equal(columnName({ entity_id: 'sensor.gone', attribute: null }, DATA.entities), 'sensor.gone')
+})
+
+test('the CSV has the table\'s rows, with quotes doubled', () => {
+  const csv = historyCsv({ ...DATA, rows: [row('2026-07-23T13:00:00+01:00', [['say "hi", all', 'changed']]), ...DATA.rows.slice(1)] })
+  assert.deepEqual(csv.split('\n'), ['"Time","Battery (kWh)"', '"2026-07-23T13:00:00+01:00","say ""hi"", all"', '"2026-07-23T11:00:00+01:00","4.8"'])
 })
 
 test('durations are short', () => {
@@ -48,24 +53,28 @@ function mount(component, props = {}) {
 
 function loadPage(search) {
   const hooks = fakeHooks()
-  const requests = [], addresses = []
+  const requests = [], addresses = [], files = []
   const stub = name => { const component = () => null; Object.defineProperty(component, 'name', { value: name }); return component }
-  const Lines = stub('Lines'), Timelines = stub('Timelines'), Table = stub('Table'), Control = stub('Control')
+  const Lines = stub('Lines'), Timelines = stub('Timelines'), Table = stub('Table'), Card = stub('Card'), Picker = stub('Picker')
   const call = loadTs(url('pages/EntityHistoryPage.tsx'), {
     mocks: {
       react: hooks.react,
       '/EntityHistoryCharts': { HistoryLineChart: Lines, HistoryTimelineChart: Timelines },
       '/EntityHistoryTable': { __esModule: true, default: Table },
-      '/EntityControl': { __esModule: true, default: Control }
+      '/EntityHistoryCard': { __esModule: true, default: Card },
+      '/EntityPicker': { __esModule: true, default: Picker }
     },
     URLSearchParams, Error, Date,
+    Blob: class { constructor(parts) { this.text = parts.join('') } },
+    URL: { createObjectURL: blob => blob.text, revokeObjectURL() {} },
+    document: { createElement: () => ({ click() { files.push([this.download, this.href]) } }) },
     window: { location: { search }, history: { replaceState: (_state, _title, address) => addresses.push(address) } },
     fetch: address => new Promise((resolve, reject) => requests.push({ address, resolve, reject }))
   }).default
   const page = mount({ hooks, call })
   page.render()
   return {
-    ...page, requests, addresses, Lines, Timelines, Table, Control,
+    ...page, requests, addresses, files, Lines, Timelines, Table, Card, Picker,
     async respond(index, data, status = 200) {
       requests[index].resolve({ ok: status === 200, status, json: async () => data })
       await settle()
@@ -83,10 +92,10 @@ test('the page asks for the entity in its address and shows its state, chart and
 
   const tree = await page.respond(0, DATA)
   const shown = text(tree)
-  for (const expected of [/Battery/, /sensor\.soc/, /5\.2 kWh/, /soc_max9\.5/]) assert.match(shown, expected)
+  for (const expected of [/Battery/, /sensor\.soc/]) assert.match(shown, expected)
   assert.doesNotMatch(shown, /Loading|No history/)
   const types = nodes(tree).map(node => node.type)
-  assert.ok(types.includes(page.Lines) && types.includes(page.Table) && !types.includes(page.Timelines))
+  assert.ok(types.includes(page.Lines) && types.includes(page.Table) && types.includes(page.Card) && !types.includes(page.Timelines))
   assert.equal(page.requests.length, 1)
 })
 
@@ -96,8 +105,8 @@ test('changing the range asks again and updates the address, and a late answer t
   page.render()
   assert.match(page.requests[1].address, /days=30$/)
   assert.match(page.addresses.at(-1), /days=30$/)
-  await page.respond(1, { ...DATA, entities: [{ ...DATA.entities[0], state: '30 days' }] })
-  assert.match(text(await page.respond(0, DATA)), /30 days kWh/)
+  await page.respond(1, { ...DATA, entities: [{ ...DATA.entities[0], name: '30 days' }] })
+  assert.match(text(await page.respond(0, DATA)), /30 days/)
 })
 
 test('an error is shown, and Refresh tries again and clears it', async () => {
@@ -105,18 +114,16 @@ test('an error is shown, and Refresh tries again and clears it', async () => {
   let tree = await page.respond(0, { error: 'recorder is down' }, 500)
   assert.match(text(tree), /Unable to load the history: recorder is down/)
   assert.doesNotMatch(text(tree), /Loading/)
-  nodes(tree).find(node => node.type === 'button').props.onClick()
+  nodes(tree).find(node => node.type === 'button' && /Refresh/.test(text(node))).props.onClick()
   page.render()
   tree = await page.respond(1, DATA)
   assert.doesNotMatch(text(tree), /Unable/)
-  assert.match(text(tree), /5\.2 kWh/)
+  assert.match(text(tree), /Battery/)
 })
 
 test('a saved change loads the entity again', async () => {
   const page = loadPage('?entity_id=sensor.soc')
-  const control = nodes(await page.respond(0, DATA)).find(node => node.type === page.Control)
-  assert.equal(control.props.entity.entity_id, 'sensor.soc')
-  control.props.onSaved()
+  nodes(await page.respond(0, DATA)).find(node => node.type === page.Card).props.onSaved()
   page.render()
   assert.equal(page.requests.length, 2)
   assert.equal(page.requests[1].address, page.requests[0].address)
@@ -125,8 +132,91 @@ test('a saved change loads the entity again', async () => {
 test('an entity with nothing recorded says so', async () => {
   const page = loadPage('?entity_id=sensor.gone')
   const tree = await page.respond(0, { ...DATA, entities: [{ entity_id: 'sensor.gone', name: 'sensor.gone', unit: '', state: null, last_updated: null, attributes: {}, control: null }], charts: [], rows: [] })
-  assert.match(text(tree), /Unavailable/)
   assert.match(text(tree), /No history was found/)
+})
+
+test('adding an entity asks for both and keeps them in the address', async () => {
+  const page = loadPage('?entity_id=sensor.soc')
+  const find = type => nodes(page.render()).find(node => node.type === type)
+  await page.respond(0, DATA)
+  assert.equal(find(page.Picker), undefined)
+  nodes(page.render()).find(node => node.type === 'button' && /Add entity/.test(text(node))).props.onClick()
+  assert.deepEqual(plain(find(page.Picker).props.chosen), ['sensor.soc'])
+  find(page.Picker).props.onChoose('sensor.b')
+  assert.match(text(page.render()), /2 entities/)
+  assert.equal(find(page.Picker), undefined)
+  assert.equal(page.requests.length, 2)
+  assert.equal(page.addresses.at(-1), '?entity_id=sensor.soc&entity_attribute=&entity_id=sensor.b&entity_attribute=&days=7')
+  // The old charts stay up while the new ones load
+  assert.ok(find(page.Lines))
+})
+
+test('Download CSV saves the table', async () => {
+  const page = loadPage('?entity_id=sensor.soc')
+  nodes(await page.respond(0, DATA)).find(node => node.type === page.Table).props.onDownload()
+  assert.deepEqual(page.files, [['entity_history.csv', historyCsv(DATA)]])
+})
+
+function card(selections, entity = DATA.entities[0]) {
+  const chosen = []
+  const Card = loadTs(url('components/EntityHistoryCard.tsx'), { mocks: { '/EntityControl': { __esModule: true, default: () => null } }, Date }).default
+  const tree = Card({ entity, selections, onSelect: next => chosen.push(plain(next)), onSaved() {} })
+  const boxes = Object.fromEntries(nodes(tree).filter(node => node.type === 'li').map(item => [text(item).trim(), nodes(item).find(node => node.type === 'input').props]))
+  return { tree, boxes, chosen, remove: nodes(tree).find(node => node.type === 'button') }
+}
+
+test('ticking attributes adds and removes them, and the last one stays', () => {
+  const state = { entity_id: 'sensor.soc', attribute: null }, attribute = { entity_id: 'sensor.soc', attribute: 'soc_max' }
+  const one = card([state])
+  assert.match(text(one.tree), /5\.2 kWh/)
+  assert.deepEqual(Object.entries(one.boxes).map(([name, { checked, disabled }]) => [name, checked, disabled]), [['State5.2', true, true], ['soc_max9.5', false, false]])
+  one.boxes['State5.2'].onChange()
+  assert.deepEqual(one.chosen, [])
+  one.boxes['soc_max9.5'].onChange()
+  assert.deepEqual(one.chosen, [[state, attribute]])
+  assert.equal(one.remove, undefined)
+
+  const other = { entity_id: 'sensor.b', attribute: null }
+  const both = card([state, attribute, other])
+  both.boxes['State5.2'].onChange()
+  both.remove.props.onClick()
+  assert.deepEqual(both.chosen, [[attribute, other], [other]])
+})
+
+test('an attribute the entity no longer has can still be unticked', () => {
+  const { boxes, chosen } = card([{ entity_id: 'sensor.soc', attribute: 'gone' }, { entity_id: 'sensor.soc', attribute: null }])
+  boxes.gone.onChange()
+  assert.deepEqual(chosen, [[{ entity_id: 'sensor.soc', attribute: null }]])
+})
+
+test('the picker lists entities not yet shown, searches them, and can list all of Home Assistant\'s', async () => {
+  const hooks = fakeHooks(), requests = [], picked = []
+  const call = loadTs(url('components/EntityPicker.tsx'), {
+    mocks: { react: hooks.react, '/Modal': { __esModule: true, default: 'dialog' } }, Error, Map, Set,
+    fetch: address => new Promise(resolve => requests.push({ address, resolve }))
+  }).default
+  const { render } = mount({ hooks, call }, { chosen: ['sensor.a'], onChoose: id => picked.push(id), onClose() {} })
+  const answer = async list => { requests.at(-1).resolve({ ok: true, json: async () => list }); await settle(); return render() }
+  const buttons = () => nodes(render()).filter(node => node.type === 'button')
+  const ids = () => buttons().map(button => text(nodes(button).find(node => node.type === 'code')))
+  const input = type => nodes(render()).find(node => node.type === 'input' && node.props.type === type).props
+
+  render()
+  assert.equal(requests[0].address, '../api/entities')
+  const entity = (id, name) => ({ id, name, group: 'G' })
+  await answer([entity('sensor.a', 'Shown'), entity('sensor.b', 'Battery'), entity('sensor.b', 'Battery'), entity('sensor.c', 'Car')])
+  assert.deepEqual(ids(), ['sensor.b', 'sensor.c'])
+  input('search').onChange({ target: { value: 'CAR' } })
+  assert.deepEqual(ids(), ['sensor.c'])
+  buttons()[0].props.onClick()
+  assert.deepEqual(picked, ['sensor.c'])
+
+  input('search').onChange({ target: { value: '' } })
+  input('checkbox').onChange({ target: { checked: true } })
+  render()
+  assert.equal(requests[1].address, '../api/entities?all=1')
+  assert.match(text(await answer(Array.from({ length: 150 }, (_, index) => entity(`sensor.n${index}`, 'N')))), /Showing 100 of 150/)
+  assert.equal(buttons().length, 100)
 })
 
 /** Expand the components inside a rendered tree that take a cells prop. */
@@ -137,7 +227,7 @@ const mark = cell => nodes(cell).find(node => node.type === 'mark')?.props.class
 function table(data) {
   const hooks = fakeHooks()
   const call = loadTs(url('components/EntityHistoryTable.tsx'), { mocks: { react: { ...hooks.react, Fragment: 'fragment' } }, Intl, Set }).default
-  return mount({ hooks, call }, { data })
+  return mount({ hooks, call }, { data, onDownload() {} })
 }
 
 test('the table shows local times, marks changes and opens a row to its 5-minute slots', () => {
@@ -148,7 +238,7 @@ test('the table shows local times, marks changes and opens a row to its 5-minute
   assert.match(text(tree), /3 unchanged rows hidden/)
   assert.deepEqual(expand(tree).map(cell => [text(cell), mark(cell)]), [['5.2', 'is-changed'], ['4.8', undefined]])
 
-  const toggle = () => nodes(view.render()).filter(node => node.type === 'button')
+  const toggle = () => nodes(view.render()).filter(node => node.type === 'button' && 'aria-expanded' in node.props)
   assert.equal(toggle().length, 1)
   assert.equal(toggle()[0].props['aria-expanded'], false)
   toggle()[0].props.onClick()
@@ -163,7 +253,7 @@ test('the table shows local times, marks changes and opens a row to its 5-minute
 test('a long table is shown in parts', () => {
   const rows = Array.from({ length: 230 }, (_, index) => row(new Date(1.8e12 - index * 1_800_000).toISOString(), [[String(index), 'changed']]))
   const view = table({ ...DATA, rows })
-  const more = () => nodes(view.render()).find(node => node.type === 'button')
+  const more = () => nodes(view.render()).find(node => node.type === 'button' && /Show more/.test(text(node)))
   assert.equal(expand(view.render()).length, 100)
   assert.match(text(more()), /130 left/)
   more().props.onClick()
