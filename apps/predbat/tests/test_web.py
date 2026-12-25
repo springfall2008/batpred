@@ -520,10 +520,11 @@ def test_editable_secret_and_raw_value_helpers(my_predbat):
     # recurse, everything else passes through untouched.
     calls = []
 
-    def resolving_resolve_arg(arg, value, indirect=False, quiet=False):
+    def resolving_resolve_arg(arg, value, indirect=False, quiet=False, extra_args=None):
         calls.append((arg, value, indirect, quiet))
         return "RESOLVED<{}>".format(value)
 
+    w.args = {}
     w.base = SimpleNamespace(resolve_arg=resolving_resolve_arg)
     if w.resolve_value_raw("task6_arg", "abc{def}") != "RESOLVED<abc{def}>":
         print("ERROR: a braced string should be resolved")
