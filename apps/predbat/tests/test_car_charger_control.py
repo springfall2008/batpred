@@ -884,6 +884,18 @@ def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
         rates = my_predbat.dynamic_load_car_strip_feed_rates({minute: 5.0 for minute in range(12 * 60, 15 * 60)})
         assert {rates[minute] for minute in range(12 * 60, 13 * 60)} == {5.0} and {rates[minute] for minute in range(14 * 60, 15 * 60)} == {30.0}, rates
 
+        # An entry on the slot sensor's list that cannot be read is passed over, not an error that ends the update cycle
+        for bad in ("junk", {"end": "2026-06-01T01:00:00+00:00"}, dict(dropped, start="not a time")):
+            assert skipped(component, [bad, dropped], [kept]) == set(range(14 * 60, 15 * 60)), bad
+
+        # The previous cycle's surplus differs only in the current half hour: not a change, as nothing there can change
+        # the plan. A change from the next half hour on is one
+        my_predbat.minutes_now = 14 * 60 + 10
+        my_predbat.octopus_surplus = set(range(14 * 60, 15 * 60))
+        assert my_predbat.octopus_surplus_changed(set(range(14 * 60 + 30, 15 * 60))) is False
+        assert my_predbat.octopus_surplus_changed(set(range(14 * 60, 14 * 60 + 30))) is True
+        assert my_predbat.octopus_surplus_changed(set()) is True
+
         # Not filtered: control off, or no planned sensor
         component.charger_control_config = False
         assert skipped(component, raw, [kept]) == set()

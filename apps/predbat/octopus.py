@@ -5915,7 +5915,12 @@ class Octopus:
         for car_n in filtered_cars:
             first_minute = (self.minutes_now // 30) * 30 if not self.octopus_period_drawn(car_n) else self.octopus_surplus_from()
             for slot in self.octopus_slots_raw_planned.get(car_n, []):
-                start_minutes, end_minutes, _, _, _ = self.decode_octopus_slot(car_n, slot, raw=True, boundaries_only=True)
+                try:
+                    start_minutes, end_minutes, _, _, _ = self.decode_octopus_slot(car_n, slot, raw=True, boundaries_only=True)
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    # The slot sensor's list is stored as read, so an entry fetch_sensor_data_cars() never validated is passed over
+                    # rather than ending the update cycle: its minutes just keep the rate they were given
+                    continue
                 if start_minutes != end_minutes:
                     start_minutes, end_minutes = round_out_to_period(start_minutes, end_minutes)
                     skipped_minutes.update(range(max(start_minutes, first_minute), end_minutes))
@@ -5931,7 +5936,9 @@ class Octopus:
 
     def octopus_surplus_minutes(self):
         """
-        Future Octopus Intelligent dispatch minutes no car can use, when octopus_intelligent_consider_full is on.
+        Future Octopus Intelligent dispatch minutes no car can use: with octopus_intelligent_consider_full on, those no car still
+        needs; with it on or off, those the planned sensor drops for a car whose charger Predbat filters
+        (octopus_skipped_dispatch_minutes()).
 
         load_octopus_slots() already ends each car's slots where the car reaches its limit, so a dispatch
         minute no car still needs is one no car will draw in, and Octopus only bills a dispatch cheap when
@@ -5945,7 +5952,8 @@ class Octopus:
         - every dispatch, for a car not modelled from its Octopus slots this cycle (e.g. ignored while unplugged).
 
         Rounded out to whole 30 minute rate periods, from the half hour after the current one (the car may have
-        charged earlier in it, making the whole period cheap) and outside the fixed window.
+        charged earlier in it, making the whole period cheap) and outside the fixed window. The dropped dispatches
+        start at the current half hour when no car has drawn in it.
         """
         if self.dispatch_billing_window():
             # Under the window rule a dispatch is billed off-peak whether the car draws in it or not
