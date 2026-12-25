@@ -2472,6 +2472,12 @@ def run_solis_tests(my_predbat):
         failed |= test_solis_checker_unread_pv_is_info()
         failed |= test_solis_checker_warns_on_a_leftover_modbus_slot()
         failed |= test_solis_checker_never_raises()
+        failed |= test_solis_export_limit_in_apps_yaml_wins()
+        failed |= test_solis_checker_reports_a_kept_export_limit_as_info()
+        failed |= test_solis_checker_export_limit_beside_a_manual_inverter()
+        failed |= test_solis_checker_export_limit_logs_the_live_value()
+        failed |= test_solis_checker_single_export_limit_equal_to_the_inverters_own()
+        failed |= test_solis_export_limit_list_outlives_a_late_inverter()
         failed |= asyncio.run(test_parallel_probe_upper_saved_and_loaded())
         failed |= asyncio.run(test_control_write_failure_withholds_success_timestamp())
         failed |= asyncio.run(test_control_write_success_updates_success_timestamp())
@@ -4264,7 +4270,7 @@ def test_solis_automatic_config_opts_in():
     api.automatic = True
     calls = _record_opt_in(api)
     assert asyncio.run(api.automatic_config()) is True
-    assert calls["allow"] == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": True}], calls["allow"]
+    assert calls["allow"] == [{"skip_settings": (), "keep_user_settings": ("export_limit",), "include_pv_only": True}], calls["allow"]
     assert calls["refresh"] == 1 and calls["set_arg_auto"] == 0, calls
     return False
 
@@ -4524,6 +4530,93 @@ def test_solis_checker_warns_on_a_leftover_modbus_slot():
     assert base.args["inverter_type"] == ["GS", "SolisCloud"], base.args["inverter_type"]
     warnings = [line for line in api.check_automatic_config([]) if line.startswith("Warn: Solis API: inverter slot 0 is configured by hand as GS")]
     assert len(warnings) == 1, api.check_automatic_config([])
+    return False
+
+
+def test_solis_export_limit_in_apps_yaml_wins():
+    """An export_limit apps.yaml gives wins over Solis's own: a single value as written, a list per slot, a slot it gives no value taking the inverter's."""
+    own = {sn: "number.predbat_solis_{}_max_export_power".format(sn.lower()) for sn in ("BAT001", "BAT002")}
+    one, two = ("BAT001",), ("BAT001", "BAT002")
+    cases = [
+        ("single value", one, {"export_limit": 3600}, 3600),
+        ("zero", one, {"export_limit": 0}, 0),
+        ("list", two, {"export_limit": [2000, 1600]}, [2000, 1600]),
+        ("zero in a list", two, {"export_limit": [0, 0]}, [0, 0]),
+        ("short list", two, {"export_limit": [2000]}, [2000, own["BAT002"]]),
+        ("None entry", two, {"export_limit": [None, 1600]}, [own["BAT001"], 1600]),
+        ("single value, two inverters", two, {"export_limit": 3600}, 3600),
+        ("nothing set", two, {}, [own["BAT001"], own["BAT002"]]),
+    ]
+    for name, serials, apps_yaml, expected in cases:
+        base, harness, api = _solis_on_coordinator({sn: _DETAIL_WITH_BATTERY for sn in serials}, apps_yaml=apps_yaml)
+        assert base.args.get("inverter_type") == ["SolisCloud"] * len(serials), (name, base.args.get("inverter_type"))
+        assert base.args.get("export_limit") == expected, "{}: {}".format(name, base.args.get("export_limit"))
+        harness.coordinator.configure()
+        assert base.args.get("export_limit") == expected, "{}, second pass: {}".format(name, base.args.get("export_limit"))
+    return False
+
+
+def test_solis_checker_reports_a_kept_export_limit_as_info():
+    """A kept export_limit is one Info line per slot the user gave a value, never a Warn."""
+    details = {sn: _DETAIL_WITH_BATTERY for sn in ("BAT001", "BAT002")}
+    for apps_value, kept in ((3600, ["export_limit[0]", "export_limit[1]"]), ([None, 0], ["export_limit[1]"]), (None, [])):
+        apps_yaml = {} if apps_value is None else {"export_limit": apps_value}
+        base, harness, api = _solis_on_coordinator(details, apps_yaml=apps_yaml)
+        assert api.check_automatic_config([]) == [] and api.check_automatic_config([]) == []
+        assert _solis_checker_warns(harness) == [], (apps_value, _solis_checker_warns(harness))
+        infos = [line for line in harness.log_lines if line.startswith("Info: Solis API: export_limit[")]
+        assert [line.split()[3] for line in infos] == kept, (apps_value, infos)
+    return False
+
+
+def test_solis_checker_export_limit_beside_a_manual_inverter():
+    """With a manual inverter in slot 0 the Solis one is slot 1: the checker reads apps.yaml at the slot, not at Solis's own index."""
+    manual = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.ge_charge_rate"]}
+    own = "number.predbat_solis_bat001_max_export_power"
+    for given, live, lines in (([5000], [5000, own], []), ([5000, 3000], [5000, 3000], ["Info: Solis API: export_limit[1] keeps your apps.yaml value 3000"])):
+        base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY}, apps_yaml=dict(manual, export_limit=given))
+        assert base.args["inverter_type"] == ["GE", "SolisCloud"] and base.args["export_limit"] == live, (given, base.args["inverter_type"], base.args["export_limit"])
+        api.check_automatic_config([])
+        assert [line for line in harness.log_lines if "export_limit" in line and line.startswith(("Info: Solis API", "Warn: Solis API"))] == lines, (given, harness.log_lines)
+    return False
+
+
+def test_solis_checker_single_export_limit_equal_to_the_inverters_own():
+    """A single value that equals an inverter's own reading still counts for every inverter: no Warn."""
+    details = {sn: _DETAIL_WITH_BATTERY for sn in ("BAT001", "BAT002")}
+    for value in ("number.predbat_solis_bat002_max_export_power", "number.predbat_solis_bat001_max_export_power"):
+        base, harness, api = _solis_on_coordinator(details, apps_yaml={"export_limit": value})
+        assert api.check_automatic_config([]) == [] and _solis_checker_warns(harness) == [], (value, _solis_checker_warns(harness))
+    return False
+
+
+def test_solis_checker_export_limit_logs_the_live_value():
+    """The kept line gives what is in use, not the apps.yaml text; a kept slot with no live value is a Warn."""
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY}, apps_yaml={"export_limit": "re:(sensor.my_cap)"})
+    base.args["export_limit"] = "sensor.my_cap"
+    assert api.check_automatic_config([]) == []
+    assert "Info: Solis API: export_limit[0] keeps your apps.yaml value sensor.my_cap" in harness.log_lines, harness.log_lines
+    base.args["export_limit"] = [None]
+    warnings = api.check_automatic_config([])
+    assert len(warnings) == 1 and warnings[0].startswith("Warn: Solis API: discovery set export_limit[0] to None"), warnings
+    return False
+
+
+def test_solis_export_limit_list_outlives_a_late_inverter():
+    """A second Solis inverter whose detail arrives late gets its own apps.yaml list entry, with no Warn."""
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY, "BAT002": None}, apps_yaml={"export_limit": [2000, 1600]})
+    assert base.args["inverter_type"] == ["SolisCloud"], base.args["inverter_type"]
+    api.inverter_details["BAT002"] = dict(_DETAIL_WITH_BATTERY)
+    api.refresh_discovery()
+    assert base.args["export_limit"] == [2000, 1600], base.args["export_limit"]
+    assert api.check_automatic_config([]) == [] and _solis_checker_warns(harness) == [], _solis_checker_warns(harness)
+
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY}, apps_yaml={"export_limit": ["re:(sensor.no_such_cap)"]})
+    base.args["export_limit"] = [None]
+    harness.coordinator.configure()
+    assert base.args.get("export_limit") is None, "every entry unset, so no key: {}".format(base.args.get("export_limit"))
+    warnings = api.check_automatic_config([])
+    assert len(warnings) == 1 and warnings[0].startswith("Warn: Solis API: discovery set export_limit[0] to None"), warnings
     return False
 
 

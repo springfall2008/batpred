@@ -5,6 +5,8 @@ type PlotlyApi = { newPlot: (element: HTMLElement, traces: object[], layout: obj
 declare global { interface Window { Plotly?: PlotlyApi } }
 
 const plotlyUrl = 'https://cdn.jsdelivr.net/npm/plotly.js-gl3d-dist-min@2.35.2/plotly-gl3d.min.js'
+// SHA-384 of plotly-gl3d.min.js in the npm package; update it whenever the version above changes
+const plotlyIntegrity = 'sha384-2iqtxZG7QVTVIK1aD3fKbwQfCo/3iDyYom8ASNY8N8jdnpWBRncRnKFPZU95loka'
 let plotlyLoading: Promise<PlotlyApi> | undefined
 
 function loadPlotly() {
@@ -13,6 +15,8 @@ function loadPlotly() {
     plotlyLoading = new Promise<PlotlyApi>((resolve, reject) => {
       const script = document.createElement('script')
       script.src = plotlyUrl
+      script.integrity = plotlyIntegrity
+      script.crossOrigin = 'anonymous'
       script.onload = () => window.Plotly ? resolve(window.Plotly) : reject(new Error('Plotly did not load'))
       script.onerror = () => reject(new Error('Unable to load the 3D chart library'))
       document.head.appendChild(script)

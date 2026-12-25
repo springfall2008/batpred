@@ -1,7 +1,7 @@
 .app-content > main:has(> .browse-page) {
   display: flex;
   max-width: none;
-  min-height: 100dvh;
+  min-height: var(--page-height);
   margin-block: 0;
   padding: 1.5rem clamp(0.75rem, 2vw, 2rem);
 }
@@ -40,7 +40,10 @@
 }
 
 .browse-file-manager {
+  /* Fill the space under the header instead of guessing its height. */
+  flex: 1 1 0;
   min-height: 32rem;
+  margin: 0;
   border-color: var(--color-border);
   background: var(--color-surface);
   color: var(--color-text);
@@ -71,10 +74,13 @@
   background: color-mix(in srgb, var(--color-text) 6%, transparent);
 }
 
+/* :hover too, or the tint above would replace the background this text colour needs */
 .browse-file-manager .file-selected,
-.browse-file-manager .active-list-item {
+.browse-file-manager .file-selected:hover,
+.browse-file-manager .active-list-item,
+.browse-file-manager .active-list-item:hover {
   background: var(--color-current);
-  color: white;
+  color: var(--color-semantic-contrast);
 }
 
 .browse-file-preview {
@@ -100,12 +106,7 @@
 
 @media (max-width: 680px) {
   .app-content > main:has(> .browse-page) {
-    min-height: calc(100dvh - var(--mobile-app-header-height, 52px));
     padding: 1rem 0.75rem;
-  }
-
-  .browse-file-manager {
-    height: calc(100dvh - 7rem) !important;
   }
 
   .browse-file-manager .files.list .files-header {

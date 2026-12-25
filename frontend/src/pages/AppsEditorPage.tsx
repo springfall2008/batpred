@@ -11,6 +11,7 @@ import { linter } from '@codemirror/lint'
 import { stateExtensions } from '@invopop/codemirror-json-schema'
 import { yamlSchemaHover } from '@invopop/codemirror-json-schema/yaml'
 import { createAppsYamlLinter, createAppsYamlCompletion, appsYamlHoverOptions } from '../utils/appsEditor'
+import ConfirmDialog from '../components/ConfirmDialog'
 import { addEntitySuggestions, type HaEntity } from '../utils/appsSchema'
 
 import './AppsEditorPage.css'
@@ -30,6 +31,7 @@ export default function AppsEditorPage() {
   const containerRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<EditorView | null>(null)
   const originalRef = useRef('')
+  const checksumRef = useRef('')
   const [source, setSource] = useState<AppsYamlResponse | null>(null)
   const [schema, setSchema] = useState<Record<string, unknown> | null>(null)
   const [dirty, setDirty] = useState(false)
@@ -37,6 +39,7 @@ export default function AppsEditorPage() {
   const [message, setMessage] = useState('')
   const [loadingError, setLoadingError] = useState('')
   const [saving, setSaving] = useState(false)
+  const [confirming, setConfirming] = useState<'save' | 'revert' | null>(null)
 
   async function load() {
     try {
@@ -50,9 +53,11 @@ export default function AppsEditorPage() {
       const appSchema = await schemaResponse.json() as Record<string, unknown>
       const entities = entitiesResponse.ok ? await entitiesResponse.json() as HaEntity[] : []
       setLoadingError('')
+      setMessage('')
       setSource(yaml)
       setSchema(addEntitySuggestions(appSchema, entities) as Record<string, unknown>)
       originalRef.current = yaml.content
+      checksumRef.current = yaml.checksum
       setDirty(false)
     } catch (error) {
       setLoadingError(error instanceof Error ? error.message : 'Unable to load apps.yaml')
@@ -108,12 +113,24 @@ export default function AppsEditorPage() {
     }
   }, [source, schema])
 
-  async function save() {
+  useEffect(() => {
+    if (!dirty) return
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault()
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty])
+
+  function askToSave() {
     const editor = editorRef.current
-    if (!editor || !source) return
+    if (!editor) return
     const errors = createAppsYamlLinter()(editor).some(diagnostic => diagnostic.severity === 'error')
     setHasErrors(errors)
-    if (errors || !window.confirm('Saving changes will restart Predbat. Continue?')) return
+    if (!errors) setConfirming('save')
+  }
+
+  async function save() {
+    const editor = editorRef.current
+    if (!editor) return
     setSaving(true)
     setMessage('')
     try {
@@ -121,23 +138,20 @@ export default function AppsEditorPage() {
       const response = await fetch('../api/apps_yaml', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content, checksum: source.checksum })
+        body: JSON.stringify({ content, checksum: checksumRef.current })
       })
       const result = await response.json() as SaveResponse
       if (!response.ok || !result.checksum) throw new Error(result.error ?? `HTTP ${response.status}`)
       originalRef.current = content
-      setSource({ content, checksum: result.checksum })
-      setDirty(false)
+      checksumRef.current = result.checksum
+      // Leave the editor in place, so undo history and anything typed during the save are kept
+      setDirty(editor.state.doc.toString() !== content)
       setMessage('apps.yaml saved. A backup was created.')
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Unable to save apps.yaml')
     } finally {
       setSaving(false)
     }
-  }
-
-  function revert() {
-    if (!dirty || window.confirm('Discard your unsaved changes?')) load()
   }
 
   return (
@@ -149,8 +163,8 @@ export default function AppsEditorPage() {
         </div>
         <div className="apps-editor-actions">
           <span className={hasErrors ? 'is-error' : ''}>{hasErrors ? 'Fix validation errors before saving' : dirty ? 'Unsaved changes' : 'No unsaved changes'}</span>
-          <button type="button" className="secondary" disabled={!dirty || saving} onClick={revert}>Revert</button>
-          <button type="button" disabled={!dirty || hasErrors || saving} onClick={save}>{saving ? 'Saving…' : 'Save'}</button>
+          <button type="button" className="secondary" disabled={!dirty || saving} onClick={() => setConfirming('revert')}>Revert</button>
+          <button type="button" disabled={!dirty || hasErrors || saving} onClick={askToSave}>{saving ? 'Saving…' : 'Save'}</button>
         </div>
       </header>
 
@@ -162,6 +176,8 @@ export default function AppsEditorPage() {
         <div ref={containerRef} className="apps-editor-codemirror" aria-label="apps.yaml editor" />
       )}
       {message && <div className="apps-editor-message" role="status">{message}</div>}
+      {confirming === 'save' && <ConfirmDialog title="Save apps.yaml" confirmLabel="Save" onConfirm={save} onClose={() => setConfirming(null)}><p>Saving changes will restart Predbat. Continue?</p></ConfirmDialog>}
+      {confirming === 'revert' && <ConfirmDialog title="Discard changes" confirmLabel="Discard" onConfirm={load} onClose={() => setConfirming(null)}><p>Discard your unsaved changes?</p></ConfirmDialog>}
     </section>
   )
 }
