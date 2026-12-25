@@ -1080,6 +1080,43 @@ def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
         assert one_charger.charger_control_filters_dispatches(1) is True
         assert skipped_two([], raw) == set()
         assert skipped_two(raw, []) == set(range(14 * 60, 15 * 60))
+
+        # Both cars on a charger Predbat drives, each with the dropped dispatch over 14:00-15:00: Octopus bills the half hour off-peak whole
+        # once either car has drawn in it, so the other car's undrawn dispatch does not keep it at the day rate. Per car, not on the union
+        both = [(0, "a", None), (1, "b", None)]
+        one_charger.charger_control_assignments = lambda: both
+        one_charger.charger_control_filters_dispatches = lambda car_n: True
+        saved_drawn = my_predbat.octopus_period_drawn
+        saved_minutes_now = my_predbat.minutes_now
+        my_predbat.minutes_now = 14 * 60 + 10
+        whole_hour = set(range(14 * 60, 15 * 60))
+        second_half = set(range(14 * 60 + 30, 15 * 60))
+        for drawn_cars, expected in (((), whole_hour), ((0,), second_half), ((1,), second_half), ((0, 1), second_half)):
+            my_predbat.octopus_period_drawn = lambda car_n, drawn_cars=drawn_cars: car_n in drawn_cars
+            assert skipped_two(raw, raw) == expected, drawn_cars
+
+        # The cycle's change detection sees the second car draw later in the half hour: the plan is replanned once, then holds
+        my_predbat.octopus_slots_raw_planned = {0: raw, 1: raw}
+        my_predbat.octopus_surplus = set()
+        my_predbat.octopus_surplus_skipped = set()
+        my_predbat.octopus_surplus_period = None
+        my_predbat.minutes_now = 14 * 60 + 5
+        my_predbat.octopus_period_drawn = lambda car_n: False
+        my_predbat.octopus_surplus_refresh()
+        assert my_predbat.octopus_surplus == whole_hour
+        my_predbat.minutes_now = 14 * 60 + 10
+        my_predbat.octopus_period_drawn = lambda car_n: car_n == 1
+        assert my_predbat.octopus_surplus_refresh() is True
+        assert my_predbat.octopus_surplus == second_half
+        my_predbat.minutes_now = 14 * 60 + 15
+        assert my_predbat.octopus_surplus_refresh() is False
+        my_predbat.octopus_period_drawn = saved_drawn
+        my_predbat.minutes_now = saved_minutes_now
+        del one_charger.charger_control_assignments, one_charger.charger_control_filters_dispatches
+        my_predbat.octopus_surplus = set()
+        my_predbat.octopus_surplus_skipped = set()
+        my_predbat.octopus_surplus_period = None
+
         # B: the charger has been told it is car 1's, while the component counts one car
         one_charger.charger_control_discovery = True
         one_charger.charger_control_car_count = lambda: 1
