@@ -145,9 +145,9 @@ def _check_apps_display(my_predbat):
         ("chat.service", "sensor.battery", "sensor.battery"),
         ("gateway_mqtt_host", "mqtt.example.com", "mqtt.example.com"),
         ("charge_rate", "<b>&", "&lt;b&gt;&amp;"),
-        # Free text render_type() cannot resolve still comes back as escaped text, not an error
-        ("charge_rate", "{0}<b>", "{0}&lt;b&gt;"),
-        ("charge_rate", "sensor.battery$a$b", "sensor.battery$a$b"),
+        # Text render_type() cannot resolve is marked as not found, as on a fresh page load, rather than an error
+        ("charge_rate", "{0}<b>", '<span style="background-color:#FFAAAA"> {0}&lt;b&gt; </span>'),
+        ("charge_rate", "sensor.battery$a$b", '<span style="background-color:#FFAAAA"> sensor.battery$a$b = ? </span>'),
     ):
         response = asyncio.run(web_interface.html_apps_display(FakeRequest({"path": path, "value": value})))
         result = json.loads(response.text)

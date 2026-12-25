@@ -5896,12 +5896,7 @@ chart.render();
         names = [segment for segment in parse_yaml_path(str(postdata.get("path", ""))) if not segment.startswith("[")]
         if not names:
             return web.json_response({"success": False, "message": "No path given"})
-        try:
-            text = self.render_type(names[-1], value)
-        except (ValueError, LookupError, AttributeError, TypeError):
-            # Free text can hold a brace or a second "$" that render_type() cannot resolve
-            text = html_module.escape(value)
-        return web.json_response({"success": True, "html": text})
+        return web.json_response({"success": True, "html": self.render_type(names[-1], value)})
 
     def resolve_value_raw(self, arg, value):
         if isinstance(value, str) and "{" in value:
