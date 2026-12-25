@@ -4787,24 +4787,60 @@ chart.render();
             "series": series,
         }
 
-    def get_predheat_chart_data(self):
-        """Return PredHeat temperature history and its current heating forecast."""
+    def get_predheat_chart_data(self, chart="predheat"):
+        """
+        Return one of the PredHeat charts for the modern interface, with the same series as get_predheat_chart():
+        predheat (temperatures and energy), predheat_cost or predheat_calibration.
+
+        "unit" is the unit of the chart's main axis: PredHeat's display unit, which its entities are already
+        in, or the minor currency unit. An "energy_" series is always in kWh.
+        """
         predheat = getattr(self.base, "predheat", None)
         enabled = bool(predheat and self.base.get_arg("predheat_enable", False))
-        series = {name: {} for name in ("internal_actual", "external_actual", "internal_forecast", "external_forecast", "target", "heat_to")}
+        unit = self.currency_symbols[1] if chart == "predheat_cost" else getattr(predheat, "display_unit", None)
+        series = {}
         if enabled:
-            for name in ("internal", "external"):
-                entity = predheat.prefix + "." + name + "_temp"
-                series[name + "_actual"] = prune_today(history_attribute(self.get_history_wrapper(entity, 1, required=False)), self.now_utc, self.midnight_utc, prune=True, prune_past_days=1)
-                # PredHeat publishes directly to entity state, not the Predbat dashboard cache.
-                series[name + "_forecast"] = self.get_state_wrapper(entity, attribute="results", default={}) or {}
-            series["target"] = self.get_state_wrapper(predheat.prefix + ".target_temp", attribute="results", default={}) or {}
-            series["heat_to"] = self.get_state_wrapper(predheat.prefix + ".heat_to_temp", attribute="results", default={}) or {}
+
+            def forecast(name):
+                """What PredHeat predicts from now on. A None point is a gap: heat_to_temp while the heating is off."""
+                results = self.get_state_wrapper(predheat.prefix + "." + name, attribute="results", default=None)
+                return results if isinstance(results, dict) else {}
+
+            def actual(name, hours_ahead=0):
+                """Recorded since midnight yesterday, with a prediction drawn at the time it was for."""
+                return self.get_predheat_history(predheat.prefix + "." + name, prune_past_days=1, offset_minutes=60 * hours_ahead)
+
+            if chart == "predheat_cost":
+                # cost_today is not history: PredHeat publishes the day so far as results, like a forecast
+                series = {"cost_actual": forecast("cost_today"), "cost_forecast": forecast("cost")}
+            else:
+                series = {
+                    "internal_actual": actual("internal_temp"),
+                    "external_actual": actual("external_temp"),
+                    "target_actual": actual("target_temp"),
+                    "volume_actual": actual("volume_temp"),
+                    "energy_actual": actual("heat_energy"),
+                }
+                if chart == "predheat_calibration":
+                    series.update({"internal_h{}".format(hours): actual("internal_temp_h{}".format(hours), hours) for hours in (1, 2, 8)})
+                    series.update({"energy_h{}".format(hours): actual("heat_energy_h{}".format(hours), hours) for hours in (1, 8)})
+                else:
+                    series.update(
+                        {
+                            "internal_forecast": forecast("internal_temp"),
+                            "external_forecast": forecast("external_temp"),
+                            "target": forecast("target_temp"),
+                            "heat_to": forecast("heat_to_temp"),
+                            "volume_forecast": forecast("volume_temp"),
+                            "energy_forecast": forecast("heat_energy"),
+                        }
+                    )
         return {
-            "chart": "predheat",
+            "chart": chart,
             "ready": any(series.values()),
             "enabled": enabled,
             "generated_at": self.now_utc.strftime(TIME_FORMAT),
+            "unit": unit,
             "series": series,
         }
 
@@ -4837,8 +4873,8 @@ chart.render();
             return web.json_response(self.get_carbon_chart_data())
         if chart == "loadml":
             return web.json_response(self.get_load_ml_chart_data())
-        if chart == "predheat":
-            return web.json_response(self.get_predheat_chart_data())
+        if chart in ("predheat", "predheat_cost", "predheat_calibration"):
+            return web.json_response(self.get_predheat_chart_data(chart))
         return web.json_response({"error": "Unknown chart type"}, status=400)
 
     def get_chart(self, chart):

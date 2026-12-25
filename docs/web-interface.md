@@ -669,7 +669,11 @@ If your [export_limit](apps-yaml-inverter.md#export_limit) is below the battery'
 
 ### Chart controls
 
-When PredHeat is configured and its enable switch is on, the Charts page includes a **PredHeat** tab. It shows indoor and outdoor temperature history alongside predicted temperatures, the thermostat target and PredHeat's heating target. Choose a 12, 24 or 48-hour forecast; dashed lines identify predictions.
+When [Predheat](predheat.md) is configured and its enable switch is on, the Charts page includes three more tabs. Temperatures are in the unit of your Predheat temperature sensors, and dashed lines are predictions:
+
+- **PredHeat** shows the indoor, outdoor, target and volume temperatures and the heating energy, with Predheat's predictions of each and its heating target. There is a gap in the heating target while the heating is due to be off. Choose a 12, 24 or 48-hour forecast.
+- **PredHeat cost** shows the heating cost so far today and the predicted cost, in the same units as your energy rates.
+- **PredHeat calibration** shows how well Predheat predicts. It draws the predictions made 1, 2 and 8 hours ahead at the time they were for, against what then happened, since midnight yesterday. Choose **Temperature** or **Energy**; energy has no 2-hour line.
 
 All modern Chart.js charts can be explored directly: use the mouse wheel or a pinch gesture to zoom horizontally, drag to pan, and double-click a chart to restore its original range.
 

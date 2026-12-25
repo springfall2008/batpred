@@ -213,19 +213,17 @@ export type LoadMlChartData = {
   }
 }
 
+/** A null value is a gap: PredHeat's heating target while the heating is off. */
+export type PredheatSeries = Record<string, number | null>
+
 export type PredheatChartData = {
-  chart: 'predheat'
+  chart: 'predheat' | 'predheat_cost' | 'predheat_calibration'
   ready: boolean
   enabled: boolean
   generated_at: string
-  series: {
-    internal_actual: TimestampSeries
-    external_actual: TimestampSeries
-    internal_forecast: TimestampSeries
-    external_forecast: TimestampSeries
-    target: TimestampSeries
-    heat_to: TimestampSeries
-  }
+  /** The unit of everything but the energy series, which are in kWh. */
+  unit: string | null
+  series: Record<string, PredheatSeries>
 }
 
 export type CurvesChartData = {

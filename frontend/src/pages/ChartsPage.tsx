@@ -27,7 +27,7 @@ type ChartsPageProps = {
   onLoadingChange?: (loading: boolean) => void
 }
 
-const chartNames = ['battery', 'power', 'cost', 'rates', 'inday', 'solar', 'savings', 'degradation', 'marginal', 'curves', 'carbon', 'loadml', 'predheat'] as const
+const chartNames = ['battery', 'power', 'cost', 'rates', 'inday', 'solar', 'savings', 'degradation', 'marginal', 'curves', 'carbon', 'loadml', 'predheat', 'predheat_cost', 'predheat_calibration'] as const
 type ChartName = typeof chartNames[number]
 
 const chartLabels: Record<ChartName, string> = {
@@ -43,12 +43,14 @@ const chartLabels: Record<ChartName, string> = {
   curves: 'Curves',
   carbon: 'CO₂',
   loadml: 'Load ML',
-  predheat: 'PredHeat'
+  predheat: 'PredHeat',
+  predheat_cost: 'PredHeat cost',
+  predheat_calibration: 'PredHeat calibration'
 }
 
 /** Fetch and display Predbat's modern charts. */
 export default function ChartsPage({ plan, loadMlEnabled, predheatEnabled, onLoadingChange }: ChartsPageProps) {
-  const visibleChartNames = chartNames.filter((chart) => (chart !== 'carbon' || plan.carbon_enable) && (chart !== 'loadml' || loadMlEnabled) && (chart !== 'predheat' || predheatEnabled))
+  const visibleChartNames = chartNames.filter((chart) => (chart !== 'carbon' || plan.carbon_enable) && (chart !== 'loadml' || loadMlEnabled) && (!chart.startsWith('predheat') || predheatEnabled))
   const [storedSelectedChart, setSelectedChart] = useStoredState<ChartName>(
     'predbat-chart-selected',
     'battery',
@@ -145,11 +147,11 @@ export default function ChartsPage({ plan, loadMlEnabled, predheatEnabled, onLoa
       )}
 
       {!data && !error && (
-        <div className="charts-page-loading">Loading {selectedChart} chart…</div>
+        <div className="charts-page-loading">Loading {chartLabels[selectedChart]} chart…</div>
       )}
 
       {data && !data.ready && (
-        <div className="charts-page-loading">Predbat is still preparing the {selectedChart} forecast…</div>
+        <div className="charts-page-loading">Predbat is still preparing the {chartLabels[selectedChart]} chart…</div>
       )}
 
       {data?.ready && data.chart === 'battery' && <BatteryChart data={data} plan={plan} />}
@@ -164,7 +166,7 @@ export default function ChartsPage({ plan, loadMlEnabled, predheatEnabled, onLoa
       {data?.ready && data.chart === 'curves' && <CurvesChart data={data} />}
       {plan.carbon_enable && data?.ready && data.chart === 'carbon' && <CarbonChart data={data} timezone={plan.timezone} />}
       {loadMlEnabled && data?.ready && data.chart === 'loadml' && <LoadMlChart data={data} timezone={plan.timezone} />}
-      {predheatEnabled && data?.ready && data.chart === 'predheat' && <PredheatChart data={data} timezone={plan.timezone} />}
+      {predheatEnabled && data?.ready && (data.chart === 'predheat' || data.chart === 'predheat_cost' || data.chart === 'predheat_calibration') && <PredheatChart data={data} timezone={plan.timezone} />}
     </div>
   )
 }

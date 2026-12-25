@@ -228,7 +228,7 @@ def run_web_charts_tests(my_predbat):
     forecast = {stamp: 21.5}
     entities = {"heating_test." + name: {"attributes": {"results": forecast}} for name in ("internal_temp", "external_temp", "target_temp", "heat_to_temp")}
     with (
-        patch.object(my_predbat, "predheat", SimpleNamespace(prefix="heating_test")),
+        patch.object(my_predbat, "predheat", SimpleNamespace(prefix="heating_test", display_unit="°F")),
         patch.object(my_predbat, "dashboard_values", {}),
         patch.object(my_predbat, "get_arg", return_value=True),
         patch.object(web, "get_state_wrapper", side_effect=lambda entity, attribute=None, default=None: entities.get(entity, {}).get("attributes", {}).get(attribute, default)),
@@ -239,6 +239,7 @@ def run_web_charts_tests(my_predbat):
             assert data["series"]["internal_forecast"] == forecast
             assert data["series"]["target"] == forecast and data["series"]["heat_to"] == forecast
             assert 20.5 in data["series"]["internal_actual"].values()
+            assert data["unit"] == "°F", "the Modern chart must label temperatures in PredHeat's own display unit"
             response = asyncio.run(web.html_api_chart_data(SimpleNamespace(query={"chart": "predheat"})))
             assert response.status == 200 and json.loads(response.text) == data
         with patch.object(my_predbat, "get_arg", return_value=False), patch.object(web, "get_history_wrapper") as history:
@@ -1011,6 +1012,30 @@ def run_web_predheat_chart_tests(my_predbat):
         plus_1h = list(captured.get("Internal Temp +1h", {}).keys())
         if len(plus_1h) != 1 or datetime.fromisoformat(plus_1h[0]) != my_predbat.midnight_utc + timedelta(hours=2):
             print(f"  ERROR: a +1h prediction recorded at 01:00 should be drawn at 02:00, the time it forecast, got {plus_1h}")
+            failed += 1
+
+        # -------------------------------------------------------------------------
+        print("Test: the Modern PredHeat charts return the classic charts' series")
+        with patch.object(my_predbat, "get_arg", return_value=True):
+            payloads = {name: json.loads(asyncio.run(web.html_api_chart_data(SimpleNamespace(query={"chart": name}))).text) for name in ("predheat", "predheat_cost", "predheat_calibration")}
+        for name, payload in payloads.items():
+            if payload["chart"] != name or not payload["ready"]:
+                print(f"  ERROR: the {name} chart should be ready, got {payload}")
+                failed += 1
+        series = payloads["predheat"]["series"]
+        if series["heat_to"] != {stamp_1h: None, stamp_2h: 21.0} or series["energy_forecast"] != {stamp_1h: 2.5, stamp_2h: 3.0} or list(series["energy_actual"].values()) != [1.5]:
+            print(f"  ERROR: the PredHeat chart JSON should carry heating energy, and null while the heating is off, got {series}")
+            failed += 1
+        cost = payloads["predheat_cost"]
+        if cost["series"] != {"cost_actual": {stamp_1h: 5.0}, "cost_forecast": {stamp_1h: 10.0, stamp_2h: 20.0}} or cost["unit"] != my_predbat.currency_symbols[1]:
+            print(f"  ERROR: the PredHeat cost chart JSON should plot cost_today and cost in the minor currency unit, got {cost}")
+            failed += 1
+        series = payloads["predheat_calibration"]["series"]
+        if [datetime.fromisoformat(stamp) for stamp in series["internal_h1"]] != [my_predbat.midnight_utc + timedelta(hours=2)] or list(series["internal_h1"].values()) != [19.9]:
+            print(f"  ERROR: a +1h prediction recorded at 01:00 should be drawn at 02:00 in the chart JSON, got {series['internal_h1']}")
+            failed += 1
+        if set(series) != {"internal_actual", "external_actual", "target_actual", "volume_actual", "energy_actual", "internal_h1", "internal_h2", "internal_h8", "energy_h1", "energy_h8"}:
+            print(f"  ERROR: the calibration chart JSON has the wrong series: {sorted(series)}")
             failed += 1
 
         # -------------------------------------------------------------------------
