@@ -504,7 +504,9 @@ If you have a heat pump, turn on **Subtract heat pump** to exclude its power fro
 
 ### Configure the Overview page
 
-![image](images/web-interface-overview-view.webp)
+![Overview page showing live energy cards around the house](images/web-interface-overview-view.webp)
+
+_This screenshot predates the terminology update; the current card title is **Heat pump**._
 
 Overview reads the standard grid, solar, home and battery data from your existing Predbat configuration. You don't need to duplicate those entities. The electric vehicle (EV) and heat-pump cards accept extra, optional entities.
 
