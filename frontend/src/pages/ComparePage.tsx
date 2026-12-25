@@ -16,8 +16,8 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faRotate, faScaleBalanced } from '@fortawesome/free-solid-svg-icons'
 
 import PlanTable from '../components/PlanTable'
-import type { SocBoundaries } from '../utils/plan'
-import type { Plan, PlanOverrides } from '../types/plan'
+import { EMPTY_OVERRIDES, type SocBoundaries } from '../utils/plan'
+import type { Plan } from '../types/plan'
 import { formatMajorCurrency } from '../utils/currency'
 import { toChartPoints, type ChartPoint } from '../utils/batteryChart'
 import { formatChartTimestamp } from '../utils/chartZoom'
@@ -65,12 +65,6 @@ type CompareData = {
 }
 
 const colours = ['#2563eb', '#f59e0b', '#059669', '#dc2626', '#7c3aed', '#0891b2', '#db2777', '#65a30d']
-const emptyOverrides: PlanOverrides = {
-  manual_charge_times: [], manual_export_times: [], manual_freeze_charge_times: [],
-  manual_freeze_export_times: [], manual_demand_times: [], manual_import_rates: [],
-  manual_export_rates: [], manual_load_adjust: [], manual_soc: [], manual_soc_max: []
-}
-
 function value(value: number | null, suffix = '') {
   return value === null || value === undefined ? '—' : `${value.toFixed(2)}${suffix}`
 }
@@ -234,7 +228,7 @@ export default function ComparePage({ socBoundaries }: { socBoundaries?: SocBoun
           <div className="compare-plans">{data.tariffs.map((tariff) => (
             <details id={`compare-${tariff.id}`} key={tariff.id} open={tariff.best}>
               <summary>{tariff.name}{tariff.best && <span>Best result</span>}</summary>
-              {tariff.plan ? <PlanTable plan={tariff.plan} overrides={emptyOverrides} debugEnabled={false} readOnly onOverrideSubmitted={() => {}} socBoundaries={socBoundaries} /> : <p>No detailed plan is available yet.</p>}
+              {tariff.plan ? <PlanTable plan={tariff.plan} overrides={EMPTY_OVERRIDES} debugEnabled={false} readOnly onOverrideSubmitted={() => {}} socBoundaries={socBoundaries} /> : <p>No detailed plan is available yet.</p>}
             </details>
           ))}</div>
         </>

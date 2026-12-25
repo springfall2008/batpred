@@ -878,8 +878,8 @@ WEB_AUTH_PROTECTED_PREFIXES = (
     "/discovery",
     "/browse",
     "/internals",
-    "/api/apps_schema",
-    "/api/apps_yaml",
+    "/api/annual",
+    "/api/apps",
     "/api/config",
     "/api/components",
     "/api/discovery",
@@ -1170,6 +1170,10 @@ class WebInterface(ComponentBase):
         app.router.add_get("/annual_plan", self.annual_page.html_annual_plan)
         app.router.add_get("/annual_view", self.annual_page.html_annual_view)
         app.router.add_get("/annual_compare", self.annual_page.html_annual_compare)
+        app.router.add_get("/api/annual", self.annual_page.html_api_annual)
+        app.router.add_post("/api/annual", self.annual_page.html_api_annual_post)
+        app.router.add_get("/api/annual_runs", self.annual_page.html_api_annual_runs)
+        app.router.add_get("/api/annual_results", self.annual_page.html_api_annual_results)
 
     def chat_enabled(self):
         """Return whether the chat component is configured and running."""
@@ -1266,6 +1270,7 @@ class WebInterface(ComponentBase):
         app.router.add_get("/api/plan_data", self.html_api_plan_data)
         app.router.add_get("/api/chart_data", self.html_api_chart_data)
         app.router.add_get("/api/compare", self.html_api_compare)
+        app.router.add_get("/api/apps", self.html_api_apps)
         app.router.add_get("/api/apps_schema", self.html_api_apps_schema)
         app.router.add_get("/api/apps_yaml", self.html_api_apps_yaml)
         app.router.add_post("/api/apps_yaml", self.html_api_apps_yaml_post)
@@ -4181,34 +4186,16 @@ chart.render();
             text += self.render_add_row("addDictKey", [dict_path], "Add setting", row_counter)
             text += "</table>"
         elif isinstance(value, str):
-            pat = re.match(r"^[a-zA-Z_]+\.\S+", value)
-            # Only try entity resolution if the schema type for this arg can be a sensor.
-            # Pure string fields (e.g. gateway_mqtt_host = "mqtt.predbat.com") must not
-            # be treated as HA entity IDs even though they contain a dot.
-            schema_type = APPS_SCHEMA.get(arg, {}).get("type", "")
-            is_pure_string = schema_type and not any(t.startswith("sensor") for t in schema_type.split("|"))
-            if "{" in value:
-                text = self.base.resolve_arg(arg, value, indirect=False, quiet=True)
-                if text is None:
-                    text = '<span style="background-color:#FFAAAA"> {} </p>'.format(html_module.escape(value))
-                else:
-                    text = self.render_type(arg, text, parent_path, row_counter)
-            elif pat and (arg != "service") and not is_pure_string:
-                entity_id = value
-                unit_of_measurement = ""
-                if "$" in entity_id:
-                    entity_id, attribute = entity_id.split("$")
-                    state = self.get_state_wrapper(entity_id=entity_id, attribute=attribute, default=None)
-                else:
-                    state = self.get_state_wrapper(entity_id=entity_id, default=None)
-                    unit_of_measurement = self.get_state_wrapper(entity_id=entity_id, attribute="unit_of_measurement", default="")
-
-                if state is not None:
-                    text = '<a href="./entity?entity_id={}">{}</a> = {}{}'.format(urllib.parse.quote(entity_id, safe=""), html_module.escape(value), html_module.escape(str(state)), html_module.escape(str(unit_of_measurement)))
-                else:
-                    text = '<span style="background-color:#FFAAAA"> {} = ?{} </span>'.format(html_module.escape(value), html_module.escape(str(unit_of_measurement)))
+            details = self.apps_string_details(arg, value)
+            resolved = details.get("resolved", value)
+            if not isinstance(resolved, str):
+                text = self.render_type(arg, resolved, parent_path, row_counter)
+            elif "state" in details:
+                text = '<a href="./entity?entity_id={}">{}</a> = {}{}'.format(urllib.parse.quote(details["entity_id"], safe=""), html_module.escape(resolved), html_module.escape(details["state"]), html_module.escape(details["unit"]))
+            elif "missing" in details:
+                text = '<span style="background-color:#FFAAAA"> {}{} </span>'.format(html_module.escape(resolved), " = ?" if "entity_id" in details else "")
             else:
-                text = html_module.escape(str(value))
+                text = html_module.escape(resolved)
         else:
             text = html_module.escape(str(value))
         return text
@@ -6838,6 +6825,70 @@ chart.render();
             return web.json_response({"checksum": checksum, "content": content})
         except Exception as e:
             return web.json_response({"error": str(e)}, status=500)
+
+    def apps_string_details(self, arg, value):
+        """
+        Return what a string in apps.yaml stands for: the value a {template} resolves to, and the live
+        state of the entity it names. Both the classic and the modern Apps page show this.
+        """
+        details = {}
+        if "{" in value:
+            try:
+                value = self.base.resolve_arg(arg, value, indirect=False, quiet=True)
+            except (ValueError, LookupError, AttributeError, TypeError):
+                # Free text can hold a brace that is not a template
+                value = None
+            if value is None:
+                return {"missing": True}
+            details["resolved"] = value
+            if not isinstance(value, str):
+                return details
+        # Only a setting that can be a sensor names an entity: gateway_mqtt_host = "mqtt.predbat.com" does not
+        types = APPS_SCHEMA.get(arg, {}).get("type", "")
+        if arg == "service" or not re.match(r"^[a-zA-Z_]+\.\S+", value) or (types and not any(item.startswith("sensor") for item in types.split("|"))):
+            return details
+        entity_id, _, attribute = value.partition("$")
+        state = self.get_state_wrapper(entity_id=entity_id, attribute=attribute or None, default=None)
+        details["entity_id"] = entity_id
+        if state is None:
+            details["missing"] = True
+        else:
+            details["state"] = str(state)
+            details["unit"] = "" if attribute else str(self.get_state_wrapper(entity_id=entity_id, attribute="unit_of_measurement", default="") or "")
+        return details
+
+    def apps_node(self, arg, value, path):
+        """
+        Describe one apps.yaml setting, and everything nested in it, for the modern Apps page. The
+        paths are the ones html_apps_post() takes.
+        """
+        if isinstance(value, dict):
+            return {"path": path, "type": "dict", "children": [dict(self.apps_node(key, item, f"{path}.{key}"), key=str(key)) for key, item in value.items()]}
+        if isinstance(value, list):
+            return {"path": path, "type": "list", "children": [self.apps_node(arg, item, f"{path}[{index}]") for index, item in enumerate(value)]}
+        if isinstance(value, bool):
+            return {"path": path, "type": "boolean", "value": value}
+        if isinstance(value, (int, float)) and math.isfinite(value):
+            return {"path": path, "type": "number", "value": value}
+        if not isinstance(value, str):
+            return {"path": path, "type": "other", "value": str(value)}
+        if value == SECRET_MASK and is_secret_key(arg):
+            return {"path": path, "type": "string", "value": value, "secret": True}
+        details = self.apps_string_details(arg, value)
+        if "resolved" in details:
+            details["resolved"] = str(details["resolved"])
+        return dict(details, path=path, type="string", value=value)
+
+    async def html_api_apps(self, request):
+        """Return the live apps.yaml settings, credentials masked, for the modern Apps page."""
+        return web.json_response(
+            {
+                "settings": [dict(self.apps_node(arg, value, str(arg)), key=str(arg)) for arg, value in mask_secret_args(self.args).items()],
+                "unmatched": [dict(self.apps_node(arg, value, str(arg)), key=str(arg)) for arg, value in mask_secret_args(self.base.unmatched_args).items()],
+                "errors": {str(arg): str(message) for arg, message in self.base.arg_errors.items()},
+                "plain_text_secrets": sorted(str(arg) for arg in self.base.arg_warnings),
+            }
+        )
 
     async def html_api_apps_schema(self, request):
         """Return JSON Schema used by the modern apps.yaml editor."""

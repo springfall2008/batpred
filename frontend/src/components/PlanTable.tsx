@@ -1767,7 +1767,7 @@ export default function PlanTable({
                 <th>
                   <ColumnHeading
                     label="XLoad"
-                    help="Extra forecast load added by external sources such as PredAI or PredHeat, in kWh."
+                    help="The load forecasts that feed into Load: ML load prediction or the automatic forecast from past days, plus any load_forecast sensors such as PredAI or PredHeat, in kWh."
                   />
                 </th>
               )}

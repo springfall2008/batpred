@@ -2149,6 +2149,18 @@ def test_web_page_handlers(my_predbat):
         if "./entity?entity_id=" not in text:
             print(f"  ERROR: a $-attribute entity value should link to the entity page: {text[:200]}")
             failed = True
+        text = web_iface.render_type("task6_entity", "sensor.task6_thing$one$two", "")
+        if './entity?entity_id=sensor.task6_thing"' not in text:
+            print(f"  ERROR: a second $ in an entity value should not break the page: {text[:200]}")
+            failed = True
+        saved_resolve = web_iface.base.resolve_arg
+        for resolved, expected in (("sensor.task6_thing", "./entity?entity_id=sensor.task6_thing"), ([1, 2], "<table>"), (7, "7")):
+            web_iface.base.resolve_arg = lambda *args, resolved=resolved, **kwargs: resolved
+            text = web_iface.render_type("task6_braced", "{task6}", "")
+            if expected not in text:
+                print(f"  ERROR: a template that resolves to {resolved} should render as that value: {text[:200]}")
+                failed = True
+        web_iface.base.resolve_arg = saved_resolve
         web_iface.get_state_wrapper = saved_gsw
 
         # html_debug_apps: the masked download, the fail-closed guard on malformed YAML, and masked=0
