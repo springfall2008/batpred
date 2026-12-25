@@ -962,9 +962,19 @@ def select_samples(weather, year, month, samples_per_month, has_solar=True, samp
 DAY_MINUTES = 24 * 60
 PLAN_MINUTES = 48 * 60
 
-# Every sample starts from an empty battery. The compute_metric correction values
-# whatever charge is left at the end, so the starting level does not bias the cost.
+# The level the timer-charged battery's first pass of a sampled day starts from; Predbat's
+# starts from the level that settled at. _settle_day() then repeats the day from its own
+# finishing level, so this only decides how many passes that takes.
 START_SOC_KWH = 0.0
+
+# A day has settled once it finishes within this fraction of the battery's capacity of
+# the level it started from
+SETTLE_TOLERANCE = 0.01
+
+# Passes allowed for a day to settle: a timer-charged battery costs one prediction a pass,
+# but Predbat has to plan the day again each time
+SETTLE_MAX_PASSES_TIMER = 50
+SETTLE_MAX_PASSES_PLAN = 5
 
 # Cars are charged at this rate when the config gives no explicit figure
 DEFAULT_CAR_RATE_KW = 7.4
@@ -1246,9 +1256,11 @@ def _baseline_charge_window(predbat):
 def _billed_result(predbat, end_record, pv_step):
     """Run one scenario to completion and return its billed figures.
 
-    The battery-value correction (metric_end minus metric_start) values whatever
-    charge is left at the end, so a scenario cannot look cheap simply by finishing
-    on an empty battery. This is exactly the correction ``Compare.run_scenario()``
+    The battery-value correction (metric_end minus metric_start) values any difference
+    between the charge at the end and at the start, so a scenario cannot look cheap simply by
+    finishing on an empty battery. The day stands for many like it, so a battery scenario must
+    come here through ``_settle_day()``: from a start it does not finish near, the difference
+    would be credited every day without ever being used (#7002). This is exactly the correction ``Compare.run_scenario()``
     applies (``compare.py``), including passing zero for ``battery_cycle``,
     ``metric_keep``, ``final_carbon_g``, ``import_kwh_battery``, ``import_kwh_house``
     and ``export_kwh`` in the end-of-period ``compute_metric()`` call, matching what
@@ -1283,7 +1295,30 @@ def _billed_result(predbat, end_record, pv_step):
         # One full cycle is a full discharge plus a full charge, so throughput is
         # divided by 2 * usable capacity to count equivalent full cycles.
         "battery_cycles": round((battery_cycle / (2 * predbat.soc_max)) if predbat.soc_max else 0.0, 4),
+        "final_soc_kwh": final_soc,
     }
+
+
+def _settle_day(predbat, run_pass, start_soc, max_passes):
+    """Repeat a sampled day from its own finishing battery level until the two match, and return the last pass's figures.
+
+    One sampled day stands for a fortnight or so of days like it, each of which starts with
+    whatever the day before left in the battery. Starting them all empty instead gives the
+    home that charge for nothing every day (#7002).
+
+    ``run_pass`` plans if it needs to, installs the Prediction to bill, and returns the
+    ``_billed_result()``; it reads the level to start from off ``predbat.soc_kw``. A day that
+    has not settled within ``max_passes`` is billed on its last pass, whose remaining
+    difference ``_billed_result()`` values as usual.
+    """
+    for _ in range(max_passes):
+        predbat.soc_kw = start_soc
+        result = run_pass()
+        finish_soc = result["final_soc_kwh"]
+        if abs(finish_soc - start_soc) <= SETTLE_TOLERANCE * predbat.soc_max:
+            break
+        start_soc = finish_soc
+    return result
 
 
 def prepare_sample(predbat, config, weather, tariff, load_source, day, midnight_utc, car_kwh):
@@ -1487,14 +1522,18 @@ def _run_scenarios(predbat, config, weather, tariff, load_source, day, midnight_
 
     # Scenario 2: PV and battery on a dumb cheapest-rate timer, no export optimisation
     apply_hardware(predbat, config["battery"], config["solar"], config["export_limit_kw"])
-    predbat.soc_kw = START_SOC_KWH
     charge_window, charge_limit = _baseline_charge_window(predbat)
     predbat.charge_window_best = charge_window
     predbat.charge_limit_best = charge_limit
     predbat.export_window_best = []
     predbat.export_limits_best = []
-    predbat.prediction = Prediction(predbat, actual_step, actual_step, load_step, load_step, soc_kw=START_SOC_KWH)
-    results["without_predbat"] = _billed_result(predbat, DAY_MINUTES, actual_step)
+
+    def timer_pass():
+        """Bill the timer-charged day from the current battery level."""
+        predbat.prediction = Prediction(predbat, actual_step, actual_step, load_step, load_step, soc_kw=predbat.soc_kw)
+        return _billed_result(predbat, DAY_MINUTES, actual_step)
+
+    results["without_predbat"] = _settle_day(predbat, timer_pass, START_SOC_KWH, SETTLE_MAX_PASSES_TIMER)
     if plans is not None:
         plans["without_predbat"] = _capture_plan(predbat, actual_step, actual_step, load_step, load_step, DAY_MINUTES)
 
@@ -1528,7 +1567,6 @@ def _run_scenarios(predbat, config, weather, tariff, load_source, day, midnight_
         predbat.car_charging_slots = [[]]
 
     apply_hardware(predbat, config["battery"], config["solar"], config["export_limit_kw"])
-    predbat.soc_kw = START_SOC_KWH
     predbat.pv_forecast_minute = forecast_pv
     predbat.pv_forecast_minute10 = p10_pv
     # Open-Meteo gives this model a forecast and a monthly P10 ratio but no P90 series, so the
@@ -1537,14 +1575,22 @@ def _run_scenarios(predbat, config, weather, tariff, load_source, day, midnight_
     # for the whole year (see AnnualRun), so leaving it to calculate_plan()'s fallback would pin
     # every later day's "upside" to the first sampled day's solar profile.
     predbat.pv_forecast_minute90 = dict(forecast_pv)
-    predbat.calculate_plan(recompute=True, debug_mode=False, publish=False)
 
-    # Swap in the actuals before costing. There is no forecast/actual split for load (only PV
-    # has one) — predbat_load_step is just the household load re-sampled onto the PREDICT_STEP
-    # grid, identical regardless of which PV series build_step_data() was called with.
+    # There is no forecast/actual split for load (only PV has one) — predbat_load_step is just the
+    # household load re-sampled onto the PREDICT_STEP grid, identical regardless of which PV series
+    # build_step_data() was called with.
     predbat_load_step, _, _ = build_step_data(predbat, forecast_pv, p10_pv)
-    predbat.prediction = Prediction(predbat, actual_step, actual_step, predbat_load_step, predbat_load_step, soc_kw=START_SOC_KWH)
-    results["with_predbat"] = _billed_result(predbat, DAY_MINUTES, actual_step)
+
+    def predbat_pass():
+        """Plan the day from the current battery level, then bill that plan against the actuals."""
+        # calculate_plan() holds on to a previous plan that is nearly as good, so without this a
+        # pass would depend on the one before it, which planned from a different level
+        predbat.plan_valid = False
+        predbat.calculate_plan(recompute=True, debug_mode=False, publish=False)
+        predbat.prediction = Prediction(predbat, actual_step, actual_step, predbat_load_step, predbat_load_step, soc_kw=predbat.soc_kw)
+        return _billed_result(predbat, DAY_MINUTES, actual_step)
+
+    results["with_predbat"] = _settle_day(predbat, predbat_pass, results["without_predbat"]["final_soc_kwh"], SETTLE_MAX_PASSES_PLAN)
     if plans is not None:
         plans["with_predbat"] = _capture_plan(predbat, actual_step, actual_step, predbat_load_step, predbat_load_step, DAY_MINUTES)
 
