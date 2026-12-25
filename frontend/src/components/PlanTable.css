@@ -736,8 +736,8 @@ html:has(.plan-batch-bar),
   pointer-events: none;
 }
 
-/* The app's notices share the foot of the screen and would hide the bar's buttons */
-body:has(.plan-batch-bar) :is(.plan-calculating-overlay.is-non-blocking, .api-error-notice) {
+/* The app's notices share the foot of the screen and would hide the bar's buttons or a failed save */
+body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non-blocking, .api-error-notice) {
   top: 4.5rem;
   bottom: auto;
 }

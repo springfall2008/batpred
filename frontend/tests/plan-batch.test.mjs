@@ -343,3 +343,20 @@ test('a slot save that ends while another slot\'s menu is open leaves that menu 
     if (!success) assert.match(error[0].props.className, /plan-save-error/)
   }
 })
+
+test('the batch bar names the slot of a save from before the batch, but not for the batch\'s own save', async () => {
+  let finish
+  const table = planTable({ rows, reply: () => new Promise((resolve) => { finish = resolve }) })
+  const settle = () => new Promise((resolve) => setImmediate(resolve))
+  const alert = () => table.find((node) => node.props?.role === 'alert')[0].props.children
+  // A rate box is not blocked from starting a batch, so its save can fail once the bar is open
+  const rate = table.find((node) => node.type?.name === 'RateCell')[1].props
+  table.start(4)
+  rate.onSaveFailed('Unable to update rate: No')
+  assert.match(alert(), /^\d\d:\d\d: Unable to update rate: No$/)
+  table.pick(5)
+  await table.apply('Charge')
+  finish({ success: false, message: 'No' })
+  await settle()
+  assert.equal(alert(), 'Unable to update these slots: No')
+})

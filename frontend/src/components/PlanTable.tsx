@@ -1306,7 +1306,9 @@ export default function PlanTable({
 
   const [savingOverrideTime, setSavingOverrideTime] = useState<string | null>(null)
 
-  const [overrideError, setOverrideError] = useState<{ slot: string; text: string } | null>(null)
+  const [overrideError, setOverrideError] = useState<{ slot?: string; text: string } | null>(null)
+  // Away from its own slot, an error has to say which one it is about. A batch save's covers several, so has no slot.
+  const overrideErrorText = overrideError && `${overrideError.slot ? `${formatTime(overrideError.slot, plan.timezone)}: ` : ''}${overrideError.text}`
 
   const currentRowIndex = readOnly ? -1 : findCurrentRowIndex(rows)
 
@@ -1585,7 +1587,7 @@ export default function PlanTable({
       const message = error instanceof Error ? error.message : 'Unknown error'
 
       returnFocus(menu?.parentElement)
-      setOverrideError({ slot: saving, text: `Unable to update ${targets.length > 1 ? 'these slots' : 'this slot'}: ${message}` })
+      setOverrideError({ slot: targets.length > 1 ? undefined : saving, text: `Unable to update ${targets.length > 1 ? 'these slots' : 'this slot'}: ${message}` })
     } finally {
       // Another save may have started since
       setSavingOverrideTime((current) => (current === saving ? null : current))
@@ -1614,13 +1616,13 @@ export default function PlanTable({
 
       {/* The save's own menu or box has been closed, so it cannot show the error */}
       {overrideError && !batch && overrideError.slot !== openOverrideTime && (
-        <div className="plan-action-menu-error plan-save-error" role="alert">{formatTime(overrideError.slot, plan.timezone)}: {overrideError.text}</div>
+        <div className="plan-action-menu-error plan-save-error" role="alert">{overrideErrorText}</div>
       )}
 
       {batch && (
         // Before the table so it is a short way back by keyboard; it is fixed to the foot of the screen.
         <div className="plan-batch-bar" role="group" aria-label="Batch select">
-          {overrideError && <div className="plan-action-menu-error" role="alert">{overrideError.text}</div>}
+          {overrideError && <div className="plan-action-menu-error" role="alert">{overrideErrorText}</div>}
 
           <div className="plan-batch-status" role="status">
             <strong>{batchRows.length} {batchRows.length === 1 ? 'slot' : 'slots'} selected</strong>
