@@ -545,7 +545,7 @@ def test_editable_secret_and_raw_value_helpers(my_predbat):
         print("ERROR: non-string scalars should pass through")
         failed = True
     # A resolver that declines (None) leaves the original string in place.
-    w.base = SimpleNamespace(resolve_arg=lambda arg, value, indirect=False, quiet=False: None)
+    w.base = SimpleNamespace(resolve_arg=lambda arg, value, indirect=False, quiet=False, extra_args=None: None)
     if w.resolve_value_raw("task6_arg", "abc{def}") != "abc{def}":
         print("ERROR: a declining resolver should leave the value alone")
         failed = True
