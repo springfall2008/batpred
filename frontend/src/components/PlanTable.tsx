@@ -1,0 +1,2273 @@
+import Popup from './Popup'
+import { Fragment, useEffect, useId, useLayoutEffect, useState, useRef, type CSSProperties } from 'react'
+import { flushSync } from 'react-dom'
+
+import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
+
+import {
+  faArrowDown,
+  faArrowUpFromBracket,
+  faArrowUp,
+  faArrowsUpDown,
+  faBatteryThreeQuarters,
+  faBolt,
+  faCar,
+  faCircleInfo,
+  faClock,
+  faCloudBolt,
+  faCrosshairs,
+  faGaugeSimpleHigh,
+  faFlag,
+  faHouse,
+  faListCheck,
+  faPlay,
+  faSolarPanel,
+  faSnowflake,
+  faCheck,
+  faChevronDown,
+  faRotateLeft
+} from '@fortawesome/free-solid-svg-icons'
+
+import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
+
+import NordPoolIcon from './NordPoolIcon'
+import { getRateSource } from './rateSource'
+
+import type { Plan, PlanOverrides } from '../types/plan'
+import { formatMajorCurrency, formatTwoDecimals, resolveCurrencySymbols } from '../utils/currency'
+import { parseNumberInput } from '../utils/numberInput'
+import { formatPlanTime, planDateKey, resolvePlanTimeZone } from '../utils/planTime'
+import {
+  getActionLabel,
+  getActionType,
+  getEffectivePlanState,
+  hasCarHoldBeforeExport,
+  DEFAULT_SOC_BOUNDARIES,
+  getSocColour,
+  pastSlotClickOpensExplanation,
+  fitTableToWidth,
+  pickBatchSlot,
+  slotStarts,
+  OVERRIDE_LIMIT_MS,
+  type ActionType,
+  type SlotBatch,
+  type SocBoundaries
+} from '../utils/plan'
+import { getActionIcon } from './planActionIcon'
+
+import './PlanTable.css'
+
+/*
+ * Below this width PlanTable.css hides the action tooltip and shows the
+ * action menu as a bottom sheet. Keep the two in step.
+ */
+const ACTION_SHEET_QUERY = '(max-width: 700px)'
+const SMALL_SCREEN_QUERY = '(max-width: 1024px)'
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(
+    () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(query).matches
+  )
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') {
+      return
+    }
+
+    const media = window.matchMedia(query)
+    const update = () => setMatches(media.matches)
+    update()
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [query])
+
+  return matches
+}
+
+type PlanTableProps = {
+  plan: Plan
+  overrides: PlanOverrides
+  debugEnabled: boolean
+  readOnly?: boolean
+  onOverrideSubmitted: () => void
+  /** Battery colour boundaries from UI Settings; the theme defaults when absent. */
+  socBoundaries?: SocBoundaries
+}
+
+type PlanRow = Plan['rows'][number]
+
+const RATE_EVENT_DETAILS: Record<string, { label: string; description: string; colour: string }> = {
+  octopus_power_down: {
+    label: 'Power Down',
+    description: 'Octopus Power Down / Saving Session: Predbat has applied the joined session reward to this slot.',
+    colour: 'power-down'
+  },
+  octopus_power_up: {
+    label: 'Power Up',
+    description: 'Octopus Power Up / free electricity session: Predbat has applied the event rate to this slot.',
+    colour: 'power-up'
+  },
+  octopus_happy_hour: {
+    label: 'Happy Hour',
+    description: 'Octopus Weekend Happy Hour: Predbat has applied the free electricity rate to this slot.',
+    colour: 'power-up'
+  },
+  octopus_free_electricity: {
+    label: 'Free electricity',
+    description: 'Free electricity session.',
+    colour: 'power-up'
+  },
+  axle_import: {
+    label: 'Axle import',
+    description: 'Axle import event: Predbat has applied the event reward to this slot.',
+    colour: 'axle-import'
+  },
+  axle_export: {
+    label: 'Axle export',
+    description: 'Axle export event: Predbat has applied the event reward to this slot.',
+    colour: 'axle-export'
+  },
+  axle_event: {
+    label: 'Axle event',
+    description: 'Axle VPP event: Predbat has applied the event reward to this slot.',
+    colour: 'axle-event'
+  },
+  energy_event: {
+    label: 'Energy event',
+    description: 'A joined energy event has adjusted this slot’s rate.',
+    colour: 'generic'
+  }
+}
+
+function cellColour(colour?: string): CSSProperties | undefined {
+  return colour ? { '--plan-cell-colour': colour } as CSSProperties : undefined
+}
+
+
+type OverrideAction =
+  | 'Manual Demand'
+  | 'Manual Charge'
+  | 'Manual Export'
+  | 'Manual Freeze Charge'
+  | 'Manual Freeze Export'
+
+const OVERRIDE_OPTIONS: {
+  action: OverrideAction
+  label: string
+  icon: IconDefinition
+  tone?: 'charge' | 'export'
+}[] = [
+    {
+      action: 'Manual Demand',
+      label: 'Demand',
+      icon: faHouse
+    },
+    {
+      action: 'Manual Charge',
+      label: 'Charge',
+      icon: faBolt,
+      tone: 'charge'
+    },
+    {
+      action: 'Manual Export',
+      label: 'Export',
+      icon: faArrowUpFromBracket,
+      tone: 'export'
+    },
+    {
+      action: 'Manual Freeze Charge',
+      label: 'Freeze Charge',
+      icon: faSnowflake,
+      tone: 'charge'
+    },
+    {
+      action: 'Manual Freeze Export',
+      label: 'Freeze Export',
+      icon: faSnowflake,
+      tone: 'export'
+    }
+  ]
+
+function getManualOverride(slotMinute: number, overrides: PlanOverrides): OverrideAction | null {
+  if (overrides.manual_charge_times.includes(slotMinute)) {
+    return 'Manual Charge'
+  }
+
+  if (overrides.manual_export_times.includes(slotMinute)) {
+    return 'Manual Export'
+  }
+
+  if (overrides.manual_demand_times.includes(slotMinute)) {
+    return 'Manual Demand'
+  }
+
+  if (overrides.manual_freeze_charge_times.includes(slotMinute)) {
+    return 'Manual Freeze Charge'
+  }
+
+  if (overrides.manual_freeze_export_times.includes(slotMinute)) {
+    return 'Manual Freeze Export'
+  }
+
+  return null
+}
+
+function formatOverrideTime(value: string, timezone?: string) {
+  // Predbat parses overrides as local wall time. Preserve the row's clock when Intl cannot resolve its zone.
+  if (!resolvePlanTimeZone(timezone)) {
+    value = value.replace(/[+-]\d{2}:?\d{2}$/, 'Z')
+    timezone = 'UTC'
+  }
+  return `${formatPlanTime(value, timezone, { weekday: 'short' })} ${formatTime(value, timezone)}`
+}
+
+export function buildOverrideForm(time: string | string[], timezone: string | undefined, action: string) {
+  const formData = new FormData()
+  formData.append('time', [time].flat().map((item) => formatOverrideTime(item, timezone)).join(','))
+  formData.append('action', action)
+  return formData
+}
+
+type RateType = 'import' | 'export'
+
+function getManualRateOverride(slotMinute: number, type: RateType, overrides: PlanOverrides) {
+  const rates = type === 'import' ? overrides.manual_import_rates : overrides.manual_export_rates
+
+  return rates.find((override) => override.minutes === slotMinute) ?? null
+}
+
+type CellEditorOptions = {
+  row: PlanRow
+  timezone?: string
+  isPast: boolean
+  open: boolean
+  onToggle: () => void
+  onClose: () => void
+  onOverrideSubmitted: () => void
+  /** What a failed save could not update, for the error message. */
+  subject: string
+}
+
+/** Open, close and save behaviour shared by the rate, load and target boxes. */
+function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject }: CellEditorOptions) {
+  const [value, setValue] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const controlRef = useRef<HTMLDivElement | null>(null)
+  const inputRef = useRef<HTMLInputElement | null>(null)
+  const openRef = useRef(open)
+
+  useEffect(() => {
+    openRef.current = open
+
+    if (!open) {
+      return
+    }
+
+    function handlePointerDown(event: PointerEvent) {
+      if (controlRef.current && !controlRef.current.contains(event.target as Node)) {
+        onClose()
+      }
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        onClose()
+      }
+    }
+
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [open, onClose])
+
+  function toggleEditor(initialValue: number) {
+    if (isPast) {
+      return
+    }
+
+    if (open) {
+      onToggle()
+      return
+    }
+
+    // The input must be focused within this tap gesture for mobile browsers
+    // to show their keyboard. Flush the sheet into the DOM first.
+    flushSync(() => {
+      setValue(String(initialValue))
+      setError(null)
+      onToggle()
+    })
+    inputRef.current?.focus()
+  }
+
+  /** Predbat calls the value "rate" for every kind of override. */
+  async function sendOverride(action: string, rate: number) {
+    setSaving(true)
+    setError(null)
+
+    const formData = buildOverrideForm(row.time, timezone, action)
+    formData.append('rate', String(rate))
+
+    try {
+      const response = await fetch('../rate_override', {
+        method: 'POST',
+        body: formData
+      })
+      const result = (await response.json()) as { success?: boolean; message?: string }
+
+      if (!response.ok || result.success === false) {
+        throw new Error(result.message || `HTTP ${response.status}`)
+      }
+
+      // onClose() closes whichever box is open, and another may have been opened during the save
+      if (openRef.current) onClose()
+
+      /*
+       * App immediately refreshes status.
+       * Predbat then recalculates and the global
+       * calculating overlay takes over.
+       */
+      onOverrideSubmitted()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      setError(`Unable to update ${subject}: ${message}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride }
+}
+
+type RateCellProps = {
+  row: PlanRow
+  timezone?: string
+  type: RateType
+  overrides: PlanOverrides
+  isPast: boolean
+  /** While batch selecting, the row's click picks the slot, so this button leaves the Tab order */
+  batching: boolean
+  debugEnabled: boolean
+  currencyMinor: string
+  onOverrideSubmitted: () => void
+  open: boolean
+  onToggle: () => void
+  onClose: () => void
+}
+
+function RateCell({
+  row,
+  timezone,
+  type,
+  overrides,
+  isPast,
+  batching,
+  debugEnabled,
+  currencyMinor,
+  onOverrideSubmitted,
+  open,
+  onToggle,
+  onClose
+}: RateCellProps) {
+  const override = getManualRateOverride(row.slot_minute, type, overrides)
+
+  const rate = type === 'import' ? row.import_rate : row.export_rate
+  const rateColour = type === 'import' ? row.rate_color_import : row.rate_color_export
+
+  const adjustedRate = type === 'import' ? row.import_rate_adjusted : row.export_rate_adjusted
+
+  const adjustType = type === 'import' ? row.import_rate_adjust_type : row.export_rate_adjust_type
+
+  const rateSource = getRateSource(adjustType)
+
+  const isPredicted = adjustType === 'future'
+
+  const rateLabel = `${type} rate ${formatTwoDecimals(rate)} ${currencyMinor} per kWh`
+
+  const { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
+    row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject: 'rate'
+  })
+  const predictedPointerType = useRef('')
+  const predictedHelpId = useId()
+
+  async function setRate(event: React.FormEvent) {
+    event.preventDefault()
+
+    const numericRate = parseNumberInput(value)
+
+    /*
+     * Negative electricity prices are legitimate,
+     * so deliberately don't enforce min="0".
+     */
+    if (numericRate === null) {
+      setError('Enter a valid rate.')
+
+      return
+    }
+
+    await sendOverride(type === 'import' ? 'Set Import' : 'Set Export', numericRate)
+  }
+
+  async function clearRate() {
+    if (!override) {
+      return
+    }
+
+    await sendOverride(
+      type === 'import' ? 'Clear Import' : 'Clear Export',
+
+      /*
+       * Predbat looks up the stored value itself,
+       * but sending the actual value mirrors the
+       * legacy implementation.
+       */
+      override.rate
+    )
+  }
+
+  return (
+    <td
+      className={['plan-number', 'plan-rate-cell', rateColour ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
+      style={cellColour(rateColour)}
+    >
+      <div ref={controlRef} className="plan-rate-control">
+        <button
+          type="button"
+          className={['plan-rate-button', override ? 'is-manual' : ''].filter(Boolean).join(' ')}
+          tabIndex={batching ? -1 : undefined}
+          onClick={() => toggleEditor(override?.rate ?? rate)}
+          aria-disabled={isPast}
+          aria-label={
+            override
+              ? `${rateLabel}, manually overridden`
+              : rateSource
+                ? `${rateLabel}, ${rateSource.label.toLowerCase()}`
+                : rateLabel
+          }
+          // The rate source icon or marker inside can't take focus, so the button carries its meaning for keyboard and screen-reader users.
+          aria-describedby={rateSource ? predictedHelpId : undefined}
+        >
+          <span className="plan-rate-values">
+            <span className="plan-value-with-indicator">
+              {rateColour && (
+                <span
+                  className="plan-value-indicator"
+                  style={{ backgroundColor: rateColour }}
+                  aria-hidden="true"
+                />
+              )}
+              <span className={rateSource ? `plan-rate-value is-${rateSource.kind}` : 'plan-rate-value'}>{formatTwoDecimals(rate)}{currencyMinor}</span>
+
+              {isPredicted && rateSource && (
+                <span
+                  className="plan-rate-predicted plan-tooltip-trigger"
+                  aria-label={rateSource.label}
+                  onPointerDown={(event) => {
+                    predictedPointerType.current = event.pointerType
+                  }}
+                  onClick={(event) => {
+                    // A tap shows the explanation (Popup opens it) instead of opening the rate editor.
+                    // The type comes from pointerdown, as a click is not a PointerEvent in every browser.
+                    if (predictedPointerType.current !== 'mouse') event.stopPropagation()
+                  }}
+                >
+                  <NordPoolIcon />
+                  <Popup id={predictedHelpId}>{rateSource.description}</Popup>
+                </span>
+              )}
+
+              {rateSource?.marker && (
+                <span
+                  className={`plan-rate-source is-${rateSource.kind} plan-tooltip-trigger`}
+                  aria-hidden="true"
+                  onPointerDown={(event) => {
+                    predictedPointerType.current = event.pointerType
+                  }}
+                  onClick={(event) => {
+                    // As for the predicted icon: a tap shows the explanation instead of opening the rate editor.
+                    if (predictedPointerType.current !== 'mouse') event.stopPropagation()
+                  }}
+                >
+                  {rateSource.marker}
+                  <Popup id={predictedHelpId}>{`${rateSource.label}: ${rateSource.description}`}</Popup>
+                </span>
+              )}
+            </span>
+
+            {debugEnabled && Number.isFinite(adjustedRate) && (
+              <small title="Rate adjusted for conversion losses and battery cycling">
+                {formatTwoDecimals(adjustedRate)}{currencyMinor} with loss
+              </small>
+            )}
+          </span>
+
+          {override && (
+            <span
+              className="plan-rate-manual-dot"
+              title="Manual rate override"
+              aria-hidden="true"
+            />
+          )}
+        </button>
+
+        {open && !isPast && (
+          <form className="plan-cell-popover" onSubmit={setRate}>
+            <div className="plan-cell-popover-title">
+              {formatTime(row.time, timezone)} {type} rate override
+            </div>
+
+            <label>
+              <span>{type === 'import' ? 'Import rate' : 'Export rate'}</span>
+
+              <div className="plan-rate-input">
+                <input
+                  type="number"
+                  step="0.01"
+                  inputMode="decimal"
+                  value={value}
+                  onChange={(event) => setValue(event.target.value)}
+                  ref={inputRef}
+                  disabled={saving}
+                />
+
+                <span>{currencyMinor}/kWh</span>
+              </div>
+            </label>
+
+            <button type="submit" disabled={saving}>
+              {saving ? 'Saving…' : 'Set override'}
+            </button>
+
+            {override && (
+              <button
+                type="button"
+                className="plan-rate-clear"
+                disabled={saving}
+                onClick={() => {
+                  void clearRate()
+                }}
+              >
+                Use tariff rate
+              </button>
+            )}
+
+            {error && (
+              <div className="plan-rate-error" role="alert">
+                {error}
+              </div>
+            )}
+          </form>
+        )}
+      </div>
+    </td>
+  )
+}
+
+type LoadCellProps = {
+  row: PlanRow
+  timezone?: string
+  overrides: PlanOverrides
+  isPast: boolean
+  /** While batch selecting, the row's click picks the slot, so this button leaves the Tab order */
+  batching: boolean
+  debugEnabled: boolean
+  open: boolean
+  onToggle: () => void
+  onClose: () => void
+  onOverrideSubmitted: () => void
+}
+
+function LoadCell({
+  row,
+  timezone,
+  overrides,
+  isPast,
+  batching,
+  debugEnabled,
+  open,
+  onToggle,
+  onClose,
+  onOverrideSubmitted
+}: LoadCellProps) {
+  const override = (overrides.manual_load_adjust ?? []).find((item) => item.minutes === row.slot_minute) ?? null
+  const { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
+    row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject: 'load forecast'
+  })
+
+  async function setLoad(event: React.FormEvent) {
+    event.preventDefault()
+    const adjustment = parseNumberInput(value)
+
+    if (adjustment === null) {
+      setError('Enter a valid load forecast.')
+      return
+    }
+
+    await sendOverride('Set Load', adjustment)
+  }
+
+  return (
+    <td
+      className={['plan-number', 'plan-load', row.load_color ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
+      style={cellColour(row.load_color)}
+    >
+      <div ref={controlRef} className="plan-load-control">
+        <button
+          type="button"
+          className={['plan-load-button', override ? 'is-manual' : ''].filter(Boolean).join(' ')}
+          tabIndex={batching ? -1 : undefined}
+          onClick={() => toggleEditor(override?.adjustment ?? row.load_forecast)}
+          aria-disabled={isPast}
+          aria-label={override ? `Load forecast ${row.load_forecast.toFixed(2)} kWh, manually overridden` : `Load forecast ${row.load_forecast.toFixed(2)} kWh`}
+        >
+          <span className="plan-value-with-indicator">
+            {row.load_forecast > 0 && row.load_color && (
+              <span className="plan-value-indicator" style={{ backgroundColor: row.load_color }} aria-hidden="true" />
+            )}
+            <span>{row.load_forecast.toFixed(2)}</span>
+          </span>
+
+          {override && <span className="plan-rate-manual-dot" title="Manual load override" aria-hidden="true" />}
+        </button>
+
+        {debugEnabled && (row.load_forecast10 ?? 0) > 0 && (
+          <small className="plan-debug-value">({row.load_forecast10?.toFixed(2)})</small>
+        )}
+
+        {open && !isPast && (
+          <form className="plan-cell-popover" onSubmit={setLoad}>
+            <div className="plan-cell-popover-title">{formatTime(row.time, timezone)} load override</div>
+
+            <label>
+              <span>Load forecast</span>
+
+              <div className="plan-rate-input">
+                <input
+                  type="number"
+                  step="0.01"
+                  inputMode="decimal"
+                  value={value}
+                  onChange={(event) => setValue(event.target.value)}
+                  ref={inputRef}
+                  disabled={saving}
+                />
+
+                <span>kWh</span>
+              </div>
+            </label>
+
+            <button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Set override'}</button>
+
+            {override && (
+              <button type="button" className="plan-rate-clear" disabled={saving} onClick={() => void sendOverride('Clear Load', override.adjustment)}>
+                Use Predbat forecast
+              </button>
+            )}
+
+            {error && <div className="plan-rate-error" role="alert">{error}</div>}
+          </form>
+        )}
+      </div>
+    </td>
+  )
+}
+
+type TargetCellProps = {
+  row: PlanRow
+  timezone?: string
+  overrides: PlanOverrides
+  debugEnabled: boolean
+  isPast: boolean
+  /** While batch selecting, the row's click picks the slot, so this button leaves the Tab order */
+  batching: boolean
+  open: boolean
+  onToggle: () => void
+  onClose: () => void
+  onOverrideSubmitted: () => void
+}
+
+function TargetCell({
+  row,
+  timezone,
+  overrides,
+  debugEnabled,
+  isPast,
+  batching,
+  open,
+  onToggle,
+  onClose,
+  onOverrideSubmitted
+}: TargetCellProps) {
+  const { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
+    row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject: 'target SOC'
+  })
+
+  const override = overrides.manual_soc.find((item) => item.minutes === row.slot_minute) ?? null
+
+  const plannedTarget = row.state_target?.trim() ? Number(row.state_target) : null
+
+  /*
+   * If there is a manual target, show that as the
+   * target in the cell. Otherwise show Predbat's
+   * calculated target.
+   */
+  const displayedTarget = override?.target ?? plannedTarget
+  const debugLimit = row.show_limit?.match(/\(([^)]+)\)$/)?.[1]
+
+  async function setTarget(event: React.FormEvent) {
+    event.preventDefault()
+
+    const target = parseNumberInput(value)
+
+    if (target === null || target < 0 || target > 100) {
+      setError('Enter a target between 0 and 100%.')
+
+      return
+    }
+
+    await sendOverride('Set SOC', target)
+  }
+
+  async function clearTarget() {
+    if (!override) {
+      return
+    }
+
+    await sendOverride('Clear SOC', override.target)
+  }
+
+  const action = getActionType(row.state)
+
+  return (
+    <td
+      className={[
+        'plan-number',
+        'plan-target',
+        displayedTarget !== null ? getTargetClass(action) : '',
+        override ? 'has-manual-target' : ''
+      ]
+        .filter(Boolean)
+        .join(' ')}
+    >
+      <div ref={controlRef} className="plan-target-control">
+        <button
+          type="button"
+          className={['plan-target-button', override ? 'is-manual' : ''].filter(Boolean).join(' ')}
+          tabIndex={batching ? -1 : undefined}
+          // Without a target, the slot's predicted SOC is a useful starting point.
+          onClick={() => toggleEditor(displayedTarget ?? row.soc_percent)}
+          aria-disabled={isPast}
+          aria-label={`Target SOC ${displayedTarget !== null ? `${displayedTarget}%` : 'not set'}${override ? ', manually overridden' : ''}`}
+        >
+          <span>{displayedTarget !== null ? `${displayedTarget}%` : '—'}</span>
+
+          {debugEnabled && debugLimit && (
+            <small className="plan-debug-value" title="Internal optimiser limit">
+              ({debugLimit})
+            </small>
+          )}
+
+          {override && (
+            <span className="plan-target-manual-dot" title="Manual SOC target" aria-hidden="true" />
+          )}
+        </button>
+
+        {open && !isPast && (
+          <form className="plan-cell-popover" onSubmit={setTarget}>
+            <div className="plan-cell-popover-title">
+              {formatTime(row.time, timezone)} target override
+            </div>
+
+            <label>
+              <span>Target SOC</span>
+
+              <div className="plan-target-input">
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="1"
+                  inputMode="numeric"
+                  value={value}
+                  onChange={(event) => setValue(event.target.value)}
+                  ref={inputRef}
+                  disabled={saving}
+                />
+
+                <span>%</span>
+              </div>
+            </label>
+
+            <button type="submit" disabled={saving}>
+              {saving ? 'Saving…' : 'Set target'}
+            </button>
+
+            {override && (
+              <button
+                type="button"
+                className="plan-target-clear"
+                disabled={saving}
+                onClick={() => {
+                  void clearTarget()
+                }}
+              >
+                Use Predbat target
+              </button>
+            )}
+
+            {error && (
+              <div className="plan-target-error" role="alert">
+                {error}
+              </div>
+            )}
+          </form>
+        )}
+      </div>
+    </td>
+  )
+}
+
+
+/*
+ * A charge and export plan can share one half-hour slot. Predbat supplies
+ * the two display states separately for the legacy table; its `state` field
+ * contains only the final action, so use both labels when they are present.
+ */
+function getActionTypeFromDisplayState(state?: string | null): ActionType | null {
+  if (!state) {
+    return null
+  }
+
+  if (state.includes('FrzChrg')) return 'freeze-charge'
+  if (state.includes('HoldChrg')) return 'hold-charge'
+  if (state.includes('Chrg')) return 'charge'
+  if (state.includes('FrzExp')) return 'freeze-export'
+  if (state.includes('HoldExp')) return 'hold-export'
+  if (state.includes('Exp')) return 'export'
+
+  return null
+}
+
+function getPlannedActions(row: PlanRow): ActionType[] {
+  const hasCarHold = hasCarHoldBeforeExport(row)
+  const reasonActions: ActionType[] = hasCarHold ? ['hold-car'] : []
+  const splitActions = [row.state_text, row.state2_text]
+    .map(getActionTypeFromDisplayState)
+    .filter((action): action is ActionType => action !== null)
+
+  // Keep the final export visible even for an older response that lacks the
+  // legacy display strings but does include the structured split-slot reason.
+  const finalAction = hasCarHold ? [getActionType(row.state)] : []
+  const actions = [...new Set([...reasonActions, ...splitActions, ...finalAction])]
+
+  if (actions.length > 0) {
+    return actions
+  }
+
+  return [getActionType(getEffectivePlanState(row))]
+}
+
+
+
+/*
+ * CSS class for the action badge.
+ *
+ * Charge and export actions deliberately use the same semantic
+ * colours as the rest of the modern UI.
+ */
+function getActionClass(action: ActionType) {
+  switch (action) {
+    case 'charge':
+      return 'plan-action-charge'
+
+    case 'hold-charge':
+    case 'freeze-charge':
+      return 'plan-action-charge-secondary'
+
+    case 'export':
+      return 'plan-action-export'
+
+    case 'hold-export':
+    case 'freeze-export':
+      return 'plan-action-export-secondary'
+
+    default:
+      return 'plan-action-neutral'
+  }
+}
+
+function getTargetClass(action: ActionType) {
+  switch (action) {
+    case 'charge':
+    case 'hold-charge':
+    case 'freeze-charge':
+      return 'plan-target-charge'
+
+    case 'export':
+    case 'hold-export':
+    case 'freeze-export':
+      return 'plan-target-export'
+
+    default:
+      return ''
+  }
+}
+
+/*
+ * Format a plan timestamp as local time.
+ */
+function formatTime(value: string, timezone?: string) {
+  return formatPlanTime(value, timezone, { hour: '2-digit', minute: '2-digit' })
+}
+
+/*
+ * Friendly heading displayed between days.
+ */
+function formatDateHeading(value: string, timezone?: string) {
+  const todayKey = planDateKey(new Date(), timezone)
+  const rowKey = planDateKey(value, timezone)
+
+  const prefix = rowKey === todayKey ? 'Today · ' : ''
+
+  return (
+    prefix +
+    formatPlanTime(value, timezone, {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'short'
+    })
+  )
+}
+
+/*
+ * Human-readable version of a reason code.
+ *
+ * Used as a fallback if Predbat did not supply a template.
+ */
+function getReasonLabel(code: string) {
+  return code.replaceAll('_', ' ').replace(/\b\w/g, (character) => character.toUpperCase())
+}
+
+/*
+ * Turn Predbat's structured reason into the explanation supplied
+ * by the backend.
+ */
+function getReasonText(plan: Plan, row: PlanRow) {
+  const reason = row.reasons?.[0]
+
+  if (!reason) {
+    return ''
+  }
+
+  const template = plan.reason_templates?.[reason.code]
+  const { minor: currencyMinor } = resolveCurrencySymbols(plan.currency_symbols)
+
+  if (!template) {
+    return getReasonLabel(reason.code)
+  }
+
+  /*
+   * Most values are supplied directly in reason.params.
+   *
+   * The additional values here provide sensible fallbacks for
+   * templates which reference values already available on the row.
+   */
+  const params: Record<string, unknown> = {
+    ...(reason.params ?? {}),
+
+    target_percent: reason.params?.target_percent ?? row.state_target,
+
+    target_percentage: reason.params?.target_percentage ?? row.state_target,
+
+    import_rate: row.import_rate.toFixed(2),
+
+    export_rate: row.export_rate.toFixed(2),
+
+    currency_unit: currencyMinor
+  }
+
+  return template.replace(/\{(\w+)\}/g, (_match, key: string) => {
+    const value = params[key]
+
+    return value !== undefined && value !== '' ? String(value) : `{${key}}`
+  })
+}
+
+/*
+ * Find the currently active row.
+ *
+ * Predbat's rows represent the start of each slot, so the latest
+ * row whose start time is before "now" is the active one.
+ */
+function findCurrentRowIndex(rows: Plan['rows']) {
+  const now = new Date()
+
+  return rows.findLastIndex((row) => new Date(row.time) <= now)
+}
+
+type ColumnHeadingProps = {
+  label: string
+  mobileLabel?: string
+  icon?: IconDefinition
+  mobileTone?: 'blue'
+  help: string
+}
+
+// A footnote mark on a billed cell: the title for mouse users, the same words for screen readers
+function BillingMark({ mark, text }: { mark: string; text: string }) {
+  return (
+    <span className="plan-billing-mark" title={text}>
+      <span aria-hidden="true">{mark}</span>
+      <span className="visually-hidden">{` (${text})`}</span>
+    </span>
+  )
+}
+
+// What the supplier billed for a slot, with the classic page's markers for slots the bill can't match Predbat's own cost
+function BilledCell({ row, money, minor }: { row: PlanRow; money: (value: number) => string; minor: string }) {
+  const billed = typeof row.billed === 'number' ? row.billed : null
+  const buckets = billed === null ? '' : Object.entries(row.billed_buckets ?? {}).map(([label, bucket]) => `${label}: ${bucket.kwh} kWh ${Math.round(bucket.cost * 100)}${minor}`).join('\n')
+  const minorAmount = (value: number) => `${Math.round(value * 100)}${minor}`
+  return (
+    <td className={['plan-number', 'plan-billed', row.billing_event ? 'has-billing-event' : ''].filter(Boolean).join(' ')} title={buckets || undefined}>
+      {billed === null ? '—' : money(billed)}
+      {billed !== null && row.billing_pending_export && (
+        <span className="plan-billing-note" title="Import only: the export for this slot hasn't been billed yet, so there is no Diff"> (import, export not billed yet)</span>
+      )}
+      {row.billing_credit && (
+        <BillingMark mark="*" text={row.billing_credit === 'pending' ? 'Weekend Happy Hour: billed at the full rate, refunded later as an account credit (not posted yet)' : 'Weekend Happy Hour: billed at the full rate and refunded as an account credit, shown in the Credits total'} />
+      )}
+      {typeof row.billing_axle === 'number' && (
+        <BillingMark mark="†" text={`Axle VPP event: Predbat priced in the event price, which isn’t on the bill; ${minorAmount(row.billing_axle)} estimated from Predbat’s recorded kWh, taken off the Diff and shown in the Axle (est.) total`} />
+      )}
+      {typeof row.billing_saving === 'number' && (
+        <BillingMark mark="§" text={`Octopus saving session: rewarded in Octopoints, not money, so the price Predbat gave the session is left out of its cost and the Diff; about ${row.billing_saving} points${typeof row.billing_saving_value === 'number' ? ` (worth about ${minorAmount(row.billing_saving_value)})` : ''} estimated from Predbat’s recorded kWh, counted in the Saving session (est.) total`} />
+      )}
+      {row.billing_event && (
+        <span className="plan-billing-note" title={`${row.billing_event} in this slot: the bill may not show it the way Predbat priced it`}> ({row.billing_event})</span>
+      )}
+    </td>
+  )
+}
+
+// Billed less Predbat's cost: more is red, less green, judged on the whole minor unit shown
+function BillingDiffCell({ diff, money }: { diff: number | null | undefined; money: (value: number) => string }) {
+  if (typeof diff !== 'number') return <td className="plan-number plan-billed-diff">—</td>
+  const minorUnits = Math.round(diff * 100)
+  const tone = minorUnits > 0 ? 'is-more' : minorUnits < 0 ? 'is-less' : ''
+  return <td className={['plan-number', 'plan-billed-diff', tone].filter(Boolean).join(' ')}>{minorUnits > 0 ? '+' : ''}{money(diff)}</td>
+}
+
+function ColumnHeading({ label, mobileLabel, icon, mobileTone, help }: ColumnHeadingProps) {
+  const mobileName = mobileLabel ?? label
+  const helpId = useId()
+
+  return (
+    <span className="plan-column-heading">
+      {icon && (
+        <span
+          className={['plan-column-icon', mobileTone ? `is-${mobileTone}` : ''].filter(Boolean).join(' ')}
+          aria-hidden="true"
+          title={mobileName}
+        >
+          <FontAwesomeIcon icon={icon} aria-hidden="true" />
+        </span>
+      )}
+
+      {/* The full label names the column for screen readers at every width; the icon and short label are visual only. */}
+      <span className="plan-column-label">{label}</span>
+
+      {!icon && (
+        <span
+          className={['plan-column-label-mobile', mobileTone ? `is-${mobileTone}` : ''].filter(Boolean).join(' ')}
+          aria-hidden="true"
+          title={mobileName}
+        >
+          {mobileName}
+        </span>
+      )}
+
+      <button type="button" className="plan-tooltip-trigger" aria-label="Help" aria-describedby={helpId}>
+        <FontAwesomeIcon icon={faCircleInfo} />
+        <Popup id={helpId}>{help}</Popup>
+      </button>
+    </span>
+  )
+}
+
+export default function PlanTable({
+  plan,
+  overrides,
+  debugEnabled,
+  readOnly = false,
+  onOverrideSubmitted,
+  socBoundaries = DEFAULT_SOC_BOUNDARIES
+}: PlanTableProps) {
+  const rows = plan.rows ?? []
+  const dailyCosts = (() => {
+    let offset = 0
+    return rows.map((row, index) => {
+      if (index > 0 && planDateKey(rows[index - 1].time, plan.timezone) !== planDateKey(row.time, plan.timezone)) offset = row.total_cost
+      return row.total_cost - offset
+    })
+  })()
+  const { major: currencyMajor, minor: currencyMinor } = resolveCurrencySymbols(plan.currency_symbols)
+
+  const showCar = plan.num_cars > 0
+
+  const showIBoost = plan.iboost_enable === true
+
+  const showExtraLoad = debugEnabled && rows.some((row) => row.extra_load !== undefined)
+
+  const showCarbon = plan.carbon_enable === true
+
+  // Billing columns appear on a History view only once the supplier's half-hourly bill is attached
+  const showBilling = rows.some((row) => row.billed !== undefined)
+  const billingMoney = (value: number) => formatMajorCurrency(value, currencyMajor, plan.currency_code)
+
+  const columnCount = 10 + (showCar ? 1 : 0) + (showIBoost ? 1 : 0) + (debugEnabled ? 1 : 0) + (showExtraLoad ? 1 : 0) + (showBilling ? 2 : 0) + (showCarbon ? 2 : 0)
+
+  const [openOverrideTime, setOpenOverrideTime] = useState<string | null>(null)
+
+  const tooltipIdPrefix = useId()
+  const actionSheetLayout = useMediaQuery(ACTION_SHEET_QUERY)
+  const lastActionPointerType = useRef('')
+
+  const [savingOverrideTime, setSavingOverrideTime] = useState<string | null>(null)
+
+  const [overrideError, setOverrideError] = useState<string | null>(null)
+
+  const currentRowIndex = readOnly ? -1 : findCurrentRowIndex(rows)
+
+  const [openCellEditor, setOpenCellEditor] = useState<string | null>(null)
+
+  const [slotBatch, setSlotBatch] = useState<SlotBatch | null>(null)
+  // A batch belongs to the plan, not the history views that share this component
+  const batch = readOnly ? null : slotBatch
+  const hasBatch = slotBatch !== null
+  const batching = batch !== null
+  // The server refuses a whole batch if any slot is too far ahead
+  const starts = slotStarts(rows)
+  const firstAvailable = Math.max(0, currentRowIndex)
+  const isAvailable = (index: number) => index >= firstAvailable && starts[index] - starts[firstAvailable] < OVERRIDE_LIMIT_MS
+  // Slots that have passed since they were picked drop out
+  const batchRows = batch ? rows.filter((_, index) => isAvailable(index) && batch.times.includes(starts[index])) : []
+  const batchOverrideRows = batchRows.filter((row) => getManualOverride(row.slot_minute, overrides))
+
+  const tableRef = useRef<HTMLTableElement>(null)
+  const batchStartedAt = useRef(0)
+
+  function focusSlot(start: number, options?: FocusOptions) {
+    const row = tableRef.current?.querySelectorAll('.plan-row')[starts.indexOf(start)]
+    row?.querySelector<HTMLElement>('.plan-action')?.focus(options)
+  }
+
+  /** Closing or disabling the bar drops keyboard focus to the page, so hand it to the last slot picked first. A mouse user keeps their place. */
+  function leaveBatchBar() {
+    if (batch && document.querySelector('.plan-batch-bar :focus-visible')) focusSlot(batch.anchor)
+  }
+
+  function endBatch() {
+    leaveBatchBar()
+    setSlotBatch(null)
+    setOverrideError(null)
+  }
+
+  // No dependency list: it reads the current batch
+  useEffect(() => {
+    if (!batching || savingOverrideTime !== null) return
+    function handleKeyDown(event: KeyboardEvent) {
+      // Escape closes an open tip, explanation or dialog first; the next press ends the batch
+      if (event.key === 'Escape' && !document.querySelector('.popup:not([hidden]), .plan-action-menu, .modal-dialog')) endBatch()
+    }
+    // Capture, to look before its own handler closes it
+    document.addEventListener('keydown', handleKeyDown, true)
+    return () => document.removeEventListener('keydown', handleKeyDown, true)
+  })
+
+  useEffect(() => {
+    const visualViewport = window.visualViewport
+
+    if (!visualViewport) {
+      return
+    }
+
+    const viewport = visualViewport as VisualViewport
+    let baselineHeight = viewport.height + viewport.offsetTop
+
+    function updateKeyboardOffset() {
+      const visibleHeight = viewport.height + viewport.offsetTop
+
+      // Mobile browsers do not agree on whether innerHeight follows the
+      // keyboard. Comparing the current visual viewport with its height before
+      // the keyboard opens works in both a browser tab and Home Assistant's iframe.
+      baselineHeight = Math.max(baselineHeight, visibleHeight)
+
+      const offset = Math.max(0, baselineHeight - visibleHeight)
+
+      document.documentElement.style.setProperty('--plan-mobile-keyboard-offset', `${offset}px`)
+    }
+
+    function updateAfterKeyboardAnimation() {
+      updateKeyboardOffset()
+      requestAnimationFrame(updateKeyboardOffset)
+      window.setTimeout(updateKeyboardOffset, 150)
+      window.setTimeout(updateKeyboardOffset, 350)
+    }
+
+    updateKeyboardOffset()
+    viewport.addEventListener('resize', updateKeyboardOffset)
+    viewport.addEventListener('scroll', updateKeyboardOffset)
+    document.addEventListener('focusin', updateAfterKeyboardAnimation)
+
+    return () => {
+      viewport.removeEventListener('resize', updateKeyboardOffset)
+      viewport.removeEventListener('scroll', updateKeyboardOffset)
+      document.removeEventListener('focusin', updateAfterKeyboardAnimation)
+      document.documentElement.style.removeProperty('--plan-mobile-keyboard-offset')
+    }
+  }, [])
+
+  function toggleCellEditor(key: string) {
+    setOpenOverrideTime(null)
+    setOverrideError(null)
+    setOpenCellEditor((current) => (current === key ? null : key))
+  }
+
+  function constrainFloatingElement(element: HTMLElement | null, shiftProperty: string) {
+    if (!element) {
+      return
+    }
+
+    requestAnimationFrame(() => {
+      if (!element.isConnected) {
+        return
+      }
+
+      // Measure from the unshifted position. Otherwise, a later measurement
+      // treats the previous correction as the starting point and can move the
+      // menu back outside the viewport.
+      element.style.removeProperty(shiftProperty)
+
+      const viewport = window.visualViewport
+      const viewportLeft = viewport?.offsetLeft ?? 0
+      const viewportWidth = viewport?.width ?? window.innerWidth
+      const containerBounds = element.closest('.plan-table-scroll')?.getBoundingClientRect()
+      const safeInset = 8
+      const minimumLeft = Math.max(viewportLeft, containerBounds?.left ?? viewportLeft) + safeInset
+      const maximumRight = Math.min(viewportLeft + viewportWidth, containerBounds?.right ?? viewportLeft + viewportWidth) - safeInset
+      element.style.maxWidth = `${Math.max(0, maximumRight - minimumLeft)}px`
+      const bounds = element.getBoundingClientRect()
+      const maximumLeft = Math.max(minimumLeft, maximumRight - bounds.width)
+      const constrainedLeft = Math.min(maximumLeft, Math.max(minimumLeft, bounds.left))
+
+      element.style.setProperty(shiftProperty, `${constrainedLeft - bounds.left}px`)
+    })
+  }
+
+  function constrainActionMenu(menu: HTMLDivElement | null) {
+    if (menu && getComputedStyle(menu).position !== 'fixed') {
+      constrainFloatingElement(menu, '--plan-action-menu-shift')
+    }
+  }
+
+  // Set on the Theme & UI page (Plan section)
+  const [colourStyle] = useState<'dots' | 'cells'>(() => {
+    try {
+      return localStorage.getItem('predbat-plan-colour-style') === 'cells' ? 'cells' : 'dots'
+    } catch {
+      return 'dots'
+    }
+  })
+
+  const colourCells = colourStyle === 'cells'
+
+  // Phone layout, also set on the Theme & UI page: shrink the whole table to fit (default), show only the key columns, or scroll
+  const [phoneLayout] = useState<'fit' | 'compact' | 'scroll'>(() => {
+    try {
+      const stored = localStorage.getItem('predbat-plan-phone-layout')
+      return stored === 'compact' || stored === 'scroll' ? stored : 'fit'
+    } catch {
+      return 'fit'
+    }
+  })
+  const smallScreen = useMediaQuery(SMALL_SCREEN_QUERY)
+  const fitToWidth = smallScreen && phoneLayout === 'fit'
+  const compact = smallScreen && phoneLayout === 'compact'
+  const scrollRef = useRef<HTMLDivElement>(null)
+
+  // Columns in table order, so Compact can hide the rest; the totals row's first cell spans Time to Export
+  const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : [])]
+  const compactColumns = new Set(['time', 'action', 'import', 'export', 'soc', 'cost', 'billed', 'total'])
+  const compactCss = compact
+    ? columnKeys.flatMap((key, index) => compactColumns.has(key) ? [] : [
+      `.plan-table.is-compact > :is(thead, tbody) > tr > :nth-child(${index + 1})`,
+      `.plan-table.is-compact > tfoot > tr > :nth-child(${index - 2})`,
+    ]).join(',\n') + ' { display: none; }'
+    : ''
+
+  // Fit to width: zoom the table down until its full width fits the screen, as the classic view does
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current
+    const table = tableRef.current
+    if (!scroll || !table) return
+    if (!fitToWidth) {
+      table.style.zoom = ''
+      table.style.removeProperty('--plan-fit-zoom')
+      return
+    }
+    const fit = () => fitTableToWidth(scroll, table)
+    fit()
+    let active = true
+    // A theme font that loads after the first fit changes the table's width
+    document.fonts?.ready.then(() => active && fit())
+    const observer = new ResizeObserver(fit)
+    observer.observe(scroll)
+    return () => {
+      active = false
+      observer.disconnect()
+    }
+    // Refit on every plan or override refresh: new values and override badges can widen the table without changing the row count. So can the batch select ticks.
+  }, [fitToWidth, columnCount, plan.rows, overrides, batching])
+
+  useEffect(() => {
+    function closeMenu() {
+      setOpenOverrideTime(null)
+      // A batch stays open, so its error does too, even from a history view
+      if (!hasBatch) setOverrideError(null)
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        closeMenu()
+      }
+    }
+
+    document.addEventListener('pointerdown', closeMenu)
+
+    document.addEventListener('keydown', handleKeyDown)
+
+    return () => {
+      document.removeEventListener('pointerdown', closeMenu)
+
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [hasBatch])
+
+  // Keep hooks above this return: a later poll can populate an initially empty plan.
+  if (rows.length === 0) {
+    return (
+      <section className="plan-table-card">
+        <div className="plan-table-empty">No detailed plan is currently available.</div>
+      </section>
+    )
+  }
+
+  function startBatch(start: number, period: boolean) {
+    // The menu closes, so hand keyboard focus back to the slot
+    focusSlot(start, { preventScroll: true })
+    setOpenOverrideTime(null)
+    setOverrideError(null)
+    batchStartedAt.current = performance.now()
+    setSlotBatch({ times: [start], anchor: start, period })
+  }
+
+  async function setPlanOverride(targets: PlanRow[], action: OverrideAction | 'Clear') {
+    const saving = targets[0].time
+    leaveBatchBar()
+    setSavingOverrideTime(saving)
+
+    setOverrideError(null)
+
+    const formData = buildOverrideForm(targets.map((row) => row.time), plan.timezone, action)
+
+    try {
+      const response = await fetch('../plan_override', {
+        method: 'POST',
+        body: formData
+      })
+
+      const result = (await response.json()) as {
+        success?: boolean
+        message?: string
+      }
+
+      if (!response.ok || result.success === false) {
+        throw new Error(result.message || `HTTP ${response.status}`)
+      }
+
+      setOpenOverrideTime(null)
+      // Null when this save came from a slot's own menu, which must not end a batch started since
+      if (batch) setSlotBatch(null)
+
+      /*
+       * The override handler has now marked Predbat's plan as
+       * needing recalculation. Ask App to update its status
+       * immediately instead of waiting for the next 5-second poll.
+       */
+      onOverrideSubmitted()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+
+      setOverrideError(`Unable to update ${targets.length > 1 ? 'these slots' : 'this slot'}: ${message}`)
+    } finally {
+      // Another save may have started since
+      setSavingOverrideTime((current) => (current === saving ? null : current))
+    }
+  }
+
+  return (
+    <section className="plan-table-card">
+      <header className="plan-table-header">
+        <div>
+          <h2>Detailed Plan</h2>
+
+          <p>Forecast actions and energy use for each plan slot.</p>
+        </div>
+      </header>
+
+      {debugEnabled && (
+        <div className="plan-debug-notice" role="status">
+          <span>
+            Debug details are enabled: bracketed forecasts show the 10% confidence case, and adjusted
+            rates include conversion losses and battery cycling.
+          </span>
+
+        </div>
+      )}
+
+      {batch && (
+        // Before the table so it is a short way back by keyboard; it is fixed to the foot of the screen.
+        <div className="plan-batch-bar" role="group" aria-label="Batch select">
+          {overrideError && <div className="plan-action-menu-error" role="alert">{overrideError}</div>}
+
+          <div className="plan-batch-status" role="status">
+            <strong>{batchRows.length} {batchRows.length === 1 ? 'slot' : 'slots'} selected</strong>
+            <span>
+              {savingOverrideTime !== null
+                ? 'Updating plan…'
+                : batch.period ? 'Now pick the last slot of the period.' : 'Pick slots to add or remove them, then choose an action.'}
+            </span>
+          </div>
+
+          <div
+            className="plan-batch-actions"
+            onClickCapture={(event) => {
+              // On a phone the bar appears where the menu item was just tapped, so ignore the second tap of a double tap
+              if (event.timeStamp - batchStartedAt.current < 400) event.stopPropagation()
+            }}
+          >
+            {OVERRIDE_OPTIONS.map((option) => (
+              <button
+                key={option.action}
+                type="button"
+                disabled={batchRows.length === 0 || batch.period || savingOverrideTime !== null}
+                onClick={() => void setPlanOverride(batchRows, option.action)}
+              >
+                <FontAwesomeIcon
+                  icon={option.icon}
+                  className={option.tone ? `plan-action-menu-icon is-${option.tone}` : 'plan-action-menu-icon'}
+                />
+                {option.label}
+              </button>
+            ))}
+
+            {batchOverrideRows.length > 0 && (
+              <button type="button" disabled={batch.period || savingOverrideTime !== null} onClick={() => void setPlanOverride(batchOverrideRows, 'Clear')}>
+                <FontAwesomeIcon icon={faRotateLeft} />
+                Automatic
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="plan-batch-cancel"
+              disabled={savingOverrideTime !== null}
+              onClick={endBatch}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {compactCss && <style>{compactCss}</style>}
+      <div ref={scrollRef} className="plan-table-scroll">
+        <table ref={tableRef} className={['plan-table', debugEnabled ? 'is-debug' : '', colourCells ? 'is-cell-colours' : '', compact ? 'is-compact' : ''].filter(Boolean).join(' ')}>
+          <colgroup>
+            <col className="plan-time-column" />
+            {/* Compact: one col per visible column, or fixed layout (phone landscape) shares the width with the hidden ones */}
+            {Array.from({ length: (compact ? columnKeys.filter((key) => compactColumns.has(key)).length : columnCount) - 1 }, (_, index) => <col key={index} />)}
+          </colgroup>
+
+          <thead>
+            <tr>
+              <th>
+                <ColumnHeading
+                  label="Time"
+                  mobileLabel="Time"
+                  icon={faClock}
+                  help="The start time of this Predbat planning slot."
+                />
+              </th>
+
+              <th>
+                <ColumnHeading
+                  label="Action"
+                  icon={faPlay}
+                  help="What Predbat plans to do during this slot. Hover over the action icon for an explanation of why this action was chosen."
+                />
+              </th>
+
+              <th>
+                <ColumnHeading
+                  label="Import"
+                  mobileLabel="Import"
+                  icon={faArrowDown}
+                  help={
+                    debugEnabled
+                      ? 'The tariff import rate, followed by the effective rate after conversion losses and battery cycling.'
+                      : `The electricity import price for this slot, in ${currencyMinor} per kWh.`
+                  }
+                />
+              </th>
+
+              <th>
+                <ColumnHeading
+                  label="Export"
+                  mobileLabel="Export"
+                  icon={faArrowUp}
+                  help={
+                    debugEnabled
+                      ? 'The tariff export rate, followed by the effective rate after conversion losses and battery cycling.'
+                      : `The electricity export price for this slot, in ${currencyMinor} per kWh.`
+                  }
+                />
+              </th>
+
+              <th>
+                <ColumnHeading
+                  label={debugEnabled ? 'PV (10%)' : 'PV'}
+                  mobileLabel="PV"
+                  icon={faSolarPanel}
+                  help={
+                    debugEnabled
+                      ? 'The main solar forecast, followed by the lower 10% confidence forecast in brackets.'
+                      : 'The forecast solar generation during this slot, in kWh.'
+                  }
+                />
+              </th>
+
+              <th>
+                <ColumnHeading
+                  label={debugEnabled ? 'Load (10%)' : 'Load'}
+                  mobileLabel="Load"
+                  icon={faHouse}
+                  help={
+                    debugEnabled
+                      ? 'The main load forecast, followed by the lower 10% confidence forecast in brackets.'
+                      : 'The forecast household electricity consumption during this slot, in kWh.'
+                  }
+                />
+              </th>
+
+              {debugEnabled && (
+                <th>
+                  <ColumnHeading
+                    label="Clip"
+                    help="Solar energy predicted to be lost because of inverter or export limits, in kWh."
+                  />
+                </th>
+              )}
+
+              {showExtraLoad && (
+                <th>
+                  <ColumnHeading
+                    label="XLoad"
+                    help="Extra forecast load added by external sources such as PredAI or PredHeat, in kWh."
+                  />
+                </th>
+              )}
+
+              {showCar && (
+                <th>
+                  <ColumnHeading
+                    label="Car"
+                    icon={faCar}
+                    help="Predicted energy used to charge the car during this plan slot. A clock marks estimated energy from a slot that is not guaranteed."
+                  />
+                </th>
+              )}
+
+              {showIBoost && (
+                <th>
+                  <ColumnHeading
+                    label="iBoost"
+                    help="Cumulative energy diverted to iBoost, with the energy added during this slot shown in brackets, in kWh."
+                  />
+                </th>
+              )}
+
+              <th>
+                <ColumnHeading
+                  label="Target"
+                  icon={faCrosshairs}
+                  help="The battery target Predbat is aiming for during a charge or export action. Charge actions target an upper SOC; export actions target a lower SOC."
+                />
+              </th>
+
+              <th>
+                <ColumnHeading
+                  label="SOC"
+                  icon={faBatteryThreeQuarters}
+                  help="The predicted battery state of charge at this point in the plan."
+                />
+              </th>
+
+              <th>
+                <ColumnHeading
+                  label="Cost"
+                  mobileLabel={currencyMajor}
+                  help="The estimated change in energy cost during this plan slot."
+                />
+              </th>
+
+              {showBilling && (
+                <>
+                  <th>
+                    <ColumnHeading
+                      label="Billed"
+                      mobileLabel="Billed"
+                      help="What your supplier billed for this slot (hover for the rate buckets). Blank until they publish it, usually 1-2 days later."
+                    />
+                  </th>
+
+                  <th>
+                    <ColumnHeading
+                      label="Diff"
+                      mobileLabel="Diff"
+                      help="Billed less the Cost column: red when you were billed more than Predbat recorded, green when less. The standing charge is left out of both."
+                    />
+                  </th>
+                </>
+              )}
+
+              <th>
+                <ColumnHeading
+                  label="Total"
+                  mobileLabel={currencyMajor}
+                  mobileTone="blue"
+                  help={plan.plan_daily_cost ? 'Estimated energy cost since midnight, at the start of this slot.' : "Predbat's running estimated energy cost at the start of this slot."}
+                />
+              </th>
+
+              {showCarbon && (
+                <>
+                  <th>
+                    <ColumnHeading
+                      label="CO₂ intensity"
+                      mobileLabel="CO₂ intensity"
+                      icon={faGaugeSimpleHigh}
+                      help="The forecast carbon intensity of grid electricity during this slot, in grams of CO₂ per kWh."
+                    />
+                  </th>
+
+                  <th>
+                    <ColumnHeading
+                      label="CO₂ total"
+                      mobileLabel="CO₂ total"
+                      icon={faGaugeSimpleHigh}
+                      mobileTone="blue"
+                      help="Predbat's running forecast of net carbon emissions at the start of this slot, in kilograms of CO₂."
+                    />
+                  </th>
+                </>
+              )}
+            </tr>
+          </thead>
+
+          <tbody>
+            {rows.map((row, index) => {
+              const previousRow = index > 0 ? rows[index - 1] : undefined
+
+              const newDay = !previousRow || planDateKey(previousRow.time, plan.timezone) !== planDateKey(row.time, plan.timezone)
+
+              const actions = getPlannedActions(row)
+
+              const action = actions[0]
+
+              const hasMultipleActions = actions.length > 1
+
+              const reason = getReasonText(plan, row)
+              const warnings = row.reasons
+                ?.filter((entry) => entry.code === 'status_warning')
+                .map((entry) => entry.params.warnings)
+                .filter((warning): warning is string => typeof warning === 'string' && warning.length > 0)
+                .join('; ') ?? ''
+
+              const isCurrent = index === currentRowIndex
+
+              const isPast = readOnly || (currentRowIndex >= 0 && index < currentRowIndex)
+
+              const manualOverride = getManualOverride(row.slot_minute, overrides)
+
+              const menuOpen = openOverrideTime === row.time
+
+              const saving = savingOverrideTime === row.time
+
+              const available = isAvailable(index)
+
+              const pickable = batch !== null && available
+
+              const tooFarAhead = batching && !isPast && !available
+
+              const batchSelected = pickable && batch.times.includes(starts[index])
+
+              const isSavingSession =
+                row.import_rate_adjust_type === 'saving' ||
+                row.export_rate_adjust_type === 'saving'
+
+              const rateEvent = isSavingSession
+                ? RATE_EVENT_DETAILS[row.rate_event_type ?? 'energy_event'] ?? RATE_EVENT_DETAILS.energy_event
+                : null
+
+              const actionTooltip = [
+                rateEvent?.description ?? '',
+                reason || 'No additional explanation is available for this slot.',
+                warnings
+              ].filter(Boolean).join(' ')
+
+              return (
+                <Fragment key={readOnly ? row.time : starts[index]}>
+                  {newDay && (
+                    <tr className="plan-day-row">
+                      <td colSpan={columnCount}>{formatDateHeading(row.time, plan.timezone)}</td>
+                    </tr>
+                  )}
+
+                  <tr
+                    className={['plan-row', isPast ? 'is-past' : '', isCurrent ? 'is-current' : '', pickable ? 'is-pickable' : '', tooFarAhead ? 'is-too-far-ahead' : '', batchSelected ? 'is-batch-selected' : '']
+                      .filter(Boolean)
+                      .join(' ')}
+                    // While batch selecting, a click anywhere in the row picks the slot instead of opening its menu or an editor
+                    title={tooFarAhead ? 'Overrides can only be set up to 48 hours ahead' : undefined}
+                    onClickCapture={batch && !isPast ? (event) => {
+                      event.stopPropagation()
+                      // The explanation of a past slot, which covers the bar on a phone
+                      setOpenOverrideTime(null)
+                      if (!available || savingOverrideTime !== null) return
+                      setOverrideError(null)
+                      setSlotBatch(pickBatchSlot(batch, starts.filter((_, item) => isAvailable(item)), starts[index], event.shiftKey))
+                    } : undefined}
+                  >
+                    <td className="plan-time">
+                      {formatTime(row.time, plan.timezone)}
+
+                      {isCurrent && <span className="plan-now-label">Now</span>}
+                    </td>
+
+                    <td>
+                      <div
+                        className="plan-action-control"
+                        onPointerDown={(event) => {
+                          event.stopPropagation()
+                        }}
+                      >
+                        <button
+                          type="button"
+                          className={[
+                            'plan-action',
+                            hasMultipleActions ? 'plan-action-multiple' : getActionClass(action),
+                            manualOverride ? 'is-manual' : ''
+                          ]
+                            .filter(Boolean)
+                            .join(' ')}
+                          /*
+                           * A past slot opens its explanation sheet only in the
+                           * sheet layout (or on a touch tap, below), so it
+                           * promises a dialog only there, and reports expanded
+                           * whenever its explanation is open. The explanation
+                           * reaches screen readers as the button's description
+                           * at any width.
+                           */
+                          aria-pressed={pickable ? batchSelected : undefined}
+                          aria-disabled={tooFarAhead || undefined}
+                          aria-expanded={pickable || (isPast && !actionSheetLayout && !menuOpen) ? undefined : menuOpen}
+                          aria-haspopup={pickable ? undefined : isPast ? (actionSheetLayout || menuOpen ? 'dialog' : undefined) : 'menu'}
+                          aria-describedby={isPast && !menuOpen ? `${tooltipIdPrefix}-tooltip-${index}` : undefined}
+                          onPointerDown={(event) => {
+                            lastActionPointerType.current = event.pointerType
+                          }}
+                          onClick={(event) => {
+                            // Historical slots cannot be modified; a tap only shows their explanation.
+                            if (isPast && !pastSlotClickOpensExplanation(actionSheetLayout, lastActionPointerType.current, event.detail)) {
+                              return
+                            }
+
+                            setOverrideError(null)
+                            setOpenCellEditor(null)
+                            setOpenOverrideTime(menuOpen ? null : row.time)
+                          }}
+                        >
+                          {hasMultipleActions ? (
+                            <span className="plan-action-badges">
+                              {actions.map((plannedAction) => (
+                                <span
+                                  key={plannedAction}
+                                  className={['plan-action-badge', getActionClass(plannedAction)].join(' ')}
+                                >
+                                  {getActionIcon(plannedAction)}
+
+                                  <span className="plan-action-label">{getActionLabel(plannedAction)}</span>
+                                </span>
+                              ))}
+                            </span>
+                          ) : (
+                            <>
+                              {getActionIcon(action)}
+
+                              <span className="plan-action-label">{getActionLabel(action)}</span>
+                            </>
+                          )}
+
+                          {rateEvent && (
+                            <span className={`plan-saving-session-badge is-${rateEvent.colour}`}>
+                              <FontAwesomeIcon icon={faBolt} aria-hidden="true" />
+
+                              <span>{rateEvent.label}</span>
+                            </span>
+                          )}
+
+                          {warnings && (
+                            <FontAwesomeIcon
+                              icon={faFlag}
+                              className="plan-warning-flag"
+                              title={warnings}
+                              aria-label={warnings}
+                            />
+                          )}
+
+                          {manualOverride && (
+                            <span
+                              className="plan-action-manual-dot"
+                              title="Manual override"
+                              aria-hidden="true"
+                            />
+                          )}
+
+                          {pickable ? (
+                            <span className="plan-batch-check" aria-hidden="true">
+                              {batchSelected && <FontAwesomeIcon icon={faCheck} />}
+                            </span>
+                          ) : !isPast && (
+                            <FontAwesomeIcon
+                              icon={faChevronDown}
+                              className="plan-action-chevron"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </button>
+
+                        {/* The open menu replaces the explanation; unmounting closes it so it cannot reopen out of place. While batch selecting it would cover the slots above. */}
+                        {!menuOpen && !pickable && (
+                          <Popup passive placement="above" id={`${tooltipIdPrefix}-tooltip-${index}`} className="plan-action-tooltip">
+                            {actionTooltip}
+                          </Popup>
+                        )}
+
+                        {menuOpen && (
+                          <div
+                            ref={constrainActionMenu}
+                            className="plan-action-menu"
+                            role={isPast ? 'dialog' : 'menu'}
+                            aria-label={isPast ? `${formatDateHeading(row.time, plan.timezone)}, ${formatTime(row.time, plan.timezone)} explanation` : undefined}
+                          >
+                            <div className="plan-action-menu-reason">{actionTooltip}</div>
+
+                            {!isPast && (
+                              <>
+                                <div className="plan-action-menu-divider" />
+
+                                <div className="plan-action-menu-title">
+                                  {formatTime(row.time, plan.timezone)} override
+                                </div>
+
+                                {OVERRIDE_OPTIONS.map((option) => {
+                                  const selected = manualOverride === option.action
+
+                                  return (
+                                    <button
+                                      key={option.action}
+                                      type="button"
+                                      role="menuitem"
+                                      className={selected ? 'is-selected' : ''}
+                                      disabled={saving}
+                                      onClick={() => {
+                                        void setPlanOverride([row], option.action)
+                                      }}
+                                    >
+                                      <FontAwesomeIcon
+                                        icon={option.icon}
+                                        className={option.tone ? `plan-action-menu-icon is-${option.tone}` : 'plan-action-menu-icon'}
+                                      />
+
+                                      <span>{option.label}</span>
+
+                                      {selected && (
+                                        <FontAwesomeIcon
+                                          icon={faCheck}
+                                          className="plan-action-menu-check"
+                                        />
+                                      )}
+                                    </button>
+                                  )
+                                })}
+
+                                {manualOverride && (
+                                  <>
+                                    <div className="plan-action-menu-divider" />
+
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      className="plan-action-menu-clear"
+                                      disabled={saving}
+                                      onClick={() => {
+                                        void setPlanOverride([row], 'Clear')
+                                      }}
+                                    >
+                                      <FontAwesomeIcon icon={faRotateLeft} />
+
+                                      <span>Automatic</span>
+                                    </button>
+                                  </>
+                                )}
+
+                                {saving && (
+                                  <div className="plan-action-menu-status">Updating plan…</div>
+                                )}
+
+                                {overrideError && (
+                                  <div className="plan-action-menu-error" role="alert">
+                                    {overrideError}
+                                  </div>
+                                )}
+
+                                {/* The bar can only follow one save, so a batch waits for any that is running */}
+                                {available && (
+                                  <>
+                                    <div className="plan-action-menu-divider" />
+
+                                    <button type="button" role="menuitem" disabled={savingOverrideTime !== null} onClick={() => startBatch(starts[index], false)}>
+                                      <FontAwesomeIcon icon={faListCheck} className="plan-action-menu-icon" />
+                                      <span>Batch select</span>
+                                    </button>
+
+                                    <button type="button" role="menuitem" disabled={savingOverrideTime !== null} onClick={() => startBatch(starts[index], true)}>
+                                      <FontAwesomeIcon icon={faArrowsUpDown} className="plan-action-menu-icon" />
+                                      <span>Select period</span>
+                                    </button>
+                                  </>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </td>
+
+                    <RateCell
+                      row={row}
+                      timezone={plan.timezone}
+                      type="import"
+                      overrides={overrides}
+                      isPast={isPast}
+                      batching={batching}
+                      debugEnabled={debugEnabled}
+                      currencyMinor={currencyMinor}
+                      onOverrideSubmitted={onOverrideSubmitted}
+                      open={openCellEditor === `rate:${row.time}:import`}
+                      onToggle={() => {
+                        const key = `rate:${row.time}:import`
+
+                        toggleCellEditor(key)
+                      }}
+                      onClose={() => {
+                        setOpenCellEditor(null)
+                      }}
+                    />
+
+                    <RateCell
+                      row={row}
+                      timezone={plan.timezone}
+                      type="export"
+                      overrides={overrides}
+                      isPast={isPast}
+                      batching={batching}
+                      debugEnabled={debugEnabled}
+                      currencyMinor={currencyMinor}
+                      onOverrideSubmitted={onOverrideSubmitted}
+                      open={openCellEditor === `rate:${row.time}:export`}
+                      onToggle={() => {
+                        const key = `rate:${row.time}:export`
+
+                        toggleCellEditor(key)
+                      }}
+                      onClose={() => {
+                        setOpenCellEditor(null)
+                      }}
+                    />
+
+                    <td
+                      className={[
+                        'plan-number',
+                        'plan-pv-value',
+                        row.pv_forecast > 0 ? 'is-generating' : ''
+                      ].filter(Boolean).join(' ')}
+                    >
+                      {row.pv_forecast.toFixed(2)}
+                      {debugEnabled && (row.pv_forecast10 ?? 0) > 0 && (
+                        <small className="plan-debug-value">
+                          ({row.pv_forecast10?.toFixed(2)})
+                        </small>
+                      )}
+                    </td>
+
+                    <LoadCell
+                      row={row}
+                      timezone={plan.timezone}
+                      overrides={overrides}
+                      isPast={isPast}
+                      batching={batching}
+                      debugEnabled={debugEnabled}
+                      onOverrideSubmitted={onOverrideSubmitted}
+                      open={openCellEditor === `load:${row.time}`}
+                      onToggle={() => {
+                        toggleCellEditor(`load:${row.time}`)
+                      }}
+                      onClose={() => {
+                        setOpenCellEditor(null)
+                      }}
+                    />
+
+                    {debugEnabled && (
+                      <td className="plan-number plan-debug-column">
+                        {(row.clipped ?? 0) === 0 ? '—' : row.clipped?.toFixed(2)}
+                      </td>
+                    )}
+
+                    {showExtraLoad && (
+                      <td className="plan-number plan-debug-column">{row.extra_load || '—'}</td>
+                    )}
+
+                    {showCar && (
+                      <td
+                        className={[
+                          'plan-number',
+                          'plan-car',
+                          (row.car_charging ?? 0) > 0 ? 'is-charging' : ''
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                      >
+                        {(row.car_charging ?? 0) > 0 || (row.car_charging_cancelled ?? 0) > 0 ? (
+                          <span className="plan-car-value">
+                            <FontAwesomeIcon icon={faCar} />
+
+                            <span>
+                              {(row.car_charging ?? 0) > 0 && row.car_charging?.toFixed(2)}
+                              {(row.car_charging_cancelled ?? 0) > 0 && (
+                                <>
+                                  {(row.car_charging ?? 0) > 0 ? ' +' : ''}
+                                  <span
+                                    className="plan-car-value"
+                                    title="Scheduled car charging slot, not guaranteed"
+                                    role="img"
+                                    aria-label={`${row.car_charging_cancelled?.toFixed(2)} kWh — Scheduled car charging slot, not guaranteed`}
+                                  >
+                                    {row.car_charging_cancelled?.toFixed(2)}
+                                    <FontAwesomeIcon icon={faClock} />
+                                  </span>
+                                </>
+                              )}
+                            </span>
+                          </span>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                    )}
+
+                    {showIBoost && (
+                      <td
+                        className={[
+                          'plan-number',
+                          (row.iboost_change ?? 0) > 0 && row.iboost_color ? 'has-plan-cell-colour' : ''
+                        ].filter(Boolean).join(' ')}
+                        style={cellColour((row.iboost_change ?? 0) > 0 ? row.iboost_color : undefined)}
+                      >
+                        {(row.iboost_change ?? 0) > 0 ? (
+                          <span className="plan-value-with-indicator">
+                            {row.iboost_color && (
+                              <span
+                                className="plan-value-indicator"
+                                style={{ backgroundColor: row.iboost_color }}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>
+                              {(row.iboost ?? 0).toFixed(2)} (+{(row.iboost_change ?? 0).toFixed(2)})
+                            </span>
+                          </span>
+                        ) : (row.iboost ?? 0) > 0 ? (
+                          (row.iboost ?? 0).toFixed(2)
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                    )}
+
+                    <TargetCell
+                      row={row}
+                      timezone={plan.timezone}
+                      overrides={overrides}
+                      debugEnabled={debugEnabled}
+                      isPast={isPast}
+                      batching={batching}
+                      open={openCellEditor === `target:${row.time}`}
+                      onToggle={() => {
+                        const key = `target:${row.time}`
+
+                        toggleCellEditor(key)
+                      }}
+                      onClose={() => {
+                        setOpenCellEditor(null)
+                      }}
+                      onOverrideSubmitted={onOverrideSubmitted}
+                    />
+
+                    <td
+                      className="plan-number plan-soc has-plan-cell-colour"
+                      style={cellColour(getSocColour(row.soc_percent, socBoundaries))}
+                    >
+                      <span className="plan-value-with-indicator">
+                        <span
+                          className="plan-value-indicator"
+                          style={{ backgroundColor: getSocColour(row.soc_percent, socBoundaries) }}
+                          aria-hidden="true"
+                        />
+                        <span>{row.soc_percent}%</span>
+                        {row.alert && <FontAwesomeIcon icon={faCloudBolt} title="Weather alert" aria-label="Weather alert" />}
+                      </span>
+                    </td>
+
+                    <td
+                      className={['plan-number', Math.abs(row.cost_change) >= 0.005 && row.cost_color ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
+                      style={cellColour(Math.abs(row.cost_change) >= 0.005 ? row.cost_color : undefined)}
+                    >
+                      <span className="plan-value-with-indicator">
+                        {Math.abs(row.cost_change) >= 0.005 && row.cost_color && (
+                          <span
+                            className="plan-value-indicator"
+                            style={{ backgroundColor: row.cost_color }}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>
+                          {row.cost_change > 0 ? '+' : ''}
+                          {formatMajorCurrency(row.cost_change, currencyMajor, plan.currency_code)}
+                        </span>
+                      </span>
+                    </td>
+
+                    {showBilling && (
+                      <>
+                        <BilledCell row={row} money={billingMoney} minor={currencyMinor} />
+                        <BillingDiffCell diff={row.billing_diff} money={billingMoney} />
+                      </>
+                    )}
+
+                    <td className="plan-number">{formatMajorCurrency(plan.plan_daily_cost ? dailyCosts[index] : row.total_cost, currencyMajor, plan.currency_code)}</td>
+
+                    {showCarbon && (
+                      <>
+                        <td
+                          className={['plan-number', row.carbon_intensity_color ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
+                          style={cellColour(row.carbon_intensity_color)}
+                        >
+                          <span className="plan-value-with-indicator">
+                            {row.carbon_intensity_color && (
+                              <span
+                                className="plan-value-indicator"
+                                style={{ backgroundColor: row.carbon_intensity_color }}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>{row.carbon_intensity?.toFixed(0) ?? '—'}</span>
+                          </span>
+                        </td>
+
+                        <td
+                          className={['plan-number', Math.abs(row.carbon_change ?? 0) >= 10 && row.carbon_color ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
+                          style={cellColour(Math.abs(row.carbon_change ?? 0) >= 10 ? row.carbon_color : undefined)}
+                        >
+                          <span className="plan-value-with-indicator">
+                            {Math.abs(row.carbon_change ?? 0) >= 10 && row.carbon_color && (
+                              <span
+                                className="plan-value-indicator"
+                                style={{ backgroundColor: row.carbon_color }}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>{row.total_carbon?.toFixed(2) ?? '—'}</span>
+                          </span>
+                        </td>
+                      </>
+                    )}
+                  </tr>
+                </Fragment>
+              )
+            })}
+          </tbody>
+
+          {plan.totals && (
+            <tfoot>
+              <tr className="plan-totals-row">
+                <td colSpan={4}>Plan total</td>
+                <td className={plan.totals.pv_forecast > 0 ? 'plan-pv-value is-generating' : ''}>
+                  {plan.totals.pv_forecast.toFixed(2)}
+                </td>
+                <td>{plan.totals.load_forecast.toFixed(2)}</td>
+                {debugEnabled && <td>{(plan.totals.clipped ?? 0).toFixed(2)}</td>}
+                {showExtraLoad && <td>{(plan.totals.extra_load ?? 0).toFixed(2)}</td>}
+                {showCar && <td>{(plan.totals.car_charging ?? 0).toFixed(2)}</td>}
+                {showIBoost && <td>{(plan.totals.iboost ?? 0) > 0 ? (plan.totals.iboost ?? 0).toFixed(2) : '—'}</td>}
+                <td>—</td>
+                <td>{plan.totals.soc_percent}%</td>
+                <td>—</td>
+                {showBilling && (
+                  <>
+                    <td>—</td>
+                    <td>—</td>
+                  </>
+                )}
+                <td>{formatMajorCurrency(plan.totals.total_cost, currencyMajor, plan.currency_code)}</td>
+                {showCarbon && (
+                  <>
+                    <td>—</td>
+                    <td>{plan.totals.total_carbon?.toFixed(2) ?? '—'}</td>
+                  </>
+                )}
+              </tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
+    </section>
+  )
+}

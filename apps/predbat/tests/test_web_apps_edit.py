@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import tempfile
+from unittest.mock import patch
 
 from ruamel.yaml import YAML
 
@@ -89,6 +90,8 @@ def _reset_fixture(my_predbat):
         handle.write(APPS_YAML_FIXTURE)
 
     web_interface = WebInterface.__new__(WebInterface)
+
+    web_interface.registered_pages = {}  # normally set by initialize(); get_header() lists plugin pages from it
     web_interface.base = my_predbat
     web_interface.log = my_predbat.log
     web_interface.prefix = my_predbat.prefix
@@ -148,6 +151,24 @@ def run_web_apps_edit_tests(my_predbat):
         if "# Tariffs to compare against the current one" not in raw:
             print("  ERROR: expected the apps.yaml comment to survive the round trip, got:\n{}".format(raw))
             failed += 1
+
+        # ---------------------------------------------------------------------
+        print("Test: a save that fails part-way leaves apps.yaml and the live args alone, and a good one is backed up")
+        web_interface = _reset_fixture(my_predbat)
+        with open("apps.yaml", "r") as handle:
+            before = handle.read()
+        with patch("utils.os.fsync", side_effect=OSError(28, "No space left on device")):
+            result = _post_changes(web_interface, {"compare_list[1]": _delete("compare_list[1]")})
+        with open("apps.yaml", "r") as handle:
+            after = handle.read()
+        if result.get("success") or after != before or len(web_interface.args["compare_list"]) != 3:
+            print("  ERROR: expected a failed save to change nothing, got: {}".format(result))
+            failed += 1
+        _post_changes(web_interface, {"compare_list[1]": _delete("compare_list[1]")})
+        with open("apps.yaml.backup", "r") as handle:
+            if handle.read() != before:
+                print("  ERROR: expected the previous apps.yaml in apps.yaml.backup")
+                failed += 1
 
         # ---------------------------------------------------------------------
         print("Test: a successful batch apply invalidates the log redaction pattern cache (GH#5053)")
@@ -441,6 +462,31 @@ def run_web_apps_edit_tests(my_predbat):
         # as test_debug_history_client_js.py does
         print("Test: the page JS defines the delete and add handlers the buttons call")
         apps_js = get_apps_js("{}")
+        print("Test: entity JSON stays inside the script and preserves markup as data")
+        states = {
+            "sensor.<b>sample</b>": {
+                "state": '</ScRiPt><b>sample</b><!--<script> & "quoted"',
+                "unit_of_measurement": "<em>kWh</em>",
+            }
+        }
+        states_js = get_apps_js(json.dumps(states))
+        embedded_json = states_js.split("const allStates = ", 1)[1].split(";\nfunction showMessage", 1)[0]
+        if "<" in embedded_json or json.loads(embedded_json) != states:
+            print("  ERROR: entity JSON must escape HTML script delimiters without changing data")
+            failed += 1
+        if states_js.lower().count("</script>") != 1:
+            print("  ERROR: entity data introduced an extra closing script tag")
+            failed += 1
+
+        print("Test: both entity dropdowns escape names, states and units before inserting markup")
+        for function in ("populateEntityDropdown", "populateNestedEntityDropdown"):
+            dropdown_src = apps_js[apps_js.index("function {}(".format(function)) :]
+            dropdown_src = dropdown_src[: dropdown_src.index("\n}\n")]
+            for value in ("entityId", "entityValue", "unit_of_measurement"):
+                if "${escapeHtml(" + value + ")}" not in dropdown_src or "${" + value + "}" in dropdown_src:
+                    print("  ERROR: {} must escape {} in dropdown markup".format(function, value))
+                    failed += 1
+
         for expected in ["function deleteNestedValue(", "function undoDeleteNestedValue(", "function addListItem(", "function addDictKey(", "function registerPendingAdd(", "function cancelPendingAdd("]:
             if expected not in apps_js:
                 print("  ERROR: expected {!r} in the apps page JS".format(expected))
@@ -664,6 +710,7 @@ def _render_apps_page(my_predbat, args=None):
     # shared args and build AnnualPage/WebChat before the rebinding below, which rendering
     # needs none of - and which would leave this test sensitive to whatever initialize() picks up
     web_interface = WebInterface.__new__(WebInterface)
+    web_interface.registered_pages = {}  # normally set by initialize(); get_header() lists plugin pages from it
     web_interface.base = my_predbat
     web_interface.log = my_predbat.log
     web_interface.prefix = my_predbat.prefix

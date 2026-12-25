@@ -142,6 +142,7 @@ def test_components_heading_row_wraps(my_predbat):
     saved = getattr(my_predbat, "components", None)
     try:
         w = WebInterface.__new__(WebInterface)
+        w.registered_pages = {}  # normally set by initialize(); get_header() lists plugin pages from it
         w.base = my_predbat
         w.log = my_predbat.log
         w.prefix = my_predbat.prefix

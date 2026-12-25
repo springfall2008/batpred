@@ -194,7 +194,8 @@ pred_bat:
   # and the predbat.car_charging_power sensor. The plan itself is unaffected by it.
   # Automatically set to detect Wallbox and Zappi, if it doesn't match manually enter your sensor name
   car_charging_power: 're:(sensor.myenergi_zappi_[0-9a-z]+_internal_load_ct1|sensor.wallbox_portal_charging_power)'
-  num_cars: 1
+  # Counted for you, 0 until a car or charger is found; set it here only to add cars you wire up by hand
+  #num_cars: 1
   car_charging_planned:
     - 're:(sensor.wallbox_portal_status_description|sensor.myenergi_zappi_[0-9a-z]+_plug_status)'
   car_charging_planned_response:
@@ -248,6 +249,7 @@ pred_bat:
   # octopus_free_url: 'http://octopus.energy/free-electricity'
   # axle_api_key: "xxxxxxx"
   # ─── Energy rates ─────────────────────────────────────────────────────────
+  # Using Octopus Energy direct (octopus_api_key) instead of the integration? Delete the metric_octopus_* and metric_standing_charge lines: with octopus_automatic on (the default) Predbat sets them itself
   metric_octopus_import: 're:(event.octopus_energy_electricity_[0-9a-z_]+(?<!export)_current_day_rates)'
   #metric_octopus_export: 're:(event.octopus_energy_electricity_[0-9a-z_]+_export_current_day_rates)'
   metric_standing_charge: 're:(sensor.(octopus_energy_|)electricity_[0-9a-z]+_[0-9a-z]+_current_standing_charge)'

@@ -96,6 +96,7 @@ def load_debug_dump(my_predbat, debug_file):
     my_predbat.rate_import_pre_saving = {}
     my_predbat.rate_export_pre_saving = {}
     my_predbat.rate_import_tariff_max = None
+    my_predbat.load_inday_carry = 0.0
     my_predbat.read_debug_yaml(debug_file)
     if my_predbat.rate_import_tariff_max is None:
         my_predbat.rate_import_tariff_max = my_predbat.rate_max
@@ -103,6 +104,11 @@ def load_debug_dump(my_predbat, debug_file):
     my_predbat.save_restore_dir = "./"
     my_predbat.load_user_config()
     my_predbat.args["threads"] = 0
+    # inverter_type no longer defaults to GE; a dump from an install that never set it is replayed as GE,
+    # the only place that default survives
+    if "inverter_type" not in my_predbat.args:
+        my_predbat.args["inverter_type"] = ["GE"] * my_predbat.num_inverters
+        print("Note: debug file has no inverter_type, assuming GE for a legacy dump")
 
 
 def apply_overrides(my_predbat, overrides):
@@ -121,6 +127,7 @@ def rebuild_load_pv_models(my_predbat, load_override=1.0):
         my_predbat.minutes_now,
         forward=False,
         scale_today=my_predbat.load_inday_adjustment,
+        scale_today_carry=my_predbat.load_inday_carry,
         scale_fixed=my_predbat.load_scaling * load_override,
         type_load=True,
         load_forecast=my_predbat.load_forecast,
@@ -134,6 +141,7 @@ def rebuild_load_pv_models(my_predbat, load_override=1.0):
         my_predbat.minutes_now,
         forward=False,
         scale_today=my_predbat.load_inday_adjustment,
+        scale_today_carry=my_predbat.load_inday_carry,
         scale_fixed=my_predbat.load_scaling10 * load_override,
         type_load=True,
         load_forecast=my_predbat.load_forecast,
@@ -181,8 +189,8 @@ def rescan_rate_windows(my_predbat, verbose=True):
 
 def run_single_debug(test_name, my_predbat, debug_file, expected_file=None, compare=False, debug=False, redo=False, overrides=None, write_debug_dump=True):
     print("**** Running debug test {} ****\n".format(debug_file))
-    # Will recompute the rates, load model and octopus slots if redo is True. This is useful for debugging a single test case, but the
-    # debug_cases regression suite exercise the same code path and produce the same result.
+    # Will recompute the rates, load model and octopus slots if redo is True. A dump written since #4853 ships its PV and load
+    # step arrays empty, so it can only be replayed with redo; the debug_cases regression suite replays every case with it.
     re_do_rates = redo
     reset_load_model = redo
     reload_octopus_slots = redo
@@ -239,7 +247,6 @@ def run_single_debug(test_name, my_predbat, debug_file, expected_file=None, comp
         # my_predbat.charge_limit_best[1] = 0
         # my_predbat.iboost_solar_excess = True
         # my_predbat.iboost_min_power = 500 / MINUTE_WATT
-        # my_predbat.calculate_export_on_pv = False
         # my_predbat.export_more_solar = True
         # my_predbat.prediction_kernel_enable = True
         pass

@@ -1,0 +1,159 @@
+import type { Plan, PlanRow } from '../types/plan'
+
+export type PlanView = 'plan' | 'yesterday' | 'baseline'
+
+export function selectPlanView(
+  view: PlanView,
+  plan: Plan,
+  yesterday: Plan | null,
+  baseline: Plan | null
+) {
+  return view === 'plan' ? plan : view === 'yesterday' ? yesterday : baseline
+}
+
+/**
+ * Debug columns follow switch.predbat_plan_debug (HTML Plan Debug), as the classic plan does,
+ * not the developer switch.predbat_debug_enable.
+ */
+export function shouldShowPlanDebug(view: PlanView, plan: Plan) {
+  return view === 'plan' && plan.plan_debug === true
+}
+
+export type ActionType = 'charge' | 'hold-charge' | 'freeze-charge' | 'export' | 'hold-export' | 'freeze-export' | 'hold-car' | 'hold-car-export' | 'hold-iboost' | 'no-charge' | 'demand' | 'unknown'
+
+/** Translate Predbat's state names into the actions used by the plan views. */
+export function getActionType(state: string): ActionType {
+  switch (state) {
+    case 'Chrg': return 'charge'
+    case 'HoldChrg': return 'hold-charge'
+    case 'FrzChrg': return 'freeze-charge'
+    case 'Exp': return 'export'
+    case 'HoldExp': return 'hold-export'
+    case 'FrzExp': return 'freeze-export'
+    case 'Hold for car':
+    case 'Demand, Hold for car': return 'hold-car'
+    case 'Hold for iBoost':
+    case 'Demand, Hold for iBoost': return 'hold-iboost'
+    case 'No Charge': return 'no-charge'
+    case 'Demand': return 'demand'
+    default: return 'unknown'
+  }
+}
+
+/** Return the label for an action, using the caller's unknown-state label. */
+export function getActionLabel(action: ActionType, unknown = 'Unknown'): string {
+  switch (action) {
+    case 'charge': return 'Charge'
+    case 'hold-charge': return 'Hold Charge'
+    case 'freeze-charge': return 'Freeze Charge'
+    case 'export': return 'Export'
+    case 'hold-export': return 'Hold Export'
+    case 'freeze-export': return 'Freeze Export'
+    case 'hold-car': return 'Hold for Car'
+    case 'hold-car-export': return 'Hold for Car → Export'
+    case 'hold-iboost': return 'Hold for iBoost'
+    case 'no-charge': return 'No Charge'
+    case 'demand': return 'Demand'
+    default: return unknown
+  }
+}
+
+/**
+ * Predbat retains "Demand" as the raw state while a charging car protects the
+ * battery from discharging. The structured reason is the authoritative
+ * user-facing action for that row.
+ */
+export function getEffectivePlanState(row: PlanRow): string {
+  return row.reasons?.some((reason) => reason.code === 'hold_for_car')
+    ? 'Hold for car'
+    : row.state
+}
+
+/**
+ * A car-charging hold can occupy the first part of a slot that subsequently
+ * exports. The raw state keeps only the final export action, so consumers
+ * need the structured reason to preserve both visible actions.
+ */
+export function hasCarHoldBeforeExport(row: PlanRow) {
+  return row.reasons?.some((reason) => reason.code === 'hold_for_car_before_export') ?? false
+}
+
+export type SocBoundaries = { low: number; medium: number }
+
+/** The theme's default SOC boundaries (DEFAULT_THEME in hooks/useThemeSettings.ts), for tables shown without UI Settings. */
+export const DEFAULT_SOC_BOUNDARIES: SocBoundaries = { low: 20, medium: 50 }
+
+/** Theme colour for a state of charge: the user's battery low/medium/high colours and boundaries (UI Settings). */
+export function getSocColour(soc: number, boundaries: SocBoundaries) {
+  if (soc <= boundaries.low) {
+    return 'var(--color-battery-low)'
+  }
+
+  if (soc <= boundaries.medium) {
+    return 'var(--color-battery-medium)'
+  }
+
+  return 'var(--color-battery-high)'
+}
+
+/*
+ * Whether a click on a past slot opens its explanation. A mouse hover or
+ * keyboard focus already shows it in the tooltip, so there a click changes
+ * nothing. The sheet layout hides that tooltip, and a finger or pen tap
+ * cannot hover (iOS does not even focus a tapped button), so a tap opens the
+ * same text in the action menu instead, which hides the tooltip while open.
+ * A keyboard click has no pointer (detail 0), whatever pointer came before.
+ */
+export function pastSlotClickOpensExplanation(sheetLayout: boolean, pointerType: string, clickDetail: number): boolean {
+  return sheetLayout || (clickDetail > 0 && pointerType !== '' && pointerType !== 'mouse')
+}
+
+/** How far ahead of the current slot the server accepts overrides (MANUAL_TIME_MAX_MINUTES in const.py). */
+export const OVERRIDE_LIMIT_MS = 48 * 60 * 60 * 1000
+
+/**
+ * When each slot starts, which identifies it from one plan to the next. The current slot's `time` can't: it is the time the plan was made,
+ * so it moves every 5 minutes. `slot_minute` is always the slot's start, and the last row's `time` says when that is.
+ */
+export function slotStarts(rows: Pick<PlanRow, 'time' | 'slot_minute'>[]): number[] {
+  const last = rows.at(-1)
+  return last ? rows.map((row) => Date.parse(last.time) + (row.slot_minute - last.slot_minute) * 60 * 1000) : []
+}
+
+/** Slots being batch selected, by slotStarts() value. While `period` is set, the next slot picked ends a period that starts at `anchor`. */
+export type SlotBatch = { times: number[]; anchor: number; period: boolean }
+
+/**
+ * The batch after a slot is picked: `range` (shift-click) or a pending period adds every slot from the last one picked, otherwise the slot toggles.
+ * `available` holds the times that can be changed, in plan order; an anchor that has since passed can't start a range.
+ */
+export function pickBatchSlot(batch: SlotBatch, available: number[], time: number, range: boolean): SlotBatch {
+  const from = available.indexOf(batch.anchor)
+  const to = available.indexOf(time)
+  if ((range || batch.period) && from >= 0 && to >= 0) {
+    const span = available.slice(Math.min(from, to), Math.max(from, to) + 1)
+    return { times: [...new Set([...batch.times, ...span])], anchor: time, period: false }
+  }
+  if (batch.times.includes(time)) {
+    return { ...batch, times: batch.times.filter((item) => item !== time), period: false }
+  }
+  return { times: [...batch.times, time], anchor: time, period: false }
+}
+
+/**
+ * Zooms the Detailed Plan table so it fits its scroll box (Fit to width), and returns the zoom used.
+ */
+export function fitTableToWidth(scroll: Pick<HTMLElement, 'clientWidth' | 'scrollWidth'>, table: Pick<HTMLElement, 'offsetWidth' | 'style'>): number {
+  table.style.zoom = '1'
+  let zoom = Math.min(1, scroll.clientWidth / table.offsetWidth)
+  table.style.zoom = String(zoom)
+  // Safari doesn't shrink text exactly in proportion, so correct from the measured overflow
+  for (let step = 0; step < 3 && scroll.scrollWidth > scroll.clientWidth; step++) {
+    // A pixel to spare, so a rounded-up scrollWidth can't leave the last step a pixel over
+    zoom *= (scroll.clientWidth - 1) / scroll.scrollWidth
+    table.style.zoom = String(zoom)
+  }
+  // The action menu and pop-ups sit inside the table, so they undo the zoom to stay readable
+  table.style.setProperty('--plan-fit-zoom', String(zoom))
+  return zoom
+}

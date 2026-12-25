@@ -22,11 +22,17 @@ Tests all major functionality including:
 - HA timestamp format conversion
 """
 
+from components import Components
 from temperature import TemperatureAPI
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch, MagicMock, AsyncMock
+from tests.test_infra import MockStorageComponents, make_test_storage
 import aiohttp
 import asyncio
+import json
+import os
+import tempfile
+from types import SimpleNamespace
 
 
 class MockTemperatureAPI(TemperatureAPI):
@@ -766,6 +772,67 @@ def _test_run_disabled(my_predbat=None):
     return run_test()
 
 
+def _test_run_follows_heat_pump(my_predbat=None):
+    """With temperature_enable not set the feed follows the heat pump setting, and it always obeys temperature_enable when it is set"""
+    failed = 0
+    for enable, heat_pump, want in ((None, "yes", True), (None, True, True), (None, "auto", False), (None, "no", False), (False, "yes", False), (True, "no", True), (True, "auto", True)):
+        settings = {"temperature_enable": enable, "heat_pump": heat_pump}
+        temp_api = MockTemperatureAPI(temperature_latitude=51.5, temperature_longitude=-0.1, temperature_url="http://example.com/api")
+        temp_api.get_arg = lambda arg, default=None, **kwargs: default if settings.get(arg) is None else settings[arg]
+        with patch.object(temp_api, "fetch_temperature_data", new_callable=AsyncMock, return_value={"hourly": {}}) as fetch:
+            result = asyncio.run(temp_api.run(seconds=0, first=True))
+            if not result or fetch.called != want or (temp_api.build_discovery() is not None) != want:
+                print("    ERROR: temperature_enable {} with heat_pump {} should {}fetch".format(enable, heat_pump, "" if want else "not "))
+                failed = 1
+
+    # Choosing yes later starts it on the next cycle, not the next hour, and only once
+    settings = {"heat_pump": "auto"}
+    temp_api = MockTemperatureAPI(temperature_latitude=51.5, temperature_longitude=-0.1, temperature_url="http://example.com/api")
+    temp_api.get_arg = lambda arg, default=None, **kwargs: settings.get(arg, default)
+    with patch.object(temp_api, "fetch_temperature_data", new_callable=AsyncMock, return_value={"hourly": {}}) as fetch:
+        counts = []
+        for seconds, heat_pump in ((0, "auto"), (60, "auto"), (120, "yes"), (180, "yes"), (240, "auto"), (3600, "auto")):
+            settings["heat_pump"] = heat_pump
+            asyncio.run(temp_api.run(seconds=seconds, first=seconds == 0))
+            counts.append(fetch.call_count)
+        if counts != [0, 0, 1, 1, 1, 1]:
+            print("    ERROR: the feed should start as soon as yes is chosen and stop after, got fetches {}".format(counts))
+            failed = 1
+
+    # A feed nobody asked for by name must not fail Predbat's health check when it has no location or no answer
+    for enable, healthy in ((None, True), (True, False)):
+        settings = {"temperature_enable": enable, "heat_pump": "yes"}
+        temp_api = MockTemperatureAPI(temperature_latitude=None, temperature_longitude=None, temperature_url="http://example.com/api")
+        temp_api.get_arg = lambda arg, default=None, **kwargs: default if settings.get(arg) is None else settings[arg]
+        asyncio.run(temp_api.run(seconds=0, first=True))
+        if (temp_api._last_updated_time is not None) != healthy or temp_api.dashboard_items:
+            print("    ERROR: with no location and temperature_enable {} it should {}count as healthy".format(enable, "" if healthy else "not "))
+            failed = 1
+    return failed
+
+
+def _test_registry_default(my_predbat):
+    """The component is built unless temperature_enable is false, so that choosing a heat pump later can start it"""
+    failed = 0
+    before = my_predbat.args.get("temperature_enable")
+    had = "temperature_enable" in my_predbat.args
+    try:
+        for value, want in ((None, True), (True, True), (False, False)):
+            my_predbat.args.pop("temperature_enable", None)
+            if value is not None:
+                my_predbat.args["temperature_enable"] = value
+            components = Components(my_predbat)
+            components.initialize(only="temperature", phase=1)
+            if (components.get_component("temperature") is not None) != want:
+                print("    ERROR: temperature_enable {} should {}build the component".format(value, "" if want else "not "))
+                failed = 1
+    finally:
+        my_predbat.args.pop("temperature_enable", None)
+        if had:
+            my_predbat.args["temperature_enable"] = before
+    return failed
+
+
 def _test_run_first_fetch(my_predbat=None):
     """Test run method on first run (first=True)"""
 
@@ -1171,6 +1238,129 @@ def _test_run_exception_no_data(my_predbat=None):
     return run_test()
 
 
+def _test_temperature_storage_cache_round_trip(my_predbat):
+    """The real cache methods round-trip held forecast data through Storage and restore the
+    update stamp from the cache's age, not from now."""
+    print("  Testing storage cache round-trip...")
+
+    tmpdir = tempfile.mkdtemp()
+    storage = make_test_storage(my_predbat, tmpdir)
+    url = "https://api.open-meteo.com/v1/forecast?latitude=LATITUDE&longitude=LONGITUDE&hourly=temperature_2m&current=temperature_2m"
+    api = MockTemperatureAPI(temperature_latitude=51.5074, temperature_longitude=-0.1278, temperature_url=url)
+    api.base = SimpleNamespace(components=MockStorageComponents(storage))
+
+    # Empty store: loading leaves the cache empty
+    asyncio.run(api.load_temperature_cache())
+    if api.temperature_data is not None or api.last_updated_timestamp is not None:
+        print("    ERROR: an empty store should leave the cache empty")
+        return 1
+
+    # Saving with no data held writes nothing
+    asyncio.run(api.save_temperature_cache())
+    if asyncio.run(storage.load("temperature", "forecast")) is not None:
+        print("    ERROR: saving with no data held should not write a cache entry")
+        return 1
+
+    # A held forecast round-trips through the real backend
+    cached = {
+        "utc_offset_seconds": 0,
+        "current": {"temperature_2m": 8.0},
+        "hourly": {"time": ["2026-02-07T00:00"], "temperature_2m": [7.5]},
+    }
+    api.temperature_data = cached
+    asyncio.run(api.save_temperature_cache())
+    if asyncio.run(storage.load("temperature", "forecast")) != cached:
+        print("    ERROR: saved forecast does not read back unchanged")
+        return 1
+
+    # Backdate the cache by 30 minutes: loading must restore the stamp from that age
+    meta_path = os.path.join(tmpdir, "cache", "temperature_forecast.meta")
+    with open(meta_path, encoding="utf-8") as handle:
+        meta = json.load(handle)
+    meta["created"] = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
+    with open(meta_path, "w", encoding="utf-8") as handle:
+        json.dump(meta, handle)
+
+    restarted = MockTemperatureAPI(temperature_latitude=51.5074, temperature_longitude=-0.1278, temperature_url=url)
+    restarted.base = SimpleNamespace(components=MockStorageComponents(storage))
+    asyncio.run(restarted.load_temperature_cache())
+    if restarted.temperature_data != cached:
+        print("    ERROR: loading did not restore the held forecast data")
+        return 1
+    age_minutes = (datetime.now() - restarted.last_updated_timestamp).total_seconds() / 60
+    if not 28 <= age_minutes <= 32:
+        print("    ERROR: restored stamp does not match the cache age: {} minutes".format(age_minutes))
+        return 1
+
+    # A component with no storage treats both cache methods as safe no-ops
+    orphan = MockTemperatureAPI(temperature_latitude=51.5074, temperature_longitude=-0.1278, temperature_url=url)
+    orphan.temperature_data = cached
+    asyncio.run(orphan.load_temperature_cache())
+    asyncio.run(orphan.save_temperature_cache())
+    if orphan.temperature_data != cached or orphan.last_updated_timestamp is not None:
+        print("    ERROR: a storage-less component must leave its cache untouched")
+        return 1
+
+    print("    PASS: cache round-trip restores data and the age-derived stamp")
+    return 0
+
+
+def _test_temperature_fetch_unexpected_error_and_publish_guards(my_predbat):
+    """A non-network fetch failure counts once; publishing guards missing data, a missing current
+    temperature and a malformed timezone offset."""
+    print("  Testing unexpected fetch error and publish guards...")
+
+    url = "https://api.open-meteo.com/v1/forecast?latitude=LATITUDE&longitude=LONGITUDE&hourly=temperature_2m&current=temperature_2m"
+    temp_component = MockTemperatureAPI(temperature_latitude=51.5074, temperature_longitude=-0.1278, temperature_url=url)
+
+    async def run_test():
+        # An unexpected (non-aiohttp) failure is counted once and returns None, no retry
+        with patch('temperature.aiohttp.ClientSession', side_effect=RuntimeError("boom")):
+            result = await temp_component.fetch_temperature_data()
+        if result is not None:
+            print("    ERROR: an unexpected fetch error should return None")
+            return 1
+        if temp_component.failures_total != 1:
+            print("    ERROR: failures_total should count the unexpected error once, got {}".format(temp_component.failures_total))
+            return 1
+        if not any("Unexpected error" in message for message in temp_component.log_messages):
+            print("    ERROR: the unexpected fetch error should be logged")
+            return 1
+        return 0
+
+    if asyncio.run(run_test()):
+        return 1
+
+    # No data held: nothing is published
+    temp_component.publish_temperature_sensor()
+    if temp_component.dashboard_items:
+        print("    ERROR: no sensor should be published without data")
+        return 1
+
+    # Response without a current temperature: warn, publish nothing
+    temp_component.temperature_data = {"current": {}, "hourly": {"time": [], "temperature_2m": []}, "utc_offset_seconds": 0}
+    temp_component.publish_temperature_sensor()
+    if temp_component.dashboard_items:
+        print("    ERROR: no sensor should be published without a current temperature")
+        return 1
+    if not any("No current temperature" in message for message in temp_component.log_messages):
+        print("    ERROR: the missing current temperature should be logged")
+        return 1
+
+    # Malformed offset: the exception is contained and logged, nothing is published
+    temp_component.temperature_data = {"current": {"temperature_2m": 5.0}, "utc_offset_seconds": "not-a-number"}
+    temp_component.publish_temperature_sensor()
+    if temp_component.dashboard_items:
+        print("    ERROR: no sensor should be published on a malformed offset")
+        return 1
+    if not any("Error publishing sensor" in message for message in temp_component.log_messages):
+        print("    ERROR: the publish exception should be logged")
+        return 1
+
+    print("    PASS: unexpected fetch error and publish guards hold")
+    return 0
+
+
 def test_temperature(my_predbat=None):
     """
     Comprehensive test suite for External Temperature API.
@@ -1202,6 +1392,8 @@ def test_temperature(my_predbat=None):
         ("fetch_no_coords", _test_fetch_temperature_data_missing_coordinates, "fetch_temperature_data missing coordinates"),
         ("fetch_backoff", _test_fetch_temperature_data_exponential_backoff, "fetch_temperature_data exponential backoff"),
         ("run_disabled", _test_run_disabled, "run method when disabled"),
+        ("run_follows_heat_pump", _test_run_follows_heat_pump, "feed follows the heat pump setting"),
+        ("registry_default", _test_registry_default, "component is built unless switched off"),
         ("run_first", _test_run_first_fetch, "run method on first run"),
         ("run_hourly", _test_run_hourly_interval, "run method at hourly interval"),
         ("run_between_hours", _test_run_no_fetch_between_hours, "run method between hourly intervals"),
@@ -1212,6 +1404,8 @@ def test_temperature(my_predbat=None):
         ("run_stale_cache", _test_run_first_stale_cache, "first run with stale cache triggers API fetch"),
         ("run_saves_cache", _test_run_saves_to_cache, "successful fetch saves to storage cache"),
         ("run_no_save_failed", _test_run_no_save_on_failed_fetch, "failed fetch does not save to cache"),
+        ("storage_cache_round_trip", _test_temperature_storage_cache_round_trip, "Storage cache round-trip restores data and the age-derived stamp"),
+        ("fetch_unexpected_error_publish_guards", _test_temperature_fetch_unexpected_error_and_publish_guards, "Unexpected fetch error and publish guards"),
         ("discovery_record", _test_temperature_discovery_record, "Temperature forecast record"),
         ("discovery_before_first_fetch", _test_temperature_discovery_before_first_fetch, "Record before any forecast is held"),
         ("discovery_none_when_disabled", _test_temperature_discovery_none_when_disabled, "No record when disabled"),

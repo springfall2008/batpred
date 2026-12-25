@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import pytz
 import gateway_status_pb2 as pb
 from gateway import _STARTUP_WAIT_TICKS
+from mock_base import CoordinatorHarness, MockBase
 
 import importlib.util
 
@@ -441,6 +442,7 @@ class TestInjectEntities:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.log = MagicMock()
         gw.prefix = "predbat"
         gw._last_status = None
@@ -1072,6 +1074,7 @@ class TestBoundEntitiesAreWritten:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.log = MagicMock()
         gw.prefix = "predbat"
         gw._last_status = None
@@ -1208,6 +1211,7 @@ class TestDebugLogging:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {"gateway_debug": True}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example.com", mqtt_token="tok")
         assert gw._debug is True
@@ -1219,6 +1223,7 @@ class TestDebugLogging:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example.com", mqtt_token="tok")
         assert gw._debug is False
@@ -1931,7 +1936,10 @@ class TestDiscovery:
         for name, value in attrs.items():
             setattr(gw, name, value)
         gw._last_status = status
-        captured = self._contract().capture_automatic_config(gw)
+        # The hub configures through the coordinator, so what it would bind is _legacy_bindings(), which the test
+        # coordinator (_legacy_harness) writes on opt-in; the settings that are not bindings are the hub's own writes
+        gw.automatic_config()
+        captured = dict(gw._args)
         return gw, captured
 
     @staticmethod
@@ -2070,6 +2078,18 @@ class TestDiscovery:
         )
         self._agree_at(record, captured, 0)
 
+    def test_ems_record_fronts_only_givenergy_inverters(self):
+        """Another brand the hub also reads never sits behind a GivEnergy EMS, so the EMS record does not claim it."""
+        status = pb.GatewayStatus()
+        status.device_id = "pbgw_ems_mixed"
+        status.timestamp = 1741789200
+        self._unit(status, "EM00000001", inv_type=pb.INVERTER_TYPE_GIVENERGY_EMS, primary=True)
+        self._unit(status, "CE00000002", battery=True)
+        self._unit(status, "SO00000009", inv_type=pb.INVERTER_TYPE_SOLIS_HYBRID, battery=True)
+        gw, _ = self._configured(status)
+        record = self._contract().validated_inverters(gw.build_discovery())[0]
+        assert record["composition"] == "ems" and record["serials"] == ["CE00000002"], record["serials"]
+
     def test_pv_only_unit_record(self):
         """A battery-less PV inverter gets a solar-only record carrying its generation, with no inverter type (spec D12)."""
         status = pb.GatewayStatus()
@@ -2081,7 +2101,7 @@ class TestDiscovery:
         assert gw._pv_only_serials == ("PD0000A002",)
         report = gw.build_discovery()
         pv = next(record for record in report["inverters"] if record["device_id"] == "gateway:PD0000A002")
-        assert pv["functions"] == ["solar"] and "inverter_type" not in pv and "capabilities" not in pv, pv
+        assert pv["functions"] == ["solar"] and "inverter_type" not in pv and "capabilities" not in pv and "hybrid" not in pv, pv
         assert pv["entities"] == {"pv_power": {"entity_id": "sensor.predbat_gateway_00a002_pv_power", "access": "r", "unit": "W"}}, "only its pv_power is counted without a serial list"
 
     def test_run_refreshes_discovery_every_cycle(self):
@@ -2115,21 +2135,58 @@ class TestDiscovery:
         assert set(charger["entities"]) == {"car_charging_planned", "car_charging_plugged", "car_charging_now", "car_charging_energy", "car_charging_power"}, charger["entities"]
         assert car == {"device_id": "gateway:evc:CP1:car", "charged_by": "gateway:evc:CP1", "flags": ["stub"]}
 
-    def test_ev_charger_entities_match_register_ev_car(self):
-        """Each charger entity is the one _register_ev_car() binds under the same Predbat name."""
-        gw, captured = self._with_ev(gateway_evc_automatic=True)
-        gw.base.expose_config = lambda *args, **kwargs: None
+    def test_ev_charger_entities_are_what_is_configured(self):
+        """Each charger entity is the one the coordinator writes under the same Predbat name, and one the hub publishes."""
+        gw, _ = make_hub()
+        hub_telemetry(gw, ev_charger("CP1"))
         entities = gw.build_discovery()["chargers"][0]["entities"]
+        assert len(entities) == 5, entities
         for setting, descriptor in entities.items():
-            bound = captured[setting]
-            bound = bound[0] if isinstance(bound, list) else bound
-            assert descriptor["entity_id"] == bound, (setting, descriptor, bound)
+            assert gw.base.args[setting] == [descriptor["entity_id"]], (setting, descriptor, gw.base.args[setting])
+            assert descriptor["entity_id"] in gw.base.entities, descriptor
+
+    def test_ev_charger_reported_before_its_entities_are_seen(self):
+        """The charger's entities are fixed by its id, so none is left out while Home Assistant has not seen it: the charger would wait for a car."""
+        gw, _ = self._with_ev()
+        gw.get_state_wrapper = lambda *args, **kwargs: None
+        assert len(gw.build_discovery()["chargers"][0]["entities"]) == 5
+
+    def test_every_ev_charger_is_reported_as_local(self):
+        """Every charger is in the report, connected through the hub, so GivEnergy Cloud's copy of the same charger stands by."""
+        gw, _ = make_hub()
+        hub_telemetry(gw, ev_charger("CP0001"), ev_charger("CP0002", connected=False))
+        report = gw.build_discovery()
+        assert [(record["device_id"], record["connection"]) for record in report["chargers"]] == [("gateway:evc:CP0001", "local"), ("gateway:evc:CP0002", "local")], report["chargers"]
+        assert len(report["cars"]) == 2
+
+    def test_ev_charger_listed_twice_is_one_car(self):
+        """A charger the hub briefly lists twice across a reconnect is reported once, so it does not raise num_cars to 2, which is never lowered."""
+        gw, _ = make_hub()
+        hub_telemetry(gw, ev_charger("CP0001", connected=False), ev_charger("CP0001"))
+        assert len(gw.build_discovery()["chargers"]) == 1
+        assert gw.base.args["num_cars"] == 1, gw.base.args
+
+    def test_ev_chargers_without_an_id_are_reported_once(self):
+        """The first charger with no charge point id is reported as unknown with no serial, whichever charger is the car; a second has the same entities."""
+        gw, _ = make_hub()
+        hub_telemetry(gw, ev_charger(""), ev_charger("CP0002"), ev_charger(""))
+        report = gw.build_discovery()
+        assert [record["device_id"] for record in report["chargers"]] == ["gateway:evc:unknown", "gateway:evc:CP0002"], report["chargers"]
+        assert "hardware_ids" not in report["chargers"][0], report["chargers"][0]
+        assert report["chargers"][0]["entities"]["car_charging_energy"]["entity_id"] == "sensor.predbat_gateway_ev_session_energy", report["chargers"][0]
+        assert len(report["cars"]) == 2
 
     def test_ev_charger_reported_without_evc_automatic(self):
         """The charger is hardware the hub found, so it is described whether or not Predbat wires it."""
         gw, captured = self._with_ev(gateway_evc_automatic=False)
         assert "car_charging_planned" not in captured
-        assert len(gw.build_discovery()["chargers"]) == 1
+        report = gw.build_discovery()
+        assert len(report["chargers"]) == 1
+        # Never that the hub writes the car settings itself: discovery does, whatever the switch says
+        for switch in (False, True):
+            gw.gateway_evc_automatic = switch
+            report = gw.build_discovery()
+            assert report["automatic"] is True and report["automatic_chargers"] is False, (switch, report)
 
     def test_no_ev_charger_no_records(self):
         """No charger in the status, no charger or car records."""
@@ -2180,6 +2237,400 @@ class TestDiscovery:
             assert secret not in text, secret
 
 
+class TestLegacyBindings:
+    """GatewayMQTT._legacy_bindings() is exactly what automatic_config() wrote before discovery configured the hub."""
+
+    @staticmethod
+    def _status(device_id="pbgw_test"):
+        """An empty GatewayStatus."""
+        status = pb.GatewayStatus()
+        status.device_id = device_id
+        status.timestamp = 1741789200
+        return status
+
+    def _fixtures(self):
+        """(name, status, gateway attributes) for each site layout the hub configures."""
+        unit = TestDiscovery._unit
+        fixtures = []
+        fixtures.append(("single AIO", TestAutomaticConfig()._basic_status(serial="CE123456789", primary=False), {}))
+        status = self._status("pbgw_gateway")
+        unit(status, "GW00000001", inv_type=pb.INVERTER_TYPE_GIVENERGY_GATEWAY, primary=True)
+        unit(status, "CE00000002", primary=True, battery=True)
+        unit(status, "CE00000003", primary=True, battery=True)
+        fixtures.append(("gateway and two AIOs", status, {}))
+        status = self._status("pbgw_ems")
+        ems = unit(status, "EM00000001", inv_type=pb.INVERTER_TYPE_GIVENERGY_EMS, primary=True)
+        ems.ems.num_inverters = 2
+        unit(status, "CE00000002", battery=True)
+        unit(status, "CE00000003", battery=True)
+        fixtures.append(("plant EMS", status, {}))
+        status = self._status("pbgw_pv")
+        unit(status, "FA0000A001", primary=True, battery=True, pv_w=1400, pv_today_wh=5000)
+        unit(status, "PD0000A002", pv_w=900, pv_today_wh=2000)
+        fixtures.append(("battery and PV-only", status, {}))
+        status = self._status("pbgw_pv_listed")
+        unit(status, "FA0000A001", primary=True, battery=True, pv_w=1400, pv_today_wh=5000)
+        unit(status, "PD0000A002", pv_w=900, pv_today_wh=2000)
+        fixtures.append(("battery and PV-only, listed", status, {"gateway_inverter_serial": ["FA0000A001", "PD0000A002"]}))
+        status = TestAutomaticConfig()._basic_status(serial="CE123456789")
+        TestAutomaticConfig()._make_inverter(status, serial="CE987654321")
+        fixtures.append(("shared CT, two AIOs", status, {"gateway_shared_ct": True}))
+        status = TestAutomaticConfig()._basic_status(serial="CE123456789")
+        TestAutomaticConfig()._make_inverter(status, serial="CE987654321")
+        fixtures.append(("separate clamps, integrated power", status, {"gateway_shared_ct": False, "gateway_integrate_power": True}))
+        fixtures.append(("no battery size yet", TestAutomaticConfig()._basic_status(serial="CE123456789", capacity_wh=0), {}))
+        return fixtures
+
+    def test_legacy_bindings_cover_every_layout(self):
+        """For every layout: inverter_type, num_inverters, the site setting and every None reset are there, and nothing that is not a binding."""
+        from bindings import BINDING_SETTINGS, SITE_SETTINGS
+
+        configured = BINDING_SETTINGS | SITE_SETTINGS | {"inverter_type", "num_inverters"}
+        resets = {"idle_start_time", "idle_end_time", "charge_rate_percent", "discharge_rate_percent", "pause_mode", "pause_start_time", "pause_end_time", "discharge_target_soc"}
+        for name, status, attrs in self._fixtures():
+            gw = TestAutomaticConfig()._make_gateway()
+            for attr, value in attrs.items():
+                setattr(gw, attr, value)
+            gw._last_status = status
+            gw.automatic_config()
+            assert gw._auto_configured, name
+            legacy = gw._legacy_bindings()
+            assert set(legacy) <= configured, "{}: {}".format(name, sorted(set(legacy) - configured))
+            assert legacy["inverter_type"] == ["GWMQTT"] * legacy["num_inverters"], name
+            assert legacy["battery_temperature_history"].endswith("_battery_temperature"), name
+            assert all(legacy[setting] is None for setting in resets), name
+            assert len(legacy["soc_percent"]) == legacy["num_inverters"], name
+
+    def test_legacy_bindings_empty_before_units_are_chosen(self):
+        """Nothing is chosen yet, so there is nothing the old configuration would write."""
+        gw = TestAutomaticConfig()._make_gateway()
+        gw._last_status = TestAutomaticConfig()._basic_status()
+        assert gw._legacy_bindings() == {}
+
+
+class _LegacyApplyingCoordinator:
+    """Stands in for the discovery coordinator in the hub's unit tests.
+
+    On each opt-in it writes what _legacy_bindings() describes through the gateway's own set_arg, as automatic_config()
+    did before discovery configured the hub, so the tests of how units are chosen keep reading the configuration from
+    args. The real coordinator's result is tested through it in test_discovery_automatic.py.
+    """
+
+    def __init__(self, gw):
+        """Apply for this gateway; no pass has given a slot yet."""
+        self.gw = gw
+        self.slot_map = {}
+
+    def allow_automatic(self, component_name, **options):
+        """Write the old configuration and accept the opt-in."""
+        for setting, value in self.gw._legacy_bindings().items():
+            self.gw.set_arg(setting, value)
+        return True
+
+    def report(self, name, report):
+        """Reports are not needed here."""
+
+    def charger_records(self, source):
+        """No previous instance has reported a charger."""
+        return []
+
+
+def _legacy_harness(gw):
+    """A base.components (a MagicMock, as before) whose coordinator writes the gateway's _legacy_bindings() on opt-in."""
+    from unittest.mock import MagicMock
+
+    components = MagicMock()
+    components.coordinator = _LegacyApplyingCoordinator(gw)
+    return components
+
+
+class _RecordingCoordinator:
+    """Stands in for the discovery coordinator: records each opt-in and report."""
+
+    def __init__(self):
+        """No opt-ins or reports yet."""
+        self.opt_ins = []
+        self.reports = []
+
+    def allow_automatic(self, component_name, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=(), match_account_ids=False, match_own_entities=False):
+        """Record the opt-in and accept it."""
+        self.opt_ins.append({"component_name": component_name, "skip_settings": skip_settings, "keep_user_settings": keep_user_settings, "include_pv_only": include_pv_only, "reset_settings": reset_settings})
+        return True
+
+    def report(self, name, report):
+        """Record a filed report."""
+        self.reports.append((name, report))
+
+    def charger_records(self, source):
+        """No previous instance has reported a charger."""
+        return []
+
+
+def ev_charger(charge_point_id="CP0001", connected=True, session_active=False, status="Preparing", max_current_a=32, voltage_v=230, **fields):
+    """One EV charger as the hub's telemetry reports it, by default with a car plugged in and no session."""
+    return pb.EvCharger(charge_point_id=charge_point_id, connected=connected, session_active=session_active, status=status, max_current_a=max_current_a, voltage_v=voltage_v, **fields)
+
+
+def make_hub(base=None, args=None, **options):
+    """A real GatewayMQTT on a base with a real Coordinator; returns (hub, the EV commands it sends).
+
+    base.expose_config records what it writes to the saved settings, which base.settings holds and get_arg reads first.
+
+    base is one that already has a CoordinatorHarness, for a home with other chargers; left out, a new one with args is made.
+    """
+    from gateway import GatewayMQTT
+    from unittest.mock import MagicMock
+
+    if base is None:
+        base = MockBase(**(args or {}))
+        base.local_tz = pytz.timezone("Europe/London")
+        CoordinatorHarness(base)
+    base.settings = {}
+    base.expose_config = MagicMock(side_effect=base.settings.__setitem__)
+    get_arg = base.get_arg
+    base.get_arg = lambda arg, default=None, **kwargs: base.settings.get(arg, get_arg(arg, default, **kwargs))
+    hub = GatewayMQTT(base, **dict({"gateway_device_id": "pbgw_test", "mqtt_host": "mqtt.test.local", "gateway_evc_automatic": True}, **options))
+    hub.component_name = "gateway"
+    if base.components:
+        base.components.register("gateway", hub)
+    hub._mqtt_client = object()
+    hub._mqtt_connected = True
+    sent = []
+
+    async def publish(topic, payload, **kwargs):
+        """Keep the EV commands, and accept everything."""
+        if topic == hub.topic_command:
+            command = json.loads(payload)
+            if command.get("command") == "ev":
+                sent.append(command)
+        return True
+
+    hub._publish_raw = publish
+    return hub, sent
+
+
+def hub_telemetry(hub, *chargers):
+    """Give the hub a status with one inverter and these chargers, as it arrives over MQTT."""
+    status = TestAutomaticConfig()._basic_status()
+    status.ev_chargers.extend(chargers)
+    hub._process_telemetry(status.SerializeToString())
+
+
+def hub_cycle(hub):
+    """One steady-state run() of the hub, failing if its housekeeping did."""
+    lines = []
+    log = hub.log
+    hub.log = lambda message, *args, **kwargs: (lines.append(message), log(message, *args, **kwargs))
+    try:
+        assert asyncio.run(hub.run(60, False)) is True
+    finally:
+        hub.log = log
+    assert not [line for line in lines if "housekeeping error" in line], lines
+
+
+def publish_car_plan(base, inside=(), outside=(), newer=True):
+    """Publish the plans of the cars in inside, whose window holds the present time, and outside, whose plan is empty; newer than any car number given so far unless told."""
+    import datetime as dt_mod
+
+    now = dt_mod.datetime.now(base.local_tz)
+    window = {"start": (now - dt_mod.timedelta(hours=1)).strftime("%m-%d %H:%M:%S"), "end": (now + dt_mod.timedelta(hours=1)).strftime("%m-%d %H:%M:%S")}
+    for cars, planned in ((inside, [window]), (outside, [])):
+        for car_n in cars:
+            base.set_state_wrapper("binary_sensor.predbat_car_charging_slot" + ("_{}".format(car_n) if car_n else ""), "off", {"planned": planned})
+    if newer:
+        base.now_utc += dt_mod.timedelta(minutes=5)
+    base.car_plan_published = base.now_utc
+
+
+class TestDiscoveryOptIn:
+    """automatic_config() hands the hub's inverters to the discovery coordinator (spec D1, D4-D6)."""
+
+    def _gateway(self, status=None, coordinator=True):
+        """A configured-to-be gateway on a base whose coordinator is a recorder (or none at all)."""
+        from types import SimpleNamespace
+
+        gw = TestAutomaticConfig()._make_gateway()
+        gw.component_name = "gateway"
+        gw.base.components = SimpleNamespace(coordinator=_RecordingCoordinator()) if coordinator else None
+        gw._last_status = status or TestAutomaticConfig()._basic_status(serial="CE123456789")
+        return gw
+
+    def test_opts_in_with_keep_user_settings(self):
+        """The hub opts in under its registry name, keeping the user's value for every setting and counting PV-only units."""
+        from gateway import GATEWAY_KEEP_USER_SETTINGS
+
+        gw = self._gateway()
+        gw.automatic_config()
+        coordinator = gw.base.components.coordinator
+        assert coordinator.opt_ins == [{"component_name": "gateway", "skip_settings": (), "keep_user_settings": GATEWAY_KEEP_USER_SETTINGS, "include_pv_only": True, "reset_settings": ()}], coordinator.opt_ins
+        assert [name for name, _ in coordinator.reports] == ["gateway"], "the report is filed at once"
+        assert gw._auto_configured
+
+    def test_writes_no_binding_setting(self):
+        """Only the settings that are not bindings are written by the hub itself."""
+        gw = self._gateway()
+        gw.automatic_config()
+        assert set(gw._args) == {"ge_cloud_data", "ge_cloud_direct", "givtcp_rest"}, sorted(gw._args)
+        assert gw._args["ge_cloud_data"] is False and gw._args["ge_cloud_direct"] is False and gw._args["givtcp_rest"] is None
+
+    def test_ems_total_not_written(self):
+        """The ems_total_* settings are not written: nothing reads them (spec D6)."""
+        status = TestLegacyBindings._status("pbgw_ems")
+        ems = TestDiscovery._unit(status, "EM00000001", inv_type=pb.INVERTER_TYPE_GIVENERGY_EMS, primary=True)
+        ems.ems.num_inverters = 2
+        TestDiscovery._unit(status, "CE00000002", battery=True)
+        gw = self._gateway(status)
+        gw.automatic_config()
+        assert gw._auto_configured
+        assert not [key for key in gw._args if key.startswith("ems_total")], sorted(gw._args)
+
+    def test_no_coordinator_configures_nothing(self):
+        """With no coordinator nothing is configured, said once (spec D4)."""
+        from bindings import BINDING_SETTINGS
+
+        gw = self._gateway(coordinator=False)
+        gw.automatic_config()
+        gw.automatic_config()
+        assert not set(gw._args) & (BINDING_SETTINGS | {"inverter_type", "num_inverters"}), sorted(gw._args)
+        warnings = [call.args[0] for call in gw.log.call_args_list if "needs the discovery coordinator" in call.args[0]]
+        assert warnings == ["Warn: GatewayMQTT: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured"], warnings
+        assert gw._auto_configured
+
+    def test_keep_user_settings_has_no_coordinator_owned_keys(self):
+        """Every binding and site setting is the user's when apps.yaml gives it; inverter_type and num_inverters never are."""
+        from bindings import BINDING_SETTINGS, SITE_SETTINGS
+        from gateway import GATEWAY_KEEP_USER_SETTINGS
+
+        assert set(GATEWAY_KEEP_USER_SETTINGS) == BINDING_SETTINGS | SITE_SETTINGS
+        assert "inverter_type" not in GATEWAY_KEEP_USER_SETTINGS and "num_inverters" not in GATEWAY_KEEP_USER_SETTINGS
+        assert "battery_temperature_history" in GATEWAY_KEEP_USER_SETTINGS
+
+
+class TestCheckAutomaticConfig:
+    """check_automatic_config() compares the coordinator's result with _legacy_bindings() (spec D9)."""
+
+    def _checked(self, serials=("CE123456789",), apps_yaml=None, change=None):
+        """A configured gateway whose live args are its _legacy_bindings() at slots in serial order, optionally changed; returns (gateway, log lines)."""
+        import copy
+
+        status = TestAutomaticConfig()._basic_status(serial=serials[0])
+        for serial in serials[1:]:
+            TestAutomaticConfig()._make_inverter(status, serial=serial)
+        gw = TestAutomaticConfig()._make_gateway()
+        gw._last_status = status
+        gw.automatic_config()
+        args = copy.deepcopy(gw._legacy_bindings())
+        if change:
+            change(args)
+        gw.base.args = args
+        gw.base.args_from_apps_yaml = apps_yaml or {}
+        gw.discovery_slot_map = lambda: {"gateway:{}".format(serial): slot for slot, serial in enumerate(gw._inverter_slot_serials)}
+        gw.discovery_standby = lambda: []
+        lines = []
+        gw.log = lines.append
+        return gw, lines
+
+    def test_quiet_when_args_match(self):
+        """Args equal to the old configuration: no warning, one Info line saying so."""
+        gw, lines = self._checked()
+        assert gw.check_automatic_config([]) == []
+        assert not [line for line in lines if line.startswith("Warn")], lines
+
+    def test_warns_on_difference(self):
+        """A per-slot difference the user did not ask for is a Warn line naming the setting."""
+
+        def change(args):
+            """Point charge_rate somewhere else."""
+            args["charge_rate"][0] = "number.elsewhere"
+
+        gw, lines = self._checked(change=change)
+        warnings = gw.check_automatic_config([])
+        assert len(warnings) == 1 and "charge_rate" in warnings[0], warnings
+        assert warnings[0] in lines
+
+    def test_user_value_is_info(self):
+        """A difference where apps.yaml gives the slot a value is the user's value kept: Info, no warning."""
+
+        def change(args):
+            """The user's entity at slot 0."""
+            args["charge_rate"][0] = "number.mine"
+
+        gw, lines = self._checked(apps_yaml={"charge_rate": ["number.mine"]}, change=change)
+        assert gw.check_automatic_config([]) == []
+        assert any(line.startswith("Info") and "charge_rate" in line and "the user's apps.yaml value for the slot is kept" in line for line in lines), lines
+
+    def test_scalar_user_value_is_info_on_two_inverters(self):
+        """A single apps.yaml value is the user's for every slot (Review Focus 4)."""
+
+        def change(args):
+            """The user's single value replaces the whole key."""
+            args["inverter_limit"] = 3600
+
+        gw, lines = self._checked(serials=("CE123456789", "CE987654321"), apps_yaml={"inverter_limit": 3600}, change=change)
+        assert gw.check_automatic_config([]) == []
+        assert any(line.startswith("Info") and "inverter_limit" in line for line in lines), lines
+
+    def test_user_list_for_a_setting_the_hub_left_unset_is_info(self):
+        """apps.yaml gives pause_mode as a list for the hub's slot: the old configuration set it to None, discovery keeps the user's - Info, not Warn."""
+
+        def change(args):
+            """The user's pause entity at slot 0."""
+            args["pause_mode"] = ["select.mine_pause"]
+
+        gw, lines = self._checked(apps_yaml={"pause_mode": ["select.mine_pause"]}, change=change)
+        assert gw.check_automatic_config([]) == []
+        assert any(line.startswith("Info") and "pause_mode" in line for line in lines), lines
+
+    def test_manual_slot_value_before_the_hub_is_not_a_difference(self):
+        """A hand-configured inverter holds slot 0 with its own pause entity; the hub's slot 1 is unset, as the old configuration set it."""
+        gw, lines = self._checked()
+        serial = gw._inverter_slot_serials[0]
+        shifted = {}
+        for setting, value in gw.base.args.items():
+            shifted[setting] = ["manual.{}".format(setting)] + value if isinstance(value, list) else value
+        shifted["pause_mode"] = ["select.manual_pause", None]
+        shifted["idle_start_time"] = ["select.manual_idle_start", None]
+        gw.base.args = shifted
+        gw.discovery_slot_map = lambda: {"gateway:{}".format(serial): 1}
+        assert gw.check_automatic_config([]) == []
+        assert not [line for line in lines if line.startswith("Warn")], lines
+
+    def test_site_setting_from_a_lower_slot_of_another_source_is_not_compared(self):
+        """Another source holds slot 0, so the coordinator takes battery_temperature_history from its record: not a difference (PR #6535 review)."""
+        gw, lines = self._checked()
+        serial = gw._inverter_slot_serials[0]
+        shifted = {}
+        for setting, value in gw.base.args.items():
+            shifted[setting] = ["fox.{}".format(setting)] + value if isinstance(value, list) else value
+        shifted["battery_temperature_history"] = "sensor.predbat_fox_x_battemperature"
+        gw.base.args = shifted
+        gw.discovery_slot_map = lambda: {"fox:X": 0, "gateway:{}".format(serial): 1}
+        assert gw.check_automatic_config([]) == []
+        assert not [line for line in lines if line.startswith("Warn")], lines
+
+    def test_summed_setting_order_does_not_matter(self):
+        """Summed settings are totals: the same entities in another order is no difference."""
+
+        def change(args):
+            """Reverse the PV counters."""
+            args["pv_today"] = list(reversed(args["pv_today"]))
+
+        gw, lines = self._checked(serials=("CE123456789", "CE987654321"), change=change)
+        assert gw.check_automatic_config([]) == []
+
+    def test_never_raises(self):
+        """A failure inside the check is one Info line and no warnings."""
+        gw, lines = self._checked()
+
+        def broken():
+            """Fail as a bug would."""
+            raise RuntimeError("boom")
+
+        gw._legacy_bindings = broken
+        assert gw.check_automatic_config([]) == []
+        assert any(line.startswith("Info") and "boom" in line for line in lines), lines
+
+
 class TestAutomaticConfig:
     """Tests for GatewayMQTT.automatic_config() entity-to-arg mapping."""
 
@@ -2189,6 +2640,7 @@ class TestAutomaticConfig:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.log = MagicMock()
         gw.prefix = "predbat"
         gw._last_status = None
@@ -2515,12 +2967,14 @@ class TestAutomaticConfig:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example", mqtt_token="token")
         assert gw.gateway_shared_ct is True
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example", mqtt_token="token", gateway_shared_ct=False)
         assert gw.gateway_shared_ct is False
@@ -2552,28 +3006,6 @@ class TestAutomaticConfig:
     # ------------------------------------------------------------------
     # EMS mode
     # ------------------------------------------------------------------
-
-    def test_ems_mode_sets_aggregate_args(self):
-        """GivEnergy EMS inverters register ems_total_* and idle_*_time args."""
-        gw = self._make_gateway()
-        status = pb.GatewayStatus()
-        status.device_id = "pbgw_ems"
-        status.firmware = "1.0.0"
-        status.schema_version = 1
-
-        inv = self._make_inverter(status, serial="EM123456", primary=True, inv_type=pb.INVERTER_TYPE_GIVENERGY_EMS)
-        inv.ems.num_inverters = 2
-
-        gw._last_status = status
-        gw.automatic_config()
-
-        pfx = "predbat_gateway"
-        assert gw._args["ems_total_soc"] == f"sensor.{pfx}_ems_total_soc"
-        assert gw._args["ems_total_charge"] == f"sensor.{pfx}_ems_total_charge"
-        assert gw._args["ems_total_discharge"] == f"sensor.{pfx}_ems_total_discharge"
-        assert gw._args["ems_total_grid"] == f"sensor.{pfx}_ems_total_grid"
-        assert gw._args["ems_total_pv"] == f"sensor.{pfx}_ems_total_pv"
-        assert gw._args["ems_total_load"] == f"sensor.{pfx}_ems_total_load"
 
     def test_non_ems_does_not_set_aggregate_args(self):
         """Standard GivEnergy inverter does NOT register ems_* args."""
@@ -2753,6 +3185,7 @@ class TestAutomaticConfig:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example.com", mqtt_token="tok", gateway_inverter_serial="CE123456789")
         assert gw.gateway_inverter_serial == ["CE123456789"]
@@ -2764,6 +3197,7 @@ class TestAutomaticConfig:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example.com", mqtt_token="tok", gateway_inverter_serial=None)
         assert gw.gateway_inverter_serial == []
@@ -2776,6 +3210,7 @@ class TestAutomaticConfig:
         for value in ("", " ", "   ", "\t\r\n"):
             gw = GatewayMQTT.__new__(GatewayMQTT)
             gw.base = MagicMock()
+            gw.base.components = _legacy_harness(gw)
             gw.args = {}
             gw.initialize(
                 gateway_device_id="pbgw_test",
@@ -2792,6 +3227,7 @@ class TestAutomaticConfig:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(
             gateway_device_id="pbgw_test",
@@ -2808,6 +3244,7 @@ class TestAutomaticConfig:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(
             gateway_device_id="pbgw_test",
@@ -2824,6 +3261,7 @@ class TestAutomaticConfig:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(
             gateway_device_id="pbgw_test",
@@ -2840,6 +3278,7 @@ class TestAutomaticConfig:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(
             gateway_device_id="pbgw_test",
@@ -2858,6 +3297,7 @@ class TestAutomaticConfig:
         raw = "[not valid json"
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(
             gateway_device_id="pbgw_test",
@@ -3921,6 +4361,7 @@ class TestGatewayUnitControlBinding:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.log = MagicMock()
         gw.prefix = "predbat"
         gw._debug = False
@@ -4073,6 +4514,36 @@ class TestGatewayUnitControlBinding:
         assert gw._args["num_inverters"] == 1
         assert gw._args["charge_start_time"][0] == "select.predbat_gateway_14g318_charge_slot1_start"
         assert all("47g077" not in e for e in gw._args["charge_start_time"])
+
+    def _gateway_with_lost_aio_status(self):
+        """A Gateway with two AIOs where the hub has lost one: it is still listed, not connected, with no readings."""
+        status = self._gateway_plus_aios_status(["CH2414G318", "CH9999G999"])
+        lost = [inv for inv in status.inverters if inv.serial == "CH9999G999"][0]
+        lost.primary = False
+        lost.connected = False
+        lost.ClearField("battery")
+        return status
+
+    def test_gateway_stays_control_point_when_hub_loses_one_of_two_aios(self):
+        """A two-AIO plant whose hub has lost one AIO is still controlled through the Gateway, not the remaining AIO."""
+        gw = self._make_gateway()
+        gw._last_status = self._gateway_with_lost_aio_status()
+        gw.automatic_config()
+        assert gw._auto_configured
+        assert gw._args["num_inverters"] == 1
+        assert gw._args["charge_start_time"] == ["select.predbat_gateway_47g077_charge_slot1_start"]
+
+    def test_serial_list_naming_the_gateway_binds_it_when_hub_loses_one_of_two_aios(self):
+        """A list naming only the Gateway binds it when the hub has lost one of its two AIOs, instead of deferring auto-config on every status."""
+        gw = self._listed_gateway(["GW2347G077"])
+
+        gw._process_telemetry(self._gateway_with_lost_aio_status().SerializeToString())
+
+        assert gw._auto_configured
+        assert gw._args["num_inverters"] == 1
+        assert gw._args["charge_start_time"] == ["select.predbat_gateway_47g077_charge_slot1_start"]
+        assert not self._logged(gw, "Warn", "auto-config deferred")
+        assert self._errors(gw) == []
 
     # ------------------------------------------------------------------
     # Re-init trigger: a new inverter discovered later re-selects the control target
@@ -5477,27 +5948,67 @@ class TestGatewayUnitControlBinding:
         """The set_state_wrapper calls that targeted the inverter_hybrid switch."""
         return [c for c in gw.base.set_state_wrapper.call_args_list if c.args and c.args[0] == "switch.predbat_inverter_hybrid"]
 
-    def test_hybrid_switch_off_for_ac_coupled_model(self):
-        """An AC / AIO / All-in-One model turns the hybrid switch off (AC-coupled)."""
-        for model in ("All-in-One", "AC 3ph"):
-            gw = self._make_gateway()
-            gw._last_status = self._aio_status_with_model(model)
-            gw.automatic_config()
-            gw.base.set_state_wrapper.assert_any_call("switch.predbat_inverter_hybrid", "off", attributes={}, required_unit=None)
-
-    def test_hybrid_switch_on_for_hybrid_model(self):
-        """A Hybrid / HV model turns the hybrid switch on (DC-coupled)."""
+    def _record_hybrid(self, model):
+        """The configured single-AIO gateway reporting *model*, and its record's hybrid ("absent" when left out)."""
         gw = self._make_gateway()
-        gw._last_status = self._aio_status_with_model("Hybrid HV Gen3")
+        gw._last_status = self._aio_status_with_model(model)
         gw.automatic_config()
-        gw.base.set_state_wrapper.assert_any_call("switch.predbat_inverter_hybrid", "on", attributes={}, required_unit=None)
+        record = gw.build_discovery()["inverters"][0]
+        return gw, record.get("hybrid", "absent")
 
-    def test_hybrid_switch_untouched_when_model_absent(self):
-        """Older firmware that omits the model leaves the hybrid switch alone."""
-        gw = self._make_gateway()
-        gw._last_status = self._aio_status_with_model("")  # no model reported
-        gw.automatic_config()
+    def test_record_not_hybrid_for_ac_coupled_model(self):
+        """An AC / AIO / All-in-One model is reported not hybrid (AC-coupled), and the gateway writes no hybrid switch itself."""
+        for model in ("All-in-One", "AC 3ph", "GIV-AIO"):
+            gw, hybrid = self._record_hybrid(model)
+            assert hybrid is False, (model, hybrid)
+            assert self._hybrid_switch_calls(gw) == []
+            assert not [c for c in gw.log.call_args_list if "inverter_hybrid" in str(c)], gw.log.call_args_list
+
+    def test_record_hybrid_for_hybrid_model(self):
+        """A Hybrid / HV model is reported hybrid (DC-coupled), and the gateway writes no hybrid switch itself."""
+        gw, hybrid = self._record_hybrid("Hybrid HV Gen3")
+        assert hybrid is True
         assert self._hybrid_switch_calls(gw) == []
+
+    def test_record_hybrid_absent_when_model_is_a_scan_name(self):
+        """A hub that reports its network-scan name instead of a model class ("GivEnergy WJ2330G027") leaves hybrid out, so the switch keeps the user's value."""
+        for model in ("GivEnergy WJ2330G027", "Unknown"):
+            gw, hybrid = self._record_hybrid(model)
+            assert hybrid == "absent", (model, hybrid)
+            assert self._hybrid_switch_calls(gw) == []
+
+    def test_record_hybrid_absent_when_model_absent(self):
+        """Older firmware that omits the model: the record leaves hybrid out, and the switch is left alone."""
+        gw, hybrid = self._record_hybrid("")
+        assert hybrid == "absent"
+        assert self._hybrid_switch_calls(gw) == []
+
+    def test_coordinator_record_never_hybrid(self):
+        """A Gateway or EMS record is never hybrid - a Gateway fronts All-in-Ones or AC3s, an EMS AC-coupled inverters - whatever its units' models say, including scan names and none."""
+        cases = [
+            (("All-in-One", "All-in-One"), False),
+            (("Hybrid HV Gen3", "AC 3ph"), False),
+            (("Hybrid HV Gen3", "Hybrid HV Gen3"), False),
+            (("GivEnergy WJ2330G027", "GivEnergy WJ9999G999"), False),
+            (("", ""), False),
+        ]
+        for build in (self._gateway_plus_aios_status, self._status_with_ems):
+            for models, expected in cases:
+                status = build(["CH2414G318", "CH9999G999"])
+                for inv in status.inverters:
+                    if inv.serial == "CH2414G318":
+                        inv.model = models[0]
+                    elif inv.serial == "CH9999G999":
+                        inv.model = models[1]
+                    else:
+                        inv.model = "Gateway"
+                gw = self._make_gateway()
+                gw._last_status = status
+                gw.automatic_config()
+                records = gw.build_discovery()["inverters"]
+                assert len(records) == 1 and records[0]["composition"] in ("gateway", "ems"), records
+                assert records[0].get("hybrid", "absent") == expected, (build.__name__, models, records[0].get("hybrid", "absent"))
+                assert self._hybrid_switch_calls(gw) == []
 
 
 class TestCheckInverterResets:
@@ -5678,6 +6189,7 @@ class TestCheckCommandedSerials:
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.log = MagicMock()
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.base.inverters = []
         self._set_mode(gw, mode)
         gw.base.set_read_only = False
@@ -5721,6 +6233,15 @@ class TestCheckCommandedSerials:
         self._run(gw._check_commanded_serials())
         self._run(gw._check_commanded_serials())
         assert gw._published == [("set_commanded_serials", {"serials": ["CH2330G098", "FD2321G797"]})]
+
+    def test_declares_the_units_with_a_slot_when_one_has_none(self):
+        """A chosen unit with no PredBat slot (on standby, or no slot left) does not stop the declaration for the units the hub drives."""
+        gw = self._make_gateway()
+        gw._inverter_slot_serials = ["CH2330G098", "FD2321G797"]
+        gw.discovery_slot_map = lambda: {"gateway:CH2330G098": 0}
+        gw.base.inverters = [self._inverter(0)]
+        self._run(gw._check_commanded_serials())
+        assert gw._published == [("set_commanded_serials", {"serials": ["CH2330G098"]})], gw._published
 
     def test_resent_when_the_set_changes(self):
         gw = self._make_gateway()
@@ -5857,6 +6378,7 @@ class TestCheckRateCaps:
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.log = MagicMock()
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.base.inverters = []
         gw._inverter_slot_serials = []
 
@@ -5909,6 +6431,32 @@ class TestCheckRateCaps:
             ("set_rate_cap", {"serial": "CH2330G098", "charge_cap_w": 3000, "discharge_cap_w": 3600}),
             ("set_rate_cap", {"serial": "FD2321G797", "charge_cap_w": 2600, "discharge_cap_w": 5000}),
         ]
+
+    def test_caps_follow_the_coordinator_slots(self):
+        """The discovery coordinator keeps a slot when a unit joins, so slot N is the serial its slot map says, not the Nth sorted serial."""
+        gw = self._make_gateway()
+        gw._inverter_slot_serials = ["CH2330G098", "FD2321G797"]
+        gw.discovery_slot_map = lambda: {"gateway:CH2330G098": 1, "gateway:FD2321G797": 0}
+        gw.base.inverters = [self._inverter(0, 3000, 3600), self._inverter(1, 2600, 5000)]
+
+        self._run(gw._check_rate_caps())
+
+        assert sorted(gw._published, key=lambda sent: sent[1]["serial"]) == [
+            ("set_rate_cap", {"serial": "CH2330G098", "charge_cap_w": 2600, "discharge_cap_w": 5000}),
+            ("set_rate_cap", {"serial": "FD2321G797", "charge_cap_w": 3000, "discharge_cap_w": 3600}),
+        ], gw._published
+
+    def test_cap_for_a_hub_inverter_after_a_manual_slot(self):
+        """A hand-configured inverter of another make holds slot 0, so the hub's only inverter is slot 1 and still gets its cap."""
+        gw = self._make_gateway()
+        gw._inverter_slot_serials = ["FD2321G797"]
+        gw.discovery_slot_map = lambda: {"gateway:FD2321G797": 1}
+        gw.base.inverters = [self._inverter(0, 4000, 4000, inverter_type="GE"), self._inverter(1, 2600, 5000)]
+
+        self._run(gw._check_rate_caps())
+
+        assert gw._published == [("set_rate_cap", {"serial": "FD2321G797", "charge_cap_w": 2600, "discharge_cap_w": 5000})], gw._published
+        assert gw._driven_serials() == ["FD2321G797"]
 
     def test_serial_follows_the_slot_not_list_order(self):
         """The serial comes from the inverter's slot id, whatever order PredBat lists its inverters in."""
@@ -6550,6 +7098,7 @@ class TestEvTelemetry:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.log = MagicMock()
         gw.prefix = "predbat"
         gw._dashboard_calls = {}  # entity_id → (state, attributes)
@@ -6622,6 +7171,23 @@ class TestEvTelemetry:
         # Another charger's report is its own
         gw._inject_ev_entities(self._status_with_ev(soc_percent=0, charge_point_id="OTHER1"))
         assert approx_equal(gw._dashboard_calls["sensor.predbat_gateway_ev_other1_soc"][0], 12.4)
+
+    def test_ev_soc_estimate_uses_its_own_cars_battery(self):
+        """The SoC estimate divides by the battery of the car the hub's charger was given, not car 0's."""
+        from coordinator import charger_with_stub_car
+
+        gw, _ = make_hub()
+        names = {"car_charging_planned": "binary_sensor.o_planned", "car_charging_plugged": "binary_sensor.o_plugged", "car_charging_energy": "sensor.o_energy", "car_charging_power": "sensor.o_power"}
+        charger, car = charger_with_stub_car("ohme:1", entities={name: {"entity_id": entity_id, "access": "r"} for name, entity_id in names.items()})
+        gw.base.components.coordinator.allow_automatic_chargers("ohme", first=True)
+        gw.base.components.coordinator.report("ohme", {"automatic": True, "chargers": [charger], "cars": [car]})
+        sizes = [100.0, 50.0]
+        gw.base.args["car_charging_battery_size"] = sizes
+        gw.get_arg = lambda key, default=None, index=None, **kwargs: sizes[index] if key == "car_charging_battery_size" else default
+        for _ in range(2):  # the first registers the charger
+            hub_telemetry(gw, ev_charger("CP0001", session_energy_wh=10000), ev_charger("CP0002", session_energy_wh=10000))
+        assert gw.base.entities["sensor.predbat_gateway_ev_cp0001_soc"]["state"] == 20.0
+        assert gw.base.entities["sensor.predbat_gateway_ev_cp0002_soc"]["state"] == 10.0, "a charger that is not a car reads car 0's, as before"
 
     def test_ev_charging_follows_the_charger_status(self):
         """binary_sensor.<pfx>_charging - what car_charging_now is wired to - is the car actually drawing power.
@@ -6787,30 +7353,23 @@ class TestEvTelemetry:
 class TestEvAutoConfig:
     """Tests for GatewayMQTT._register_ev_car() — conservative car registration."""
 
-    def _make_gateway(self, ev_enable=True, num_cars=0, args=None, evc_control=False):
-        from gateway import GatewayMQTT
-        from unittest.mock import MagicMock
-
-        gw = GatewayMQTT.__new__(GatewayMQTT)
-        gw.base = MagicMock()
-        gw.log = MagicMock()
-        gw.prefix = "predbat"
-        gw.gateway_evc_automatic = ev_enable
-        gw.gateway_evc_control = evc_control
-        gw.args = args if args is not None else {}
-        gw._args = {}
-
-        def capture_set_arg(key, value):
-            gw._args[key] = value
-
-        def fake_get_arg(key, default=None, **kwargs):
-            if key == "num_cars":
-                return num_cars
-            return default
-
-        gw.set_arg = capture_set_arg
-        gw.get_arg = fake_get_arg
+    def _make_gateway(self, ev_enable=True, num_cars=0, evc_control=False):
+        """A real hub and Coordinator; _args are the settings as they stand, num_cars among them where apps.yaml gives one."""
+        gw, _ = make_hub(args={"num_cars": num_cars} if num_cars else None, gateway_evc_automatic=ev_enable, gateway_evc_control=evc_control)
+        gw._args = gw.base.args
         return gw
+
+    @staticmethod
+    def _register(gw, status):
+        """Report the chargers and register one, as automatic_config() does."""
+        gw._last_status = status
+        gw.refresh_discovery()
+        gw._register_ev_car(status)
+
+    @staticmethod
+    def _rate_writes(gw):
+        """The charge rate settings written so far."""
+        return [call.args for call in gw.base.expose_config.call_args_list]
 
     def _status_with_ev(self, charge_point_id="CP1", max_current_a=32, voltage_v=240, soc_percent=55):
         status = pb.GatewayStatus()
@@ -6828,17 +7387,17 @@ class TestEvAutoConfig:
         sensor.<pfx>_soc is then only an estimate from the session energy, which starts from 0% every session.
         """
         gw = self._make_gateway(ev_enable=True, num_cars=0)
-        gw._register_ev_car(self._status_with_ev(soc_percent=0))
+        self._register(gw, self._status_with_ev(soc_percent=0))
 
         assert "car_charging_soc" not in gw._args
         # What the manual SoC is tracked from: the session energy, and the plugged-in sensor for the reset on unplug
-        assert gw._args["car_charging_energy"] == "sensor.predbat_gateway_ev_cp1_session_energy"
+        assert gw._args["car_charging_energy"] == ["sensor.predbat_gateway_ev_cp1_session_energy"]
         assert gw._args["car_charging_plugged"] == ["binary_sensor.predbat_gateway_ev_cp1_plugged"]
 
     def test_no_soc_sensor_when_charger_reports_soc(self):
         """Nor when the charger reports the car's SoC: it only knows it during a session, so the car is tracked manually too."""
         gw = self._make_gateway(ev_enable=True, num_cars=0)
-        gw._register_ev_car(self._status_with_ev(soc_percent=40))
+        self._register(gw, self._status_with_ev(soc_percent=40))
 
         assert "car_charging_soc" not in gw._args
 
@@ -6857,7 +7416,7 @@ class TestEvAutoConfig:
         live.charge_point_id = "CP0001"
 
         gw = self._make_gateway(ev_enable=True, num_cars=0)
-        gw._register_ev_car(status)
+        self._register(gw, status)
 
         assert gw._args["car_charging_planned"] == ["binary_sensor.predbat_gateway_ev_cp0001_connected"]
         # gateway_evc_control drives the registered charger, not the lower id min() would pick
@@ -6871,7 +7430,7 @@ class TestEvAutoConfig:
         offline.charge_point_id = "CP0002"
 
         gw = self._make_gateway(ev_enable=True, num_cars=0)
-        gw._register_ev_car(status)
+        self._register(gw, status)
 
         assert gw._args["num_cars"] == 1
         assert gw._args["car_charging_planned"] == ["binary_sensor.predbat_gateway_ev_cp0002_connected"]
@@ -6879,20 +7438,20 @@ class TestEvAutoConfig:
     def test_registers_car_when_none_configured(self):
         """With the flag on and no existing cars, the charger is registered as car 1."""
         gw = self._make_gateway(ev_enable=True, num_cars=0)
-        gw._register_ev_car(self._status_with_ev())
+        self._register(gw, self._status_with_ev())
 
         assert gw._args["num_cars"] == 1
         assert gw._args["car_charging_planned"] == ["binary_sensor.predbat_gateway_ev_cp1_connected"]
         assert gw._args["car_charging_plugged"] == ["binary_sensor.predbat_gateway_ev_cp1_plugged"]
         assert gw._args["car_charging_now"] == ["binary_sensor.predbat_gateway_ev_cp1_charging"]
         assert "car_charging_soc" not in gw._args
-        # car_charging_rate is a UI config item — set via expose_config, not set_arg
+        # car_charging_rate is a UI config item — set via expose_config, not set_arg, and not until the car number has stood for a plan
         assert "car_charging_rate" not in gw._args
-        gw.base.expose_config.assert_called_once_with("car_charging_rate", 7.68)  # 32A * 240V / 1000
+        gw.base.expose_config.assert_not_called()
         # Session energy sensor for subtracting EV load from history
-        assert gw._args["car_charging_energy"] == "sensor.predbat_gateway_ev_cp1_session_energy"
+        assert gw._args["car_charging_energy"] == ["sensor.predbat_gateway_ev_cp1_session_energy"]
         # Live charge power, display-only: drives the web power flow diagram
-        assert gw._args["car_charging_power"] == "sensor.predbat_gateway_ev_cp1_power"
+        assert gw._args["car_charging_power"] == ["sensor.predbat_gateway_ev_cp1_power"]
         # Battery size and target limit are left to the existing car_charging_* settings
         assert "car_charging_battery_size" not in gw._args
         assert "car_charging_limit" not in gw._args
@@ -6900,20 +7459,19 @@ class TestEvAutoConfig:
     def test_disabled_flag_does_nothing(self):
         """With the opt-in flag off, no car args are set."""
         gw = self._make_gateway(ev_enable=False, num_cars=0)
-        gw._register_ev_car(self._status_with_ev())
+        self._register(gw, self._status_with_ev())
         assert gw._args == {}
 
     def test_no_chargers_does_nothing(self):
         """No EV charger in telemetry means no registration."""
         gw = self._make_gateway(ev_enable=True, num_cars=0)
-        status = pb.GatewayStatus()
-        gw._register_ev_car(status)
+        self._register(gw, pb.GatewayStatus())
         assert gw._args == {}
 
     def test_car_charging_now_set_when_not_controlling(self):
         """car_charging_now is wired to session_active when gateway_evc_control is False."""
         gw = self._make_gateway(ev_enable=True, num_cars=0, evc_control=False)
-        gw._register_ev_car(self._status_with_ev())
+        self._register(gw, self._status_with_ev())
         assert gw._args["car_charging_now"] == ["binary_sensor.predbat_gateway_ev_cp1_charging"]
 
     def test_car_charging_now_set_when_controlling(self):
@@ -6923,27 +7481,148 @@ class TestEvAutoConfig:
         start/stop control cannot keep a session going through it.
         """
         gw = self._make_gateway(ev_enable=True, num_cars=0, evc_control=True)
-        gw._register_ev_car(self._status_with_ev())
+        self._register(gw, self._status_with_ev())
         assert gw._args["car_charging_now"] == ["binary_sensor.predbat_gateway_ev_cp1_charging"]
+
+    def _rate_written(self, **fields):
+        """The one rate written for a charger with these readings, once its car has a plan."""
+        gw = self._make_gateway()
+        hub_telemetry(gw, ev_charger("CP1", **fields))
+        publish_car_plan(gw.base, outside=(0,))
+        hub_cycle(gw)
+        assert "car_charging_rate" not in gw._args
+        return self._rate_writes(gw)
 
     def test_charge_rate_falls_back_to_7_4_when_capability_unknown(self):
         """car_charging_rate expose_config uses 7.4kW fallback when max_current_a is 0."""
-        gw = self._make_gateway(ev_enable=True, num_cars=0)
-        gw._register_ev_car(self._status_with_ev(max_current_a=0, voltage_v=0))
-        assert "car_charging_rate" not in gw._args
-        gw.base.expose_config.assert_called_once_with("car_charging_rate", 7.4)
+        assert self._rate_written(max_current_a=0, voltage_v=0) == [("car_charging_rate", 7.4)]
 
     def test_charge_rate_computed_from_max_current_and_voltage(self):
         """car_charging_rate expose_config uses max_current_a * voltage_v when both are set."""
-        gw = self._make_gateway(ev_enable=True, num_cars=0)
-        gw._register_ev_car(self._status_with_ev(max_current_a=16, voltage_v=230))
-        gw.base.expose_config.assert_called_once_with("car_charging_rate", 3.68)  # 16A * 230V / 1000
+        assert self._rate_written(max_current_a=16, voltage_v=230) == [("car_charging_rate", 3.68)]  # 16A * 230V / 1000
 
     def test_charge_rate_uses_230v_default_when_voltage_missing(self):
         """car_charging_rate expose_config uses 230V default when voltage_v is 0."""
-        gw = self._make_gateway(ev_enable=True, num_cars=0)
-        gw._register_ev_car(self._status_with_ev(max_current_a=32, voltage_v=0))
-        gw.base.expose_config.assert_called_once_with("car_charging_rate", 7.36)  # 32A * 230V / 1000
+        assert self._rate_written(max_current_a=32, voltage_v=0) == [("car_charging_rate", 7.36)]  # 32A * 230V / 1000
+
+    def test_charge_rate_waits_for_a_newer_plan_and_is_written_once(self):
+        """The saved rate is left alone until the number has stood for a plan, then written once, with gateway_evc_control off, until something changes."""
+        gw = self._make_gateway(evc_control=False)
+        hub_telemetry(gw, ev_charger("CP1"))
+        hub_cycle(gw)
+        publish_car_plan(gw.base, outside=(0,), newer=False)
+        hub_cycle(gw)
+        assert self._rate_writes(gw) == [], "no plan yet, then one from the cycle the number was given in"
+        publish_car_plan(gw.base, outside=(0,))
+        hub_cycle(gw)
+        # The voltage moves with every reading: only the rate at registration counts, so the user can still change the setting
+        hub_telemetry(gw, ev_charger("CP1", voltage_v=243))
+        publish_car_plan(gw.base, outside=(0,))
+        hub_cycle(gw)
+        assert self._rate_writes(gw) == [("car_charging_rate", 7.36)]
+        # Registered again with the same rate, as for a new inverter: nothing. With another rate: written
+        self._register(gw, self._status_with_ev(voltage_v=230))
+        hub_cycle(gw)
+        assert len(self._rate_writes(gw)) == 1
+        self._register(gw, self._status_with_ev(voltage_v=240))
+        hub_cycle(gw)
+        assert self._rate_writes(gw)[1:] == [("car_charging_rate", 7.68)]
+
+    def test_charge_rate_of_another_charger(self):
+        """When registration chooses another charger, its rate is written even if it is the same."""
+        gw = self._make_gateway()
+        hub_telemetry(gw, ev_charger("CP0001", connected=False), ev_charger("CP0002"))
+        publish_car_plan(gw.base, outside=(0,))
+        hub_cycle(gw)
+        hub_telemetry(gw, ev_charger("CP0001"), ev_charger("CP0002"), ev_charger("CP0003"))
+        assert gw._ev_control_cp_id == "CP0001"
+        hub_cycle(gw)
+        assert len(self._rate_writes(gw)) == 1, "the new charger's number has not stood for a plan"
+        publish_car_plan(gw.base, outside=(0,))
+        hub_cycle(gw)
+        assert self._rate_writes(gw) == [("car_charging_rate", 7.36)] * 2
+
+    def test_charge_rate_not_written_when_off_or_display_only(self):
+        """No rate without gateway_evc_automatic, nor from a hub that only displays."""
+        for options in ({"gateway_evc_automatic": False}, {"gateway_display_only": True}):
+            gw, _ = make_hub(**options)
+            hub_telemetry(gw, ev_charger())
+            publish_car_plan(gw.base, inside=(0,))
+            hub_cycle(gw)
+            assert self._rate_writes(gw) == [] and "num_cars" not in gw.base.args, options
+
+    def test_charge_rate_failure_keeps_battery_control(self):
+        """A rate that cannot be written is logged and tried again, and the rest of the cycle still runs."""
+        from unittest.mock import AsyncMock
+
+        gw = self._make_gateway()
+        hub_telemetry(gw, ev_charger("CP1"))
+        publish_car_plan(gw.base, outside=(0,))
+        works = gw.base.expose_config.side_effect
+        gw.base.expose_config.side_effect = RuntimeError("cannot write")
+        gw._check_read_only_state = AsyncMock()
+        hub_cycle(gw)
+        gw._check_read_only_state.assert_awaited_once()
+        gw.base.expose_config.side_effect = works
+        hub_cycle(gw)
+        hub_cycle(gw)
+        assert len(self._rate_writes(gw)) == 2, "the failure, then the one that worked"
+
+    def test_hub_keeps_a_larger_num_cars(self):
+        """num_cars is only ever raised: the user's 2 stays 2, and with none set the charger makes it 1."""
+        for num_cars, expected in ((2, 2), (0, 1)):
+            gw = self._make_gateway(num_cars=num_cars)
+            self._register(gw, self._status_with_ev())
+            assert gw._args["num_cars"] == expected, (num_cars, gw._args)
+
+    def test_discovery_replaces_the_users_car_settings(self):
+        """Every setting is the hub's, whatever apps.yaml says, car_charging_now included."""
+        gw, _ = make_hub(args={"car_charging_now": ["binary_sensor.mine"], "car_charging_energy": "sensor.mine"})
+        gw.base.components.coordinator.configure()  # Predbat's own start up pass, after which overrides are noted
+        hub_telemetry(gw, ev_charger("CP1"))
+        assert gw.base.args["car_charging_now"] == ["binary_sensor.predbat_gateway_ev_cp1_charging"]
+        assert gw.base.args["car_charging_energy"] == ["sensor.predbat_gateway_ev_cp1_session_energy"]
+        assert "car_charging_energy" in gw.base.apps_yaml_overridden
+
+    def test_only_the_chosen_charger_is_a_car(self):
+        """Two chargers are reported and one is the car; the other takes no number."""
+        gw = self._make_gateway()
+        hub_telemetry(gw, ev_charger("CP0001"), ev_charger("CP0002"))
+        assert gw._args["num_cars"] == 1 and len(gw._args["car_charging_planned"]) == 1, gw._args
+        assert gw.discovery_charger_car("gateway:evc:CP0001")[0] == 0
+
+    def test_no_coordinator_warns_once(self):
+        """With no discovery coordinator nothing is configured or controlled, and that is said once."""
+        gw, sent = make_hub(gateway_evc_control=True)
+        gw.base.components = None
+        lines = []
+        gw.log = lines.append
+        status = self._status_with_ev()
+        gw._last_ev_status, gw._last_ev_status_time = status, gw.monotonic()
+        for _ in range(2):
+            self._register(gw, status)
+        warning = "Warn: GatewayMQTT: automatic configuration needs the discovery coordinator, which is not available - no charger is configured"
+        assert lines.count(warning) == 1, lines
+        gw._auto_configured = True
+        publish_car_plan(gw.base, inside=(0,))
+        hub_cycle(gw)
+        assert sent == [] and self._rate_writes(gw) == [] and gw.base.args == {}
+
+    def test_registration_failure_keeps_battery_control(self):
+        """A failure registering the charger is logged, and the inverters are still configured and the API started."""
+        gw = self._make_gateway()
+
+        def fail(**options):
+            """As a coordinator that breaks."""
+            raise RuntimeError("no chargers today")
+
+        gw.allow_automatic_charger_config = fail
+        lines = []
+        gw.log = lines.append
+        hub_telemetry(gw, ev_charger())
+        assert gw._auto_configured and gw.api_started and gw._args["num_inverters"] == 1, gw._args
+        assert "num_cars" not in gw._args
+        assert [line for line in lines if line.startswith("Warn:") and "no chargers today" in line], lines
 
 
 class TestEvInitialize:
@@ -6956,6 +7635,7 @@ class TestEvInitialize:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example.com", mqtt_token="tok", gateway_evc_automatic=True)
         assert gw.gateway_evc_automatic is True
@@ -6967,6 +7647,7 @@ class TestEvInitialize:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example.com", mqtt_token="tok")
         assert gw.gateway_evc_automatic is False
@@ -6978,6 +7659,7 @@ class TestEvInitialize:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example.com", mqtt_token="tok", gateway_evc_control=True)
         assert gw.gateway_evc_control is True
@@ -6989,6 +7671,7 @@ class TestEvInitialize:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example.com", mqtt_token="tok")
         assert gw.gateway_evc_control is False
@@ -7079,6 +7762,7 @@ class TestEvControl:
         gw.base = MagicMock()
         gw.base.set_read_only = False
         gw.published = []
+        self._give_car(gw)
 
         async def fake_publish_raw(topic, payload, **kwargs):
             assert topic == gw.topic_command
@@ -7087,6 +7771,25 @@ class TestEvControl:
 
         gw._publish_raw = fake_publish_raw
         return gw
+
+    @staticmethod
+    def _give_car(gw):
+        """Register the driven charger with a real Coordinator as car 0, whose plan - _ev_windows - has just been read."""
+        import datetime as dt_mod
+        from coordinator import Coordinator
+
+        base = MockBase()
+        coordinator = Coordinator(base)
+        gw.component_name = "gateway"
+        gw.base.components = SimpleNamespace(coordinator=coordinator)
+        gw._last_status = pb.GatewayStatus(ev_chargers=[pb.EvCharger(charge_point_id=gw._ev_control_cp_id, connected=True)])
+        chargers, cars = gw._discovery_ev_records(gw._last_status)
+        gw._ev_device_id = chargers[0]["device_id"]
+        coordinator.allow_automatic_chargers("gateway", device_ids=(gw._ev_device_id,))
+        coordinator.report("gateway", {"automatic": True, "chargers": chargers, "cars": cars})
+        gw.base.car_plan_published = base.now_utc + dt_mod.timedelta(minutes=5)
+        gw._ev_windows_car = 0
+        gw._last_status = None
 
     @staticmethod
     def _set_charger(gw, session_active=False, status="Preparing", connected=True, cp_id="CP10000001"):
@@ -7341,6 +8044,19 @@ class TestEvControl:
         warnings = [c for c in gw.log.call_args_list if "cannot see charger" in str(c)]
         assert len(warnings) == 2
 
+    def test_apply_prefers_the_connected_entry_of_a_charger_listed_twice(self):
+        """Listed twice across a reconnect, the stale entry first: the live one is the charger's state."""
+        gw = self._make_gateway()
+        gw._last_ev_status = pb.GatewayStatus(
+            ev_chargers=[
+                pb.EvCharger(charge_point_id="CP10000001", connected=False, status="Offline"),
+                pb.EvCharger(charge_point_id="CP10000001", connected=True, session_active=True, status="Charging"),
+            ]
+        )
+        gw._last_ev_status_time = gw.monotonic()
+        self._apply(gw)
+        assert self._actions(gw) == ["RemoteStopTransaction"]
+
     def test_ev_freshness_from_status_without_inverters(self):
         """A /status carrying EV chargers but no inverters still refreshes what EVC control sees."""
         gw = self._make_gateway()
@@ -7350,6 +8066,23 @@ class TestEvControl:
         status = pb.GatewayStatus(ev_chargers=[pb.EvCharger(charge_point_id="CP10000001", connected=True, session_active=True, status="Charging")])
         gw._process_telemetry(status.SerializeToString())
         assert gw._last_telemetry_time == 0  # no inverters: not counted as the hub being alive
+        self._apply(gw)
+        assert self._actions(gw) == ["RemoteStopTransaction"]
+
+    def test_ev_status_without_chargers_is_not_commanded_from_the_one_before(self):
+        """A /status with no chargers says the charger has gone: control does not act on the session the status before it showed, and does once the charger is back."""
+        gw = self._make_gateway()
+        gw._debug = False
+        gw.gateway_inverter_serial = None
+        gw._discovery = {}
+        charging = pb.GatewayStatus(ev_chargers=[pb.EvCharger(charge_point_id="CP10000001", connected=True, session_active=True, status="Charging")])
+        gw._process_telemetry(charging.SerializeToString())
+        gw._process_telemetry(pb.GatewayStatus().SerializeToString())
+        self._apply(gw)
+        assert gw.published == [], gw.published
+        assert len([c for c in gw.log.call_args_list if "cannot see charger" in str(c)]) == 1, gw.log.call_args_list
+
+        gw._process_telemetry(charging.SerializeToString())
         self._apply(gw)
         assert self._actions(gw) == ["RemoteStopTransaction"]
 
@@ -7506,10 +8239,15 @@ def test_ev_two_windows_through_planner(my_predbat):
 
     gw = TestEvControl()._make_gateway()
     gw.base = my_predbat
+    components, log = my_predbat.components, my_predbat.log
+    CoordinatorHarness(my_predbat)
+    my_predbat.args_from_apps_yaml = {}
     gw.local_tz = pytz.UTC
     gw.dashboard_item = lambda entity_id, state=None, attributes=None, **kwargs: my_predbat.ha_interface.set_state(entity_id, state, attributes)
     status = pb.GatewayStatus(ev_chargers=[pb.EvCharger(charge_point_id=gw._ev_control_cp_id, connected=True, status="Preparing", max_current_a=32, voltage_v=230)])
-    gw._register_ev_car(status)
+    midnight = dt.datetime(2026, 1, 15, tzinfo=pytz.UTC)
+    my_predbat.now_utc = midnight  # the cycle the car number is given in, older than every plan below
+    TestEvAutoConfig._register(gw, status)
     my_predbat.num_cars = 1
     my_predbat.set_read_only = False
     my_predbat.octopus_intelligent_charging = False
@@ -7517,7 +8255,6 @@ def test_ev_two_windows_through_planner(my_predbat):
     my_predbat.car_charging_loss = 1.0
     my_predbat.args.update(car_charging_battery_size=[60], car_charging_limit=[100], car_charging_plan_time="04:00:00", car_charging_plan_smart=False)
     my_predbat.low_rates_tariff = [{"start": 60, "end": 90, "average": 5}, {"start": 120, "end": 150, "average": 5}]
-    midnight = dt.datetime(2026, 1, 15, tzinfo=pytz.UTC)
     clock = [midnight]
     step_clock = VirtualClock(monotonic=5000.0, wall=midnight.timestamp())
 
@@ -7560,6 +8297,8 @@ def test_ev_two_windows_through_planner(my_predbat):
         assert TestEvControl._actions(gw) == ["SetChargingProfile", "RemoteStartTransaction", "RemoteStopTransaction", "SetChargingProfile", "RemoteStartTransaction"]
         cycle(155, "Available", False)  # an actual unplug removes the plan, without phantom car demand
         assert not my_predbat.car_charging_planned[0] and not gw._ev_windows
+    my_predbat.components, my_predbat.log = components, log
+    del my_predbat.args_from_apps_yaml
 
 
 class TestRateAnchors(unittest.TestCase):
@@ -7786,6 +8525,75 @@ def test_ev_soc_battery_size_through_get_arg(my_predbat):
             my_predbat.ha_interface.dummy_items.pop(entity_id, None)
         my_predbat.had_errors = original_had_errors
         my_predbat.current_status = original_status
+
+
+def test_ev_soc_battery_size_missing_entry_is_quiet(my_predbat):
+    """A battery size list with no entry for the hub's car, or one size for every car, is read on every status without a warning each time."""
+    helper = TestEvTelemetry()
+    gw = helper._make_gateway()
+    del gw.get_arg  # use ComponentBase.get_arg -> PredBat.get_arg
+    gw.base = my_predbat
+    status = helper._status_with_ev(soc_percent=0, session_energy_wh=5250)
+    gw._ev_device_id = gw._ev_discovery_id(status.ev_chargers[0])
+    gw.discovery_charger_car = lambda device_id: (1, None)
+    missing = object()
+    original, log = my_predbat.args.get("car_charging_battery_size", missing), my_predbat.log
+    lines = []
+    my_predbat.log = lambda message, *args, **kwargs: lines.append(message)
+    try:
+        for value, expected in (([10.5], 5.2), (10.5, 50.0), ([60.0, 10.5], 50.0), (missing, 5.2)):
+            my_predbat.args.pop("car_charging_battery_size", None)
+            if value is not missing:
+                my_predbat.args["car_charging_battery_size"] = value
+            for _ in range(2):
+                gw._inject_ev_entities(status)
+            soc = gw._dashboard_calls["sensor.predbat_gateway_ev_3xb749_soc"][0]
+            assert approx_equal(soc, expected, abs_tol=0.06), (value, soc)
+            assert lines == [], (value, lines)
+    finally:
+        my_predbat.log = log
+        my_predbat.args.pop("car_charging_battery_size", None)
+        if original is not missing:
+            my_predbat.args["car_charging_battery_size"] = original
+
+
+def test_ev_charge_rate_put_back_in_the_real_settings(my_predbat):
+    """Through PredBat's own expose_config and get_arg: the rate the hub replaced is put back when its number changes, but not over the user's later choice."""
+    import datetime as dt_mod
+
+    gw = TestEvTelemetry()._make_gateway()
+    del gw.get_arg
+    gw.base = my_predbat
+    gw._ev_device_id, gw._ev_rate_kw = "gateway:evc:CP1", 7.36
+    names = ("car_charging_rate", "car_charging_rate_1")
+    saved = [my_predbat.config_index[name].get("value") for name in names]
+    num_cars, published = my_predbat.args.get("num_cars"), my_predbat.car_plan_published
+    try:
+        my_predbat.args["num_cars"] = 2
+        my_predbat.car_plan_published = my_predbat.now_utc
+        given = my_predbat.now_utc - dt_mod.timedelta(minutes=5)
+        for changed, expected in ((None, 3.6), (11.0, 11.0)):
+            my_predbat.expose_config("car_charging_rate", 3.6)
+            my_predbat.expose_config("car_charging_rate_1", 5.0)
+            gw.discovery_charger_car = lambda device_id: (0, given)
+            gw._write_ev_charge_rate()
+            assert my_predbat.get_arg("car_charging_rate") == 7.36
+            if changed:
+                my_predbat.expose_config("car_charging_rate", changed)
+            gw.discovery_charger_car = lambda device_id: (1, given)
+            gw._write_ev_charge_rate()
+            assert my_predbat.get_arg("car_charging_rate") == expected, (changed, my_predbat.get_arg("car_charging_rate"))
+            assert my_predbat.get_arg("car_charging_rate_1") == 7.36
+            gw.discovery_charger_car = lambda device_id: (None, given)
+            gw._write_ev_charge_rate()
+            assert my_predbat.get_arg("car_charging_rate_1") == 5.0, "with no car either"
+    finally:
+        for name, value in zip(names, saved):
+            my_predbat.expose_config(name, value)
+        my_predbat.args["num_cars"] = num_cars
+        if num_cars is None:
+            del my_predbat.args["num_cars"]
+        my_predbat.car_plan_published = published
 
 
 class TestCommandAck:
@@ -8450,6 +9258,7 @@ class TestCommandAck:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example.com", mqtt_token="tok")
         assert gw._command_id > 1_000_000_000_000
@@ -8589,6 +9398,7 @@ class TestIntegratePower:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.log = MagicMock()
         gw.prefix = "predbat"
         gw._last_status = None
@@ -8888,12 +9698,14 @@ class TestIntegratePower:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example", mqtt_token="token")
         assert gw.gateway_integrate_power is False
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example", mqtt_token="token", gateway_integrate_power=True)
         assert gw.gateway_integrate_power is True
@@ -9054,6 +9866,7 @@ class TestGatewayOnlineTopic:
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.log = MagicMock()
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.base.inverters = []
         gw.prefix = "predbat"
         gw.topic_status = "predbat/devices/pbgw_test/status"
@@ -9119,6 +9932,7 @@ class TestGatewayOnlineTopic:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.prefix = "predbat"
         gw.args = {}
         gw.log = MagicMock()
@@ -9258,6 +10072,7 @@ class TestGatewayClockSeams:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.prefix = "predbat"
         gw.args = {}
         gw.log = MagicMock()
@@ -9291,6 +10106,49 @@ class TestGatewayClockSeams:
             assert kwargs["identifier"].startswith("predbat-" + device_id + "-"), "{}: client id carries its own device id, got {}".format(label, kwargs["identifier"])
             assert record["subscribed"] and all(device_id in topic for topic in record["subscribed"]), "{}: subscribed only to its own topics, got {}".format(label, record["subscribed"])
         assert gw_a.api_stop and gw_b.api_stop, "both loops ran and ended"
+
+    def test_expired_token_is_refreshed_before_first_connection(self):
+        """Try refresh first, then back off if the broker rejects the fallback token."""
+        from unittest.mock import AsyncMock
+
+        expired_token = "header.eyJleHAiOjF9.signature"  # JWT payload has exp=1
+        gw = self._make_gateway(token=expired_token)
+        gw.mqtt_token_expires_at = 4_102_444_800  # Metadata disagrees with the JWT.
+        gw.base.oauth_refresh_provider = AsyncMock(
+            side_effect=[
+                {"success": True, "access_token": expired_token},
+                {"success": True, "access_token": "replacement-token"},
+            ]
+        )
+        record = _new_record()
+        clock = InstantClock()
+        with _gw_mqtt_factory(gw, _recording_factory(record, stop_gw=gw, fail_enters=[RuntimeError("[code:134] Bad user name or password")])):
+            with _gw_clock(gw, clock):
+                _guarded_run(gw._mqtt_loop())
+
+        calls = gw.base.oauth_refresh_provider.await_args_list
+        assert [call.kwargs for call in calls] == [{"force": True, "reason": "mqtt_token_expired"}] * 2
+        assert gw.mqtt_token_expires_at == 0
+        assert [client["password"] for client in record["clients"]] == [expired_token, "replacement-token"]
+        assert clock.sleeps == [5]
+
+    def test_broker_can_accept_token_that_appears_expired_locally(self):
+        """A refresh failure and a fast pod clock still permit a broker connection."""
+        from unittest.mock import AsyncMock
+
+        token = "header.eyJleHAiOjF9.signature"  # Looks expired to the pod.
+        gw = self._make_gateway(token=token)
+        gw.base.oauth_refresh_provider = AsyncMock(return_value={"success": False, "error": "unavailable"})
+        record = _new_record()
+        clock = InstantClock()
+        with _gw_mqtt_factory(gw, _recording_factory(record, stop_gw=gw)):
+            with _gw_clock(gw, clock):
+                _guarded_run(gw._mqtt_loop())
+
+        assert gw.base.oauth_refresh_provider.await_count == 1
+        assert [client["password"] for client in record["clients"]] == [token]
+        assert record["subscribed"]
+        assert clock.sleeps == []
 
     def test_reconnect_backoff_uses_own_factory_and_clock(self):
         """After a broker error the loop waits on its own clock and reconnects through the same factory."""
@@ -9416,6 +10274,7 @@ class TestGatewayClockSeams:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.base.component_clock = clock
         gw.prefix = "predbat"
         gw.args = {}
@@ -9840,6 +10699,9 @@ def run_gateway_tests(my_predbat=None):
         TestScheduleSlotCommand,
         TestInjectEntities,
         TestDebugLogging,
+        TestLegacyBindings,
+        TestDiscoveryOptIn,
+        TestCheckAutomaticConfig,
         TestAutomaticConfig,
         TestDiscovery,
         TestIntegratePower,
@@ -9905,6 +10767,10 @@ def run_gateway_tests(my_predbat=None):
             traceback.print_exc()
             return True
         print("  OK: test_ev_soc_battery_size_through_get_arg")
+        test_ev_soc_battery_size_missing_entry_is_quiet(my_predbat)
+        print("  OK: test_ev_soc_battery_size_missing_entry_is_quiet")
+        test_ev_charge_rate_put_back_in_the_real_settings(my_predbat)
+        print("  OK: test_ev_charge_rate_put_back_in_the_real_settings")
         test_ev_two_windows_through_planner(my_predbat)
         print("  OK: test_ev_two_windows_through_planner")
     return False

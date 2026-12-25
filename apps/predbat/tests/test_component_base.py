@@ -474,6 +474,19 @@ def test_component_base_set_arg_auto_keeps_user_setting(my_predbat):
     print("PASS: set_arg_auto(overwrite=False) keeps an explicit apps.yaml setting and still fills in unset keys")
 
 
+def test_component_base_apps_yaml_value(my_predbat):
+    """ComponentBase.apps_yaml_value() gives the raw apps.yaml snapshot value, None when apps.yaml does not set the key."""
+    print("\n*** Test: ComponentBase.apps_yaml_value reads the apps.yaml snapshot ***")
+    base = MockBase()
+    base.args_from_apps_yaml = {"inverter_mode": ["switch.my_eco", None], "export_limit": 3600}
+    component = TestComponent(base)
+    assert component.apps_yaml_value("inverter_mode") == ["switch.my_eco", None]
+    assert component.apps_yaml_value("export_limit") == 3600
+    assert component.apps_yaml_value("load_today") is None, "a key apps.yaml does not set"
+    print("PASS: apps_yaml_value reads the snapshot")
+    return False
+
+
 def test_component_base_set_state_external(my_predbat):
     """
     Test ComponentBase.set_state_external() forwards to the HA interface with the attributes intact.
@@ -1673,6 +1686,24 @@ def test_component_base_import_skips_unittest_mock(my_predbat):
     return False
 
 
+def test_component_base_window_control(my_predbat):
+    """A window counts as controlled only while the mode drives it and Predbat is not read only, and never before the settings are read."""
+    print("\n*** Test: charge and export window control follow the mode and read only ***")
+    base = MockBase()
+    component = TestComponent(base)
+    assert (component.charge_window_controlled, component.export_window_controlled) == (False, False), "nothing is controlled before the settings are read"
+    base.set_read_only = False
+    assert (component.charge_window_controlled, component.export_window_controlled) == (False, False), "a window flag not known yet counts as off"
+    del base.set_read_only
+    base.set_charge_window, base.set_export_window = True, True
+    assert (component.charge_window_controlled, component.export_window_controlled) == (False, False), "read only not known yet counts as read only"
+    for read_only, charge, export, expected in ((False, True, True, (True, True)), (False, True, False, (True, False)), (False, False, False, (False, False)), (True, True, True, (False, False))):
+        base.set_read_only, base.set_charge_window, base.set_export_window = read_only, charge, export
+        assert (component.charge_window_controlled, component.export_window_controlled) == expected, "read only {} charge {} export {}".format(read_only, charge, export)
+    print("PASS: window control follows the mode and read only")
+    return False
+
+
 def test_component_base_write_methods(my_predbat):
     """
     @writes only marks a method: it returns the same function, which behaves exactly as before.
@@ -1727,9 +1758,21 @@ def test_component_base_write_methods_components(my_predbat):
         (FoxAPI, ["set_device_setting", "set_scheduler", "set_battery_charging_time"], ["get_device_setting", "get_scheduler", "get_real_time_data", "run"]),
         (SolisAPI, ["write_cid", "read_and_write_cid", "write_time_windows_if_changed"], ["read_cid", "read_batch", "get_inverter_detail", "run"]),
         (TeslemetryAPI, ["set_operation_mode", "set_backup_reserve", "set_tariff"], ["run", "publish_site_info"]),
-        (OhmeAPI, ["charger_control_send", "charger_control_release_one", "charger_control_hand_to_octopus", "select_event_handler", "number_event_handler", "switch_event_handler"], ["run", "publish_data", "select_event", "apply_slot_mode"]),
-        (MyEnergiAPI, ["charger_control_send", "charger_control_release_one", "charger_control_hand_to_octopus", "switch_event_handler"], ["run", "publish_data", "switch_event", "number_event_handler"]),
-        (HypervoltAPI, ["send_command", "charger_control_send", "charger_control_release_one", "charger_control_hand_to_octopus", "switch_event_handler", "number_event_handler", "select_event_handler"], ["run", "publish_data", "switch_event"]),
+        (
+            OhmeAPI,
+            ["charger_control_send", "charger_control_release_one", "charger_control_hand_to_octopus", "charger_control_force_pause", "charger_control_force_resume", "select_event_handler", "number_event_handler", "switch_event_handler"],
+            ["run", "publish_data", "select_event", "apply_slot_mode"],
+        ),
+        (
+            MyEnergiAPI,
+            ["charger_control_send", "charger_control_release_one", "charger_control_hand_to_octopus", "charger_control_force_pause", "charger_control_force_resume", "switch_event_handler"],
+            ["run", "publish_data", "switch_event", "number_event_handler"],
+        ),
+        (
+            HypervoltAPI,
+            ["send_command", "charger_control_send", "charger_control_release_one", "charger_control_hand_to_octopus", "charger_control_force_pause", "charger_control_force_resume", "switch_event_handler", "number_event_handler", "select_event_handler"],
+            ["run", "publish_data", "switch_event"],
+        ),
         (WallboxAPI, ["charger_control_send", "charger_control_release_one", "charger_control_hand_to_octopus", "switch_event_handler", "number_event_handler", "select_event_handler"], ["run", "publish_data", "switch_event", "poll"]),
     ]
     for cls, writers, readers in cases:
@@ -1935,6 +1978,7 @@ def test_component_base_all(my_predbat):
         ("first_cleared_preset", test_component_base_first_cleared_when_run_presets_api_started, "first flag clears even when run() pre-sets api_started"),
         ("set_arg_auto", test_component_base_set_arg_auto, "set_arg_auto warns once on an apps.yaml override, silent otherwise"),
         ("set_arg_auto_keep", test_component_base_set_arg_auto_keeps_user_setting, "set_arg_auto(overwrite=False) keeps an explicit apps.yaml setting"),
+        ("apps_yaml_value", test_component_base_apps_yaml_value, "apps_yaml_value reads the apps.yaml snapshot"),
         ("set_state_external", test_component_base_set_state_external, "set_state_external forwards to the HA interface"),
         ("midnight_utc_rewound", test_component_base_midnight_utc_ignores_rewound_base, "midnight_utc ignores a rewound base.midnight_utc"),
         ("minutes_now_derived", test_component_base_minutes_now_follows_update_time, "minutes_now follows update_time and ignores the faked value"),
@@ -1965,6 +2009,7 @@ def test_component_base_all(my_predbat):
         ("clock_isolated", test_component_base_clock_isolated_per_instance, "two instances' clocks are separate"),
         ("override_on_mock_base", test_component_base_override_on_mock_base, "an explicitly set override on a mock base is used, a made-up one is ignored"),
         ("import_skips_unittest_mock", test_component_base_import_skips_unittest_mock, "importing predbat does not load unittest.mock"),
+        ("window_control", test_component_base_window_control, "a window is controlled only while the mode drives it and Predbat is not read only"),
         ("write_methods", test_component_base_write_methods, "@writes marks a method and write_methods lists exactly the marked ones"),
         ("write_methods_components", test_component_base_write_methods_components, "component writer methods are listed and readers are not"),
         ("no_direct_clients", test_component_base_no_direct_client_construction, "components and their clients build HTTP sessions and MQTT clients only through the factories"),

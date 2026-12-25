@@ -8,6 +8,7 @@ from datetime import datetime
 from mock_base import MockBase
 from coordinator import CAPABILITY_KEYS, CONTAINER_SPEC, Coordinator, NOT_APPLICABLE_DEFAULTS, SCHEMA_VERSION, SECTION_SPEC, VOCAB_CONTAINERS, car_record, charger_record, charger_with_stub_car, inverter_definition, inverter_record, validate_report
 from config import INVERTER_DEF
+from tests.test_discovery_automatic import _Components, _GECloud, _setup, _TemplatingBase
 
 
 def _coordinator():
@@ -460,6 +461,24 @@ def test_inverter_record_drops_an_empty_string():
     assert record["composition"] == "direct"
     assert record["control"] is False, "control=False is a bool, not an empty string, and must be kept: {}".format(record)
     print("PASS: inverter_record drops an empty string but keeps control=False")
+    return 0
+
+
+def test_inverter_record_hybrid():
+    """hybrid is kept as a bool, False included, omitted when unset; validation keeps a bool and drops anything else with one log line."""
+    assert inverter_record("x:1", hybrid=False)["hybrid"] is False
+    assert inverter_record("x:1", hybrid=True)["hybrid"] is True
+    assert "hybrid" not in inverter_record("x:1")
+    lines = []
+    cleaned = validate_report({"inverters": [inverter_record("x:1", inverter_type="GE", hybrid=False)]}, "x", lines.append)
+    assert cleaned["inverters"][0]["hybrid"] is False, cleaned
+    assert lines == [], lines
+    for bad in ("no", 0, 1, ["yes"]):
+        lines = []
+        cleaned = validate_report({"inverters": [{"device_id": "x:1", "hybrid": bad}]}, "x", lines.append)
+        assert "hybrid" not in cleaned["inverters"][0], (bad, cleaned)
+        assert len(lines) == 1 and "hybrid" in lines[0] and "dropped" in lines[0], (bad, lines)
+    print("PASS: inverter_record and validation keep hybrid as a bool")
     return 0
 
 
@@ -1249,10 +1268,218 @@ def test_published_catalogue_refuses_credentials():
     print("PASS: credentials are refused")
     return 0
 
+def test_connection_kept_when_valid():
+    """A record's connection survives validation when it is local or cloud."""
+    logs = []
+    cleaned = validate_report({"inverters": [inverter_record("a:1", inverter_type="GE", connection="local", online=True)]}, "a", logs.append)
+    record = cleaned["inverters"][0]
+    assert record["connection"] == "local" and record["online"] is True, record
+    assert not logs, logs
+    print("PASS: connection and online kept when valid")
+    return 0
+
+
+def test_connection_invalid_dropped_and_logged():
+    """Any other connection is dropped with one Warn line; the record is kept."""
+    logs = []
+    cleaned = validate_report({"inverters": [{"device_id": "a:1", "inverter_type": "GE", "connection": "lan"}]}, "a", logs.append)
+    assert "connection" not in cleaned["inverters"][0]
+    assert logs == ["Warn: Coordinator: a inverters connection 'lan' is not local or cloud - dropped"], logs
+    print("PASS: invalid connection dropped and logged")
+    return 0
+
+
+def test_online_must_be_bool():
+    """online is a bool structural field: a string is dropped with the bool warning."""
+    logs = []
+    cleaned = validate_report({"inverters": [{"device_id": "a:1", "online": "yes"}]}, "a", logs.append)
+    assert "online" not in cleaned["inverters"][0]
+    assert logs == ["Warn: Coordinator: a inverters online is not a bool - dropped"], logs
+    print("PASS: online must be a bool")
+    return 0
+
+
+def test_standby_line_within_one_source():
+    """An AIO endpoint behind the same component's Gateway endpoint: the line says the Gateway drives it, not that the source cannot."""
+    from coordinator import standby_line
+
+    bindings = {"inverters": [{"slot": 0, "origin": "discovered", "source": "givtcp", "device_id": "givtcp:GW000001", "serials": ["aa111111", "bb222222", "gw000001"], "connection": "local", "composition": "gateway"}]}
+    entry = {"source": "givtcp", "device_id": "givtcp:AA111111", "serials": ["aa111111"], "connection": "local", "composition": "direct", "active_source": "givtcp", "active_composition": "gateway", "shadows": 0}
+    line = standby_line(entry, bindings)
+    assert line == "Coordinator: inverter slot 0: aa111111 is reported by givtcp on its own and behind its gateway - configured through the gateway", line
+    print("PASS: standby line within one source")
+    return 0
+
+
+def test_extra_entities_kept_for_summed_settings():
+    """extra_entities keeps a summed setting's list of entity descriptors unchanged."""
+    logs = []
+    extras = {"pv_today": [{"entity_id": "sensor.a_feedin2", "access": "r"}], "pv_power": [{"entity_id": "sensor.a_meterpower2", "access": "r"}]}
+    cleaned = validate_report({"inverters": [{"device_id": "a:1", "inverter_type": "FoxCloud", "extra_entities": extras}]}, "a", logs.append)
+    assert cleaned["inverters"][0]["extra_entities"] == extras, cleaned
+    assert logs == [], logs
+    print("PASS: extra_entities kept for summed settings")
+    return 0
+
+
+def test_extra_entities_unknown_key_dropped():
+    """extra_entities takes only the summed settings: any other key is dropped with the not-recognised warning."""
+    logs = []
+    extras = {"charge_rate": [{"entity_id": "number.a_rate", "access": "rw"}], "pv_today": [{"entity_id": "sensor.a_feedin2", "access": "r"}]}
+    cleaned = validate_report({"inverters": [{"device_id": "a:1", "extra_entities": extras}]}, "a", logs.append)
+    assert cleaned["inverters"][0]["extra_entities"] == {"pv_today": [{"entity_id": "sensor.a_feedin2", "access": "r"}]}, cleaned
+    assert logs == ["Warn: Coordinator: a extra_entities.charge_rate is not a recognised key - dropped"], logs
+    print("PASS: extra_entities unknown key dropped")
+    return 0
+
+
+def test_extra_entities_bad_entries_drop_the_key():
+    """A value stand-in, a bad entry, a non-list or an empty list drops the whole key with the container-type warning."""
+    good = {"entity_id": "sensor.a_feedin2", "access": "r"}
+    for bad in ([{"value": 0, "access": "r"}], [good, {"entity_id": "sensor.b"}], good, []):
+        logs = []
+        cleaned = validate_report({"inverters": [{"device_id": "a:1", "extra_entities": {"pv_today": bad}}]}, "a", logs.append)
+        assert "extra_entities" not in cleaned["inverters"][0], (bad, cleaned)
+        assert logs == ["Warn: Coordinator: a extra_entities.pv_today value does not fit the container's type - dropped"], (bad, logs)
+    print("PASS: extra_entities bad entries drop the key")
+    return 0
+
+
+def test_inverter_record_passes_extra_entities():
+    """inverter_record() carries extra_entities, and omits it when None or empty."""
+    descriptor = {"entity_id": "sensor.a_meterpower2", "access": "r"}
+    assert inverter_record("fox:X", extra_entities={"pv_power": [descriptor]})["extra_entities"] == {"pv_power": [descriptor]}
+    assert "extra_entities" not in inverter_record("fox:X")
+    assert "extra_entities" not in inverter_record("fox:X", extra_entities={})
+    print("PASS: inverter_record passes extra_entities")
+    return 0
+
+
+def test_configure_logs_reserve_limit_once():
+    """A reported reserve limit survives validation and is written over a higher apps.yaml value, with one Info line, and one Warn for a value that is not a number, over repeated passes."""
+    record = {"device_id": "hanchu:h11111", "inverter_type": "HANCHU", "entities": {"inverter_reserve_max": {"value": 45, "access": "r", "unit": "%"}}}
+    lines = (
+        (98, "Coordinator: inverter slot 0: inverter_reserve_max is 45, the inverter's own limit, not the 98 in apps.yaml"),
+        ("lots", "Warn: Coordinator: Inverter slot 0: inverter_reserve_max in apps.yaml is 'lots', which is not a number - using the inverter's own limit 45"),
+    )
+    for given, line in lines:
+        base, _, coordinator = _setup(args={"inverter_reserve_max": given}, components={"hanchu": _GECloud()})
+        coordinator.allow_automatic("hanchu")
+        coordinator.report("hanchu", {"automatic": True, "inverters": [record]})
+        coordinator.configure()
+        coordinator.configure()
+        assert base.args["inverter_reserve_max"] == [45], base.args
+        assert base.log_messages.count(line) == 1, base.log_messages
+    print("PASS: reserve limit logged once")
+    return 0
+
+
+def _reserve_records(*limits):
+    """One Hanchu record per entry, binding that inverter's own reserve limit, or nothing for None."""
+    records = []
+    for index, limit in enumerate(limits):
+        entities = {} if limit is None else {"inverter_reserve_max": {"value": limit, "access": "r", "unit": "%"}}
+        records.append({"device_id": "hanchu:h{}".format(index), "inverter_type": "HANCHU", "entities": entities})
+    return {"automatic": True, "inverters": records}
+
+
+def _templated_reserve(given, *limits):
+    """(base, coordinator) after one report of _reserve_records(*limits), with inverter_reserve_max written as given and my_reserve: 30 beside it."""
+    base = _TemplatingBase(args={"my_reserve": 30, "inverter_reserve_max": given})
+    coordinator = _Components(base, {"hanchu": _GECloud()}).coordinator
+    coordinator.allow_automatic("hanchu")
+    coordinator.report("hanchu", _reserve_records(*limits))
+    return base, coordinator
+
+
+def _reserve_read(base, slots):
+    """inverter_reserve_max as Predbat reads it at each slot, as a number."""
+    return [int(base.get_arg("inverter_reserve_max", 100, index=slot)) for slot in range(slots)]
+
+
+def test_configure_expands_templated_reserve_max():
+    """A single {name} template is the number it stands for: kept below a device's limit, on every pass, and compared with a changed limit."""
+    base, coordinator = _templated_reserve("{my_reserve}", 45, None)
+    assert _reserve_read(base, 2) == [30, 30], base.args
+    coordinator.configure()
+    assert _reserve_read(base, 2) == [30, 30], base.args
+    coordinator.report("hanchu", _reserve_records(60, None))
+    assert _reserve_read(base, 2) == [30, 30], base.args
+    assert not [line for line in base.log_messages if "inverter_reserve_max" in line], base.log_messages
+    coordinator.report("hanchu", _reserve_records(20, None))
+    assert _reserve_read(base, 2) == [20, 30], base.args
+    line = "Coordinator: inverter slot 0: inverter_reserve_max is 20, the inverter's own limit, not the 30 in apps.yaml"
+    assert base.log_messages.count(line) == 1, base.log_messages
+    print("PASS: templated reserve limit expanded")
+    return 0
+
+
+def test_configure_expands_templated_reserve_max_in_a_list():
+    """A list with one templated entry expands that entry and leaves the others as they are, on every pass."""
+    base, coordinator = _templated_reserve(["{my_reserve}", 98], 45, 40)
+    assert _reserve_read(base, 2) == [30, 40], base.args
+    coordinator.configure()
+    assert _reserve_read(base, 2) == [30, 40], base.args
+    assert not [line for line in base.log_messages if "not a number" in line], base.log_messages
+    print("PASS: templated reserve limit list expanded")
+    return 0
+
+
+def test_configure_unresolvable_reserve_max_template():
+    """A template naming no arg gives way to the device's limit with one warning, and stays as written where there is no limit."""
+    base, coordinator = _templated_reserve("{missing_name}", 45, None)
+    coordinator.configure()
+    assert base.args["inverter_reserve_max"] == [45, "{missing_name}"], base.args
+    warning = "Warn: Coordinator: Inverter slot 0: inverter_reserve_max in apps.yaml is '{missing_name}', which is not a number - using the inverter's own limit 45"
+    assert base.log_messages.count(warning) == 1, base.log_messages
+    assert not [line for line in base.log_messages if "automatic configuration failed" in line], base.log_messages
+    print("PASS: unresolvable reserve limit template falls back")
+    return 0
+
+
+def test_configure_names_the_slot_whose_reserve_limit_changed():
+    """A pass that changes only inverter_reserve_max names each slot whose effective limit changed, and no other: a single value counts for every inverter, a missing entry is 100."""
+    cases = (
+        # apps.yaml value, the limits read after the pass, and the slots the pass must name
+        (98, [45, 98], [0]),
+        (30, [30, 30], []),
+        (None, [45, 100], [0]),
+        ([98], [45, 100], [0]),
+        ([98, 98], [45, 98], [0]),
+        ("{my_reserve}", [30, 30], []),
+    )
+    for given, expected, named in cases:
+        args = {"my_reserve": 30} if given is None else {"my_reserve": 30, "inverter_reserve_max": given}
+        base = _TemplatingBase(args=args)
+        coordinator = _Components(base, {"hanchu": _GECloud()}).coordinator
+        coordinator.allow_automatic("hanchu")
+        coordinator.report("hanchu", _reserve_records(None, None))
+        base.log_messages.clear()
+        coordinator.report("hanchu", _reserve_records(45, None))
+        assert _reserve_read(base, 2) == expected, (given, base.args)
+        lines = [line for line in base.log_messages if "configured from" in line]
+        assert lines == ["Coordinator: inverter slot {} configured from hanchu (hanchu:h{})".format(slot, slot) for slot in named], (given, base.log_messages)
+        # A later change to the first inverter's limit alone names its slot and not the other
+        base.log_messages.clear()
+        coordinator.report("hanchu", _reserve_records(20, None))
+        lines = [line for line in base.log_messages if "configured from" in line]
+        assert lines == ["Coordinator: inverter slot 0 configured from hanchu (hanchu:h0)"], (given, base.log_messages)
+    print("PASS: reserve limit change names its slot")
+    return 0
+
+
 def test_coordinator_all(my_predbat=None):
     """Run every coordinator test, returning the number of failures."""
     failures = 0
     failures += test_report_keeps_valid_containers()
+    failures += test_extra_entities_kept_for_summed_settings()
+    failures += test_extra_entities_unknown_key_dropped()
+    failures += test_extra_entities_bad_entries_drop_the_key()
+    failures += test_inverter_record_passes_extra_entities()
+    failures += test_connection_kept_when_valid()
+    failures += test_connection_invalid_dropped_and_logged()
+    failures += test_online_must_be_bool()
+    failures += test_standby_line_within_one_source()
     failures += test_published_catalogue_keeps_account_ids_readable()
     failures += test_published_catalogue_keeps_long_digit_runs_readable()
     failures += test_published_catalogue_keeps_location_readable()
@@ -1287,6 +1514,7 @@ def test_coordinator_all(my_predbat=None):
     failures += test_inverter_record_normalises_sets_and_tuples()
     failures += test_inverter_record_sorts_a_mixed_type_set_without_raising()
     failures += test_inverter_record_drops_an_empty_string()
+    failures += test_inverter_record_hybrid()
     failures += test_charger_record_omits_empty_containers()
     failures += test_optional_capability_defaults_false_without_a_gap()
     failures += test_optional_capability_survives_validation()
@@ -1307,6 +1535,11 @@ def test_coordinator_all(my_predbat=None):
     failures += test_catalogue_raw_is_unredacted()
     failures += test_report_discovery_helper()
     failures += test_publish_writes_sensor()
+    failures += test_configure_logs_reserve_limit_once()
+    failures += test_configure_expands_templated_reserve_max()
+    failures += test_configure_expands_templated_reserve_max_in_a_list()
+    failures += test_configure_unresolvable_reserve_max_template()
+    failures += test_configure_names_the_slot_whose_reserve_limit_changed()
     failures += test_schema_version_is_two()
     failures += test_capabilities_dict_keeps_known_bool_keys()
     failures += test_capabilities_drops_unknown_key_and_non_bool()

@@ -41,7 +41,8 @@ import time
 import aiohttp
 from datetime import datetime
 from component_base import ComponentBase, writes
-from coordinator import inverter_record
+from coordinator import charger_record, inverter_record
+from discovery_config import DiscoveryConfigMixin
 from alphaess_const import (
     ALPHAESS_BASE_URL,
     ALPHAESS_MIN_SOC_PERCENT,
@@ -109,9 +110,16 @@ ALPHAESS_CAPABILITIES = {
     "target_soc_used_for_discharge": True,
 }
 
+# The start of an EV charger's device_id in the discovery report, followed by the serial of the system it is on
+ALPHAESS_CHARGER_PREFIX = "alphaess:evc:"
 
-class AlphaESSAPI(ComponentBase):
-    """AlphaESS Open API cloud component."""
+
+class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
+    """AlphaESS Open API cloud component. The discovery coordinator configures its inverters from build_discovery() (DiscoveryConfigMixin)."""
+
+    DISCOVERY_NAME = "AlphaESS"
+    DISCOVERY_PREFIX = "alphaess"
+    DISCOVERY_INVERTER_TYPES = ("alphaesscloud",)
 
     # Trace every API request/response while the AlphaESS integration beds in. Nobody on
     # the project has an AlphaESS account, so a tester's log is the only evidence available
@@ -179,6 +187,18 @@ class AlphaESSAPI(ComponentBase):
         # cannot observe - getOneDayPowerBySn carries a charger POWER but no fitted/absent
         # signal, so a serial that starts life demoted would otherwise never learn it.
         self._ev_present = {}
+        # The serials seen with an EV charger and its energy counter, and those whose charger is reported, None until known
+        # (_counted_chargers(), _reported_chargers())
+        self._car_chargers_seen = set()
+        self._car_chargers = None
+        # Per-serial hybrid verdict for the discovery record: the last True/False hybrid_verdict() saw from
+        # detect_ac_coupled(), absent until one is seen. Held, and cached with _ev_present, because the
+        # evidence comes and goes with live telemetry (a payload without ppvDetail, pv_today resetting at
+        # midnight) and the record must not change - nor the switch flap - each time it does.
+        self._hybrid_verdict = {}
+        # Set when hybrid_verdict() changes a held verdict, cleared when save_ratings() writes the cache, so run()
+        # saves a newly decided verdict straight away rather than only at a clean shutdown (save_hybrid_verdicts())
+        self._hybrid_verdict_unsaved = False
         self._unbind_done = set()
         self._tier_refreshed = {}
         self._cache_restored = False
@@ -451,8 +471,8 @@ class AlphaESSAPI(ComponentBase):
         """Start a tier's clock. Called ONLY on a successful refresh.
 
         Marking unconditionally would defeat the first-cycle checks in run(): a retry after
-        a deferred startup would find the tier "fresh", skip the poll entirely and then run
-        automatic_config() with no data after all - the very thing those checks exist to
+        a deferred startup would find the tier "fresh", skip the poll entirely and then opt in to
+        automatic configuration with no data after all - the very thing those checks exist to
         prevent.
         """
         self._tier_refreshed[tier] = time.time() - (age_minutes * 60)
@@ -489,9 +509,11 @@ class AlphaESSAPI(ComponentBase):
         # should therefore report nulls, while a hybrid at NIGHT reports zeros. Null versus
         # zero is the discriminator, and unlike a PV-power threshold it works at any hour.
         # Applying the pevDetail convention to ppvDetail is inference - VERIFY@FIELD.
+        # A payload without ppvDetail (or with an empty one) says nothing about the strings, so it is
+        # None - undecided - rather than False, which detect_ac_coupled() reads as "DC strings reported".
         pv_detail = payload.get("ppvDetail") or {}
         strings = [pv_detail.get("ppv{}".format(index)) for index in range(1, 5)]
-        values["ppv_detail_all_null"] = bool(pv_detail) and all(value is None for value in strings)
+        values["ppv_detail_all_null"] = all(value is None for value in strings) if pv_detail else None
         # Same null-for-absent convention, but here it is DOCUMENTED rather than inferred:
         # a non-null ev*Power means a charger is fitted. Only ever set to True, never back to
         # False from a later poll, because pevDetail can legitimately be absent from a
@@ -544,7 +566,7 @@ class AlphaESSAPI(ComponentBase):
             # spec's live-sample arithmetic (pgrid 11 + pbat 1264 = pload 1275 with ppv 0)
             # establishes that this is positive-on-discharge, matching ALPHAESS_TELEMETRY's
             # pbat pass-through, so the two paths agree on sign. Deriving it rather than
-            # leaving it unmapped matters because automatic_config() maps battery_power
+            # leaving it unmapped matters because the discovery record binds battery_power
             # unconditionally for every inverter, including one that starts life on this
             # path (a restart landing straight on a demoted serial); an arg pointed at a
             # sensor that never appears is worse than an absent one, and would silently
@@ -746,8 +768,9 @@ class AlphaESSAPI(ComponentBase):
     def detect_ac_coupled(self, sn):
         """Return True (AC-coupled), False (hybrid) or None (undecided) for one serial.
 
-        Two signals must AGREE before a verdict is returned, because the errors are not
-        symmetric - see apply_hybrid_verdict.
+        Two signals must AGREE before an AC-coupled verdict is returned, because the errors
+        are not symmetric - see log_undecided_hybrid. This reads the current telemetry only;
+        the discovery record uses hybrid_verdict(), which holds the last decided answer.
         """
         detail = self.device_detail.get(sn, {})
         if str(detail.get("minv", "")) in ALPHAESS_AC_COUPLED_MODELS:
@@ -767,47 +790,67 @@ class AlphaESSAPI(ComponentBase):
             return False
         return None
 
-    async def apply_hybrid_verdict(self):
-        """Move switch.predbat_inverter_hybrid only on positive evidence of AC coupling.
+    def hybrid_verdict(self, sn):
+        """Return the discovery record's hybrid value for one serial: True, False, or None while never decided.
 
-        inverter_hybrid is one of Predbat's OWN CONFIG_ITEMS switches rather than an
-        apps.yaml arg, so it is written with set_state_external - writing the entity state
-        alone would move the displayed switch without changing the value the planner reads.
+        The inverse of detect_ac_coupled(sn), held per serial in _hybrid_verdict: a True/False reading
+        replaces the held value, while an undecided one (a payload without ppvDetail, a history-path poll,
+        pv_today back at zero after midnight) leaves it as it was. So a decided system's record does not
+        change with each poll, and refresh_discovery() does not re-file it - nor the coordinator move the
+        switch - every time the evidence briefly goes away.
+        """
+        ac_coupled = self.detect_ac_coupled(sn)
+        if isinstance(ac_coupled, bool) and self._hybrid_verdict.get(sn) is not (not ac_coupled):
+            self._hybrid_verdict[sn] = not ac_coupled
+            self._hybrid_verdict_unsaved = True
+        held = self._hybrid_verdict.get(sn)
+        return held if isinstance(held, bool) else None
+
+    async def log_undecided_hybrid(self):
+        """Log which systems are still undecided between hybrid and AC coupling.
+
+        AlphaESS no longer writes switch.predbat_inverter_hybrid: each record reports hybrid
+        (hybrid_verdict(), from detect_ac_coupled()) and the discovery coordinator sets the
+        switch from the records. An undecided system's record says nothing, which this logs;
+        when no AlphaESS system has been decided it adds how to set the switch by hand.
 
         The two errors are NOT symmetric. inverter_hybrid False on an actually-hybrid
         system stops PV counting against inverter_limit, so Predbat plans charge-plus-PV
         beyond what the inverter can pass and the surplus is clipped with targets silently
-        missed. True on an actually-AC-coupled system merely under-uses the battery.
-        Predbat defaults to True and every mainstream AlphaESS unit is a hybrid, so the
-        switch is only ever moved towards AC-coupled, and only on agreeing evidence.
+        missed. True on an actually-AC-coupled system merely under-uses the battery. That
+        is why detect_ac_coupled() needs agreeing evidence before it says AC-coupled.
         """
         if not self.device_list:
             return
-        verdicts = [self.detect_ac_coupled(sn) for sn in self.device_list]
-        entity = "switch.{}_inverter_hybrid".format(self.prefix)
-        if verdicts and all(verdict is True for verdict in verdicts):
-            models = ", ".join(str(self.device_detail.get(sn, {}).get("minv", "unknown")) for sn in self.device_list)
-            self.log("Info: AlphaESS detected AC coupling (no DC strings reported, and PV energy with no PV nameplate) for model(s) {}; setting {} off".format(models, entity))
-            await self.set_state_external(entity, False)
+        undecided = [sn for sn in self.device_list if self.hybrid_verdict(sn) is None]
+        if not undecided:
             return
-        if any(verdict is None for verdict in verdicts):
-            models = ", ".join(str(self.device_detail.get(sn, {}).get("minv", "unknown")) for sn in self.device_list)
-            self.log("Info: AlphaESS could not determine hybrid versus AC coupling for model(s) {}; leaving {} at its current value. If this is an AC-coupled retrofit, turn that switch off by hand.".format(models, entity))
+        models = ", ".join(str(self.device_detail.get(sn, {}).get("minv", "unknown")) for sn in undecided)
+        message = "Info: AlphaESS could not yet tell hybrid from AC coupling for system(s) {} (model(s) {}), so their records do not say whether they are hybrid.".format(", ".join(undecided), models)
+        if len(undecided) == len(self.device_list):
+            message += " If this is an AC-coupled retrofit, turn {} off by hand.".format("switch.{}_inverter_hybrid".format(self.prefix))
+        self.log(message)
 
-    async def automatic_config(self):
-        """Register every discovered inverter as an AlphaESSCloud Predbat inverter."""
+    def _legacy_bindings(self, log=None):
+        """The previous automatic configuration as {setting: value}: what it bound, one entry per inverter.
+
+        Pure: it writes nothing, and {} with no inverters. An energy counter and each rating were bound only when every
+        inverter reported it. With log (a callable) it logs the lines the previous automatic configuration logged for the
+        ratings it could not bind and for export_limit; the energy counter lines are DiscoveryConfigMixin's. The car
+        settings are not here: they come from the charger records (_counted_chargers()).
+        """
+        log = log if callable(log) else (lambda message: None)
         devices = list(self.device_list)
         if not devices:
-            self.log("Warn: AlphaESS automatic_config found no inverters")
-            return
-        self.set_arg_auto("inverter_type", ["AlphaESSCloud" for _ in devices])
-        self.set_arg_auto("num_inverters", len(devices))
-        self.set_arg_auto("soc_percent", [self._sensor_name(sn, "soc") for sn in devices])
-        self.set_arg_auto("battery_power", [self._sensor_name(sn, "battery_power") for sn in devices])
-        self.set_arg_auto("grid_power", [self._sensor_name(sn, "grid_power") for sn in devices])
-        self.set_arg_auto("load_power", [self._sensor_name(sn, "load_power") for sn in devices])
+            log("Warn: AlphaESS automatic_config found no inverters")
+            return {}
+        bindings = {"inverter_type": ["AlphaESSCloud" for _ in devices], "num_inverters": len(devices)}
+        bindings["soc_percent"] = [self._sensor_name(sn, "soc") for sn in devices]
+        bindings["battery_power"] = [self._sensor_name(sn, "battery_power") for sn in devices]
+        bindings["grid_power"] = [self._sensor_name(sn, "grid_power") for sn in devices]
+        bindings["load_power"] = [self._sensor_name(sn, "load_power") for sn in devices]
         if not self.automatic_ignore_pv:
-            self.set_arg_auto("pv_power", [self._sensor_name(sn, "pv_power") for sn in devices])
+            bindings["pv_power"] = [self._sensor_name(sn, "pv_power") for sn in devices]
         # Own the sign flags rather than leaving them to whatever else configured this
         # install. base.args is shared and NOT namespaced per inverter type, so a component
         # that legitimately inverts its own grid sensor - teslemetry sets grid_power_invert
@@ -816,82 +859,123 @@ class AlphaESSAPI(ComponentBase):
         # then correct and inverter.py negates it again, so an export reads as an import.
         # All three are False because publish_data already emits Predbat's conventions.
         for flag in ("grid_power_invert", "battery_power_invert", "load_power_invert"):
-            self.set_arg_auto(flag, [False for _ in devices])
+            bindings[flag] = [False for _ in devices]
 
         # Only map an arg when EVERY inverter reports the underlying value.
         for leaf in ("load_today", "import_today", "export_today", "pv_today"):
             if leaf == "pv_today" and self.automatic_ignore_pv:
                 continue
             if all(leaf in self.device_energy.get(sn, {}) for sn in devices):
-                self.set_arg_auto(leaf, [self._sensor_name(sn, leaf) for sn in devices])
-            else:
-                self.log("Warn: AlphaESS not every inverter reports {}, it must be set manually in apps.yaml".format(leaf))
+                bindings[leaf] = [self._sensor_name(sn, leaf) for sn in devices]
 
-        # car_charging_energy is mapped only for serials whose pevDetail actually reported a
-        # charger, not for every inverter: on a system with none, eChargingPile reads a
-        # permanent 0.0 and pointing Predbat at it would look identical to a charger that is
-        # never used. A list is correct here even though APPS_SCHEMA types this as a single
-        # "sensor" - the validator accepts a list for that type (predbat.py) and
-        # minute_data_import_export sums however many entities it is given, which is what a
-        # household with two charger-equipped inverters needs. Mapping it is inert on its own:
-        # Predbat only subtracts car energy from house load when car_charging_hold is on.
-        ev_devices = [sn for sn in devices if self._ev_present.get(sn) and "ev_energy_today" in self.device_energy.get(sn, {})]
-        if ev_devices:
-            self.set_arg_auto("car_charging_energy", [self._sensor_name(sn, "ev_energy_today") for sn in ev_devices])
-            self.log("Info: AlphaESS mapped car_charging_energy to the EV charger energy of {} inverter(s): {}. It only affects the plan once car_charging_hold is enabled.".format(len(ev_devices), ev_devices))
-            # The live power reading of the same chargers. Display only - it feeds the web power
-            # flow diagram and the predbat.car_charging_power sensor, never the plan.
-            self.set_arg_auto("car_charging_power", [self._sensor_name(sn, "ev_power") for sn in ev_devices])
-        else:
-            self.log("Info: AlphaESS found no EV charger on any inverter, so car_charging_energy is left unset")
+        # Ratings are per inverter, and a single apps.yaml value reaches the first inverter only, so name those without one
+        def missing(rating):
+            """The serials rating(sn) gives no figure for, comma separated; "" when every inverter has one."""
+            return ", ".join(sn for sn in devices if not rating(sn) > 0)
 
-        if all(self.battery_capacity(sn) > 0 for sn in devices):
-            self.set_arg_auto("soc_max", [self._sensor_name(sn, "battery_capacity") for sn in devices])
+        without = missing(self.battery_capacity)
+        if not without:
+            bindings["soc_max"] = [self._sensor_name(sn, "battery_capacity") for sn in devices]
         else:
-            self.log("Warn: AlphaESS no battery capacity available for every inverter, soc_max must be set manually in apps.yaml")
-        if all(self.inverter_limit(sn) > 0 for sn in devices):
-            self.set_arg_auto("inverter_limit", [self._sensor_name(sn, "inverter_limit") for sn in devices])
+            log("Warn: AlphaESS no battery capacity available for every inverter (missing from {}), set soc_max in apps.yaml for it, as a list with one entry per inverter".format(without))
+        without = missing(self.inverter_limit)
+        if not without:
+            bindings["inverter_limit"] = [self._sensor_name(sn, "inverter_limit") for sn in devices]
         else:
-            self.log("Warn: AlphaESS no poinv reported, inverter_limit must be set manually in apps.yaml")
-        if all(self.battery_rate_max(sn) > 0 for sn in devices):
-            self.set_arg_auto("battery_rate_max", [self._sensor_name(sn, "battery_rate_max") for sn in devices])
+            log("Warn: AlphaESS no poinv reported by {}, set inverter_limit in apps.yaml for it, as a list with one entry per inverter".format(without))
+        without = missing(self.battery_rate_max)
+        if not without:
+            bindings["battery_rate_max"] = [self._sensor_name(sn, "battery_rate_max") for sn in devices]
         else:
-            self.log("Warn: AlphaESS no battery rate available, battery_rate_max must be set manually in apps.yaml")
+            log("Warn: AlphaESS no battery rate available from {}, set battery_rate_max in apps.yaml for it, as a list with one entry per inverter".format(without))
         # Deliberately NOT auto-mapped. poinv is the inverter rating, not the site's
         # grid-connection limit, and a G98/G99-capped site can sit far below it. Unlike
         # battery_rate_max, nothing measures and reports this error back, so a guess would
         # over-export silently. Predbat falls back to 99999W until the user sets it.
-        self.log("Warn: AlphaESS does not report an export power limit; set export_limit in apps.yaml if your grid connection is capped below the inverter rating, otherwise Predbat will plan exports it cannot deliver")
+        log(
+            "Warn: AlphaESS does not report an export power limit; if your grid connection is capped below the inverter rating, set export_limit in apps.yaml as a list with one entry per inverter that adds up to the cap, otherwise Predbat will plan exports it cannot deliver"
+        )
         # battery_min_soc is deliberately NOT mapped: batUseCap is a field Predbat writes,
         # so reading it back as the floor would be circular.
 
-        self.set_arg_auto("reserve", [self._control_name("number", sn, "battery_schedule_reserve") for sn in devices])
-        self.set_arg_auto("charge_start_time", [self._control_name("select", sn, "battery_schedule_charge_start_time") for sn in devices])
-        self.set_arg_auto("charge_end_time", [self._control_name("select", sn, "battery_schedule_charge_end_time") for sn in devices])
-        self.set_arg_auto("charge_limit", [self._control_name("number", sn, "battery_schedule_charge_soc") for sn in devices])
-        self.set_arg_auto("charge_rate", [self._control_name("number", sn, "battery_schedule_charge_power") for sn in devices])
-        self.set_arg_auto("scheduled_charge_enable", [self._control_name("switch", sn, "battery_schedule_charge_enable") for sn in devices])
-        self.set_arg_auto("discharge_start_time", [self._control_name("select", sn, "battery_schedule_export_start_time") for sn in devices])
-        self.set_arg_auto("discharge_end_time", [self._control_name("select", sn, "battery_schedule_export_end_time") for sn in devices])
-        self.set_arg_auto("discharge_target_soc", [self._control_name("number", sn, "battery_schedule_export_soc") for sn in devices])
-        self.set_arg_auto("discharge_rate", [self._control_name("number", sn, "battery_schedule_export_power") for sn in devices])
-        self.set_arg_auto("scheduled_discharge_enable", [self._control_name("switch", sn, "battery_schedule_export_enable") for sn in devices])
-        self.set_arg_auto("schedule_write_button", [self._control_name("switch", sn, "battery_schedule_charge_write") for sn in devices])
+        bindings["reserve"] = [self._control_name("number", sn, "battery_schedule_reserve") for sn in devices]
+        bindings["charge_start_time"] = [self._control_name("select", sn, "battery_schedule_charge_start_time") for sn in devices]
+        bindings["charge_end_time"] = [self._control_name("select", sn, "battery_schedule_charge_end_time") for sn in devices]
+        bindings["charge_limit"] = [self._control_name("number", sn, "battery_schedule_charge_soc") for sn in devices]
+        bindings["charge_rate"] = [self._control_name("number", sn, "battery_schedule_charge_power") for sn in devices]
+        bindings["scheduled_charge_enable"] = [self._control_name("switch", sn, "battery_schedule_charge_enable") for sn in devices]
+        bindings["discharge_start_time"] = [self._control_name("select", sn, "battery_schedule_export_start_time") for sn in devices]
+        bindings["discharge_end_time"] = [self._control_name("select", sn, "battery_schedule_export_end_time") for sn in devices]
+        bindings["discharge_target_soc"] = [self._control_name("number", sn, "battery_schedule_export_soc") for sn in devices]
+        bindings["discharge_rate"] = [self._control_name("number", sn, "battery_schedule_export_power") for sn in devices]
+        bindings["scheduled_discharge_enable"] = [self._control_name("switch", sn, "battery_schedule_export_enable") for sn in devices]
+        bindings["schedule_write_button"] = [self._control_name("switch", sn, "battery_schedule_charge_write") for sn in devices]
+        return bindings
 
-        await self.apply_hybrid_verdict()
+    def _reported_chargers(self):
+        """The serials of the systems whose EV charger the next report names, as _update_chargers() last left them.
 
-    def _discovery_entities(self, sn):
-        """The settings automatic_config() binds for one system, as discovery entity descriptors.
+        Before that they are the ones a previous instance reported, which the coordinator still holds: a restart whose first
+        energy poll fails must not take them away, and an unbound system is no longer polled at all.
+        """
+        if self._car_chargers is None:
+            coordinator = self._coordinator()
+            held = coordinator.charger_records(self.component_name) if coordinator else []
+            self._car_chargers = [record["device_id"][len(ALPHAESS_CHARGER_PREFIX) :] for record in held]
+            self._car_chargers_seen |= set(self._car_chargers)
+        return self._car_chargers
 
-        Each entity id is formed with the same _sensor_name()/_control_name() call automatic_config()
-        makes, so the two cannot drift apart. The record describes this system alone (spec D10): a
-        setting automatic_config() binds only when a figure is known - an energy counter, the
-        capacity, poinv - is described whenever this system reports it, although automatic_config()
-        binds it only once every system does. pv_power and pv_today are described even under
-        automatic_ignore_pv, which is the user's opt-out rather than a fact about the device (D11).
-        The three *_power_invert settings are always False, which is the descriptor's default, so no
-        descriptor carries invert. car_charging_* belong to the chargers and cars sections, and
-        export_limit and battery_min_soc are never bound (see automatic_config()).
+    def _counted_chargers(self):
+        """The serials of the systems with an EV charger whose load is counted now, in the order the car settings list them.
+
+        Predbat subtracts car_charging_energy from the load history, so the list must follow load_today: a system's
+        charger is in it while the system is in device_list, or while the live load_today still names its load sensor (an
+        unbound system apps.yaml itself configures). A charger seen once is remembered, as the energy totals are.
+        """
+        # A charger counts only once pevDetail has reported one: on a system with none, eChargingPile reads a
+        # permanent 0.0 and pointing Predbat at it would look identical to a charger that is never used
+        self._reported_chargers()  # Loads those a previous instance reported, which a first report that could not be built did not
+        self._car_chargers_seen |= {sn for sn, values in self.device_energy.items() if self._ev_present.get(sn) and "ev_energy_today" in values}
+        load_today = self.get_arg("load_today", indirect=False) or []
+        load_today = load_today if isinstance(load_today, list) else [load_today]
+        chargers = [sn for sn in self.device_list if sn in self._car_chargers_seen]
+        return chargers + sorted(sn for sn in self._car_chargers_seen.difference(self.device_list) if self._sensor_name(sn, "load_today") in load_today)
+
+    def _update_chargers(self):
+        """Report the EV chargers of the systems whose load is counted. run() calls this each cycle, after the inverters are configured.
+
+        The report run() files first changes load_today, so the chargers are brought up to date from it here, in a second
+        report the same cycle. One that has not changed is not filed.
+        """
+        self._car_chargers = self._counted_chargers()
+        self.refresh_discovery()
+        if self.automatic_unavailable_warned:
+            self._log_automatic_once("Warn: AlphaESS: automatic configuration needs the discovery coordinator, which is not available - no charger is configured")
+        if not self.automatic_config_done:
+            return
+        if self._car_chargers:
+            self._log_automatic_once("Info: AlphaESS reports the EV charger of {} system(s) to discovery: {}".format(len(self._car_chargers), self._car_chargers))
+        elif all(self._ev_present.get(sn) is False for sn in self.device_list):
+            # Said only once every system has answered and none has a charger, not while a counter is still to arrive
+            self._log_automatic_once("Info: AlphaESS found no EV charger on any inverter")
+
+    async def _after_opt_in(self):
+        """Opt the EV chargers in to the car settings and log any system still undecided between hybrid and AC coupling; safe to repeat."""
+        self.allow_automatic_charger_config()
+        await self.log_undecided_hybrid()
+
+    def _discovery_entities(self, sn, complete_totals):
+        """The entity map for one system: every setting the coordinator configures, as this system has it.
+
+        Each entity id is formed with the same _sensor_name()/_control_name() call _legacy_bindings()
+        makes, so the two cannot drift apart. A rating - the capacity, poinv, the rate - is described
+        whenever this system has a figure for it (spec D10). An energy total is described only when it
+        is in complete_totals (complete_energy_totals()): every system has reported it at some time,
+        because the coordinator adds the inverters' totals together. pv_power and pv_today are listed
+        whatever automatic_ignore_pv says: that is the user's opt-out, not a fact about the device
+        (D11). The three *_power_invert settings are always False, which is the descriptor's default,
+        so no descriptor carries invert. car_charging_* are on the charger's own record (build_discovery()),
+        and export_limit and battery_min_soc are never bound (see _legacy_bindings()).
         """
         entities = {
             "soc_percent": {"entity_id": self._sensor_name(sn, "soc"), "access": "r", "unit": "%"},
@@ -900,9 +984,8 @@ class AlphaESSAPI(ComponentBase):
             "load_power": {"entity_id": self._sensor_name(sn, "load_power"), "access": "r", "unit": "W"},
             "pv_power": {"entity_id": self._sensor_name(sn, "pv_power"), "access": "r", "unit": "W"},
         }
-        energy = self.device_energy.get(sn, {})
         for leaf in ("load_today", "import_today", "export_today", "pv_today"):
-            if leaf in energy:
+            if leaf in complete_totals:
                 entities[leaf] = {"entity_id": self._sensor_name(sn, leaf), "access": "r", "unit": "kWh"}
         if self.battery_capacity(sn) > 0:
             entities["soc_max"] = {"entity_id": self._sensor_name(sn, "battery_capacity"), "access": "r", "unit": "kWh"}
@@ -935,13 +1018,12 @@ class AlphaESSAPI(ComponentBase):
 
         self.device_list holds serial strings (sysSn), and only systems that passed has_battery()
         at discovery: a battery-less system (the VT1000 family, cobat 0 or missing) is dropped in
-        get_device_list() and never reaches device_detail. automatic_config() applies no further
-        test - it registers every serial in device_list as "AlphaESSCloud" - so inverter_type is set
-        on every record, mirroring automatic_config() as the source of truth.
+        get_device_list() and never reaches device_detail. Every serial in device_list is an
+        "AlphaESSCloud" record with no further test.
 
-        capabilities is the ALPHAESS_CAPABILITIES constant and entities is _discovery_entities(sn):
+        capabilities is the ALPHAESS_CAPABILITIES constant and entities is _discovery_entities():
         together they rebuild the AlphaESSCloud INVERTER_DEF row, and entities holds every setting
-        automatic_config() binds for the system.
+        the coordinator configures for the system.
 
         Ratings are getEssList's own figures under their Predbat setting names: poinv (kW) as
         inverter_limit (W) via inverter_limit(), cobat (kWh) as soc_max via battery_capacity(), and
@@ -950,7 +1032,7 @@ class AlphaESSAPI(ComponentBase):
 
         Deliberately not reported:
         - export_limit: AlphaESS reports no export power limit, and poinv is the inverter rating,
-          not the grid connection's cap (automatic_config() warns about this).
+          not the grid connection's cap (_legacy_bindings() logs a warning about this).
         - battery_rate_max as a rating: the API reports no battery power limit; battery_rate_max()
           is poinv or the user's override, so only its entity binding is described.
         - emsStatus: a status that changes. refresh_discovery() compares whole reports, so a
@@ -961,13 +1043,19 @@ class AlphaESSAPI(ComponentBase):
         - firmware: the AlphaESS Open API exposes none.
         - account_ids: the API has no station, plant or site identifier; every endpoint is keyed by
           sysSn alone.
-        - an AC-coupled verdict: detect_ac_coupled() infers it from live telemetry and
-          ALPHAESS_AC_COUPLED_MODELS ships empty on purpose, so there is no held fact to report.
+        hybrid is hybrid_verdict(sn), the inverse of detect_ac_coupled(sn): False when both signals
+        agree the system is AC coupled, True when DC strings are reported, left out until either has
+        been seen. It is inferred from live telemetry (ALPHAESS_AC_COUPLED_MODELS ships empty on
+        purpose), so a record built before the first telemetry poll leaves it out and a later report
+        carries it; once decided it is held, so a reading that is undecided again (a payload without
+        ppvDetail, pv_today reset at midnight) does not change the record. The discovery coordinator
+        sets inverter_hybrid from it; AlphaESS no longer writes that switch itself.
 
         An EV charger is reported as a flag only when _ev_present says True. That verdict comes from
         live telemetry alone, so a charger not yet seen reports nothing either way rather than a
-        guess. No chargers record is invented for it: AlphaESS reports a charger's power, not its
-        identity.
+        guess. Each system in _reported_chargers() also has a chargers record, with the charger's energy and
+        power. It serves no car, as AlphaESS does not say whether one is plugged in, and it carries no
+        serial, as the only one known is the system's.
 
         Returns None when no system has been discovered yet, which refresh_discovery() treats as
         "nothing to report, ask again next cycle".
@@ -975,6 +1063,7 @@ class AlphaESSAPI(ComponentBase):
         if not self.device_list:
             return None
 
+        complete_totals = self.complete_energy_totals()
         inverters = []
         for sn in self.device_list:
             detail = self.device_detail.get(sn, {}) or {}
@@ -1003,6 +1092,7 @@ class AlphaESSAPI(ComponentBase):
             inverters.append(
                 inverter_record(
                     "alphaess:{}".format(sn),
+                    connection="cloud",
                     inverter_type="AlphaESSCloud",
                     composition="direct",
                     functions=functions,
@@ -1011,11 +1101,23 @@ class AlphaESSAPI(ComponentBase):
                     hardware_ids={"serial": sn},
                     info=info,
                     ratings=ratings,
-                    entities=self._discovery_entities(sn),
+                    entities=self._discovery_entities(sn, complete_totals),
+                    hybrid=self.hybrid_verdict(sn),
                 )
             )
 
-        return {"automatic": self.automatic, "inverters": inverters}
+        chargers = [
+            charger_record(
+                ALPHAESS_CHARGER_PREFIX + sn,
+                connection="cloud",
+                entities={
+                    "car_charging_energy": {"entity_id": self._sensor_name(sn, "ev_energy_today"), "access": "r", "domain": "sensor", "unit": "kWh"},
+                    "car_charging_power": {"entity_id": self._sensor_name(sn, "ev_power"), "access": "r", "domain": "sensor", "unit": "W"},
+                },
+            )
+            for sn in self._reported_chargers()
+        ]
+        return {"automatic": self.automatic, "automatic_chargers": False, "inverters": inverters, "chargers": chargers}
 
     @staticmethod
     def _empty_schedule():
@@ -2005,7 +2107,13 @@ class AlphaESSAPI(ComponentBase):
         self._unbind_done.add(sn)
         if sn in self.device_list:
             self.device_list = [serial for serial in self.device_list if serial != sn]
-        self.log("Info: AlphaESS {}. Predbat can no longer read or control it, so num_inverters and the auto-configured args in apps.yaml now reference a system it cannot reach - re-bind it from the portal or the CLI, or update apps.yaml.".format(message))
+        if self.automatic:
+            configuration = "While other systems remain, discovery drops it from the plan; if apps.yaml itself configures it, remove it there."
+        else:
+            configuration = "If apps.yaml configures it, remove it from apps.yaml."
+        self.log("Info: AlphaESS {}. Predbat can no longer read or control it. {} Re-bind it from the portal or the CLI to use it again.".format(message, configuration))
+        # Without this an unclean restart would bring the system back from the cache
+        await self.save_static()
         await self.save_control()
 
     async def load_cache(self, name):
@@ -2055,8 +2163,22 @@ class AlphaESSAPI(ComponentBase):
         await self.save_cache(ALPHAESS_CACHE_CONFIG, {"device_config": self.device_config, "periodic_ok": self._periodic_ok})
 
     async def save_ratings(self):
-        """Persist the live-telemetry capability verdicts."""
-        await self.save_cache(ALPHAESS_CACHE_RATINGS, {"live_ok": self._live_ok, "ev_present": self._ev_present})
+        """Persist the live-telemetry capability verdicts, the held hybrid verdicts among them."""
+        self._hybrid_verdict_unsaved = False
+        await self.save_cache(ALPHAESS_CACHE_RATINGS, {"live_ok": self._live_ok, "ev_present": self._ev_present, "hybrid_verdict": self._hybrid_verdict})
+
+    async def save_hybrid_verdicts(self):
+        """Save the ratings cache when hybrid_verdict() has changed a held verdict since it was last saved.
+
+        A verdict is decided from live telemetry that comes and goes, so it is saved as soon as it changes - not only
+        by final() at a clean shutdown - and survives an unclean restart too. Each serial's verdict is brought up to
+        date here first, so this does not depend on build_discovery() having run. Nothing is written on a tick where
+        no verdict changed.
+        """
+        for sn in list(self.device_list):
+            self.hybrid_verdict(sn)
+        if self._hybrid_verdict_unsaved:
+            await self.save_ratings()
 
     async def save_control(self):
         """Persist the control state that must survive a restart.
@@ -2094,6 +2216,7 @@ class AlphaESSAPI(ComponentBase):
         ratings = await self.load_cache(ALPHAESS_CACHE_RATINGS)
         self._live_ok = dict(ratings.get("live_ok") or {})
         self._ev_present = dict(ratings.get("ev_present") or {})
+        self._hybrid_verdict = {sn: verdict for sn, verdict in dict(ratings.get("hybrid_verdict") or {}).items() if isinstance(verdict, bool)}
         control = await self.load_cache(ALPHAESS_CACHE_CONTROL)
         self.local_schedule = dict(control.get("local_schedule") or {})
         self.applied_payload = dict(control.get("applied_payload") or {})
@@ -2163,25 +2286,33 @@ class AlphaESSAPI(ComponentBase):
 
         await self.publish_data()
 
-        # Filed right after this cycle's publish and BEFORE `if first and not live_ok:` below:
-        # that branch returns False to defer startup when the first telemetry poll fails, and
-        # automatic_config() follows it, so a report filed any later would never be filed on
-        # exactly the installs whose dump most needs to say what hardware was found. (AlphaESS's
-        # automatic_config() does not raise - the early return is the reason.) refresh_discovery()
-        # owns the compare/retry/guard loop and never raises.
-        self.refresh_discovery()
+        # Filed right after this cycle's publish and BEFORE startup is deferred below: that
+        # returns False when the first telemetry poll fails, and the automatic configuration
+        # opt-in is not made either, so a report filed any later would never be
+        # filed on exactly the installs whose dump most needs to say what hardware was found.
+        # file_discovery_report() keeps the coordinator's options in step and never raises.
+        self.file_discovery_report()
+        # Save a hybrid verdict this cycle's telemetry decided or changed, so it survives an unclean restart
+        await self.save_hybrid_verdicts()
 
-        if first and not live_ok:
-            # Startup has not really succeeded without telemetry: automatic_config() runs
-            # on the first cycle ALONE, so it would map only the args backed by cached
-            # ratings and permanently skip soc_max and the energy args for the whole
-            # session. Returning False leaves ComponentBase's `first` flag set, so the
-            # entire startup path is retried on its backoff until a poll comes back.
+        deferred = first and not live_ok
+        if not deferred:
+            await self.configure_until_done()
+        # On a deferred start too when a previous instance opted in: the report just filed can have taken a system that has left
+        # the account out of load_today, and its charger has to go from car_charging_energy with it
+        if not deferred or self.held_skip_settings() is not None:
+            try:
+                self._update_chargers()
+            except Exception as error:
+                self.log("Warn: AlphaESS could not update the EV chargers: {}".format(error))
+        if deferred:
+            # Startup has not really succeeded without telemetry: opting in now would have the
+            # coordinator configure from a report holding only what the cached ratings back.
+            # Returning False leaves ComponentBase's `first` flag set, so the entire startup
+            # path is retried on its backoff until a poll comes back.
             self.log("Warn: AlphaESS first telemetry poll returned nothing, deferring startup; it will be retried after a backoff")
             return False
 
-        if first and self.automatic:
-            await self.automatic_config()
         self.update_success_timestamp()
         return True
 
