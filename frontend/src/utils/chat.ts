@@ -57,6 +57,9 @@ function approvalFor(entries: ChatEntry[], toolId: string): ApprovalStatus | und
   return last?.kind === 'approval' && last.status !== 'pending' ? last.status : undefined
 }
 
+/** Where a tool call still waiting for its result is. A provider can reuse a call's id, so a finished one is not taken. */
+const runningTool = (entries: ChatEntry[], id: string) => entries.findLastIndex((entry) => entry.kind === 'tool' && entry.id === id && entry.status === 'running')
+
 /** Add one event of a running turn to the transcript. */
 export function applyChatEvent(entries: ChatEntry[], type: string, data: ChatEventData): ChatEntry[] {
   const writing = entries.findLastIndex((entry) => entry.kind === 'assistant' && entry.streaming)
@@ -79,9 +82,14 @@ export function applyChatEvent(entries: ChatEntry[], type: string, data: ChatEve
     }
     // The failed attempt is asked again from the start, so what it had written goes
     case 'retry': return entries.filter((entry) => entry.kind !== 'assistant' || !entry.streaming)
-    case 'tool_start': return [...entries, { kind: 'tool', id, name: data.name ?? '', args: data.arguments, status: 'running', approval: approvalFor(entries, id) }]
+    case 'tool_start': {
+      const entry: ChatEntry = { kind: 'tool', id, name: data.name ?? '', args: data.arguments, status: 'running', approval: approvalFor(entries, id) }
+      // A page loaded before the call started already shows it
+      const shown = runningTool(entries, id)
+      return shown < 0 ? [...entries, entry] : replaceAt(entries, shown, entry)
+    }
     case 'tool_end': {
-      const index = entries.findLastIndex((entry) => entry.kind === 'tool' && entry.id === id && entry.status === 'running')
+      const index = runningTool(entries, id)
       const running = entries[index]
       const result = { status: data.ok ? 'ok' as const : 'error' as const, preview: data.preview ?? '', elapsed: data.elapsed }
       return running?.kind === 'tool' ? replaceAt(entries, index, { ...running, ...result }) : [...entries, { kind: 'tool', id, name: data.name ?? '', args: {}, ...result }]
@@ -117,9 +125,11 @@ export function chatEntries({ messages, approvals = [], last_error: lastError }:
     }
   }
   for (const { call_id: id, tool_call_id: toolId = id, name, arguments: args, status } of approvals) {
-    // One still waiting, or one a restart cut off, has no tool call to show it against
-    if (status === 'pending' || status === 'unanswered') entries.push({ kind: 'approval', id, toolId, name, args, status })
-    else {
+    if (status === 'pending' || status === 'unanswered') {
+      // The tool has not run, so the approval takes the place of its call
+      const waiting = runningTool(entries, toolId)
+      entries.splice(waiting < 0 ? entries.length : waiting, waiting < 0 ? 0 : 1, { kind: 'approval', id, toolId, name, args, status })
+    } else {
       const index = entries.findIndex((entry) => entry.kind === 'tool' && entry.id === toolId && !entry.approval)
       const tool = entries[index]
       if (tool?.kind === 'tool') entries[index] = { ...tool, approval: status }
