@@ -1845,6 +1845,31 @@ def test_web_api_handlers(my_predbat):
         if payload.get("status_notify") is not True:
             print(f"  ERROR: the status API's status_notify should follow set_status_notify (True), got {payload.get('status_notify')!r}")
             failed = True
+
+        # healthy: is_running(), except that a start which hasn't finished its first run yet is unknown (None)
+        # rather than unhealthy, for a limited time. debug: the status sensor's attribute, always text.
+        now = datetime.now(timezone.utc)
+        for running, started_minutes, updated_minutes, expected in (
+            (True, 60, 1, True),
+            (False, 60, 1, False),  # A component died
+            (False, 5, 60, None),  # Just started, the status is from before the restart
+            (False, 5, None, None),  # Just started, no status yet
+            (False, 5, 1, False),  # Just started and this start's own run failed
+            (False, 20, 60, False),  # Started a while ago and never finished a run
+            (RuntimeError("is_running explosion"), 60, 1, False),
+        ):
+            attributes = {"last_updated": None if updated_minutes is None else (now - timedelta(minutes=updated_minutes)).strftime(TIME_FORMAT), "debug": None if running is True else "traceback"}
+            with patch.object(my_predbat, "is_running", side_effect=[running]), patch.object(my_predbat, "started_time", now - timedelta(minutes=started_minutes), create=True):
+                web_iface.get_state_wrapper = lambda entity_id=None, default=None, attribute=None, **kwargs: attributes.get(attribute, default) if entity_id == web_iface.prefix + ".status" else default
+                payload = json.loads(asyncio.run(web_iface.html_api_get_status(_FakeRequest())).text)
+                web_iface.get_state_wrapper = saved_gsw
+            if payload.get("healthy", "missing") is not expected:
+                print(f"  ERROR: healthy should be {expected} with is_running {running!r}, started {started_minutes} and updated {updated_minutes} minutes ago, got {payload.get('healthy', 'missing')!r}")
+                failed = True
+            if payload.get("debug") != ("" if running is True else "traceback"):
+                print(f"  ERROR: the status API should return the status sensor's debug text, got {payload.get('debug')!r}")
+                failed = True
+
         from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
 
         if payload.get("dev_build") is not (THIS_VERSION_DISPLAY != THIS_VERSION):

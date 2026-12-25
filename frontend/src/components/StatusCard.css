@@ -193,8 +193,29 @@
   color: var(--color-text-muted);
 }
 
-.status-card-detail strong.is-error {
+.status-card-detail strong.is-error,
+.status-card-detail strong.is-error a,
+.status-card-unhealthy {
   color: var(--color-danger);
+}
+
+.status-card-unhealthy {
+  margin: 0.4rem 0 0;
+  font-size: 0.8rem;
+}
+
+.status-card-unhealthy a {
+  color: inherit;
+}
+
+.status-card-status {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.status-card-status-detail {
+  color: var(--color-text-muted);
+  font-size: 0.85rem;
 }
 
 .status-card-select {
