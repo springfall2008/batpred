@@ -164,7 +164,7 @@ and give each tariff whose standing charge differs from yours its own **metric_s
 - A `metric_standing_charge` in a tariff has no effect unless `compare_standing_charge` is `True`.
 
 One day's standing charge is added to the True cost, Cost and Cost 10% of each tariff, so it counts towards which tariff is marked as the best.
-It does not change the plan made for a tariff, and the cost shown in the plans lower down the Compare page does not include it.
+The plans lower down the Compare page include it too, in the 00:00 slot as in the [Predbat plan](predbat-plan-card.md). It does not change what is planned for a tariff.
 The amount added is in the `standing_charge` attribute of the [comparison sensor](#comparison-sensors), in pence.
 
 The 'Actual' line on the Compare chart always includes your standing charge, so this option also puts the tariffs on the same basis as that line.

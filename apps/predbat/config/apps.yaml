@@ -465,7 +465,8 @@ pred_bat:
   # Adjust this list to the tariffs you want to compare, include your current tariff also
   # Octopus region code (https://energy-stats.uk/dno-region-codes-explained/)
   #dno_region: "A"
-  # Set to True to include standing charges, and add metric_standing_charge (in pounds per day) to each tariff that differs from yours
+  # Set to True to include standing charges, and add metric_standing_charge to each tariff that differs from yours
+  # (per day, in major currency unit: pounds, euros, dollars, etc)
   #compare_standing_charge: True
   #compare_list:
   #  - id: 'current'

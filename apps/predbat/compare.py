@@ -17,7 +17,7 @@ import os
 import math
 import re
 from datetime import datetime
-from const import MINUTE_WATT
+from const import MINUTE_WATT, PREDICT_STEP
 from utils import dp0, dp2, rate_source
 from axle import load_axle_slot
 import yaml
@@ -608,7 +608,28 @@ class Compare:
             result_data[item] = dp2(result_data[item] + standing_charge)
         result_data["standing_charge"] = dp2(standing_charge)
 
-    def run_scenario(self, end_record):
+    def plan_costs_with_standing_charge(self, plan_costs, standing_charge):
+        """
+        A copy of the plan's running cost (minutes from now to pence) with the standing charge in pence added at each midnight.
+
+        run_prediction() leaves it out for a comparison, so this adds it where that does for the normal plan: each figure is
+        the cost at the start of its step, so the charge first shows in the step after midnight.
+        """
+        minutes_now = self.pb.minutes_now
+        total = 0
+        result = {}
+        for minute in sorted(plan_costs):
+            result[minute] = plan_costs[minute] + total
+            if (minute + minutes_now) % (24 * 60) < PREDICT_STEP:
+                total += standing_charge
+        return result
+
+    def run_scenario(self, end_record, standing_charge=None):
+        """
+        Plan and cost the tariff now installed on the instance, and return its result.
+
+        A standing_charge in pence per day is included in the plan table only: add_standing_charge() adds it to the costs.
+        """
         my_predbat = self.pb
 
         pv_step = my_predbat.pv_forecast_minute_step
@@ -635,7 +656,11 @@ class Compare:
 
         # Subtract the start metric from the end metric to avoid credit for the current battery level re-based on the new tariff
         metric = metric_end - metric_start
+        plan_costs = my_predbat.predict_metric_best
+        if standing_charge:
+            my_predbat.predict_metric_best = self.plan_costs_with_standing_charge(plan_costs, standing_charge)
         html, raw_plan = my_predbat.publish_html_plan(pv_step, pv10_step, load_step, load10_step, end_record, publish=False)
+        my_predbat.predict_metric_best = plan_costs
 
         result_data = {
             "cost": dp2(cost),
@@ -729,8 +754,8 @@ class Compare:
         self.recompute_car_charging(car_charging_slots)
 
         self.log("Running scenario for tariff: {}".format(name))
-        result_data = self.run_scenario(end_record)
         standing_charge = self.tariff_standing_charge(tariff)
+        result_data = self.run_scenario(end_record, standing_charge)
         if standing_charge is not None:
             self.add_standing_charge(result_data, standing_charge)
             self.log("Compare, tariff {} includes a standing charge of {}{} per day".format(tariff_id, result_data["standing_charge"], self.currency_symbols[1]))
