@@ -11,6 +11,7 @@
 # Helper functions for web pages
 
 import html
+import json
 
 """Web UI component generators for CSS and JavaScript.
 
@@ -21,6 +22,23 @@ navigation menus.
 """
 
 from web_money import MONEY_JS
+
+
+def json_for_script(value):
+    """
+    Return value as JSON that is safe to write inside a <script> block.
+
+    json.dumps() leaves <, > and & as they are, so a value containing </script> would end the block and the rest of
+    it would be read as HTML. They only ever appear inside JSON strings, where the \\u escapes mean the same thing.
+    """
+    return json.dumps(value).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+
+
+def js_str(value):
+    """
+    Return value as text that is safe to write between single quotes inside a <script> block, see json_for_script().
+    """
+    return str(value).replace("\\", "\\\\").replace("'", "\\'").replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
 def get_page_refresh_js(refresh_seconds):
@@ -245,6 +263,9 @@ def get_entity_detailed_row_js():
 
 
 def get_entity_js(selected_entities_json, entity_attributes_json):
+    """
+    Return the entity page's selector script. Both arguments must come from json_for_script().
+    """
     text = (
         """
         <script>
@@ -356,6 +377,13 @@ def get_entity_js(selected_entities_json, entity_attributes_json):
             });
         }
 
+        // The selected entities and attributes come from the page address, so they are escaped before going into HTML
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
         function updateSelectedEntitiesDisplay() {
             const display = document.getElementById('selectedEntitiesDisplay');
             if (!display) return;
@@ -379,7 +407,7 @@ def get_entity_js(selected_entities_json, entity_attributes_json):
                 const availableAttrs = entityAttributes[selection.entity] || [];
 
                 html += '<tr style=\"border-bottom: 1px solid #eee;\">';
-                html += '<td style=\"padding: 8px;\">' + entityName + '</td>';
+                html += '<td style=\"padding: 8px;\">' + escapeHtml(entityName) + '</td>';
                 html += '<td style=\"padding: 8px; position: relative;\">';
 
                 // Multi-select dropdown with tag display
@@ -392,7 +420,7 @@ def get_entity_js(selected_entities_json, entity_attributes_json):
                 } else {
                     selection.attributes.forEach(attr => {
                         const displayName = attr === '' ? 'state' : attr;
-                        html += '<span class=\"attr-tag\">' + displayName + '</span>';
+                        html += '<span class=\"attr-tag\">' + escapeHtml(displayName) + '</span>';
                     });
                 }
                 html += '<span style=\"float: right; color: #999;\">\u25bc</span>';

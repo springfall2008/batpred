@@ -10,14 +10,21 @@
 import asyncio
 import json
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from aiohttp import web as aiohttp_web
 from multidict import MultiDict
 
+import web_helper
 from web import ENTITY_CHART_MAX_POINTS, ENTITY_VALUE_MAX_LENGTH, WebInterface, entity_line_points, entity_selections_from_query, is_on_off_history
 
+# Closes a script block, an attribute value and a JavaScript string, then adds an element that runs script
+MARKUP = "</script>\"'><img src=x onerror=injected()>&amp;"
+
 STATES = {
+    "sensor.markup": {"state": MARKUP, "attributes": {"friendly_name": "Markup", "note": MARKUP, MARKUP: 1}},
     "sensor.power": {"state": "3", "last_updated": "2026-07-23T12:00:00+00:00", "attributes": {"friendly_name": "Power", "unit_of_measurement": "kW", "soc": 70, "mode": "eco", "plan": {"slots": "x" * 1000}}},
     "sensor.other_power": {"state": "1", "attributes": {"friendly_name": "Power", "unit_of_measurement": "kW"}},
     "sensor.status": {"state": "Idle", "attributes": {"friendly_name": "Status"}},
@@ -34,6 +41,7 @@ def ago(minutes, state, attributes=None):
 
 
 HISTORY = {
+    "sensor.markup": [ago(300, "Idle", {"note": "x", MARKUP: 1})],
     "sensor.power": [ago(300, "1", {"soc": 50, "mode": "eco"}), ago(200, "unavailable"), ago(100, "2.5", {"soc": 60, "mode": "boost"})],
     "sensor.other_power": [ago(300, "1")],
     "sensor.status": [ago(300, "Idle"), ago(200, "Charging"), ago(150, "Charging"), ago(100, "Idle")],
@@ -62,6 +70,105 @@ def make_web(my_predbat, fetched):
     return web
 
 
+class PageParser(HTMLParser):
+    """Reads a page as a browser would, collecting its script blocks, its elements and the text outside the scripts."""
+
+    def __init__(self, page):
+        """Parse the page."""
+        super().__init__()
+        self.scripts = []
+        self.elements = []
+        self.text = []
+        self.in_script = False
+        self.feed(page)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        """Record an element, starting a new block for a script."""
+        self.elements.append((tag, dict(attrs)))
+        if tag == "script":
+            self.in_script = True
+            self.scripts.append("")
+
+    def handle_endtag(self, tag):
+        """Note the end of a script block."""
+        if tag == "script":
+            self.in_script = False
+
+    def handle_data(self, data):
+        """Add text to the current script block, or to the page's text."""
+        if self.in_script:
+            self.scripts[-1] += data
+        else:
+            self.text.append(data)
+
+    def json_after(self, start):
+        """Return the JSON value a script holds straight after start, or None if no script block has all of it."""
+        for script in self.scripts:
+            if start in script:
+                try:
+                    return json.JSONDecoder().raw_decode(script.split(start, 1)[1])[0]
+                except ValueError:
+                    return None
+        return None
+
+
+def run_entity_page_escaping_tests(my_predbat, check):
+    """Check that nothing in the address, a state or an attribute can add HTML or script to the classic /entity page."""
+
+    def read_page(*params):
+        """Return the classic page for the given query parameters, having checked that no element was injected."""
+        page = PageParser(asyncio.run(make_web(my_predbat, []).html_entity(SimpleNamespace(query=MultiDict(params)))).text)
+        check(f"no element injected by {params}", [tag for tag, attrs in page.elements if "injected()" in str(attrs.get("onerror"))], [])
+        return page
+
+    print("Test: an entity ID with markup in it stays text on the classic page")
+    for entity_id in (MARKUP, "switch." + MARKUP, "input_number." + MARKUP):
+        page = read_page(("entity_id", entity_id))
+        check("selected entity", page.json_after("let selectedEntities = "), [{"entity": entity_id, "attributes": [""]}])
+        check("attributes map", page.json_after("let entityAttributes = "), {entity_id: []})
+        check("CSV headers", (page.json_after("var csvData = ") or {}).get("headers"), ["Time", entity_id])
+        hidden = {attrs.get("value") for tag, attrs in page.elements if tag == "input" and attrs.get("name") == "entity_id"}
+        check("hidden inputs", hidden, {entity_id})
+        check("shown as text", entity_id in "".join(page.text), True)
+    toggles = [attrs["onclick"] for tag, attrs in read_page(("entity_id", "switch." + MARKUP)).elements if "toggleEntitySwitch" in str(attrs.get("onclick"))]
+    in_script = MARKUP.replace("'", "\\'").replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    check("toggle's handler", toggles, [f"toggleEntitySwitch(this, 'switch.{in_script}', 7)"])
+
+    print("Test: so do several entities, and an attribute name from the address")
+    page = read_page(("entity_id", MARKUP), ("entity_id", "sensor.power"), ("entity_attribute", ""), ("entity_attribute", MARKUP))
+    check("selected entities", page.json_after("let selectedEntities = "), [{"entity": MARKUP, "attributes": [""]}, {"entity": "sensor.power", "attributes": [MARKUP]}])
+    # The browser builds this table from the same two names, so it has to escape them as well
+    script = next(script for script in page.scripts if "let selectedEntities = " in script)
+    check("table built in the browser", ("+ escapeHtml(entityName) +" in script, "+ escapeHtml(displayName) +" in script), (True, True))
+
+    print("Test: a state, an attribute's value and an attribute's name with markup in them stay inside their scripts")
+    page = read_page(("entity_id", "sensor.markup"), ("entity_attribute", ",note"))
+    check("attribute names", page.json_after("let entityAttributes = "), {"sensor.markup": sorted([MARKUP, "note"])})
+    check("CSV values", page.json_after("var csvData = ")["rows"][0][1:], [MARKUP, MARKUP])
+    timelines = [script for script in page.scripts if "type: 'rangeBar'" in script]
+    check("timeline chart", [(script.count("onerror=injected()") > 0, script.rstrip().endswith("chart.render();")) for script in timelines], [(True, True)])
+
+
+def run_script_json_tests(my_predbat, check):
+    """Check json_for_script() and js_str(), and that the plan and metrics pages use the former."""
+    print("Test: JSON and strings written into a script can't end it, and are read back unchanged")
+    for value in (MARKUP, {MARKUP: [MARKUP, 1, None]}, "<!--<script>", "plain"):
+        text = web_helper.json_for_script(value)
+        check(f"JSON for {value}", (json.loads(text), [character for character in "<>&" if character in text]), (value, []))
+    check("string", web_helper.js_str("a\\b'<c>&"), "a\\\\b\\'\\u003cc\\u003e\\u0026")
+
+    print("Test: the plan and metrics pages keep their data inside their scripts")
+    web = make_web(my_predbat, [])
+    web.get_state_wrapper = lambda entity_id=None, attribute=None, default=None, **kwargs: {"note": MARKUP} if attribute in ("raw", "json") else default
+    page = PageParser(asyncio.run(web.html_plan_legacy(SimpleNamespace(query=MultiDict()))).text)
+    for name in ("planData", "yesterdayData", "baselineData"):
+        check(name, page.json_after(f"window.{name} = "), {"note": MARKUP})
+    with patch("web.PROMETHEUS_AVAILABLE", True), patch("web.metrics", lambda: SimpleNamespace(to_dict=lambda: {"note": MARKUP})):
+        page = PageParser(asyncio.run(web.html_metrics_dashboard(None)).text)
+    check("metrics", page.json_after("var MD_DATA = "), {"note": MARKUP})
+
+
 def fetch(web, *params):
     """Call the API with the given query parameters and return its status and JSON body."""
     response = asyncio.run(web.html_api_entity_history(SimpleNamespace(query=MultiDict(params))))
@@ -79,6 +186,9 @@ def run_web_entity_history_tests(my_predbat):
         if actual != expected:
             print(f"  ERROR: {name}: expected {expected}, got {actual}")
             failed += 1
+
+    run_entity_page_escaping_tests(my_predbat, check)
+    run_script_json_tests(my_predbat, check)
 
     print("Test: entities pair with their attributes by position, an empty name meaning the state")
     query = MultiDict([("entity_id", "sensor.a"), ("entity_id", ""), ("entity_id", "sensor.b"), ("entity_id", "sensor.c"), ("entity_attribute", ",soc, mode"), ("entity_attribute", "skipped"), ("entity_attribute", "x")])
