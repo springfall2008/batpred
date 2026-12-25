@@ -821,7 +821,7 @@ def test_octopus_charger_filtered_through_a_planned_sensor():
 
 def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
     """A raw dispatch the planned sensor drops is one the filtered charger never runs in, so its minutes go back to
-    the day rate, from the current half hour unless the car has drawn in it. The fixed window, a dispatch the
+    the day rate, from the current half hour unless the car, or another filtered car whose dropped dispatch covers it, has drawn in it. The fixed window, a dispatch the
     planned sensor keeps and a car that is not filtered are unchanged."""
     saved = {
         name: getattr(my_predbat, name)
