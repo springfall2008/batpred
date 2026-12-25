@@ -415,6 +415,15 @@ def build_apps_json_schema():
 HISTORY_TABLE_ROW_MINUTES = 30
 HISTORY_TABLE_SLOT_MINUTES = 5
 
+# /entity and /api/entity_history: the history ranges on offer, in days, and the one used when none is asked for
+ENTITY_HISTORY_DAYS = (1, 2, 3, 4, 5, 7, 10, 14, 21, 30, 60, 90)
+ENTITY_HISTORY_DEFAULT_DAYS = 7
+
+# /api/entity_history: the most points sent for one line, and the most characters for one value. A state is at most
+# 255 characters, so only a list or dictionary attribute is ever cut, which could otherwise repeat in every row.
+ENTITY_CHART_MAX_POINTS = 4000
+ENTITY_VALUE_MAX_LENGTH = 255
+
 # Height in px of the row render_chart() reserves above each chart for the ApexCharts toolbar, so the toolbar
 # no longer sits on top of the legend (#6529). The toolbar's 24px icons plus their padding fit inside it.
 CHART_TOOLBAR_ROW_PX = 32
@@ -642,7 +651,102 @@ def render_entity_history_rows(rows, num_cols):
     return text
 
 
-def split_entities_for_charting(entities, entity_data_fetch):
+def entity_selections_from_query(query):
+    """
+    Read the entities and attributes chosen in a request's entity_id and entity_attribute parameters.
+
+    The two are paired by position. entity_attribute is a comma separated list, an empty name meaning the state.
+
+    Returns a list of {"entity_id": ..., "attribute": ...}, one per attribute, attribute being None for the state.
+    """
+    entity_attributes = query.getall("entity_attribute", [])
+    entity_selections = []
+    for i, entity_id in enumerate(query.getall("entity_id", [])):
+        if entity_id:
+            attr_string = entity_attributes[i] if i < len(entity_attributes) else ""
+            for attr in attr_string.split(","):
+                entity_selections.append({"entity_id": entity_id, "attribute": attr.strip() or None})
+    return entity_selections
+
+
+def is_on_off_history(history, attribute=None):
+    """Return True when every value an entity or attribute held is on/off or true/false, ignoring the times it was unavailable."""
+    values = set()
+    for item in (history[0] if history else None) or []:
+        value = (item.get("attributes") or {}).get(attribute) if attribute else item.get("state")
+        if value is not None:
+            values.add(str(value).lower())
+    values -= {"unavailable", "unknown"}
+    return bool(values) and values <= {"on", "off", "true", "false"}
+
+
+def entity_state_ranges(history_chart):
+    """
+    Turn a {timestamp: state} series into the runs it held each state for: a list of (start_ms, end_ms, state), oldest first.
+
+    Every sample is folded into a range: unlike a numerical series, thinning a state series does not
+    merely lower the resolution, it rewrites history. Sampling the records by array index used to alias
+    a flapping state away entirely whenever the step kept landing on one phase of the flap, leaving the
+    chart asserting a single multi-day run that the history table flatly contradicted.
+    Only transitions produce a range, so an entity that rarely changes stays cheap.
+    """
+    # Sort by the instant each record represents rather than by its raw timestamp text:
+    # HA/DB history is UTC while get_history_with_now() appends the current state stamped
+    # in local time, so a string sort can order records by their offset instead of by time.
+    samples = []
+    for timestamp_str, state in history_chart.items():
+        try:
+            samples.append((int(str2time(timestamp_str).timestamp() * 1000), str(state)))
+        except (ValueError, TypeError):
+            continue
+    samples.sort(key=lambda sample: sample[0])
+
+    ranges = []
+    for timestamp_ms, state in samples:
+        if ranges:
+            ranges[-1][1] = timestamp_ms
+        if not ranges or ranges[-1][2] != state:
+            ranges.append([timestamp_ms, timestamp_ms, state])
+    return [tuple(state_range) for state_range in ranges]
+
+
+def distinct_entry_names(entries):
+    """
+    Name each split_entities_for_charting() entry, adding the entity ID to any name that more than one of them has.
+
+    Friendly names do collide - every GivEnergy Cloud inverter publishes a "Status" sensor, for
+    instance - and entries sharing a name could not be told apart on a chart.
+    """
+    names = [entry["name"] for entry in entries]
+    return ["{} ({})".format(name, entry["entity_id"]) if names.count(name) > 1 else name for name, entry in zip(names, entries)]
+
+
+def entity_line_points(history_chart):
+    """
+    Turn a {timestamp: number} series into [[ms, value], ...] for a chart, oldest first.
+
+    A long series is thinned to about ENTITY_CHART_MAX_POINTS by keeping only the lowest and highest
+    value of each run of neighbours, so a brief spike still shows.
+    """
+    points = sorted([int(str2time(stamp).timestamp() * 1000), value] for stamp, value in history_chart.items())
+    if len(points) <= ENTITY_CHART_MAX_POINTS:
+        return points
+    size = math.ceil(len(points) * 2 / ENTITY_CHART_MAX_POINTS)
+    thinned = []
+    for start in range(0, len(points), size):
+        run = points[start : start + size]
+        thinned.extend(sorted([min(run, key=lambda point: point[1]), max(run, key=lambda point: point[1])]))
+    # The newest point is the current value
+    return thinned + [points[-1]]
+
+
+def entity_value_text(value):
+    """Return a state or attribute as text, cut to ENTITY_VALUE_MAX_LENGTH characters."""
+    text = str(value)
+    return text if len(text) <= ENTITY_VALUE_MAX_LENGTH else text[: ENTITY_VALUE_MAX_LENGTH - 1] + "…"
+
+
+def split_entities_for_charting(entities, entity_data_fetch, on_off_as_timeline=False):
     """
     Fetch each entity's history and split a unit group into numeric vs non-numeric entries.
 
@@ -653,6 +757,7 @@ def split_entities_for_charting(entities, entity_data_fetch):
 
     entities: list of {"id": entity_id, "friendly_name": ..., "attribute": ...}
     entity_data_fetch: dict of entity_id -> history as returned by get_history_with_now()
+    on_off_as_timeline: treat an on/off entity as states rather than as a line between 0 and 1
 
     Returns (numeric_entries, timeline_entries), each a list of
     {"name": display_name, "friendly_name": ..., "entity_id": ..., "data": history_chart}.
@@ -667,6 +772,8 @@ def split_entities_for_charting(entities, entity_data_fetch):
 
         history = entity_data_fetch.get(entity_id)
         is_numerical = is_data_numerical(history, attribute=attribute)
+        if on_off_as_timeline and is_on_off_history(history, attribute=attribute):
+            is_numerical = False
 
         if attribute:
             history_chart = history_attribute(history, state_key=attribute, attributes=True, is_numerical=is_numerical)
@@ -1165,6 +1272,7 @@ class WebInterface(ComponentBase):
         app.router.add_get("/api/plan_history", self.html_api_plan_history)
         app.router.add_get("/api/log", self.html_api_get_log)
         app.router.add_get("/api/entities", self.html_api_get_entities)
+        app.router.add_get("/api/entity_history", self.html_api_entity_history)
         app.router.add_get("/api/config", self.html_api_config)
         app.router.add_post("/api/config", self.html_config_post)
         app.router.add_get("/api/components", self.html_api_components)
@@ -1932,38 +2040,125 @@ class WebInterface(ComponentBase):
             return attr_list
         return []
 
+    async def get_entity_histories(self, entity_selections, days):
+        """
+        Fetch the history of each entity chosen, once each however many of its attributes are, as {entity_id: history}
+        """
+        histories = {}
+        for selection in entity_selections:
+            entity_id = selection["entity_id"]
+            if entity_id not in histories:
+                histories[entity_id] = await self.get_history_with_now(entity_id, days, attribute=None)
+        return histories
+
+    def get_entity_unit_and_name(self, entity_id):
+        """
+        Return the unit an entity is charted under and its friendly name, see resolve_group_unit_and_name()
+        """
+        live_unit = live_friendly_name = None
+        if entity_id not in self.base.dashboard_values:
+            live_unit = self.get_state_wrapper(entity_id=entity_id, attribute="unit_of_measurement")
+            live_friendly_name = self.get_state_wrapper(entity_id=entity_id, attribute="friendly_name")
+        return resolve_group_unit_and_name(entity_id, self.base.dashboard_values, live_unit, live_friendly_name)
+
+    def group_entities_by_unit(self, entity_selections):
+        """
+        Group the chosen entities by unit, each group having its own chart, as {unit: [split_entities_for_charting() entity, ...]}
+        """
+        entity_groups = {}
+        for selection in entity_selections:
+            unit, friendly_name = self.get_entity_unit_and_name(selection["entity_id"])
+            entity_groups.setdefault(unit, []).append({"id": selection["entity_id"], "friendly_name": friendly_name, "attribute": selection["attribute"]})
+        return entity_groups
+
+    async def html_api_entity_history(self, request):
+        """
+        JSON API for the history of one or more entities or attributes: the classic /entity page's charts and table
+
+        Takes that page's parameters: entity_id and entity_attribute (see entity_selections_from_query()) and days.
+        """
+        entity_selections = entity_selections_from_query(request.query)
+        try:
+            days = int(request.query.get("days", ENTITY_HISTORY_DEFAULT_DAYS))
+        except ValueError:
+            days = 0
+        if not entity_selections:
+            return web.json_response({"error": "No entity_id given"}, status=400)
+        if not 1 <= days <= max(ENTITY_HISTORY_DAYS):
+            return web.json_response({"error": f"days must be from 1 to {max(ENTITY_HISTORY_DAYS)}"}, status=400)
+        try:
+            return web.json_response(await self.get_entity_history_data(entity_selections, days))
+        except Exception as e:
+            self.log(f"Error in html_api_entity_history: {e}")
+            return web.json_response({"error": str(e)}, status=500)
+
+    async def get_entity_history_data(self, entity_selections, days):
+        """
+        Return the chosen entities' current states, charts and history table for html_api_entity_history()
+
+        Chart times are in ms. Only the table rows the classic page shows are sent, each with the number of unchanged ones left out above it.
+        """
+        histories = await self.get_entity_histories(entity_selections, days)
+
+        entities = []
+        for entity_id in histories:
+            unit, name = self.get_entity_unit_and_name(entity_id)
+            current = self.get_state_wrapper(entity_id, raw=True)
+            current = current if isinstance(current, dict) else {}
+            entities.append(
+                {
+                    "entity_id": entity_id,
+                    "name": name,
+                    "unit": unit if unit != "(no unit)" else "",
+                    "state": None if current.get("state") is None else entity_value_text(current["state"]),
+                    "last_updated": current.get("last_updated"),
+                    "attributes": {attribute: entity_value_text(current["attributes"][attribute]) for attribute in self.get_entity_attributes(entity_id)},
+                }
+            )
+
+        charts = []
+        for unit, group in self.group_entities_by_unit(entity_selections).items():
+            numeric_entries, timeline_entries = split_entities_for_charting(group, histories, on_off_as_timeline=True)
+            timelines = []
+            for name, entry in zip(distinct_entry_names(timeline_entries), timeline_entries):
+                ranges = [(start, end, entity_value_text(state)) for start, end, state in entity_state_ranges(entry["data"])]
+                timelines.append({"name": name, "ranges": ranges, "colours": {state: self.get_state_color(state) for _, _, state in ranges}})
+            lines = [{"name": name, "points": entity_line_points(entry["data"])} for name, entry in zip(distinct_entry_names(numeric_entries), numeric_entries)]
+            if lines or timelines:
+                charts.append({"unit": unit if unit != "(no unit)" else "", "lines": lines, "timelines": timelines})
+
+        def slot_json(slot):
+            """A table row or detail slot as JSON."""
+            return {"time": slot["time"].isoformat(), "cells": [[entity_value_text(value), kind] for value, kind in slot["cells"]]}
+
+        rows = []
+        hidden = 0
+        history_rows = build_entity_history_table_data(entity_selections, histories, local_tz=self.local_tz)
+        for index, row in enumerate(history_rows):
+            if history_row_shown(history_rows, index):
+                rows.append({**slot_json(row), "hidden": hidden, "details": [slot_json(detail) for detail in row["details"]]})
+                hidden = 0
+            else:
+                hidden += 1
+
+        now = self.now_utc_exact
+        return {
+            "days": days,
+            "start": int((now - timedelta(days=days)).timestamp() * 1000),
+            "end": int(now.timestamp() * 1000),
+            "timezone": str(self.local_tz),
+            "entities": entities,
+            "columns": entity_selections,
+            "charts": charts,
+            "rows": rows,
+        }
+
     async def html_entity(self, request):
         """
         Return the Predbat entity as an HTML page
         """
-        # Support multiple entity_id parameters
-        entity_ids = request.query.getall("entity_id", [])
-        if not entity_ids:
-            # Fallback to single entity_id for backward compatibility
-            single_entity = request.query.get("entity_id", "")
-            entity_ids = [single_entity] if single_entity else []
-
-        # Get attribute selections (parallel to entity_ids)
-        entity_attributes = request.query.getall("entity_attribute", [])
-
-        # Build entity_selections list pairing entity IDs with attributes
-        # Each entity can have multiple attributes (comma-separated)
-        entity_selections = []
-        for i, entity_id in enumerate(entity_ids):
-            if entity_id:
-                attr_string = entity_attributes[i] if i < len(entity_attributes) else ""
-                # Parse comma-separated attributes
-                if attr_string:
-                    # Keep empty strings (they represent state)
-                    attrs = [a.strip() if a.strip() else None for a in attr_string.split(",")]
-                else:
-                    attrs = [None]  # Default to state
-
-                # Create one selection per attribute
-                for attr in attrs:
-                    entity_selections.append({"entity_id": entity_id, "attribute": attr})
-
-        days = int(request.query.get("days", 7))  # Default to 7 days if not specified
+        entity_selections = entity_selections_from_query(request.query)
+        days = int(request.query.get("days", ENTITY_HISTORY_DEFAULT_DAYS))
 
         text = self.get_header("Predbat Entity", refresh=0)
 
@@ -1979,15 +2174,8 @@ class WebInterface(ComponentBase):
         </div>""".format(self.default_page)
 
         # Collect available attributes for all selected entities
-        entity_attributes_map = {}
-        entity_data_fetch = {}
-        for selection in entity_selections:
-            entity_id = selection["entity_id"]
-            attribute = selection["attribute"]
-            history = await self.get_history_with_now(entity_id, days, attribute=None)
-            entity_data_fetch[entity_id] = history
-            available_attrs = self.get_entity_attributes(entity_id)
-            entity_attributes_map[entity_id] = available_attrs
+        entity_data_fetch = await self.get_entity_histories(entity_selections, days)
+        entity_attributes_map = {entity_id: self.get_entity_attributes(entity_id) for entity_id in entity_data_fetch}
 
         # Build selected entities data structure with attributes grouped by entity
         entity_attr_groups = {}
@@ -2035,7 +2223,7 @@ class WebInterface(ComponentBase):
         """
 
         # Add days options
-        for option in [1, 2, 3, 4, 5, 7, 10, 14, 21, 30, 60, 90]:
+        for option in ENTITY_HISTORY_DAYS:
             selected = "selected" if option == days else ""
             text += f'<option value="{option}" {selected}>{option} days</option>'
 
@@ -2059,22 +2247,7 @@ class WebInterface(ComponentBase):
         text += web_helper.get_entity_js(selected_entities_json, entity_attributes_json)
 
         if entity_selections:
-            # Group entities by unit of measurement
-            entity_groups = {}
-            for selection in entity_selections:
-                entity_id = selection["entity_id"]
-                attribute = selection["attribute"]
-
-                live_unit = live_friendly_name = None
-                if entity_id not in self.base.dashboard_values:
-                    live_unit = self.get_state_wrapper(entity_id=entity_id, attribute="unit_of_measurement")
-                    live_friendly_name = self.get_state_wrapper(entity_id=entity_id, attribute="friendly_name")
-                unit, friendly_name = resolve_group_unit_and_name(entity_id, self.base.dashboard_values, live_unit, live_friendly_name)
-
-                if unit not in entity_groups:
-                    entity_groups[unit] = []
-
-                entity_groups[unit].append({"id": entity_id, "friendly_name": friendly_name, "unit": unit, "attribute": attribute, "available_attrs": entity_attributes_map.get(entity_id, [])})
+            entity_groups = self.group_entities_by_unit(entity_selections)
 
             # Display entity details table for first selected entity
             if len(entity_selections) == 1:
@@ -2759,62 +2932,10 @@ var options = {
 
         # Process each entity's timeline data
         first_series = True
-        all_states = set()
-
-        # A rangeBar data point's "x" is the y-axis category, so entities whose friendly names
-        # collide (every GivEnergy Cloud inverter publishes a "Status" sensor, for instance) would
-        # otherwise share a single unlabelled row with no way to tell which bar is which inverter.
-        name_counts = {}
-        for entity_timeline in timeline_data:
-            name_counts[entity_timeline["name"]] = name_counts.get(entity_timeline["name"], 0) + 1
-
-        for entity_timeline in timeline_data:
-            entity_name = entity_timeline["name"]
-            if name_counts.get(entity_name, 0) > 1:
-                entity_name = "{} ({})".format(entity_name, entity_timeline.get("entity_id", ""))
-            history_chart = entity_timeline["data"]  # Dict with timestamp keys and state values
-
-            # Sort by the instant each record represents rather than by its raw timestamp text:
-            # HA/DB history is UTC while get_history_with_now() appends the current state stamped
-            # in local time, so a string sort can order records by their offset instead of by time.
-            sorted_items = []
-            for timestamp_str, state in history_chart.items():
-                try:
-                    sorted_items.append((int(str2time(timestamp_str).timestamp() * 1000), str(state)))
-                except (ValueError, TypeError):
-                    continue
-            sorted_items.sort(key=lambda item: item[0])
-
-            # Convert history data to timeline ranges. Every sample is folded into a range: unlike a
-            # numerical series, thinning a state series does not merely lower the resolution, it
-            # rewrites history. Sampling the records by array index used to alias a flapping state
-            # away entirely whenever the step kept landing on one phase of the flap, leaving the
-            # chart asserting a single multi-day run that the history table flatly contradicted.
-            # Only transitions produce a range, so an entity that rarely changes stays cheap.
-            ranges = []
-            current_state = None
-            start_time = None
-            last_timestamp_ms = None
-
-            for timestamp_ms, state in sorted_items:
-                all_states.add(state)
-                last_timestamp_ms = timestamp_ms
-
-                if current_state is None:
-                    # First point
-                    current_state = state
-                    start_time = timestamp_ms
-                elif current_state != state:
-                    # State changed, save previous range and start new one
-                    if start_time is not None:
-                        ranges.append({"x": entity_name, "y": [start_time, timestamp_ms], "fillColor": self.get_state_color(current_state), "label": current_state})
-                    current_state = state
-                    start_time = timestamp_ms
-                # else: state is the same, just extend the current range (don't create duplicate)
-
-            # Add final range
-            if start_time is not None and last_timestamp_ms is not None:
-                ranges.append({"x": entity_name, "y": [start_time, last_timestamp_ms], "fillColor": self.get_state_color(current_state), "label": current_state})
+        # A rangeBar data point's "x" is the y-axis category, so entities sharing a name would
+        # otherwise share a single unlabelled row with no way to tell which bar is which.
+        for entity_name, entity_timeline in zip(distinct_entry_names(timeline_data), timeline_data):
+            ranges = [{"x": entity_name, "y": [start, end], "fillColor": self.get_state_color(state), "label": state} for start, end, state in entity_state_ranges(entity_timeline["data"])]
 
             # Add series for this entity
             if not first_series:

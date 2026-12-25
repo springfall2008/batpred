@@ -90,7 +90,8 @@ export default function EntitiesPage() {
                       <dl>
                         {Object.entries(attributes).map(([name, attribute]) => <div key={name}><dt>{name}</dt><dd>{typeof attribute === 'object' ? JSON.stringify(attribute) : String(attribute)}</dd></div>)}
                       </dl>
-                      <a href={`../entity?entity_id=${encodeURIComponent(entity.id)}`}>History and controls <FontAwesomeIcon icon={faArrowUpRightFromSquare} /></a>
+                      <a href={`./entity?entity_id=${encodeURIComponent(entity.id)}`}>History</a>
+                      <a href={`../entity?entity_id=${encodeURIComponent(entity.id)}`}>Controls <FontAwesomeIcon icon={faArrowUpRightFromSquare} /></a>
                     </div>
                   </details>
                 )

@@ -197,6 +197,13 @@ The example below shows Predbat import and export rates charted for the last 7 d
 ![image](images/web-interface-entities-view.png)
 ![image](images/web-interface-entities-chart.png)
 
+In the modern interface, open an entity in the list and choose **History** to see its current state, a chart and a table of past values. Choose from 1 to 90 days of history at the top of the page.
+
+- Numbers are drawn as a line. Text and on/off states are drawn as coloured bars, and hovering over one shows when the state started and ended and how long it lasted. Scroll or pinch to zoom in, and double-click to reset.
+- The table has a row for each half hour. A value that changed during the half hour is marked, with a second colour for one that changed and changed back. Open a row to see its 5-minute slots. Rows where nothing changed are hidden and counted.
+
+If a chart starts later than the range you chose, Home Assistant has no older history for that entity.
+
 ### Compare View
 
 The Compare View provides access to Predbat's [Compare Energy Tariff feature](compare.md) which enables you compare what Predbat predicts it would cost you (or you'd gain from export) on different energy tariffs with your predicted load and solar generation.
