@@ -394,7 +394,7 @@ Any other rate read-back above the rate written still has to be within 5% of the
 
 ### reserve_above_soc_charges_from_grid
 
-Optional, defaults to False. Set it True when setting the reserve above the battery's current SoC makes the inverter charge from the grid to reach it (a Tesla Powerwall does this, even with grid charging disallowed).
+Optional, defaults to False. Set it True when setting the reserve above the battery's current SoC makes the inverter charge from the grid to reach it (a Tesla Powerwall does this, even with grid charging disallowed, and so does a Solis inverter controlled through Solis Cloud).
 Predbat then holds the battery with a reserve no higher than the current SoC, rather than one percent above the target, so a hold does not turn into a grid import.
 
 ### reserve_full_only_above_80
