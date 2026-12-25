@@ -831,6 +831,7 @@ def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
             "num_cars",
             "octopus_slots",
             "octopus_slots_raw_planned",
+            "octopus_intelligent_charging",
             "octopus_slots_held",
             "car_charging_now",
             "octopus_intelligent_consider_full",
@@ -862,6 +863,7 @@ def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
         my_predbat.num_cars = 1
         my_predbat.octopus_slots_held = {}
         my_predbat.octopus_intelligent_consider_full = False
+        my_predbat.octopus_intelligent_charging = True
         my_predbat.dispatch_billing_window = lambda: False
         component = _octopus_component(FakeOctopus(), is_charger=True, control=True)
         component.args["octopus_intelligent_planned_slot"] = PLANNED
@@ -916,9 +918,84 @@ def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
         component.charger_control_config = True
         del component.args["octopus_intelligent_planned_slot"]
         assert skipped(component, raw, [kept]) == set()
+        component.args["octopus_intelligent_planned_slot"] = PLANNED
+
+        # With Predbat's Octopus Intelligent charging off its charger may run in the dropped dispatch, so it keeps the dispatch rate
+        my_predbat.octopus_intelligent_charging = False
+        assert skipped(component, raw, [kept]) == set()
+        my_predbat.octopus_intelligent_charging = True
+
+        # Octopus drives the car and the charger follows the car: Predbat drives the charger to the planned sensor, with no control setting
+        follows = _octopus_component(FakeOctopus(), is_charger=False)
+        follows.args["octopus_intelligent_planned_slot"] = PLANNED
+        assert skipped(follows, raw, [kept]) == set()
+        follows.args["octopus_intelligent_charger_follows_car"] = True
+        assert skipped(follows, raw, [kept]) == set(range(14 * 60, 15 * 60))
+
+        # Predbat cannot tell which device Octopus drives and control: true says the charger is not it
+        untold = _octopus_component(FakeOctopus(), control=True)
+        untold.args["octopus_intelligent_planned_slot"] = PLANNED
+        assert skipped(untold, raw, [kept]) == set(range(14 * 60, 15 * 60))
+        untold.charger_control_config = None
+        assert skipped(untold, raw, [kept]) == set()
     finally:
         for name, value in saved.items():
             setattr(my_predbat, name, value)
+
+
+def test_charger_filters_dispatches_wherever_predbat_drives_it():
+    """Predbat stops a charger outside the planned sensor's dispatches wherever it drives the charger, not only for control: true
+    on a charger Octopus drives: also with Octopus driving the car and the charger following it, and with the arrangement unknown
+    and control: true. Where Octopus drives the car and the charger is left alone, or control is off, it does not."""
+    running = [{"start": "2026-06-01T00:00:00+00:00", "end": "2026-06-01T01:00:00+00:00"}]
+
+    def filters(is_charger, control, follows=None, charging=None, planned=True, slot=True):
+        """What charger_control_filters_dispatches() says for the arrangement."""
+        component = _octopus_component(FakeOctopus(), is_charger=is_charger, control=control, wired=slot)
+        if planned:
+            component.args["octopus_intelligent_planned_slot"] = PLANNED
+        if follows is not None:
+            component.args["octopus_intelligent_charger_follows_car"] = follows
+        if charging is not None:
+            component.args["octopus_intelligent_charging"] = charging
+        return component.charger_control_filters_dispatches(0)
+
+    # Octopus drives the charger: only with control: true
+    assert filters(True, True) is True
+    assert filters(True, None) is False
+    assert filters(True, False) is False
+    # Octopus drives the car: left alone by default, driven when the charger follows the car or Predbat's charging is off, whatever the control setting
+    assert filters(False, None) is False
+    assert filters(False, True) is False
+    assert filters(False, None, follows=True) is True
+    assert filters(False, True, follows=True) is True
+    assert filters(False, None, charging=False) is True
+    # Predbat cannot tell: only with control: true
+    assert filters(None, True) is True
+    assert filters(None, None) is False
+    # Nothing to filter without a planned sensor or a dispatch sensor
+    assert filters(True, True, planned=False) is False
+    assert filters(False, None, follows=True, planned=False) is False
+    assert filters(False, None, follows=True, slot=False) is False
+
+    # The follows_car charger is stopped outside the planned sensor's dispatches and run inside them
+    component = _octopus_component(FakeOctopus(), is_charger=False)
+    component.args["octopus_intelligent_charger_follows_car"] = True
+    component.args["octopus_intelligent_planned_slot"] = PLANNED
+    component.sensors[DISPATCH].update({"state": "on", "planned_dispatches": running})
+    component.sensors[PLANNED] = {"state": "on", "planned_dispatches": []}
+    run_async(component.charger_control_tick(_now()))
+    assert component.commands == [("a", "off", 0)], component.commands
+    component.sensors[PLANNED]["planned_dispatches"] = running
+    run_async(component.charger_control_tick(_now()))
+    assert component.commands == [("a", "off", 0), ("a", "on", 0)], component.commands
+
+    # Car 0's slots claimed by the Ohme stay the Ohme's, follows_car or not
+    component = _octopus_component(FakeOctopus(), is_charger=False)
+    component.base.car_slot_owner = "ohme"
+    component.args["octopus_intelligent_charger_follows_car"] = True
+    component.args["octopus_intelligent_planned_slot"] = PLANNED
+    assert component.charger_control_filters_dispatches(0) is False
 
 
 class _RuleBase(FakeBase):
@@ -2626,6 +2703,7 @@ def run_car_charger_control_tests(my_predbat=None):
     test_octopus_charger_filtered_through_a_planned_sensor()
     if my_predbat:
         test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat)
+    test_charger_filters_dispatches_wherever_predbat_drives_it()
     test_planned_sensor_rule_is_the_car_plans()
     test_is_charger_that_has_lost_its_value_is_not_a_no()
     test_guest_switch_toggle()

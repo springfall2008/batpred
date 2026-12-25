@@ -5889,14 +5889,16 @@ class Octopus:
     def octopus_skipped_dispatch_minutes(self):
         """
         Future dispatch minutes in the slot sensor's planned dispatches that the charger will not run in, for
-        a car whose charger Predbat filters through octopus_intelligent_planned_slot (control: true).
+        a car whose charger Predbat drives with octopus_intelligent_planned_slot set (charger_control_filters_dispatches()).
 
         The planned sensor leaves those dispatches out of octopus_slots, so nothing else puts the day rate back
         on the minutes the rate feed marked at the dispatch rate. No car draws in them, so Octopus bills them
         at the day rate (#4482). Rounded out to whole 30 minute rate periods, from the half hour after the
         current one, or from the current one when no car has drawn in it (octopus_period_drawn()).
         """
-        if not any(self.octopus_slots_raw_planned.values()):
+        if not self.octopus_intelligent_charging or not any(self.octopus_slots_raw_planned.values()):
+            # With Predbat's Octopus Intelligent charging off it plans the car on the rates itself and its charger may run in a
+            # dispatch the planned sensor drops, so the car can still draw there and Octopus bill it off-peak
             return set()
         skipped_minutes = set()
         run_minutes = set()

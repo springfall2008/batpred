@@ -377,15 +377,30 @@ class CarChargerControl:
             return None
         return parse_control_setting(is_charger)
 
-    def charger_control_filters_dispatches(self, car_n):
-        """Does Predbat stop car car_n's charger outside the dispatches octopus_intelligent_planned_slot keeps, though Octopus drives it?
+    def charger_control_car_driven(self, car_n, drives):
+        """Is car car_n's charger left alone because Octopus drives the car itself? drives is charger_control_octopus_drives_charger().
 
-        control: true plus a planned sensor, see charger_control_drive_one(). Car 0's Ohme slots stay with the Ohme.
+        Not when the user has asked Predbat to drive the charger to the dispatches (octopus_intelligent_charger_follows_car),
+        or has turned Octopus Intelligent charging off in Predbat, which then plans the car itself.
         """
-        if self.charger_control_config is not True or (car_n == 0 and self.charger_control_slots_claimed()):
+        return drives is False and self.get_arg("octopus_intelligent_charging", True) and not self.get_arg("octopus_intelligent_charger_follows_car", False) and self.charger_control_octopus_drives_car(car_n)
+
+    def charger_control_filters_dispatches(self, car_n):
+        """Does Predbat drive car car_n's charger with octopus_intelligent_planned_slot set, so stopping it outside the dispatches that sensor keeps?
+
+        The same decision charger_control_drive_one() makes. Car 0's Ohme slots stay with the Ohme. Octopus drives the
+        charger: only with control: true. Octopus drives the car: whenever octopus_intelligent_charger_follows_car is on
+        (or Octopus Intelligent charging is off). Predbat cannot tell: only with control: true.
+        """
+        if car_n == 0 and self.charger_control_slots_claimed():
             return False
         dispatch_sensor = self.charger_control_dispatch_sensor(car_n)
-        return self.charger_control_octopus_drives_charger(car_n) is True and self.car_planned_slot_entity(car_n, dispatch_sensor) is not None
+        if not dispatch_sensor or self.car_planned_slot_entity(car_n, dispatch_sensor) is None:
+            return False
+        drives = self.charger_control_octopus_drives_charger(car_n)
+        if drives is not False:
+            return self.charger_control_config is True
+        return not self.charger_control_car_driven(car_n, drives)
 
     def charger_control_octopus_drives_car(self, car_n):
         """Does Octopus Intelligent deliver this car's dispatches by driving the car itself?
@@ -1003,9 +1018,9 @@ class CarChargerControl:
         # Octopus drives the car itself: the charger is left alone too, unless the user has asked
         # Predbat to drive it to the dispatches - or has turned Octopus Intelligent charging off in
         # Predbat, which then plans the car itself and drives the charger to that plan
-        car_driven = drives is False and self.get_arg("octopus_intelligent_charging", True) and not self.get_arg("octopus_intelligent_charger_follows_car", False) and self.charger_control_octopus_drives_car(car_n)
+        car_driven = self.charger_control_car_driven(car_n, drives)
         # Octopus drives the charger, but control: true plus a planned sensor filtering its dispatches has Predbat stop it outside them
-        filtered = self.charger_control_filters_dispatches(car_n)
+        filtered = drives is True and self.charger_control_filters_dispatches(car_n)
         # An explicit control: true is the user saying their charger is not the Octopus
         # device, so it overrides "cannot tell" - but never a known charge point
         if (drives is True and not filtered) or car_driven or (drives is None and self.charger_control_config is not True):

@@ -382,8 +382,8 @@ With it set:
 - Completed slots, which decide the off-peak rate shown for charging already done, come from **octopus_intelligent_slot**.
 - Planned slots come from **octopus_intelligent_planned_slot**. Any planned slots on **octopus_intelligent_slot** are ignored for that car.
 - Slots the planned sensor reports as already finished are also used, until **octopus_intelligent_slot** lists them as completed.
-- A charger Predbat drives runs during the planned sensor's dispatches, not those on **octopus_intelligent_slot**, so a dispatch the planned sensor leaves out does not start it.
-- No car charges in a dispatch the planned sensor leaves out for a charger Predbat drives, so Octopus bills it at the day rate. Predbat prices those half hours at the day rate in its plan, from the current half hour unless the car has already drawn in it, except inside the fixed 23:30-05:30 window.
+- A charger Predbat drives runs during the planned sensor's dispatches, not those on **octopus_intelligent_slot**, so a dispatch the planned sensor leaves out does not start it. Predbat drives a charger Octopus drives only when its control setting is `true`, a charger for a car Octopus drives when **switch.predbat_octopus_intelligent_charger_follows_car** is on, and one Predbat cannot tell about when its control setting is `true` (see [Octopus Intelligent and charger control](ev-chargers.md#octopus-intelligent-and-charger-control)).
+- With **switch.predbat_octopus_intelligent_charging** on, no car charges in a dispatch the planned sensor leaves out for such a charger, so Octopus bills it at the day rate. Predbat prices those half hours at the day rate in its plan, from the current half hour unless the car has already drawn in it, except inside the fixed 23:30-05:30 window. With that switch off Predbat plans the car on the rates itself and keeps the dispatch rate.
 
 It is only read for a car that also has **octopus_intelligent_slot** set, and not when `octopus_intelligent_slot_action_config` is in use.
 For multiple cars, set it to a list with one sensor per car.
