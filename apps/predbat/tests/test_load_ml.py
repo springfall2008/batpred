@@ -4084,9 +4084,10 @@ def _test_training_progress_callback():
     np.random.seed(42)
     load_data = _create_synthetic_load_data(n_days=7, now_utc=now_utc)
 
-    # A plain train() pulses once per epoch    calls = []
+    # A plain train() pulses once per epoch (the all-data pass adds its own, see test_ml_holdout.py)
+    calls = []
     predictor = LoadPredictor(learning_rate=0.01)
-    predictor.train(load_data, now_utc, epochs=3, patience=3, progress_callback=lambda: calls.append(1))
+    predictor.train(load_data, now_utc, epochs=3, patience=3, progress_callback=lambda: calls.append(1), all_data_pass=False)
     assert len(calls) == 3, f"expected one callback per epoch (3), got {len(calls)}"
 
     # Omitting it must stay valid - every existing caller relies on that
@@ -4118,7 +4119,7 @@ def _test_training_progress_callback():
         raise RuntimeError("callback blew up")
 
     predictor_bad = LoadPredictor(learning_rate=0.01)
-    val_mae_bad = predictor_bad.train(load_data, now_utc, epochs=3, patience=3, progress_callback=bad_callback)
+    val_mae_bad = predictor_bad.train(load_data, now_utc, epochs=3, patience=3, progress_callback=bad_callback, all_data_pass=False)
     assert len(raised) == 3, f"a raising callback should still be called every epoch, got {len(raised)}"
     assert val_mae_bad is not None, "training must survive a callback that raises"
 

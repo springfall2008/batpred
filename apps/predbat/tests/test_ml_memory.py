@@ -212,6 +212,16 @@ def test_create_dataset_output_is_stable(my_predbat=None):
     else:
         print("✓ sample count unchanged (863)")
 
+    # With the holdout trained on too, the set is the one recorded before it was held out (GH#6929)
+    X_full, y_full, _, _, _ = predictor._create_dataset(load, now, pv_minutes=pv, temp_minutes=temp, import_rates=imp, export_rates=exp, validation_holdout_hours=24, train_on_holdout=True)
+    checksum = float(np.sum(np.asarray(X_full).astype(np.float64)))
+    expected_checksum = 12977609.094096
+    if len(X_full) != 1151 or len(y_full) != 1151 or abs(checksum - expected_checksum) > abs(expected_checksum) * 1e-9:
+        print("ERROR: train_on_holdout gives {} rows with checksum {:.6f}, expected 1151 and {:.6f}".format(len(X_full), checksum, expected_checksum))
+        failed += 1
+    else:
+        print("✓ train_on_holdout adds the holdout back, and nothing else")
+
     return failed
 
 
@@ -241,7 +251,7 @@ def test_create_dataset_holds_out_the_validation_hours(my_predbat=None):
             print("ERROR: {} h holdout: a training lookback includes a validation hour".format(hours))
             failed += 1
     if not failed:
-        print("✓ 24 h and 48 h holdouts share no chunk with the training targets or their lookbacks")
+        print("✓ 24 h and 48 h holdouts share no chunk with the training targets or their lookback windows")
     return failed
 
 

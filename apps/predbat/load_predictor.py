@@ -303,6 +303,11 @@ class LoadPredictor:
         # and stays small even when the multi-step rollout has degenerated.
         self.rollout_mae = None
         self.pattern_mae = None
+        # The weights those scores were measured on, kept when the all-data pass has moved self.weights on from them by
+        # training on the validation hours too. The next training starts from these: starting from self.weights would
+        # score it on hours they have already been fitted to. None when self.weights are themselves the validated ones
+        self.validated_weights = None
+        self.validated_biases = None
         self.epochs_trained = 0
         self.model_initialized = False
         # Between trainings only float16 prediction copies of the weights are kept (release_training_state);
@@ -344,6 +349,7 @@ class LoadPredictor:
             self.v_biases.append(np.zeros_like(b))
 
         self.adam_t = 0
+        self.validated_weights = self.validated_biases = None
         self.model_initialized = True
         self.training_state_released = False
         self._forget_state_file()  # fresh weights: a file saved or loaded earlier holds another model
@@ -387,12 +393,13 @@ class LoadPredictor:
         """
         if not self.model_initialized or self.training_state_released or not self._state_file_matches():
             return False
-        moments = (self.m_weights or []) + (self.v_weights or []) + (self.m_biases or []) + (self.v_biases or [])
-        before = sum(array.nbytes for array in self.weights + self.biases + moments) + sum(array.nbytes for array in self.adam_buffers.values())
+        training_only = (self.m_weights or []) + (self.v_weights or []) + (self.m_biases or []) + (self.v_biases or []) + (self.validated_weights or []) + (self.validated_biases or [])
+        before = sum(array.nbytes for array in self.weights + self.biases + training_only) + sum(array.nbytes for array in self.adam_buffers.values())
         self.released_dtypes = [array.dtype for array in self.weights + self.biases]
         self.weights = [w.astype(INFERENCE_DTYPE) for w in self.weights]
         self.biases = [b.astype(INFERENCE_DTYPE) for b in self.biases]
         self.m_weights = self.v_weights = self.m_biases = self.v_biases = None
+        self.validated_weights = self.validated_biases = None
         self.adam_buffers = {}
         self.training_state_released = True
         after = sum(array.nbytes for array in self.weights + self.biases)
@@ -403,10 +410,10 @@ class LoadPredictor:
         """
         Bring back the full training state freed by release_training_state(), before training or saving.
 
-        Reloads the weights, biases, Adam moments and step count from the model file they were
-        saved to or loaded from, exactly as they were. If that file has gone, changed or cannot be
-        read, training carries on from the float16 weights cast back to their training dtypes,
-        with the moments starting from zero, and a warning is logged.
+        Reloads the weights, biases, Adam moments, step count and validated weights from the model
+        file they were saved to or loaded from, exactly as they were. If that file has gone, changed
+        or cannot be read, training carries on from the float16 weights cast back to their training
+        dtypes, with the moments starting from zero, and a warning is logged.
         """
         if not self.training_state_released:
             return
@@ -416,10 +423,12 @@ class LoadPredictor:
                 with np.load(self.state_filepath, allow_pickle=True) as data:
                     state = {name: [np.array(data["{}_{}".format(name, i)]) for i in range(layer_count)] for name in ("weight", "bias", "m_weight", "v_weight", "m_bias", "v_bias")}
                     adam_t = int(data["adam_t"][0])
+                    validated = self._read_validated_weights(data, layer_count)
                 if [w.shape for w in state["weight"]] == [w.shape for w in self.weights] and [b.shape for b in state["bias"]] == [b.shape for b in self.biases]:
                     self.weights, self.biases = state["weight"], state["bias"]
                     self.m_weights, self.v_weights, self.m_biases, self.v_biases = state["m_weight"], state["v_weight"], state["m_bias"], state["v_bias"]
                     self.adam_t = adam_t
+                    self.validated_weights, self.validated_biases = validated
                     self.training_state_released = False
                     return
         except Exception as e:
@@ -434,6 +443,13 @@ class LoadPredictor:
         self.v_biases = [np.zeros_like(b) for b in self.biases]
         self.adam_t = 0
         self.training_state_released = False
+
+    @staticmethod
+    def _read_validated_weights(data, layer_count):
+        """Return (weights, biases) of the validated model from an open model file, or (None, None) if it holds none."""
+        if "validated_weight_0" not in data:
+            return None, None
+        return [np.array(data["validated_weight_{}".format(i)]) for i in range(layer_count)], [np.array(data["validated_bias_{}".format(i)]) for i in range(layer_count)]
 
     def _reset_adam_optimizer(self):
         """
@@ -952,7 +968,7 @@ class LoadPredictor:
 
         return patterns
 
-    def _create_dataset(self, load_minutes, now_utc, pv_minutes=None, temp_minutes=None, import_rates=None, export_rates=None, time_decay_days=7, validation_holdout_hours=48):
+    def _create_dataset(self, load_minutes, now_utc, pv_minutes=None, temp_minutes=None, import_rates=None, export_rates=None, time_decay_days=7, validation_holdout_hours=48, train_on_holdout=False):
         """
         Create training dataset from load_minutes dict at CHUNK_MINUTES resolution.
 
@@ -961,8 +977,8 @@ class LoadPredictor:
         the next single chunk. Time features represent the TARGET chunk time.
 
         Validation uses the most recent validation_holdout_hours, and training everything older,
-        so no validation target is ever trained on. A training sample's lookback only reaches
-        further back in time, so it never sees the validation hours either.
+        so no validation target is trained on unless train_on_holdout is set. A training sample's
+        lookback only reaches further back in time, so it never sees the validation hours either.
 
         Args:
             load_minutes: Dict of {minute: kwh_per_5min} going backwards in time (pre-converted by load_ml_component)
@@ -973,6 +989,7 @@ class LoadPredictor:
             export_rates: Dict of {minute: rate_per_kwh}
             time_decay_days: Time constant for exponential decay weighting
             validation_holdout_hours: Hours of most recent data to hold out for validation
+            train_on_holdout: Put the validation hours in the training set as well, for the all-data pass
 
         Returns:
             X_train, y_train, train_weights, X_val, y_val
@@ -1008,8 +1025,9 @@ class LoadPredictor:
 
         # Validation window: most recent chunks (chunk_idx 0 … validation_end_chunk-1)
         validation_end_chunk = validation_holdout_hours * 60 // CHUNK_MINUTES
+        first_train_chunk = 0 if train_on_holdout else validation_end_chunk
 
-        self.log("ML Predictor: Creating dataset with {} hours of training data, {} hours validation".format((max_chunk_idx - validation_end_chunk) * CHUNK_MINUTES // 60, validation_holdout_hours))
+        self.log("ML Predictor: Creating dataset with {} hours of training data, {} hours validation".format((max_chunk_idx - first_train_chunk) * CHUNK_MINUTES // 60, 0 if train_on_holdout else validation_holdout_hours))
 
         # Build dense per-chunk channels and let sliding windows supply the feature rows.
         # Materialising the matrix stores every reading about LOOKBACK_STEPS times over; the
@@ -1044,7 +1062,7 @@ class LoadPredictor:
         if len(candidates):
             window_full = (counts[candidates + LOOKBACK_STEPS + 1] - counts[candidates + 1]) == LOOKBACK_STEPS
             # Hold the validation window out, as the daily-pattern baseline in _ar_rollout_diagnostic does (GH#6929)
-            train_targets = candidates[window_full & present[candidates] & (candidates >= validation_end_chunk)]
+            train_targets = candidates[window_full & present[candidates] & (candidates >= first_train_chunk)]
         else:
             train_targets = candidates
 
@@ -1482,12 +1500,14 @@ class LoadPredictor:
         ema_smoothing_alpha=0.3,
         huber_delta=1.35,
         progress_callback=None,
+        all_data_pass=True,
     ):
         """
         Train or fine-tune the model.
 
         Validation uses the most recent validation_holdout_hours, which training leaves out: the reported
         error, early stopping and the rollout diagnostic all score hours the weights have not been fitted to.
+        An all-data pass then trains on the validation hours too, for the number of epochs early stopping chose.
 
         Args:
             load_minutes: Dict of {minute: cumulative_kwh}
@@ -1496,7 +1516,7 @@ class LoadPredictor:
             temp_minutes: Dict of {minute: temperature_celsius} Temperature (backwards for history, negative for future)
             import_rates: Dict of {minute: rate_per_kwh} Import rates (backwards for history, negative for future)
             export_rates: Dict of {minute: rate_per_kwh} Export rates (backwards for history, negative for future)
-            is_initial: If True, initial training; else fine-tuning the existing weights. Both use the full history
+            is_initial: If True, initial training; else fine-tuning the existing weights. Both use the full dataset
             epochs: Number of training epochs
             time_decay_days: Time constant for sample weighting
             patience: Early stopping patience
@@ -1509,6 +1529,7 @@ class LoadPredictor:
             progress_callback: Called with no arguments once per epoch, so a caller whose liveness is
                                judged on how recently it reported success can stay alive through a
                                training run longer than that window. Exceptions are logged and swallowed
+            all_data_pass: If False, skip the pass over all the data and leave the model at the weights that were validated
 
         Returns:
             Validation MAE or None if training failed
@@ -1538,6 +1559,12 @@ class LoadPredictor:
         if X_val is None or len(X_val) == 0:
             self.log("Warn: ML Predictor: No validation data available")
             return None
+
+        # Carry on from the weights the last scores were measured on, not from the all-data pass that followed: that was
+        # trained on most of this run's validation hours, so nothing would beat it and the scores would be too good
+        if self.validated_weights is not None:
+            self.weights, self.biases = self.validated_weights, self.validated_biases
+            self.validated_weights = self.validated_biases = None
 
         # Normalize features and targets
         # On initial train: fit normalization from scratch
@@ -1592,62 +1619,17 @@ class LoadPredictor:
         # correctly weighted - we do NOT additionally scale inside _backward.
         sampling_probs = train_weights / train_weights.sum()
 
-        # Number of samples to draw per epoch is capped at MAX_BATCHES_PER_EPOCH * BATCH_SIZE.
-        # This keeps per-epoch cost constant regardless of how large the history is.
-        n_epoch_samples = min(MAX_BATCHES_PER_EPOCH * BATCH_SIZE, len(X_train_norm))
-        if len(X_train_norm) > MAX_BATCHES_PER_EPOCH * BATCH_SIZE:
+        n_epoch_samples = self._epoch_sample_count(X_train_norm)
+        if len(X_train_norm) > n_epoch_samples:
             self.log("ML Predictor: Large dataset ({} samples) - using importance sampling ({} samples/epoch, {} batches)".format(len(X_train_norm), n_epoch_samples, n_epoch_samples // BATCH_SIZE))
-
-        # Cosine LR schedule bounds
-        lr_max = self.learning_rate
-        lr_min = 0.1 * self.learning_rate
 
         # EMA accumulator for early-stopping metric (seeds on first epoch)
         ema_combined = None
+        best_epoch = 0  # Epochs the kept weights were trained for: 0 while none has beaten the starting weights
 
         for epoch in range(epochs):
-            # Cosine LR decay: lr_t decays from lr_max at epoch 0 to lr_min at the final epoch
-            if lr_decay == "cosine":
-                lr_t = lr_min + 0.5 * (lr_max - lr_min) * (1.0 + np.cos(np.pi * epoch / max(epochs - 1, 1)))
-            else:
-                lr_t = lr_max
-
-            # Draw samples with probability proportional to time-decay weights (with replacement).
-            # Recent data is sampled more often; old data still contributes but rarely.
-            sampled_indices = np.random.choice(len(X_train_norm), size=n_epoch_samples, replace=True, p=sampling_probs)
-            # Gather each batch as it is needed rather than materialising the whole epoch.
-            # When n_epoch_samples is close to (or equals) len(X_train_norm), an epoch-wide gather
-            # duplicates most/all of the feature matrix, and at the epoch boundary the previous
-            # gathered array can still be bound while the next is built, so two large copies may
-            # be live at once. Slicing sampled_indices per batch keeps the working set to a batch
-            # while selecting the same rows in the same order, so training is unchanged.
-            y_epoch = y_train_norm[sampled_indices]
-
-            # Mini-batch training
-            epoch_loss = 0
-            num_batches = 0
-
-            for batch_start in range(0, n_epoch_samples, BATCH_SIZE):
-                batch_end = min(batch_start + BATCH_SIZE, n_epoch_samples)
-                X_batch = X_train_norm[sampled_indices[batch_start:batch_end]]
-                y_batch = y_epoch[batch_start:batch_end]
-
-                # Forward pass (training=True enables dropout)
-                y_pred, activations, pre_activations, dropout_masks = self._forward(X_batch, training=True)
-
-                # Compute Huber loss for monitoring (in normalised space)
-                batch_loss = huber_loss(y_batch, y_pred, delta=huber_delta)
-                epoch_loss += batch_loss
-                num_batches += 1
-
-                # Backward pass - no additional sample_weights needed because importance
-                # is already encoded in the sampling distribution
-                weight_grads, bias_grads = self._backward(y_batch, activations, pre_activations, dropout_masks=dropout_masks, huber_delta=huber_delta)
-
-                # Adam update with current cosine LR
-                self._adam_update(weight_grads, bias_grads, lr=lr_t)
-
-            epoch_loss /= num_batches
+            lr_t = self._epoch_learning_rate(epoch, epochs, lr_decay)
+            epoch_loss = self._train_epoch(X_train_norm, y_train_norm, sampling_probs, lr_t, huber_delta)
 
             # Validation (training=False: no dropout for deterministic evaluation)
             val_pred, _, _, _ = self._forward(X_val_norm)
@@ -1675,16 +1657,7 @@ class LoadPredictor:
                 )
             )
 
-            # Heartbeat. A curriculum run is many passes of many epochs and routinely takes over an
-            # hour, but the caller only gets to mark itself healthy once the whole thing returns - so
-            # a component that is training perfectly well trips the liveness timeout and is reported
-            # dead. One call per epoch is a fine enough pulse and costs nothing. Guarded because a
-            # progress hook must never be able to abort an hour of training.
-            if progress_callback:
-                try:
-                    progress_callback()
-                except Exception as e:
-                    self.log("Warn: ML Predictor: progress callback raised {}, continuing training".format(e))
+            self._report_progress(progress_callback)
 
             # Early stopping uses EMA-smoothed combined metric so a single noisy epoch
             # cannot prematurely checkpoint a suboptimal set of weights.
@@ -1693,6 +1666,7 @@ class LoadPredictor:
                 best_combined = ema_combined
                 best_val_loss = val_mae
                 best_val_bias = val_bias_mean
+                best_epoch = epoch + 1
                 patience_counter = 0
                 # Checkpoint best weights, into the checkpoint's own arrays: a fresh copy each time would
                 # hold two full checkpoints at once while the old one is released. casting="no" makes a
@@ -1744,7 +1718,128 @@ class LoadPredictor:
         if ar_mae is not None and pattern_mae is not None:
             self.log("ML Predictor: Holdout rollout vs daily-pattern baseline: rollout_mae={:.4f} kWh pattern_mae={:.4f} kWh -> long-range forecast led by {}".format(ar_mae, pattern_mae, "daily pattern" if pattern_mae < ar_mae else "model"))
 
+        # Last, so that every score above describes weights the holdout was kept from
+        if all_data_pass and best_epoch:
+            full_result = self._create_dataset(
+                load_minutes,
+                now_utc,
+                pv_minutes=pv_minutes,
+                temp_minutes=temp_minutes,
+                import_rates=import_rates,
+                export_rates=export_rates,
+                time_decay_days=time_decay_days,
+                validation_holdout_hours=validation_holdout_hours,
+                train_on_holdout=True,
+            )
+            self._all_data_pass(*full_result[:3], best_epoch, lr_decay, huber_delta, progress_callback)
+
         return best_val_loss
+
+    def _epoch_learning_rate(self, epoch, epochs, lr_decay):
+        """Return the learning rate for one epoch: "cosine" decays it to a tenth by the last epoch, None keeps it constant."""
+        if lr_decay != "cosine":
+            return self.learning_rate
+        lr_min = 0.1 * self.learning_rate
+        return lr_min + 0.5 * (self.learning_rate - lr_min) * (1.0 + np.cos(np.pi * epoch / max(epochs - 1, 1)))
+
+    @staticmethod
+    def _epoch_sample_count(X):
+        """Return how many samples an epoch draws from X, capped so its cost is constant however long the history is."""
+        return min(MAX_BATCHES_PER_EPOCH * BATCH_SIZE, len(X))
+
+    def _train_epoch(self, X, y_norm, sampling_probs, lr, huber_delta):
+        """
+        Train the weights for one epoch of randomly drawn mini-batches.
+
+        Args:
+            X: WindowedFeatures with its normalisation set
+            y_norm: Normalised targets, one row per sample of X
+            sampling_probs: Probability of drawing each sample, proportional to its time-decay weight
+            lr: Learning rate for the epoch
+            huber_delta: Huber loss transition point in normalised target units
+
+        Returns:
+            Mean Huber loss over the epoch's batches, in normalised space
+        """
+        n_epoch_samples = self._epoch_sample_count(X)
+        # Draw samples with probability proportional to time-decay weights (with replacement).
+        # Recent data is sampled more often; old data still contributes but rarely.
+        sampled_indices = np.random.choice(len(X), size=n_epoch_samples, replace=True, p=sampling_probs)
+        # Gather each batch as it is needed rather than materialising the whole epoch.
+        # When n_epoch_samples is close to (or equals) len(X), an epoch-wide gather
+        # duplicates most/all of the feature matrix, and at the epoch boundary the previous
+        # gathered array can still be bound while the next is built, so two large copies may
+        # be live at once. Slicing sampled_indices per batch keeps the working set to a batch
+        # while selecting the same rows in the same order, so training is unchanged.
+        y_epoch = y_norm[sampled_indices]
+
+        epoch_loss = 0
+        num_batches = 0
+        for batch_start in range(0, n_epoch_samples, BATCH_SIZE):
+            batch_end = min(batch_start + BATCH_SIZE, n_epoch_samples)
+            X_batch = X[sampled_indices[batch_start:batch_end]]
+            y_batch = y_epoch[batch_start:batch_end]
+
+            # Forward pass (training=True enables dropout)
+            y_pred, activations, pre_activations, dropout_masks = self._forward(X_batch, training=True)
+
+            # Compute Huber loss for monitoring (in normalised space)
+            epoch_loss += huber_loss(y_batch, y_pred, delta=huber_delta)
+            num_batches += 1
+
+            # Backward pass - no additional sample_weights needed because importance
+            # is already encoded in the sampling distribution
+            weight_grads, bias_grads = self._backward(y_batch, activations, pre_activations, dropout_masks=dropout_masks, huber_delta=huber_delta)
+            self._adam_update(weight_grads, bias_grads, lr=lr)
+
+        return epoch_loss / num_batches
+
+    def _report_progress(self, progress_callback):
+        """
+        Call the caller's heartbeat, if it gave one, at the end of an epoch.
+
+        A curriculum run is many passes of many epochs and routinely takes over an hour, but the
+        caller only gets to mark itself healthy once the whole thing returns - so a component that
+        is training perfectly well trips the liveness timeout and is reported dead. One call per
+        epoch is a fine enough pulse and costs nothing. Guarded because a progress hook must never
+        be able to abort an hour of training.
+        """
+        if progress_callback:
+            try:
+                progress_callback()
+            except Exception as e:
+                self.log("Warn: ML Predictor: progress callback raised {}, continuing training".format(e))
+
+    def _all_data_pass(self, X, y, train_weights, epochs, lr_decay, huber_delta, progress_callback):
+        """
+        Train the validated weights on all the data, so the forecast has learnt from the newest hours too.
+
+        Holding the validation hours out keeps the scores honest but leaves out the hours a
+        fine-tune is for: on the one household measured, fine-tunes without this pass were about 4%
+        worse one step ahead on unseen hours than with it (GH#6929). There is nothing left to
+        validate on, so it runs for the number of epochs validation chose.
+
+        The weights it starts from are kept as validated_weights, for the next training to start from.
+
+        Args:
+            X, y, train_weights: The training set including the validation hours, from _create_dataset(train_on_holdout=True)
+            epochs: Number of epochs to train for
+            lr_decay, huber_delta, progress_callback: As for _train()
+        """
+        self.validated_weights, self.validated_biases = self.weights, self.biases
+        self.weights = [w.copy() for w in self.weights]
+        self.biases = [b.copy() for b in self.biases]
+        self._reset_adam_optimizer()
+
+        X.mean = self.feature_mean
+        X.std = self.feature_std
+        y_norm = self._normalize_targets(y, fit=False)
+        sampling_probs = train_weights / train_weights.sum()
+        epoch_loss = 0.0
+        for epoch in range(epochs):
+            epoch_loss = self._train_epoch(X, y_norm, sampling_probs, self._epoch_learning_rate(epoch, epochs, lr_decay), huber_delta)
+            self._report_progress(progress_callback)
+        self.log("ML Predictor: All-data pass over {} samples, validation hours included: {} epochs, huber_loss={:.4f}".format(len(X), epochs, epoch_loss))
 
     @staticmethod
     def _slice_data_dict(data_dict, start_minute, end_minute):
@@ -1801,7 +1896,7 @@ class LoadPredictor:
                   Pass 1/4: slice = oldest 1 week, holdout = most recent validation_holdout_hours of that slice
                   Pass 2/4: slice = oldest 2 weeks, holdout = most recent validation_holdout_hours of that slice
                   Pass 3/4: slice = oldest 3 weeks, holdout = most recent validation_holdout_hours of that slice
-                  Final 4/4: full data, holdout = most recent validation_holdout_hours
+                  Final 4/4: full data, holdout = most recent validation_holdout_hours, then the all-data pass
 
                 If there is insufficient data for even one intermediate pass (less than
         curriculum_window_days days of history), falls back to a single train() call.
@@ -1916,6 +2011,7 @@ class LoadPredictor:
                 norm_ema_alpha=norm_ema_alpha,
                 huber_delta=huber_delta,
                 progress_callback=progress_callback,
+                all_data_pass=False,  # the next pass has newer data anyway, and would validate on the hours this trained on
             )
 
             if pass_mae is None:
@@ -2223,6 +2319,11 @@ class LoadPredictor:
                 save_dict[f"m_bias_{i}"] = self.m_biases[i]
                 save_dict[f"v_bias_{i}"] = self.v_biases[i]
 
+            # Save the validated weights, which the next training starts from
+            for i, (w, b) in enumerate(zip(self.validated_weights or [], self.validated_biases or [])):
+                save_dict[f"validated_weight_{i}"] = w
+                save_dict[f"validated_bias_{i}"] = b
+
             save_dict["adam_t"] = np.array([self.adam_t])
 
             np.savez(filepath, **save_dict)
@@ -2288,6 +2389,10 @@ class LoadPredictor:
                 self.v_weights.append(data[f"v_weight_{i}"])
                 self.m_biases.append(data[f"m_bias_{i}"])
                 self.v_biases.append(data[f"v_bias_{i}"])
+
+            # A model saved before the holdout was held out has none (GH#6929). It is still used, so its first trainings
+            # start from weights fitted to part of the validation hours, until the whole holdout is newer than that model
+            self.validated_weights, self.validated_biases = self._read_validated_weights(data, layer_count)
 
             self.adam_t = int(data["adam_t"][0])
             self.training_state_released = False

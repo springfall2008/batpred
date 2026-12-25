@@ -367,7 +367,8 @@ def test_early_stopping_restores_the_best_epoch(my_predbat=None):
     predictor = LoadPredictor(log_func=logs.append, learning_rate=0.01, weight_decay=0.01, dropout_rate=0.1)
     # The heartbeat runs after each epoch's validation and before its checkpoint, so each snapshot is that epoch's weights
     record = lambda: snapshots.append([array.copy() for array in predictor.weights + predictor.biases])
-    predictor.train(load_data, now_utc, is_initial=True, epochs=40, time_decay_days=7, patience=2, progress_callback=record)
+    # Without the all-data pass, which trains on from the best epoch's weights
+    predictor.train(load_data, now_utc, is_initial=True, epochs=40, time_decay_days=7, patience=2, progress_callback=record, all_data_pass=False)
     ema = [float(match) for message in logs for match in re.findall(r"ema_combined=([0-9.]+)", message)]
     if load_predictor._ADAM_POOL is not None:
         print("ERROR: train() left the optimiser's thread pool running")

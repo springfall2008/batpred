@@ -33,7 +33,7 @@ def _same_bytes(a, b):
 
 def _training_state(predictor):
     """Every array of network and optimiser state, in a fixed order."""
-    return predictor.weights + predictor.biases + predictor.m_weights + predictor.v_weights + predictor.m_biases + predictor.v_biases
+    return predictor.weights + predictor.biases + predictor.m_weights + predictor.v_weights + predictor.m_biases + predictor.v_biases + (predictor.validated_weights or []) + (predictor.validated_biases or [])
 
 
 def _all_same(first, second):
@@ -53,7 +53,7 @@ def _trained(logs=None):
     ten times over was nearly all of this suite's run time. logs, if given, collects what the copy logs from here on.
     """
     if not _TRAINED:
-        now_utc = datetime.now(timezone.utc)
+        now_utc = datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc)  # fixed: the synthetic load follows the hour of day
         np.random.seed(42)
         load_data = _create_synthetic_load_data(n_days=5, now_utc=now_utc)
         predictor = LoadPredictor(log_func=lambda message: None, learning_rate=0.005)
@@ -86,8 +86,8 @@ def test_release_keeps_inference_weights_and_frees_training_state(my_predbat=Non
     if any(array.dtype != INFERENCE_DTYPE for array in predictor.weights + predictor.biases):
         print("ERROR: released weights are {}, expected {}".format(sorted({str(a.dtype) for a in predictor.weights + predictor.biases}), np.dtype(INFERENCE_DTYPE)))
         failed += 1
-    if any(group is not None for group in (predictor.m_weights, predictor.v_weights, predictor.m_biases, predictor.v_biases)) or predictor.adam_buffers:
-        print("ERROR: the moments or optimiser buffers were kept")
+    if any(group is not None for group in (predictor.m_weights, predictor.v_weights, predictor.m_biases, predictor.v_biases, predictor.validated_weights, predictor.validated_biases)) or predictor.adam_buffers:
+        print("ERROR: the moments, validated weights or optimiser buffers were kept")
         failed += 1
     after, _, _, _ = predictor._forward(probe)
     if after.dtype != np.float32 or not np.allclose(after, before, rtol=1e-2, atol=1e-3):

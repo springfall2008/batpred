@@ -357,7 +357,10 @@ def _test_slice_and_curriculum():
 
     # Two windows of history with intermediate passes capped to the last one.
     result = predictor.train_curriculum({minute: 0.1 for minute in range(5, 15 * 1440, 5)}, now, curriculum_window_days=1, curriculum_step_days=1, max_intermediate_passes=1)
-    assert result == 0.42 and len(calls) > 1
+    assert result == 0.42 and len(calls) == 3
+    # Only the last pass trains on its own holdout: an intermediate one would spoil the next pass's validation hours.
+    assert calls[1][1]["all_data_pass"] is False
+    assert calls[2][1].get("all_data_pass", True) is True
 
 
 def _test_restore_training_state_exception():
