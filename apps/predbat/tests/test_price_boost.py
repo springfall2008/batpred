@@ -24,6 +24,7 @@ class PriceTests(unittest.IsolatedAsyncioTestCase):
         self.ev = self.status.ev_chargers.add(connected=True, charge_point_id="c", session_active=True, status="SuspendedEV", current_limit_a=32, max_current_a=32)
         self.hub = SimpleNamespace(
             gateway_device_id="hub",
+            _price_boost=self.ctrl,
             _last_status=self.status,
             _last_ev_status=self.status,
             _inverter_slot_serials=["a"],
@@ -95,6 +96,52 @@ class PriceTests(unittest.IsolatedAsyncioTestCase):
         await self.tick(None, 60)
         self.assertEqual(self.actions, ["boost", "cancel"])
         self.assertEqual(self.hub._send_ev_command.await_args.args[1]["current_a"], 32)
+
+    async def test_backoff_cancels_and_restores_after_power_stops(self):
+        """A rate-limited poll must not block a cancellation mutation or raise the limit while drawing."""
+        self.events = [HOUR]
+        self.status.inverters[0].grid.power_w = -10000
+        await self.tick()
+        self.ev.current_limit_a = self.hub._send_ev_command.await_args.args[1]["current_a"]
+        await self.tick(seconds=60)
+        self.ev.power_w = 4000
+
+        async def backoff(query, context, returns_data=True):
+            """Mirror the Octopus poll backoff exemption for mutations."""
+            if returns_data:
+                return None
+            return await self.query(query, context)
+
+        self.api.async_graphql_query = backoff
+        await self.tick(None, 60)
+        self.assertEqual(self.actions, ["boost", "cancel"])
+        self.assertEqual(self.hub._send_ev_command.await_count, 1)
+        self.ev.power_w = 0
+        await self.tick(None, 60)
+        self.hub._send_ev_command.assert_awaited_with("c", {"action": "SetChargingProfile", "current_a": 32})
+        self.assertEqual(self.actions, ["boost", "cancel"])
+
+    async def test_failed_cancel_retains_ownership(self):
+        """Keep retrying a failed cancellation even if polling times out."""
+        await self.tick()
+        self.api.async_graphql_query = AsyncMock(side_effect=[TimeoutError(), None, None, {"updateBoostCharge": {"id": "id"}}])
+        await self.tick(None, 60)
+        self.assertTrue(self.ctrl.owner["boost"])
+        await self.tick(None, 60)
+        self.assertIsNone(self.ctrl.owner)
+        for call in self.api.async_graphql_query.await_args_list[1::2]:
+            self.assertIn("action: CANCEL", call.args[0])
+            self.assertFalse(call.kwargs["returns_data"])
+
+    async def test_plugged_but_vehicle_unavailable(self):
+        """An open Hub session cannot identify a guest or override a disconnected vehicle."""
+        self.events = [HOUR]
+        self.state = "SMART_CONTROL_NOT_AVAILABLE"
+        self.assertTrue(self.ev.session_active)
+        await self.tick()
+        self.assertEqual(self.actions, [])
+        self.hub._send_ev_command.assert_not_called()
+        self.assertIsNone(self.ctrl.owner)
 
     async def test_threshold_and_price_change(self):
         """Check threshold and price change."""

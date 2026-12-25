@@ -342,6 +342,8 @@ If the log gives that one charger two car numbers, one as `gateway` and one as `
 
 Use this option if Octopus controls the vehicle directly and you have one single-phase Hub charger. You need the Octopus API integration, an open charging session with the vehicle waiting, and a Hub that reports the current limit and whole-home grid import. Clear any recurring charger schedule first. Predbat can change the charger's current profile.
 
+A plugged-in cable alone is insufficient. If Octopus reports the registered vehicle as unavailable, Predbat skips the Boost. The Hub cannot verify which car is plugged in. Disable this option before a guest uses the charger, as any Boost request goes to the registered vehicle.
+
 To request a temporary Octopus Boost when import costs **4p/kWh or less**, add these settings under your existing Predbat entry in `apps.yaml`:
 
 ```yaml

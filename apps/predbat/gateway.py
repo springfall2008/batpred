@@ -535,13 +535,15 @@ class PriceBoost:
         if not owned or not api or not storage or hub._ev_control_read_only():
             return
         if owned["boost"]:
-            state = await self.state(api, owned["device"])
-            if not state:
-                hub.log("Warn: Cannot confirm that Price Boost has ended, check Octopus")
-                return
+            # Octopus suppresses polls during rate-limit backoff. Its command
+            # path remains available, so an unknown state must not block CANCEL.
+            try:
+                state = await self.state(api, owned["device"])
+            except (TimeoutError, OSError):
+                state = None
             if hub._ev_control_read_only():
                 return
-            if state == "BOOSTING":
+            if not state or state == "BOOSTING":
                 if not await self.supplier(api, owned["device"], "CANCEL"):
                     hub.log("Warn: Price Boost cancellation unconfirmed, check Octopus")
                     return
@@ -669,6 +671,7 @@ class GatewayMQTT(ComponentBase):
     gateway_live_display = False
     gateway_live_display_binding = None
     _integrated_energy = None
+    _price_boost = None
     _unavailable_inverters = ((), ())
     _discovery = {}  # replaced, never changed in place, so this default is not shared state
     _discovery_dirty = False
@@ -756,6 +759,7 @@ class GatewayMQTT(ComponentBase):
         self.gateway_display_only = parse_display_flag("gateway_display_only", gateway_display_only)
         self.gateway_evc_automatic = bool(gateway_evc_automatic)
         self.gateway_evc_control = bool(gateway_evc_control)
+        self._price_boost = PriceBoost()
         self.gateway_shared_ct = bool(gateway_shared_ct)
         self.gateway_integrate_power = bool(gateway_integrate_power)
         # Today's import, export and load integrated from power while gateway_integrate_power is on
@@ -1315,18 +1319,19 @@ class GatewayMQTT(ComponentBase):
     @writes
     async def _price_boost_tick(self, stopping=False):
         """Run the independent price exception without interrupting inverter management."""
-        components = getattr(self.base, "components", None)
-        if not components or self.gateway_display_only:
+        if self._price_boost is None or self.gateway_display_only:
+            return
+        components = self.base.components
+        if not components:
             return
         try:
-            if not hasattr(self, "_price_boost"):
-                self._price_boost = PriceBoost()
             if stopping and not self._price_boost.owner:
                 return
             threshold = None if stopping else self.get_arg("gateway_price_boost_pence", None, indirect=False)
-            mode = getattr(self.base, "predbat_mode", None)
-            if not self._auto_configured or not self._gateway_online or mode not in PREDBAT_MODE_OPTIONS or mode == PREDBAT_MODE_OPTIONS[PREDBAT_MODE_MONITOR]:
-                threshold = None
+            if threshold is not None:
+                mode = self.base.predbat_mode
+                if not self._auto_configured or not self._gateway_online or mode not in PREDBAT_MODE_OPTIONS or mode == PREDBAT_MODE_OPTIONS[PREDBAT_MODE_MONITOR]:
+                    threshold = None
             if threshold is None and self._price_boost.loaded and not self._price_boost.owner:
                 return
             await self._price_boost.tick(self, components.get_component("octopus"), components.get_component("storage"), threshold)

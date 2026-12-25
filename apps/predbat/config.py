@@ -3552,6 +3552,7 @@ APPS_SCHEMA = {
     "gateway_mqtt_host": {"type": "string", "empty": False, "description": "MQTT broker hostname used by Predbat Gateway."},
     "gateway_mqtt_port": {"type": "integer", "zero": False, "description": "MQTT broker port used by Predbat Gateway."},
     "gateway_mqtt_token": {"type": "string", "empty": False, "description": "Authentication token used by Predbat Gateway when connecting to its MQTT broker."},
+    "gateway_price_boost_pence": {"type": "float", "description": "Maximum import price in p/kWh for a temporary Octopus vehicle Boost with a Gateway charger. Omit to disable."},
     "gateway_shared_ct": {"type": "boolean", "description": "Treats inverters controlled through the Predbat Gateway as sharing one CT clamp, so the first inverter's grid power is used instead of adding every inverter's together (default true)."},
     "gateway_integrate_power": {"type": "boolean", "description": "Works out today's import, export and house load from the Predbat Gateway's power readings instead of its energy counters (default false)."},
     # User-maintained log/debug redaction denylist (GH#4770): literal strings to mask wherever a
