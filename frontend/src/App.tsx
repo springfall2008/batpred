@@ -600,6 +600,7 @@ function App() {
       detail={statusData.detail}
       debug={statusData.debug}
       running={statusData.is_running}
+      refreshing={statusData.refreshing}
       mode={statusData.mode}
       version={statusData.version}
       latestVersion={statusData.latest_version}

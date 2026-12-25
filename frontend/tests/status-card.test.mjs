@@ -76,3 +76,16 @@ test('a Predbat that is not running is shown as unhealthy, unless its status alr
     assert.doesNotMatch(html, /unhealthy/)
   }
 })
+
+test('after a restart the old status is shown as refreshing, not unhealthy or in error', () => {
+  for (const status of ['Charging', 'Error: no data']) {
+    const html = renderToStaticMarkup(React.createElement(loaded.default, {
+      status, running: false, refreshing: true, detail: 'target 80%', mode: 'Monitor', version: '', lastUpdated: null, configErrors: 0,
+      active: false, readOnly: false, statusNotify: false
+    }))
+    assert.match(html, /status-dot status-unknown/)
+    assert.ok(html.includes(`>${status} (refreshing)<`))
+    assert.match(html, /Predbat has restarted/)
+    assert.doesNotMatch(html, /unhealthy|target 80%/)
+  }
+})

@@ -480,7 +480,8 @@ On the modern interface's **Theme & UI** page, choose a **Default page** under *
 
 The Dashboard's status card shows Predbat's current status with its detail, such as the target, underneath. Hover over the status to see its debug text.
 
-- A red dot and **(unhealthy)** after the status mean Predbat isn't running normally, for example because a component has stopped or the status is over 15 minutes old. It can also show after a restart, until Predbat finishes its first run. The Components page and the log show more.
+- A red dot and **(unhealthy)** after the status mean Predbat isn't running normally, for example because a component has stopped or the status is over 15 minutes old. The Components page and the log show more.
+- After a restart, the last known status shows with a grey dot and **(refreshing)** until Predbat reports a new one, normally at the end of its first run.
 - **Config** gives the number of errors found in `apps.yaml`. Select it to open the Config page, which lists them.
 - While `apps.yaml` has errors, a warning triangle also shows beside the battery level in the menu, or in the bar at the top on a phone, on every page. It opens the same list.
 

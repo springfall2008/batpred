@@ -8,6 +8,7 @@ type StatusCardProps = {
   detail?: string
   debug?: string
   running?: boolean
+  refreshing?: boolean
   mode: string
   version: string
   latestVersion: string | null
@@ -79,6 +80,7 @@ function StatusCard({
   detail,
   debug,
   running = true,
+  refreshing = false,
   mode,
   version,
   latestVersion,
@@ -95,7 +97,7 @@ function StatusCard({
   onStatusNotifyChange,
   onUpdate
 }: StatusCardProps) {
-  const reportedHealth = getStatusHealth(status)
+  const reportedHealth = refreshing ? 'unknown' : getStatusHealth(status)
   // A warning, an error or a starting Predbat already says why it isn't running normally
   const unhealthy = !running && reportedHealth === 'ok'
   const statusHealth = unhealthy ? 'error' : reportedHealth
@@ -132,10 +134,14 @@ function StatusCard({
         <div className="status-card-status-row">
           <span className={`status-dot status-${statusHealth}`} />
 
-          <strong className="status-card-status" title={debug || undefined}>{status}{unhealthy && ' (unhealthy)'}</strong>
+          <strong className="status-card-status" title={debug || undefined}>{status}{refreshing ? ' (refreshing)' : unhealthy && ' (unhealthy)'}</strong>
         </div>
 
-        {detail && <div className="status-card-status-detail">{detail}</div>}
+        {(refreshing || detail) && (
+          <div className="status-card-status-detail">
+            {refreshing ? 'Predbat has restarted. The status updates when its first run finishes.' : detail}
+          </div>
+        )}
       </div>
 
       {/* Runtime/status information */}

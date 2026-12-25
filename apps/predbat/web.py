@@ -3117,6 +3117,9 @@ chart.render();
                 self.log("Error checking if Predbat is running: {}".format(e))
                 is_running = False
 
+            # Nothing recorded since startup, so Home Assistant still holds the status from before the restart
+            refreshing = self.base.current_status is None and not self.base.fatal_error
+
             # Time Predbat was last started
             last_started = self.get_state_wrapper(self.prefix + ".last_started", default=None)
 
@@ -3150,6 +3153,7 @@ chart.render();
                 "detail": detail,
                 "debug": str(debug or ""),
                 "is_running": is_running,
+                "refreshing": refreshing,
                 "last_updated": last_updated,
                 "last_started": last_started,
                 "version": THIS_VERSION_DISPLAY,
