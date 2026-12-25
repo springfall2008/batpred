@@ -65,6 +65,7 @@
 .config-help:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .popup.config-help-popup { --popup-width: min(22rem, 70vw); background: var(--color-text); color: var(--color-surface); font-size: 0.87rem; font-weight: 400; line-height: 1.35; }
 .config-table small { margin-top: 0.2rem; color: var(--color-text-muted); font-size: 0.82rem; line-height: 1.4; }
+.config-table small a { color: var(--color-current); overflow-wrap: anywhere; }
 .config-table td.is-changed { color: var(--color-warning-text); font-weight: 700; }
 .config-mobile-label { display: none; }
 

@@ -190,6 +190,18 @@ def run_power_chart_actual_tests(my_predbat):
         if plan_names != ["battery forecast", "grid forecast", "load forecast", "pv forecast"]:
             print(f"  ERROR: Power chart plan series should be named 'battery/pv/grid/load forecast', got {plan_names}")
             failed += 1
+        # The modern chart has the same actual lines, but keeps the sensor's own grid sign: its API sends the forecast grid that way too
+        print("Test: the modern power chart gets today's actual power, with grid import negative")
+        power_data = web.get_power_chart_data()
+        for name, key in (("battery", "battery"), ("pv", "solar"), ("grid", "grid"), ("load", "load")):
+            sign = -1.0 if name == "grid" else 1.0
+            want = {stamp: value * sign for stamp, value in captured[name + " actual"]["data"].items()}
+            if not want or power_data["actual"][key] != want:
+                print(f"  ERROR: modern power chart actual '{key}' should be {want}, got {power_data['actual'][key]}")
+                failed += 1
+        if list(power_data["actual"]["grid"].values())[-1] != 1.0 or power_data["series"]["grid"] != {plan_stamp: -0.5}:
+            print(f"  ERROR: exporting 1 kW now should be positive and a 0.5 kW import forecast negative, got {power_data}")
+            failed += 1
         if titles != ["Today and Best Forecast Power"]:
             print(f"  ERROR: Power chart title should be 'Today and Best Forecast Power', got {titles}")
             failed += 1
@@ -221,6 +233,10 @@ def run_power_chart_actual_tests(my_predbat):
         # No history at all (a fresh install, or the recorder excludes the sensors): the plan lines still draw
         print("Test: get_chart('Power') still draws the plan when no actual history is recorded")
         web.get_history_wrapper = lambda entity_id, *a, **kw: None
+        power_data = web.get_power_chart_data()
+        if not power_data["ready"] or any(power_data["actual"].values()):
+            print(f"  ERROR: the modern power chart should be ready with empty actual lines, got {power_data}")
+            failed += 1
         del web.render_chart
         html = web.get_chart("Power")
         if "name: 'battery forecast'," not in html or "actual" in html:
@@ -248,7 +264,7 @@ def run_web_charts_tests(my_predbat):
     forecast = {stamp: 21.5}
     entities = {"heating_test." + name: {"attributes": {"results": forecast}} for name in ("internal_temp", "external_temp", "target_temp", "heat_to_temp")}
     with (
-        patch.object(my_predbat, "predheat", SimpleNamespace(prefix="heating_test")),
+        patch.object(my_predbat, "predheat", SimpleNamespace(prefix="heating_test", display_unit="°F")),
         patch.object(my_predbat, "dashboard_values", {}),
         patch.object(my_predbat, "get_arg", return_value=True),
         patch.object(web, "get_state_wrapper", side_effect=lambda entity, attribute=None, default=None: entities.get(entity, {}).get("attributes", {}).get(attribute, default)),
@@ -259,6 +275,7 @@ def run_web_charts_tests(my_predbat):
             assert data["series"]["internal_forecast"] == forecast
             assert data["series"]["target"] == forecast and data["series"]["heat_to"] == forecast
             assert 20.5 in data["series"]["internal_actual"].values()
+            assert data["unit"] == "°F", "the Modern chart must label temperatures in PredHeat's own display unit"
             response = asyncio.run(web.html_api_chart_data(SimpleNamespace(query={"chart": "predheat"})))
             assert response.status == 200 and json.loads(response.text) == data
         with patch.object(my_predbat, "get_arg", return_value=False), patch.object(web, "get_history_wrapper") as history:
@@ -690,6 +707,25 @@ def run_web_charts_tests(my_predbat):
         if not marginal_data["levels"][0]["cheap"] or marginal_data["currency_unit"] != my_predbat.currency_symbols[1]:
             print(f"  ERROR: marginal cost metadata is incomplete: {marginal_data}")
             failed += 1
+
+        # The heatmaps: forecast windows without the history, on a scale wide enough for everything drawn on it
+        my_predbat.dashboard_values[my_predbat.prefix + ".soc_kw_best"] = {"attributes": {"results": {my_predbat.now_utc.strftime(TIME_FORMAT): 1.0}}}  # The classic page draws nothing without a plan
+        with patch.multiple(my_predbat, create=True, marginal_time_offsets=list(range(0, 13 * 60, 120)), rate_min=-2.0, rate_max=30.0, marginal_costs_min=10, marginal_costs_max=86):
+            marginal_data = web.get_marginal_costs_chart_data()
+            classic_html = web.get_chart("MarginalCosts")
+        windows = marginal_data["windows"]
+        if windows["times"] != time_labels or windows["grid_import"] != list(range(20, 27)) or windows["grid_export"] != list(range(5, 12)):
+            print(f"  ERROR: the marginal heatmap windows are wrong: {windows}")
+            failed += 1
+        if [level["forecast"] for level in marginal_data["levels"]] != [[kwh * 10 + index for index in range(7)] for kwh in (1, 2, 4, 8)]:
+            print(f"  ERROR: the marginal heatmap rows are wrong: {[level['forecast'] for level in marginal_data['levels']]}")
+            failed += 1
+        if (windows["range_min"], windows["range_max"]) != (-2.0, 86):
+            print(f"  ERROR: the marginal heatmap scale should span the rates and every marginal cost, got {windows['range_min']} to {windows['range_max']}")
+            failed += 1
+        if "from: -2.0, to: 15.6" not in classic_html:
+            print("  ERROR: the classic heatmaps should be coloured on the same scale")
+            failed += 1
     finally:
         my_predbat.dashboard_values = original_dashboard_values
         web.get_history_with_now_attrs = original_history_with_now_attrs
@@ -1016,6 +1052,30 @@ def run_web_predheat_chart_tests(my_predbat):
         plus_1h = list(captured.get("Internal Temp +1h", {}).keys())
         if len(plus_1h) != 1 or datetime.fromisoformat(plus_1h[0]) != my_predbat.midnight_utc + timedelta(hours=2):
             print(f"  ERROR: a +1h prediction recorded at 01:00 should be drawn at 02:00, the time it forecast, got {plus_1h}")
+            failed += 1
+
+        # -------------------------------------------------------------------------
+        print("Test: the Modern PredHeat charts return the classic charts' series")
+        with patch.object(my_predbat, "get_arg", return_value=True):
+            payloads = {name: json.loads(asyncio.run(web.html_api_chart_data(SimpleNamespace(query={"chart": name}))).text) for name in ("predheat", "predheat_cost", "predheat_calibration")}
+        for name, payload in payloads.items():
+            if payload["chart"] != name or not payload["ready"]:
+                print(f"  ERROR: the {name} chart should be ready, got {payload}")
+                failed += 1
+        series = payloads["predheat"]["series"]
+        if series["heat_to"] != {stamp_1h: None, stamp_2h: 21.0} or series["energy_forecast"] != {stamp_1h: 2.5, stamp_2h: 3.0} or list(series["energy_actual"].values()) != [1.5]:
+            print(f"  ERROR: the PredHeat chart JSON should carry heating energy, and null while the heating is off, got {series}")
+            failed += 1
+        cost = payloads["predheat_cost"]
+        if cost["series"] != {"cost_actual": {stamp_1h: 5.0}, "cost_forecast": {stamp_1h: 10.0, stamp_2h: 20.0}} or cost["unit"] != my_predbat.currency_symbols[1]:
+            print(f"  ERROR: the PredHeat cost chart JSON should plot cost_today and cost in the minor currency unit, got {cost}")
+            failed += 1
+        series = payloads["predheat_calibration"]["series"]
+        if [datetime.fromisoformat(stamp) for stamp in series["internal_h1"]] != [my_predbat.midnight_utc + timedelta(hours=2)] or list(series["internal_h1"].values()) != [19.9]:
+            print(f"  ERROR: a +1h prediction recorded at 01:00 should be drawn at 02:00 in the chart JSON, got {series['internal_h1']}")
+            failed += 1
+        if set(series) != {"internal_actual", "external_actual", "target_actual", "volume_actual", "energy_actual", "internal_h1", "internal_h2", "internal_h8", "energy_h1", "energy_h8"}:
+            print(f"  ERROR: the calibration chart JSON has the wrong series: {sorted(series)}")
             failed += 1
 
         # -------------------------------------------------------------------------

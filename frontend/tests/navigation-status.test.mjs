@@ -180,3 +180,22 @@ test('the open phone menu holds focus, and closing it hands the page and focus b
   link.props.onClick()
   assert.deepEqual(inert(), [false, false, false])
 })
+
+test('apps.yaml errors put a warning linked to Apps in the menu and on the phone top bar', () => {
+  const render = configErrors => {
+    const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
+    return nodes(loaded.default({ collapsed: false, layout: 'side', planStatus: 'ready', batterySoc: 50, socBoundaries: { low: 10, medium: 30 }, chatEnabled: false, version: '', configErrors }))
+  }
+  const warnings = tree => tree.filter(node => node.props?.className === 'navigation-config-warning')
+  assert.equal(warnings(render(0)).length, 0)
+  assert.equal(warnings(render(undefined)).length, 0)
+  const tree = render(2)
+  assert.equal(warnings(tree).length, 2)
+  for (const className of ['mobile-app-header', 'navigation-live-status']) {
+    const [parent] = tree.filter(node => node.props?.className === className)
+    const [warning] = warnings([parent.props.children].flat())
+    assert.equal(warning.props.href, './apps')
+    assert.equal(warning.props['aria-label'], 'apps.yaml has 2 errors')
+  }
+  assert.equal(warnings(render(1))[0].props['aria-label'], 'apps.yaml has 1 error')
+})
