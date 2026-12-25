@@ -5898,12 +5898,29 @@ chart.render();
             return web.json_response({"success": False, "message": "No path given"})
         return web.json_response({"success": True, "html": self.render_type(names[-1], value)})
 
-    def resolve_value_raw(self, arg, value):
-        if isinstance(value, str) and "{" in value:
+    def resolve_template(self, arg, value):
+        """
+        Fill in the {template} in an apps.yaml string for the Apps pages, with any credential it names masked.
+
+        Returns the text, or None when it cannot be filled in, and whether a credential was masked in it.
+        """
+        masked_args = mask_secret_args(self.args)
+        try:
             text = self.base.resolve_arg(arg, value, indirect=False, quiet=True)
-            if text is not None:
-                value = text
-            return value
+            masked = self.base.resolve_arg(arg, value, indirect=False, quiet=True, extra_args=masked_args)
+        except (ValueError, LookupError, AttributeError, TypeError):
+            # Free text can hold a brace that is not a template
+            return None, False
+        return masked, masked != text
+
+    def resolve_value_raw(self, arg, value):
+        """
+        Return the value the classic Apps page's editor starts from: a {template} filled in, or as
+        written when it names a credential, so that saving an edit cannot write the mask to apps.yaml.
+        """
+        if isinstance(value, str) and "{" in value:
+            text, masked = self.resolve_template(arg, value)
+            return value if text is None or masked else text
         elif isinstance(value, list):
             return [self.resolve_value_raw(arg, item) for item in value]
         elif isinstance(value, dict):
@@ -6021,7 +6038,7 @@ chart.render();
                 )
             row_id += 1
 
-        args = self.base.unmatched_args
+        args = mask_secret_args(self.base.unmatched_args)
         for arg in args:
             value = args[arg]
             raw_value = self.resolve_value_raw(arg, value)
@@ -6849,15 +6866,12 @@ chart.render();
         """
         details = {}
         if "{" in value:
-            try:
-                value = self.base.resolve_arg(arg, value, indirect=False, quiet=True)
-            except (ValueError, LookupError, AttributeError, TypeError):
-                # Free text can hold a brace that is not a template
-                value = None
+            value, masked = self.resolve_template(arg, value)
             if value is None:
                 return {"missing": True}
             details["resolved"] = value
-            if not isinstance(value, str):
+            # A masked text no longer names the entity it stands for
+            if masked or not isinstance(value, str):
                 return details
         # Only a setting that can be a sensor names an entity: gateway_mqtt_host = "mqtt.predbat.com" does not
         types = APPS_SCHEMA.get(arg, {}).get("type", "")

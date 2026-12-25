@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { loadTs } from './load-ts.mjs'
+import { renderToStaticMarkup } from 'react-dom/server'
+
+import { fakeHooks, loadTs, settle } from './load-ts.mjs'
 
 const load = name => loadTs(new URL(`../src/utils/${name}.ts`, import.meta.url), { Intl, URL })
 const apps = load('appsSettings')
@@ -112,6 +114,28 @@ test('Chat: a turn builds the transcript, and a retry throws away the half reply
   assert.equal(chat.isThinking(play([['user', { text: 'Hi' }], ['confirm', { call_id: 'c1' }]])), false)
 })
 
+test('Apps: a setting Predbat rejected can be changed, and one it does not recognise cannot', async () => {
+  const hooks = fakeHooks()
+  const wrong = name => ({ key: name, path: name, type: 'list', children: [{ path: `${name}[0]`, type: 'string', value: 'sensor.wrong', entity_id: 'sensor.wrong', missing: true }] })
+  const data = {
+    settings: [wrong('import_today'), { key: 'load_forecast', path: 'load_forecast', type: 'string', value: 'sensor.gone' }],
+    unmatched: [wrong('import_tody')],
+    errors: { import_today: 'Invalid entity_id', load_forecast: 'Invalid entity_id' },
+    plain_text_secrets: []
+  }
+  const { default: AppsPage } = loadTs(new URL('../src/pages/AppsPage.tsx', import.meta.url), {
+    Error, Promise, Object,
+    window: { addEventListener() {}, removeEventListener() {}, scrollTo() {} },
+    fetch: async url => ({ ok: true, json: async () => url.endsWith('/apps') ? data : {} }),
+    mocks: { react: hooks.react }
+  })
+  const render = () => { hooks.begin(); const tree = AppsPage(); hooks.flush(); return tree }
+  render()
+  await settle()
+  const buttons = [...renderToStaticMarkup(render()).matchAll(/aria-label="((?:Edit|Delete|Add to) [^"]+)"/g)].map(([, label]) => label)
+  assert.deepEqual(buttons.sort(), ['Add to import_today', 'Delete import_today Item 1', 'Edit import_today Item 1', 'Edit load_forecast'])
+})
+
 test('Chat: a stored conversation shows tool results, and approvals a restart lost', () => {
   const entries = chat.chatEntries({
     messages: [
@@ -124,6 +148,23 @@ test('Chat: a stored conversation shows tool results, and approvals a restart lo
   })
   same(entries.map(({ kind, status, approval }) => [kind, status ?? '', approval ?? '']), [['user', '', ''], ['tool', 'error', 'approved'], ['tool', 'running', ''], ['approval', 'unanswered', ''], ['error', '', '']])
   same(entries[1].args, { a: 1 })
+})
+
+test('Chat: an approval loaded while it waits leaves no stray tool call once answered', () => {
+  const call = (id) => ({ id, function: { name: 'set_config', arguments: '{}' } })
+  const stored = {
+    messages: [{ role: 'user', content: 'Q' }, { role: 'assistant', content: '', tool_calls: [call('t1'), call('t2')] }],
+    approvals: [{ call_id: 'c1', tool_call_id: 't1', name: 'set_config', status: 'pending' }]
+  }
+  const play = (events) => events.reduce((entries, [type, data]) => chat.applyChatEvent(entries, type, data), chat.chatEntries(stored)).map(({ kind, id, status, approval }) => [kind, id ?? '', status ?? '', approval ?? ''])
+  const second = [['tool_start', { call_id: 't2', name: 'set_config' }], ['tool_end', { call_id: 't2', ok: true }]]
+
+  // t2 is stored too, and must not be added again when its turn comes
+  same(play([]), [['user', '', '', ''], ['approval', 'c1', 'pending', ''], ['tool', 't2', 'running', '']])
+  same(play([['confirm_result', { call_id: 'c1', approved: true }], ['tool_start', { call_id: 't1', name: 'set_config' }], ['tool_end', { call_id: 't1', ok: true }], ...second]),
+    [['user', '', '', ''], ['approval', 'c1', 'approved', ''], ['tool', 't2', 'ok', ''], ['tool', 't1', 'ok', 'approved']])
+  same(play([['confirm_result', { call_id: 'c1', approved: false }], ...second]),
+    [['user', '', '', ''], ['approval', 'c1', 'rejected', ''], ['tool', 't2', 'ok', '']])
 })
 
 test('Chat: a reply cannot bring HTML, pictures or unsafe links', () => {

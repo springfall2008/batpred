@@ -161,6 +161,50 @@ def _check_apps_display(my_predbat):
     return failed
 
 
+def _check_template_secrets(my_predbat):
+    """Check no Apps page shows a credential that another setting's {template} names (#6999), returning the failure count."""
+    failed = 0
+    print("Test: a credential named by another setting's template stays hidden on both Apps pages")
+    secret = "sk-made-up-template-key"
+    web_interface = _reset_fixture(my_predbat)
+    web_interface.args.update({"octopus_api_key": secret, "device": "abc1", "note": "uses {octopus_api_key}", "nested": {"notes": ["{octopus_api_key}"]}, "plain": "id {device}", "brace": "{0} text"})
+    originals = {name: getattr(my_predbat, name, None) for name in ("args", "unmatched_args", "arg_errors", "arg_warnings")}
+    my_predbat.args = web_interface.args
+    my_predbat.unmatched_args = {"other": "re:{octopus_api_key}", "spare_api_key": secret}
+    my_predbat.arg_errors = {}
+    my_predbat.arg_warnings = {}
+    try:
+        served = {
+            "/api/apps": asyncio.run(web_interface.html_api_apps(FakeRequest({}))).text,
+            "/apps": asyncio.run(web_interface.html_apps(FakeRequest({}))).text,
+            "/apps_display": asyncio.run(web_interface.html_apps_display(FakeRequest({"path": "note", "value": "now {octopus_api_key}"}))).text,
+        }
+        for page, text in served.items():
+            if secret in text:
+                print("  ERROR: {} shows the credential".format(page))
+                failed += 1
+        if "now {}".format(SECRET_MASK) not in served["/apps_display"]:
+            print("  ERROR: expected /apps_display to mask the credential, got: {}".format(served["/apps_display"]))
+            failed += 1
+
+        settings = {node["key"]: node for node in json.loads(served["/api/apps"])["settings"]}
+        for name, expected in (("note", {"value": "uses {octopus_api_key}", "resolved": "uses " + SECRET_MASK}), ("plain", {"value": "id {device}", "resolved": "id abc1"}), ("brace", {"value": "{0} text", "missing": True})):
+            shown = {key: value for key, value in settings[name].items() if key not in ("key", "path", "type")}
+            if shown != expected:
+                print("  ERROR: expected /api/apps to describe {} as {}, got {}".format(name, expected, shown))
+                failed += 1
+
+        # The classic editor starts from this attribute: were it the masked text, saving an edit would write the mask to apps.yaml
+        for name, expected in (("note", "uses {octopus_api_key}"), ("plain", "id abc1"), ("brace", "{0} text")):
+            if 'data-arg-name="{}" data-original-value="{}"'.format(name, expected) not in served["/apps"]:
+                print("  ERROR: expected the classic editor to start {} from {!r}".format(name, expected))
+                failed += 1
+    finally:
+        for name, value in originals.items():
+            setattr(my_predbat, name, value)
+    return failed
+
+
 # A stand-in for the few browser features the /apps editor uses, then the editor driven through it
 EDITED_CELL_HARNESS = r"""
 const assert = require('node:assert');
@@ -838,6 +882,7 @@ def run_web_apps_edit_tests(my_predbat):
 
         failed += _check_edited_cell_js()
         failed += _check_apps_display(my_predbat)
+        failed += _check_template_secrets(my_predbat)
 
     finally:
         os.chdir(original_dir)
