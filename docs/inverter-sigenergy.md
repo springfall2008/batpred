@@ -106,6 +106,7 @@ Add the following automations to `automations.yaml` (or configure via the UI):
         {% set actual = states('select.sigen_plant_remote_ems_control_mode') %}
         {{ trigger.id != 'recheck'
            or (is_state('switch.sigen_plant_remote_ems_controlled_by_home_assistant', 'on')
+               and not is_state('switch.predbat_set_read_only', 'on') and 'Read-Only' not in states('predbat.status')
                and actual not in ['unknown', 'unavailable', want]) }}
   actions:
     # After a restart, give the Sigenergy integration time to load before writing to it
@@ -260,6 +261,7 @@ Add the following automations to `automations.yaml` (or configure via the UI):
       {% set actual = states('number.sigen_plant_ess_max_charging_limit') %}
       {{ trigger.id != 'recheck'
          or (is_state('switch.sigen_plant_remote_ems_controlled_by_home_assistant', 'on')
+             and not is_state('switch.predbat_set_read_only', 'on') and 'Read-Only' not in states('predbat.status')
              and actual | is_number and (actual | float(0) - want) | abs > 0.05) }}
   actions:
   # After a restart, give the Sigenergy integration time to load; give up rather than write to an unavailable entity
@@ -304,6 +306,7 @@ Add the following automations to `automations.yaml` (or configure via the UI):
       {% set actual = states('number.sigen_plant_ess_max_discharging_limit') %}
       {{ trigger.id != 'recheck'
          or (is_state('switch.sigen_plant_remote_ems_controlled_by_home_assistant', 'on')
+             and not is_state('switch.predbat_set_read_only', 'on') and 'Read-Only' not in states('predbat.status')
              and actual | is_number and (actual | float(0) - want) | abs > 0.05) }}
   actions:
   - wait_template: "{{ states('number.sigen_plant_ess_max_discharging_limit') not in ['unknown', 'unavailable'] }}"
@@ -327,6 +330,8 @@ look for sensor.sigen_plant_daily_consumed_energy (the name earlier versions of 
 *Note:* Each automation re-checks the plant every 5 minutes and writes again only if it doesn't match what Predbat asked for. Predbat can't see whether the plant took a command: it only sees the helper it wrote, and once that holds
 the right value nothing triggers the automation again. Without the re-check, one lost write lasts until Predbat next wants something different. That has happened after a Modbus error (see [batpred#6314](https://github.com/springfall2008/batpred/issues/6314)),
 and when Predbat restarted during a charge and set the helper to "Demand" and then back to "Charging" 0.1 seconds later: the plant stayed in "Maximum Self Consumption" for the rest of the cheap rate.
+The re-check stands down while Predbat is read-only, so that it doesn't undo changes you make by hand, or take control back from Axle during an event with **axle_control** on. Change "predbat" in those entity names if you use a different prefix.
+The mode re-check compares only the control mode, so it doesn't notice if just a cut-off or import limit write was lost.
 Predbat does notice when the battery isn't following the plan, and counts it in **predbat.control_failures**. To be told about it, add this automation:
 
 ```yaml
