@@ -1176,7 +1176,8 @@ class Fetch:
                 else:
                     age_days = min(age_days, age.days)
 
-                depths.append(history_depth_minutes(history[0], now_utc))
+                if mark_covered:
+                    depths.append(history_depth_minutes(history[0], now_utc))
                 import_today, _ = minute_data(
                     history[0],
                     max_days_previous if pad else age_days,
@@ -1192,7 +1193,8 @@ class Fetch:
                     can_modify_history=True,  # history is not accessed after this point, so minute_data can freely modify it
                 )
             else:
-                depths.append(0)
+                if mark_covered:
+                    depths.append(0)
                 if not required:
                     # Optional data - Home Assistant simply has no history for this entity, which is
                     # normal when its recorder isn't configured to store it, so don't cry wolf

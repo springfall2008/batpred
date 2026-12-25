@@ -365,9 +365,11 @@ class MinuteArray:
         return range(len(self._data))
 
     def copy(self):
-        """Copy the values and preserve the missing sensor marker on a partial load history."""
+        """Copy the values and preserve the markers: a missing sensor in a partial load history, and how far back the series was read."""
         new = MinuteArray.__new__(MinuteArray)
         new._data = array.array("d", self._data)
+        if self.covered_minutes is not None:
+            new.covered_minutes = self.covered_minutes
         if getattr(self, "missing_load_sensor", False):
             new.missing_load_sensor = True
         return new

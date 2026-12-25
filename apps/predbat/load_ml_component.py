@@ -374,12 +374,22 @@ class LoadMLComponent(ComponentBase):
 
         load_power includes the car, so when Home Assistant is down while the car charges the fill adds the charging, and the
         car series, as good as flat over the same gap, cannot take it out. A gap is a flat run of the measured load long
-        enough for the fill to act on. It is unmetered from the first step where the filled load still holds the charging
-        seen just before the gap but the car's meter does not, through to its end. A car whose meter kept going, or that had
-        really stopped, is left alone. The steps at either side of the unmetered part are only partly in it, so go with it.
+        enough for the fill to act on. It is unmetered from the step where the car's meter stops, through to its end, if the
+        filled load does not drop with the meter: over the next half hour it still holds most of the charging seen just before
+        the gap, on top of what the house was using then. A car whose meter kept going, or that had really stopped, is left
+        alone. The steps at either side of the unmetered part are only partly in it, so go with it.
 
         Returns {minute: the charging in that step in kWh}.
         """
+
+        def car_step(minute):
+            """The car's metered energy in one step."""
+            return self.get_from_incrementing(car_energy, minute, PREDICT_STEP)
+
+        def other_load(minutes):
+            """The mean energy a step in the filled load that the car's meter does not account for."""
+            return sum(self.get_from_incrementing(load_filled, minute, PREDICT_STEP) - car_step(minute) for minute in minutes) / len(minutes)
+
         gap_size = max(self.get_arg("load_filter_threshold", self.plan_interval_minutes), PREDICT_STEP)
         unmetered = {}
         gap = []
@@ -390,10 +400,15 @@ class LoadMLComponent(ComponentBase):
             # The gap can also take in part of the step at each end, which is then not flat
             if gap and (len(gap) + 2) * PREDICT_STEP > gap_size:
                 newest, oldest = gap[0], gap[-1]
-                charging = max(self.get_from_incrementing(car_energy, oldest + before, PREDICT_STEP) for before in range(PREDICT_STEP, 30 + PREDICT_STEP, PREDICT_STEP))
+                # The half hour before the gap; a gap that reaches the oldest load has none, and is not filled either
+                before = range(oldest + PREDICT_STEP, min(oldest + PREDICT_STEP + 30, max_minute), PREDICT_STEP)
+                charging = max((car_step(step) for step in before), default=0.0)
                 if charging >= GAP_CHARGING_MIN_KW * PREDICT_STEP / 60.0:
+                    house = max(other_load(before), 0.0)
                     for step in reversed(gap):
-                        if self.get_from_incrementing(car_energy, step, PREDICT_STEP) < charging / 2 <= self.get_from_incrementing(load_filled, step, PREDICT_STEP):
+                        # Only where the meter stops, so load the house adds later is not taken for a car that had stopped
+                        meter_stops = car_step(step) < charging / 2 and (step == oldest or car_step(step + PREDICT_STEP) >= charging / 2)
+                        if meter_stops and other_load(range(step, max(step - 30, newest - PREDICT_STEP), -PREDICT_STEP)) >= house + charging / 2:
                             for unmetered_step in range(max(newest - PREDICT_STEP, 0), step + 2 * PREDICT_STEP, PREDICT_STEP):
                                 unmetered[unmetered_step] = charging
                             break
