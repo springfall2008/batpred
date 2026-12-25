@@ -670,6 +670,8 @@ class Compare:
             # Whatever a badly configured rate raises, it must only cost this tariff its result: letting it out
             # ended the whole comparison, so the tariffs after it kept (and could be named best on) old results
             self.log("Warn: Error fetching rates during comparison of tariff {}: {}: {}".format(tariff, type(e).__name__, e))
+            # On the status sensor as well, as basic_rates() does for a bad time: only logged, a tariff that never fetches goes unnoticed
+            self.pb.record_status("Warn: Compare could not fetch rates for tariff {}: {}: {}".format(tariff_id, type(e).__name__, e), had_errors=True)
             return {}
 
         # Reset totals
@@ -817,7 +819,8 @@ class Compare:
             result = self.get_comparison(tariff_id)
 
             if result:
-                cost = result.get("cost", 0)
+                # A tariff whose rates could not be fetched has no cost, which is not the same as costing 0p
+                cost = result.get("cost", "unknown")
                 # str(): a numeric name saved before names were normalised (#5472) must not crash startup
                 name = str(result.get("name", ""))
                 attributes = {
@@ -1013,9 +1016,9 @@ class Compare:
                     if result_data:
                         results[tariff_id] = result_data
                     elif result_data is not None:
-                        # The tariff failed. Storing the empty result published it as costing 0p, and keeping the
-                        # previous one would go on comparing an out of date cost with today's
-                        results.pop(tariff_id, None)
+                        # The tariff failed. Its old figures must not be compared with today's, so keep only the name:
+                        # publish_data() then publishes no cost, and sets the entity_id its history is read by
+                        results[tariff_id] = {"name": tariff["name"]}
                 finally:
                     # Restore hardware settings after each tariff so overrides don't bleed into the next tariff;
                     # in a finally so a raised run_single() can't leave compare values applied to the live instance

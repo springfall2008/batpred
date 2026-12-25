@@ -78,6 +78,7 @@ class _FakePredbat:
         self.args = {}
         self.published = []
         self.logs = []
+        self.statuses = []
 
     def log(self, msg):
         """Record log messages so tests can assert on the warnings compare emits."""
@@ -95,6 +96,10 @@ class _FakePredbat:
     def dashboard_item(self, entity, state=None, attributes=None, app=None):
         """Record what would have been published to HA."""
         self.published.append({"entity": entity, "state": state, "attributes": attributes})
+
+    def record_status(self, message, debug="", had_errors=False, notify=False, extra=""):
+        """Record what would have been shown on the status sensor."""
+        self.statuses.append((message, had_errors))
 
 
 def _make_compare():
@@ -191,13 +196,14 @@ def test_run_all_contains_failed_tariff(my_predbat):
 
     An unquoted time in compare_list raised AttributeError, which run_single() did not contain: every nightly
     comparison ended there, and a later tariff stayed "best" on a result two months old. A failure that was
-    contained stored an empty result, which publish_data() then published as costing 0p.
+    contained stored an empty result, which publish_data() then published as costing 0p. The failed tariff must
+    also stop being shown as best, and keep the entity_id that the Compare pages read its history by.
     """
     saved_compare_list = my_predbat.args.get("compare_list")
     saved_plan_valid = my_predbat.plan_valid
     my_predbat.args["compare_list"] = [{"id": "bad", "name": "Bad"}, {"id": "good", "name": "Good"}]
     comparison = Compare(my_predbat)
-    comparison.comparisons = {"bad": {"name": "Bad", "cost": 1.0, "metric": 1.0, "date": "2026-10-25 00:00:00"}, "good": {"name": "Good", "cost": 5.0, "metric": 5.0, "date": "2026-10-25 00:00:00"}}
+    comparison.comparisons = {"bad": {"name": "Bad", "cost": 1.0, "metric": 1.0, "best": True, "date": "2026-10-25 00:00:00"}, "good": {"name": "Good", "cost": 5.0, "metric": 5.0, "date": "2026-10-25 00:00:00"}}
     published = {}
 
     def fetch_rates(tariff, *args, **kwargs):
@@ -212,13 +218,16 @@ def test_run_all_contains_failed_tariff(my_predbat):
     comparison.recompute_car_charging = lambda slots: None
     comparison.run_scenario = lambda end_record: {"cost": 9.0, "metric": 9.0, "soc": 1.0, "date": "2026-12-25 00:00:00"}
     comparison.save_yaml = lambda: None
-    comparison.dashboard_item = lambda entity_id, state, attributes: published.update({entity_id: state})
+    comparison.dashboard_item = lambda entity_id, state, attributes: published.update({entity_id: (state, attributes.get("best"))})
+    my_predbat_record_status = my_predbat.record_status
+    my_predbat.record_status = lambda *args, **kwargs: None
     error = None
     try:
         comparison.run_all(fetch_sensor=False)
     except Exception as exc:
         error = exc
     finally:
+        my_predbat.record_status = my_predbat_record_status
         my_predbat.plan_valid = saved_plan_valid
         if saved_compare_list is None:
             my_predbat.args.pop("compare_list", None)
@@ -227,10 +236,12 @@ def test_run_all_contains_failed_tariff(my_predbat):
 
     good = comparison.comparisons.get("good", {})
     bad_entity = "{}.compare_tariff_bad".format(comparison.prefix)
-    if error is not None or "bad" in comparison.comparisons or good.get("cost") != 9.0 or not good.get("best") or bad_entity in published:
+    good_entity = "{}.compare_tariff_good".format(comparison.prefix)
+    expected_bad = {"name": "Bad", "best": False, "entity_id": bad_entity}
+    if error is not None or comparison.comparisons.get("bad") != expected_bad or good.get("cost") != 9.0 or published != {bad_entity: ("unknown", False), good_entity: (9.0, True)}:
         print("ERROR: a failed tariff should only lose its own result, got {!r} / {} / published {}".format(error, comparison.comparisons, published))
         return 1
-    print("PASS: run_all() drops a failed tariff's result and still compares the rest")
+    print("PASS: run_all() drops a failed tariff's figures and still compares the rest")
     return 0
 
 
@@ -1767,6 +1778,8 @@ def test_compare(my_predbat):
     result = cmp.run_single({"name": "T", "id": "t"}, {}, {}, 48 * 60, fetch_sensor=False)
     if result != {} or not any("Error fetching rates during comparison" in message for message in logged):
         t40_errors.append("a ValueError should be contained to an empty result, got {} / {}".format(result, logged))
+    if pb.statuses != [("Warn: Compare could not fetch rates for tariff t: ValueError: bad rates", True)]:
+        t40_errors.append("a contained failure should be shown on the status sensor, got {}".format(pb.statuses))
     if t40_errors:
         for error in t40_errors:
             print("ERROR T40: {}".format(error))
