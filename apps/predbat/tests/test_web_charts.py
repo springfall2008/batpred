@@ -190,6 +190,18 @@ def run_power_chart_actual_tests(my_predbat):
         if plan_names != ["battery forecast", "grid forecast", "load forecast", "pv forecast"]:
             print(f"  ERROR: Power chart plan series should be named 'battery/pv/grid/load forecast', got {plan_names}")
             failed += 1
+        # The modern chart has the same actual lines, but keeps the sensor's own grid sign: its API sends the forecast grid that way too
+        print("Test: the modern power chart gets today's actual power, with grid import negative")
+        power_data = web.get_power_chart_data()
+        for name, key in (("battery", "battery"), ("pv", "solar"), ("grid", "grid"), ("load", "load")):
+            sign = -1.0 if name == "grid" else 1.0
+            want = {stamp: value * sign for stamp, value in captured[name + " actual"]["data"].items()}
+            if not want or power_data["actual"][key] != want:
+                print(f"  ERROR: modern power chart actual '{key}' should be {want}, got {power_data['actual'][key]}")
+                failed += 1
+        if list(power_data["actual"]["grid"].values())[-1] != 1.0 or power_data["series"]["grid"] != {plan_stamp: -0.5}:
+            print(f"  ERROR: exporting 1 kW now should be positive and a 0.5 kW import forecast negative, got {power_data}")
+            failed += 1
         if titles != ["Today and Best Forecast Power"]:
             print(f"  ERROR: Power chart title should be 'Today and Best Forecast Power', got {titles}")
             failed += 1
@@ -201,6 +213,10 @@ def run_power_chart_actual_tests(my_predbat):
         # No history at all (a fresh install, or the recorder excludes the sensors): the plan lines still draw
         print("Test: get_chart('Power') still draws the plan when no actual history is recorded")
         web.get_history_wrapper = lambda entity_id, *a, **kw: None
+        power_data = web.get_power_chart_data()
+        if not power_data["ready"] or any(power_data["actual"].values()):
+            print(f"  ERROR: the modern power chart should be ready with empty actual lines, got {power_data}")
+            failed += 1
         del web.render_chart
         html = web.get_chart("Power")
         if "name: 'battery forecast'," not in html or "actual" in html:

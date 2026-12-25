@@ -138,8 +138,8 @@ const comparisonOptions: Array<LegendItem & { key: ComparisonKey }> = [
   }
 ]
 
-// Apart from the kWh lines' colours, so two batteries can be compared at a glance
-const inverterColours = ['#16a34a', '#db2777', '#0d9488', '#a16207', '#4f46e5', '#be123c']
+// Unlike the kWh lines' colours, so a battery is not mistaken for one of them
+const inverterColours = ['#16a34a', '#db2777', '#0d9488', '#a16207']
 
 function inverterItem(id: number, index: number): LegendItem {
   return {

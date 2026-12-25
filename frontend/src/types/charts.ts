@@ -27,6 +27,8 @@ export type BatteryChartData = {
 export type PowerChartSeries = {
   battery: TimestampSeries
   solar: TimestampSeries
+  /** The solar forecast less what the plan expects to lose to the inverter or export limit. */
+  solar_after_clipping?: TimestampSeries
   grid: TimestampSeries
   load: TimestampSeries
   iboost_energy: TimestampSeries
@@ -37,6 +39,8 @@ export type PowerChartData = {
   ready: boolean
   generated_at: string
   series: PowerChartSeries
+  /** Measured power since midnight, with the forecast's signs. A sensor with no recorded history is empty. */
+  actual?: Partial<Record<'battery' | 'solar' | 'grid' | 'load', TimestampSeries>>
 }
 
 export type CostChartSeries = {

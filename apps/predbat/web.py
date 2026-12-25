@@ -4432,7 +4432,7 @@ chart.render();
         }
 
     def get_power_chart_data(self):
-        """Return Predbat's optimised power forecast for the modern chart."""
+        """Return today's actual power and Predbat's optimised power forecast for the modern chart."""
         now_str = self.now_utc.strftime(TIME_FORMAT)
         predicted_grid = self.get_entity_results(self.prefix + ".grid_power_best")
         series = {
@@ -4447,12 +4447,18 @@ chart.render();
             # each interval's change to kW before drawing it on the power axis.
             "iboost_energy": self.get_entity_results(self.prefix + ".iboost_best"),
         }
+        ready = any(series[key] for key in ("battery", "solar", "grid", "load"))
+        # grid_power is already negative for import, so unlike the classic chart it is not negated. The page asks every
+        # few seconds until there is a forecast, so the history is only read once there is one.
+        entities = {"battery": "battery_power", "solar": "pv_power", "grid": "grid_power", "load": "load_power"}
+        actual = {name: self.get_power_today("{}.{}".format(self.prefix, entity)) for name, entity in entities.items()} if ready else {}
 
         return {
             "chart": "power",
-            "ready": any(series[key] for key in ("battery", "solar", "grid", "load")),
+            "ready": ready,
             "generated_at": now_str,
             "series": series,
+            "actual": actual,
         }
 
     def get_cost_chart_data(self):
