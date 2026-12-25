@@ -206,7 +206,7 @@ Choose **Add entity** to show more entities on the same page. Those with the sam
 
 **Download CSV** saves the table's half-hour rows, without the hidden ones.
 
-You can also change a switch, number or select there. The control only appears for Predbat's own settings and the entities of its active components, because Predbat ignores changes to anything else.
+You can also change a switch, number or select there. The control only appears for Predbat's own settings and the entities of its active components, because Predbat ignores changes to anything else. The classic page also shows a control for other entities, but changing one there has no effect.
 
 If a chart starts later than the range you chose, Home Assistant has no older history for that entity.
 

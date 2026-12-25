@@ -244,6 +244,16 @@ def run_web_entity_history_tests(my_predbat):
             check(f"body {body}", post(body), (400, "error"))
         check("nothing changed", changes, [])
 
+        for limits, value, expected in (((0.0, 9.5), 10, "at least 0 and at most 9.5"), ((None, 100.0), 101, "at most 100"), ((-5.0, None), -6, "at least -5")):
+            web.get_entity_control = lambda entity_id, limits=limits: {"type": "number", "min": limits[0], "max": limits[1], "step": None, "options": []}
+            try:
+                asyncio.run(web.set_entity_value("input_number.keep", value))
+                message = None
+            except ValueError as e:
+                message = str(e)
+            check(f"message for limits {limits}", message, f"The value must be {expected}")
+        del web.get_entity_control
+
         print("Test: the classic form makes the same checks, so a blank number is no longer saved as 0")
         for value, expected in (("", []), ("abc", []), ("3.5", [("input_number.keep", 3.5)])):
             changes.clear()
