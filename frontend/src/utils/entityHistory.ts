@@ -1,6 +1,15 @@
 /** An entity to show, by its state (attribute null) or by one of its attributes. */
 export type EntitySelection = { entity_id: string, attribute: string | null }
 
+/** How an entity can be changed. min, max and step are for a number, options for a select. */
+export type EntityControlInfo = {
+  type: 'toggle' | 'number' | 'select'
+  min: number | null
+  max: number | null
+  step: number | null
+  options: string[]
+}
+
 export type HistoryEntity = {
   entity_id: string
   name: string
@@ -8,6 +17,8 @@ export type HistoryEntity = {
   state: string | null
   last_updated: string | null
   attributes: Record<string, string>
+  /** null when the entity can't be changed, or Predbat would not act on the change */
+  control: EntityControlInfo | null
 }
 
 /** A run of time spent in one state: start and end in ms, and the state. */

@@ -3,13 +3,14 @@ import { useCallback, useEffect, useState } from 'react'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faArrowLeft, faRotate } from '@fortawesome/free-solid-svg-icons'
 
+import EntityControl from '../components/EntityControl'
 import { HistoryLineChart, HistoryTimelineChart } from '../components/EntityHistoryCharts'
 import EntityHistoryTable from '../components/EntityHistoryTable'
 import { HISTORY_DAYS, historyQuery, parseHistoryQuery, type EntityHistoryData } from '../utils/entityHistory'
 
 import './EntityHistoryPage.css'
 
-/** Chart and list the history of the entity in the page address. */
+/** Chart and list the history of the entity in the page address, with a control to change it. */
 export default function EntityHistoryPage() {
   const [{ selections, days }, setChoice] = useState(() => parseHistoryQuery(window.location.search))
   const [data, setData] = useState<EntityHistoryData | null>(null)
@@ -68,6 +69,7 @@ export default function EntityHistoryPage() {
         <div className="entity-history-card entity-history-current">
           <strong>{single.state === null ? 'Unavailable' : `${single.state}${single.unit ? ` ${single.unit}` : ''}`}</strong>
           {single.last_updated && <span>Updated {new Date(single.last_updated).toLocaleString()}</span>}
+          <EntityControl entity={single} onSaved={refresh} />
           {Object.keys(single.attributes).length > 0 && (
             <details>
               <summary>Attributes</summary>

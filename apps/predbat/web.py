@@ -1273,6 +1273,7 @@ class WebInterface(ComponentBase):
         app.router.add_get("/api/log", self.html_api_get_log)
         app.router.add_get("/api/entities", self.html_api_get_entities)
         app.router.add_get("/api/entity_history", self.html_api_entity_history)
+        app.router.add_post("/api/entity", self.html_api_entity_post)
         app.router.add_get("/api/config", self.html_api_config)
         app.router.add_post("/api/config", self.html_config_post)
         app.router.add_get("/api/components", self.html_api_components)
@@ -2113,6 +2114,7 @@ class WebInterface(ComponentBase):
                     "state": None if current.get("state") is None else entity_value_text(current["state"]),
                     "last_updated": current.get("last_updated"),
                     "attributes": {attribute: entity_value_text(current["attributes"][attribute]) for attribute in self.get_entity_attributes(entity_id)},
+                    "control": self.get_entity_control(entity_id) if self.is_entity_handled(entity_id) else None,
                 }
             )
 
@@ -2395,28 +2397,8 @@ class WebInterface(ComponentBase):
             entity_id = postdata.get("entity_id", "")
             new_value = postdata.get("value", "")
             days = postdata.get("days", "7")
-            attributes = self.base.dashboard_values.get(entity_id, {}).get("attributes", {})
-
             if entity_id:
-                # Determine entity type from entity_id domain
-                domain = entity_id.split(".")[0] if "." in entity_id else ""
-
-                # Convert value based on entity type
-                if domain in ["switch", "input_boolean"]:
-                    # For toggle switches, check if value is 'on' or 'off'
-                    new_value = new_value.lower() == "on"
-                elif domain in ["number", "input_number"]:
-                    try:
-                        new_value = float(new_value) if new_value else 0.0
-                    except ValueError:
-                        new_value = 0.0
-                elif domain in ["select", "input_select"]:
-                    # Keep as string for select entities
-                    pass
-
-                # Set the entity state
-                await self.set_state_external(entity_id, new_value, attributes=attributes)
-                self.log(f"Entity {entity_id} updated to {new_value} via web interface")
+                await self.set_entity_value(entity_id, new_value)
 
         except Exception as e:
             self.log(f"Error updating entity value: {e}")
@@ -2424,6 +2406,83 @@ class WebInterface(ComponentBase):
         # Redirect back to entity page with same parameters
         redirect_url = f"./entity?entity_id={entity_id}&days={days}"
         raise web.HTTPFound(redirect_url)
+
+    async def html_api_entity_post(self, request):
+        """
+        JSON API to change a switch, number or select: {"entity_id": ..., "value": ...}
+        """
+        try:
+            data = await request.json()
+            entity_id, value = str(data["entity_id"]), data["value"]
+        except (ValueError, KeyError, TypeError):
+            return web.json_response({"result": "error", "error": "Expected an entity_id and a value"}, status=400)
+        try:
+            if not self.is_entity_handled(entity_id):
+                raise ValueError(f"Predbat does not act on changes to {entity_id}")
+            await self.set_entity_value(entity_id, value)
+        except ValueError as e:
+            return web.json_response({"result": "error", "error": str(e)}, status=400)
+        except Exception as e:
+            self.log(f"Error updating entity value: {e}")
+            return web.json_response({"result": "error", "error": str(e)}, status=500)
+        return web.json_response({"result": "ok"})
+
+    async def set_entity_value(self, entity_id, value):
+        """
+        Change a switch, number or select as a user, or raise ValueError saying why the value was refused
+        """
+        control = self.get_entity_control(entity_id)
+        if control is None:
+            raise ValueError(f"{entity_id} cannot be changed")
+
+        if control["type"] == "toggle":
+            states = {"on": True, "true": True, "off": False, "false": False}
+            if str(value).lower() not in states:
+                raise ValueError("The value must be on or off")
+            value = states[str(value).lower()]
+        elif control["type"] == "number":
+            # Refused rather than read as 0, which would be a real setting
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                value = math.nan
+            if not math.isfinite(value):
+                raise ValueError("The value must be a number")
+            if (control["min"] is not None and value < control["min"]) or (control["max"] is not None and value > control["max"]):
+                raise ValueError(f"The value must be from {control['min']} to {control['max']}")
+        else:
+            value = str(value)
+            if value not in control["options"]:
+                raise ValueError(f"{value} is not one of the options")
+
+        await self.set_state_external(entity_id, value, attributes=self.base.dashboard_values.get(entity_id, {}).get("attributes", {}))
+        self.log(f"Entity {entity_id} updated to {value} via web interface")
+
+    def get_entity_control(self, entity_id):
+        """
+        Return how an entity can be changed, or None if it can't: {"type": "toggle", "number" or "select", "min", "max", "step", "options"}
+        """
+        is_writable, control_type, options = self.is_entity_writable(entity_id)
+        if not is_writable:
+            return None
+
+        def number(attribute):
+            """A numeric attribute, or None if it is missing or not a number."""
+            try:
+                return float(self.get_state_wrapper(entity_id=entity_id, attribute=attribute, default=None))
+            except (TypeError, ValueError):
+                return None
+
+        limits = {name: number(name) if control_type == "number" else None for name in ("min", "max", "step")}
+        return {"type": control_type, **limits, "options": [str(option) for option in options or []]}
+
+    def is_entity_handled(self, entity_id):
+        """
+        Return True if Predbat acts on a change to this entity: it is one of its settings or belongs to an active component
+
+        A change to any other switch, number or select is ignored, see UserInterface.switch_event().
+        """
+        return any(item.get("entity") == entity_id for item in self.base.CONFIG_ITEMS) or bool(self.base.components and self.base.components.handles_entity(entity_id))
 
     def is_entity_writable(self, entity_id):
         """

@@ -12,6 +12,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+from aiohttp import web as aiohttp_web
 from multidict import MultiDict
 
 from web import ENTITY_CHART_MAX_POINTS, ENTITY_VALUE_MAX_LENGTH, WebInterface, entity_line_points, entity_selections_from_query, is_on_off_history
@@ -21,6 +22,9 @@ STATES = {
     "sensor.other_power": {"state": "1", "attributes": {"friendly_name": "Power", "unit_of_measurement": "kW"}},
     "sensor.status": {"state": "Idle", "attributes": {"friendly_name": "Status"}},
     "switch.active": {"state": "on", "attributes": {"friendly_name": "Active"}},
+    "input_number.keep": {"state": "4", "attributes": {"min": 0, "max": "9.5", "step": 0.1}},
+    "input_number.free": {"state": "4", "attributes": {}},
+    "select.mode": {"state": "one", "attributes": {"options": ["one", 2]}},
 }
 
 
@@ -153,7 +157,7 @@ def run_web_entity_history_tests(my_predbat):
 
     print("Test: an entity with no state or history gives an empty result rather than an error")
     status, data = fetch(web, ("entity_id", "sensor.missing"))
-    check("missing entity", (status, data["entities"], data["charts"], data["rows"]), (200, [{"entity_id": "sensor.missing", "name": "sensor.missing", "unit": "", "state": None, "last_updated": None, "attributes": {}}], [], []))
+    check("missing entity", (status, data["entities"], data["charts"], data["rows"]), (200, [{"entity_id": "sensor.missing", "name": "sensor.missing", "unit": "", "state": None, "last_updated": None, "attributes": {}, "control": None}], [], []))
 
     print("Test: bad requests are refused, and a failure is reported")
     for params in ([], [("entity_id", "")], [("entity_id", "sensor.power"), ("days", "0")], [("entity_id", "sensor.power"), ("days", "91")], [("entity_id", "sensor.power"), ("days", "week")]):
@@ -165,6 +169,103 @@ def run_web_entity_history_tests(my_predbat):
         raise OSError("recorder is down")
 
     web.get_history_wrapper = broken
-    check("failure", fetch(web, ("entity_id", "sensor.power")), (500, {"error": "recorder is down"}))
+    check("history failure", fetch(web, ("entity_id", "sensor.power")), (500, {"error": "recorder is down"}))
+
+    print("Test: controls are offered only for entities Predbat acts on")
+    web = make_web(my_predbat, [])
+    config_items = my_predbat.CONFIG_ITEMS
+    components = my_predbat.components
+    my_predbat.CONFIG_ITEMS = [{"name": "keep", "entity": "input_number.keep"}, {"name": "status", "entity": "sensor.status"}, {"name": "no entity"}]
+    my_predbat.components = SimpleNamespace(handles_entity=lambda entity_id: entity_id in ("switch.active", "select.mode", "input_number.free"))
+    no_limits = {"min": None, "max": None, "step": None, "options": []}
+    try:
+        status, data = fetch(web, *(("entity_id", entity_id) for entity_id in ("input_number.keep", "input_number.free", "switch.active", "select.mode", "sensor.status", "switch.elsewhere")))
+        check(
+            "controls",
+            [entity["control"] for entity in data["entities"]],
+            [
+                {**no_limits, "type": "number", "min": 0.0, "max": 9.5, "step": 0.1},
+                {**no_limits, "type": "number"},
+                {**no_limits, "type": "toggle"},
+                {**no_limits, "type": "select", "options": ["one", "2"]},
+                None,
+                None,
+            ],
+        )
+        my_predbat.components = None
+        check("before the components load", (web.is_entity_handled("input_number.keep"), web.is_entity_handled("switch.active")), (True, False))
+        my_predbat.components = SimpleNamespace(handles_entity=lambda entity_id: entity_id != "switch.elsewhere")
+
+        print("Test: a change is checked, and only a good one is made")
+        changes = []
+
+        async def set_state_external(entity_id, state, attributes=None):
+            """Record a change instead of making it."""
+            changes.append((entity_id, state))
+
+        web.set_state_external = set_state_external
+
+        def post(body):
+            """Post a body to the API and return its status and result."""
+
+            async def read():
+                """Return the posted body, or fail as aiohttp does when it is not JSON."""
+                if body is None:
+                    raise ValueError("not JSON")
+                return body
+
+            response = asyncio.run(web.html_api_entity_post(SimpleNamespace(json=read)))
+            return response.status, json.loads(response.text)["result"]
+
+        good = [("switch.active", "off", False), ("switch.active", True, True), ("input_number.keep", "9.5", 9.5), ("input_number.keep", 0, 0.0), ("input_number.free", "-100", -100.0), ("select.mode", "one", "one"), ("select.mode", 2, "2")]
+        for entity_id, value, expected in good:
+            changes.clear()
+            check(f"{entity_id} set to {value}", (post({"entity_id": entity_id, "value": value}), changes), ((200, "ok"), [(entity_id, expected)]))
+
+        changes.clear()
+        bad = [
+            ("switch.active", "maybe"),
+            ("switch.active", ""),
+            ("input_number.keep", ""),
+            ("input_number.keep", "abc"),
+            ("input_number.keep", "nan"),
+            ("input_number.free", "inf"),
+            ("input_number.keep", None),
+            ("input_number.keep", "9.6"),
+            ("input_number.keep", -1),
+            ("select.mode", "three"),
+            ("sensor.status", "Idle"),
+            ("switch.elsewhere", "on"),
+            ("status", "on"),
+        ]
+        for entity_id, value in bad:
+            check(f"{entity_id} set to {value}", post({"entity_id": entity_id, "value": value}), (400, "error"))
+        for body in (None, [], "text", {}, {"entity_id": "switch.active"}, {"value": "on"}):
+            check(f"body {body}", post(body), (400, "error"))
+        check("nothing changed", changes, [])
+
+        print("Test: the classic form makes the same checks, so a blank number is no longer saved as 0")
+        for value, expected in (("", []), ("abc", []), ("3.5", [("input_number.keep", 3.5)])):
+            changes.clear()
+
+            async def read_form(value=value):
+                """Return the classic page's form."""
+                return {"entity_id": "input_number.keep", "value": value, "days": "3"}
+
+            try:
+                asyncio.run(web.html_entity_post(SimpleNamespace(post=read_form)))
+            except aiohttp_web.HTTPFound as redirect:
+                check("redirect", redirect.location, "./entity?entity_id=input_number.keep&days=3")
+            check(f"classic form with {value}", changes, expected)
+
+        async def fail(entity_id, state, attributes=None):
+            """Fail to make a change."""
+            raise OSError("no connection")
+
+        web.set_state_external = fail
+        check("a change that fails", post({"entity_id": "switch.active", "value": "on"}), (500, "error"))
+    finally:
+        my_predbat.CONFIG_ITEMS = config_items
+        my_predbat.components = components
 
     return failed

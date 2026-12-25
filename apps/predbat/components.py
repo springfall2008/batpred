@@ -1195,6 +1195,14 @@ class Components:
         _, _, object_id = entity_id.partition(".")
         return object_id.startswith(event_filter)
 
+    def handles_entity(self, entity_id):
+        """Return True if a change to this entity is passed on to an active component, as select_event() and the others below do."""
+        for component_name, component in self.components.items():
+            event_filter = COMPONENT_LIST[component_name].get("event_filter", None)
+            if component and event_filter and self._entity_matches_filter(entity_id, event_filter):
+                return True
+        return False
+
     async def select_event(self, entity_id, value):
         for component_name, component in self.components.items():
             event_filter = COMPONENT_LIST[component_name].get("event_filter", None)

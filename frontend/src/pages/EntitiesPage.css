@@ -69,7 +69,7 @@
 .entity-details dl div { display: grid; grid-template-columns: minmax(7rem, 0.4fr) 1fr; gap: 0.5rem; min-width: 0; }
 .entity-details dt { color: var(--color-text-muted); font-size: 0.68rem; }
 .entity-details dd { margin: 0; color: var(--color-text); font: 0.68rem/1.4 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; overflow-wrap: anywhere; }
-.entity-details a { margin-right: 1rem; color: var(--color-current); font-size: 0.72rem; font-weight: 700; text-decoration: none; }
+.entity-details a { color: var(--color-current); font-size: 0.72rem; font-weight: 700; text-decoration: none; }
 .entities-error, .entities-empty { padding: 1rem; color: var(--color-text-muted); font-size: 0.78rem; }
 .entities-error { border: 1px solid var(--color-danger); border-radius: 8px; background: var(--color-surface); color: var(--color-danger); }
 

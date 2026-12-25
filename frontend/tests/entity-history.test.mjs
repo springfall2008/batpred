@@ -10,7 +10,7 @@ const plain = value => JSON.parse(JSON.stringify(value))
 const row = (time, cells, extra = {}) => ({ time, cells, hidden: 0, details: [], ...extra })
 const DATA = {
   days: 7, start: 0, end: 600_000, timezone: 'Europe/London',
-  entities: [{ entity_id: 'sensor.soc', name: 'Battery', unit: 'kWh', state: '5.2', last_updated: '2026-07-23T12:00:00+00:00', attributes: { soc_max: '9.5' } }],
+  entities: [{ entity_id: 'sensor.soc', name: 'Battery', unit: 'kWh', state: '5.2', last_updated: '2026-07-23T12:00:00+00:00', attributes: { soc_max: '9.5' }, control: null }],
   columns: [{ entity_id: 'sensor.soc', attribute: null }],
   charts: [{ unit: 'kWh', lines: [{ name: 'Battery', points: [[0, 1], [300_000, 5.2]] }], timelines: [] }],
   rows: [
@@ -50,12 +50,13 @@ function loadPage(search) {
   const hooks = fakeHooks()
   const requests = [], addresses = []
   const stub = name => { const component = () => null; Object.defineProperty(component, 'name', { value: name }); return component }
-  const Lines = stub('Lines'), Timelines = stub('Timelines'), Table = stub('Table')
+  const Lines = stub('Lines'), Timelines = stub('Timelines'), Table = stub('Table'), Control = stub('Control')
   const call = loadTs(url('pages/EntityHistoryPage.tsx'), {
     mocks: {
       react: hooks.react,
       '/EntityHistoryCharts': { HistoryLineChart: Lines, HistoryTimelineChart: Timelines },
-      '/EntityHistoryTable': { __esModule: true, default: Table }
+      '/EntityHistoryTable': { __esModule: true, default: Table },
+      '/EntityControl': { __esModule: true, default: Control }
     },
     URLSearchParams, Error, Date,
     window: { location: { search }, history: { replaceState: (_state, _title, address) => addresses.push(address) } },
@@ -64,7 +65,7 @@ function loadPage(search) {
   const page = mount({ hooks, call })
   page.render()
   return {
-    ...page, requests, addresses, Lines, Timelines, Table,
+    ...page, requests, addresses, Lines, Timelines, Table, Control,
     async respond(index, data, status = 200) {
       requests[index].resolve({ ok: status === 200, status, json: async () => data })
       await settle()
@@ -111,9 +112,19 @@ test('an error is shown, and Refresh tries again and clears it', async () => {
   assert.match(text(tree), /5\.2 kWh/)
 })
 
+test('a saved change loads the entity again', async () => {
+  const page = loadPage('?entity_id=sensor.soc')
+  const control = nodes(await page.respond(0, DATA)).find(node => node.type === page.Control)
+  assert.equal(control.props.entity.entity_id, 'sensor.soc')
+  control.props.onSaved()
+  page.render()
+  assert.equal(page.requests.length, 2)
+  assert.equal(page.requests[1].address, page.requests[0].address)
+})
+
 test('an entity with nothing recorded says so', async () => {
   const page = loadPage('?entity_id=sensor.gone')
-  const tree = await page.respond(0, { ...DATA, entities: [{ entity_id: 'sensor.gone', name: 'sensor.gone', unit: '', state: null, last_updated: null, attributes: {} }], charts: [], rows: [] })
+  const tree = await page.respond(0, { ...DATA, entities: [{ entity_id: 'sensor.gone', name: 'sensor.gone', unit: '', state: null, last_updated: null, attributes: {}, control: null }], charts: [], rows: [] })
   assert.match(text(tree), /Unavailable/)
   assert.match(text(tree), /No history was found/)
 })
@@ -232,4 +243,71 @@ test('the entity list links to the history page', () => {
   const page = loadTs(url('pages/EntitiesPage.tsx'), { mocks: { react: hooks.react, '/useStoredState': { useStoredState: () => ['false', () => {}] } }, encodeURIComponent, fetch: () => new Promise(() => {}) }).default
   hooks.begin()
   assert.ok(nodes(page()).some(node => node.type === 'a' && node.props.href === './entity?entity_id=sensor.a%26b'))
+})
+
+const limits = { min: null, max: null, step: null, options: [] }
+
+function control(state, info) {
+  const hooks = fakeHooks()
+  const posts = [], saved = []
+  const call = loadTs(url('components/EntityControl.tsx'), {
+    mocks: { react: hooks.react }, Error,
+    FormData: class { constructor(form) { this.form = form } get() { return this.form.value } },
+    fetch: (address, options) => new Promise((resolve, reject) => posts.push({ address, ...options, resolve, reject }))
+  }).default
+  const props = { entity: { ...DATA.entities[0], entity_id: 'x.y', state, control: info && { ...limits, ...info } }, onSaved: () => saved.push(true) }
+  const { render } = mount({ hooks, call }, props)
+  const find = type => nodes(render()).find(node => node.type === type)
+  return {
+    posts, saved, render, find, props,
+    submit(value) { find('form').props.onSubmit({ preventDefault() {}, currentTarget: { value } }) },
+    async answer(status, data = {}) { posts.at(-1).resolve({ ok: status === 200, status, json: async () => data }); await settle(); return render() }
+  }
+}
+
+test('an entity that cannot be changed has no control', () => {
+  assert.equal(control('1', null).render(), null)
+})
+
+test('a switch saves at once and shows the new value until the entity is loaded again', async () => {
+  const view = control('off', { type: 'toggle' })
+  assert.equal(view.find('input').props.checked, false)
+  view.find('input').props.onChange({ target: { checked: true } })
+  assert.deepEqual([view.posts[0].address, view.posts[0].method, JSON.parse(view.posts[0].body)], ['../api/entity', 'POST', { entity_id: 'x.y', value: 'on' }])
+  assert.deepEqual([view.find('input').props.checked, view.find('input').props.disabled], [true, true])
+  await view.answer(200)
+  assert.equal(view.saved.length, 1)
+  assert.deepEqual([view.find('input').props.checked, view.find('input').props.disabled], [true, false])
+  // Predbat did not take the change: the state it reports wins
+  view.props.entity = { ...view.props.entity }
+  assert.equal(view.find('input').props.checked, false)
+})
+
+test('a refused change goes back to the old value and says why', async () => {
+  const view = control('one', { type: 'select', options: ['one', 'two', ''] })
+  assert.deepEqual(nodes(view.render()).filter(node => node.type === 'option').map(text), ['one', 'two', 'None'])
+  view.find('select').props.onChange({ target: { value: 'two' } })
+  assert.equal(view.find('select').props.value, 'two')
+  const tree = await view.answer(400, { error: 'two is not one of the options' })
+  assert.match(text(tree), /Not saved\. two is not one of the options/)
+  assert.equal(view.find('select').props.value, 'one')
+  assert.equal(view.saved.length, 0)
+})
+
+test('a select whose state is not an option still shows that state', () => {
+  const view = control('old', { type: 'select', options: ['one'] })
+  assert.deepEqual(nodes(view.render()).filter(node => node.type === 'option').map(text), ['old', 'one'])
+})
+
+test('a number is only sent when it is a number within its limits', async () => {
+  const view = control('4', { type: 'number', min: 0, max: 9.5, step: 0.1 })
+  for (const value of ['', 'abc', '-1', '9.6']) {
+    view.submit(value)
+    assert.match(text(view.render()), /Not saved\. Enter a number of at least 0 and at most 9\.5\./, value)
+  }
+  assert.equal(view.posts.length, 0)
+  view.submit('9.5')
+  assert.equal(JSON.parse(view.posts[0].body).value, '9.5')
+  assert.doesNotMatch(text(await view.answer(200)), /Not saved/)
+  assert.equal(view.saved.length, 1)
 })
