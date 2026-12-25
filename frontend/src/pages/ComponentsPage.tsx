@@ -5,6 +5,7 @@ import { faCircleInfo, faPen, faRotate, faServer } from '@fortawesome/free-solid
 
 import ComponentDiscovery from '../components/ComponentDiscovery'
 import ComponentEditor from '../components/ComponentEditor'
+import ComponentEntities from '../components/ComponentEntities'
 import { pollWhileVisible } from '../utils/polling'
 import { withSessionStorage } from '../utils/uiNavigation'
 
@@ -50,6 +51,7 @@ export default function ComponentsPage() {
   const [notice, setNotice] = useState('')
   const [editing, setEditing] = useState<ComponentInfo | null>(null)
   const [discovering, setDiscovering] = useState<ComponentInfo | null>(null)
+  const [listing, setListing] = useState<ComponentInfo | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -94,6 +96,7 @@ export default function ComponentsPage() {
 
   const closeEditor = useCallback(() => setEditing(null), [])
   const closeDiscovery = useCallback(() => setDiscovering(null), [])
+  const closeEntities = useCallback(() => setListing(null), [])
 
   function saved(message: string) {
     setEditing(null)
@@ -165,7 +168,16 @@ export default function ComponentsPage() {
               <dl className="component-meta">
                 <div><dt>Last updated</dt><dd>{component.last_updated || 'Never'}</dd></div>
                 {component.error_count !== null && <div><dt>Errors</dt><dd className={component.error_count ? 'is-error' : ''}>{component.error_count}</dd></div>}
-                {component.entity_count !== null && <div><dt>Entities</dt><dd>{component.entity_count}</dd></div>}
+                {component.entity_count !== null && (
+                  <div>
+                    <dt>Entities</dt>
+                    <dd>
+                      {component.event_filter && component.entity_count > 0 ? (
+                        <button type="button" aria-label={`${component.entity_count}: show the entities of ${component.name}`} onClick={() => setListing(component)}>{component.entity_count}</button>
+                      ) : component.entity_count}
+                    </dd>
+                  </div>
+                )}
               </dl>
 
               {component.error && <p className="component-error-detail">{component.error}</p>}
@@ -197,6 +209,7 @@ export default function ComponentsPage() {
 
       {editing && <ComponentEditor componentId={editing.id} componentName={editing.name} onClose={closeEditor} onSaved={saved} />}
       {discovering && <ComponentDiscovery componentId={discovering.id} componentName={discovering.name} onClose={closeDiscovery} />}
+      {listing?.event_filter && <ComponentEntities componentName={listing.name} eventFilter={listing.event_filter} onClose={closeEntities} />}
     </section>
   )
 }

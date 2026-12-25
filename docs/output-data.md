@@ -815,7 +815,7 @@ Nothing is checked in read-only mode, while an inverter is calibrating, after th
 - **predbat.control_failures_total** - the lifetime count of failed slots, suitable for Home Assistant long-term statistics.
 
 Common causes are an inverter app or schedule overriding Predbat's mode, a battery management system limiting the charge or discharge rate, a command that never reached the inverter, or a cloud integration that reports battery power several minutes late.
-The same data is shown in the Control Failures section of the [Metrics view](web-interface.md#metrics-view).
+The same data is shown in the Control Failures section of the [Metrics view](web-interface.md#metrics-view), and under **Control failures** on the modern interface's Dashboard.
 
 ## Inverter balancing data
 

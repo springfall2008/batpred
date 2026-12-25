@@ -9,6 +9,8 @@ import PlanIconKey from '../components/PlanIconKey'
 import type { Plan, PlanOverrides } from '../types/plan'
 import { selectPlanView, shouldShowPlanDebug, type PlanView } from '../utils/plan'
 
+import { useDebugSnapshots } from '../hooks/useDebugSnapshots'
+
 import './PlanPage.css'
 
 type PlanPageProps = {
@@ -34,7 +36,8 @@ const EMPTY_OVERRIDES: PlanOverrides = {
   manual_import_rates: [],
   manual_export_rates: [],
   manual_load_adjust: [],
-  manual_soc: []
+  manual_soc: [],
+  manual_soc_max: []
 }
 
 // The dot is hidden from screen readers, which read the event names instead; the title is for mouse users
@@ -62,6 +65,7 @@ export default function PlanPage({
   onOverrideSubmitted
 }: PlanPageProps) {
   const [view, setView] = useState<PlanView>('plan')
+  const debugSnapshots = useDebugSnapshots(view === 'yesterday')
   const [historyDay, setHistoryDay] = useState('yesterday')
   const [olderPlan, setOlderPlan] = useState<{ day: string; plan: Plan } | null>(null)
   const [historyStatus, setHistoryStatus] = useState<'loading' | 'error' | null>(null)
@@ -164,6 +168,7 @@ export default function PlanPage({
             readOnly={historical}
             onOverrideSubmitted={onOverrideSubmitted}
             socBoundaries={socBoundaries}
+            debugSnapshots={view === 'yesterday' ? debugSnapshots : undefined}
           />
         </>
       ) : (
