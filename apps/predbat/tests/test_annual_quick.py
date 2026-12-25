@@ -231,8 +231,8 @@ def _test_unpaid_export():
             result = annual.run_day(predbat, config, StubWeather(peak_kw), _StubTariff(import_rate=26.0, export_rate=0.0), load_source, day, midnight)
             for scenario in ("without_predbat", "with_predbat"):
                 cost, import_kwh = result[scenario]["cost_p"], result[scenario]["import_kwh"]
-                # With nothing paid for export, the bill is exactly the import
-                assert abs(cost - import_kwh * 26.0) < 2.0, "{} at {} kW peak: cost {} for {} kWh imported".format(scenario, peak_kw, cost, import_kwh)
+                # With nothing paid for export, the bill is the import, give or take the charge a settled day may still gain
+                assert abs(cost - import_kwh * 26.0) <= annual.SETTLE_TOLERANCE * config["battery"]["size_kwh"] * 26.0, "{} at {} kW peak: cost {} for {} kWh imported".format(scenario, peak_kw, cost, import_kwh)
                 assert (import_kwh < 0.1) == sunny, "{} at {} kW peak imported {} kWh".format(scenario, peak_kw, import_kwh)
 
 
@@ -305,6 +305,7 @@ def _test_run_scenarios():
     """_run_scenarios drives all four scenarios, the car leg and the baseline tariff swap."""
     prepared = []
     billed = []
+    planned = []
     captured = []
     hardware_calls = []
     prediction_calls = []
@@ -328,9 +329,19 @@ def _test_run_scenarios():
         return {0: 1.0}, {0: 1.0}, {0: 1.0}
 
     def fake_billed(predbat, end_record, pv_step):
-        """Record the billed scenario by its end record and return a marker result that settles at 4 kWh."""
+        """Record the billed scenario and return a marker result: the timer battery settles at 4 kWh, and Predbat at 6 kWh."""
         billed.append((end_record, getattr(predbat, "soc_kw", None)))
-        return {"cost_p": 1.0, "final_soc_kwh": 4.0}
+        return {"cost_p": 1.0, "final_soc_kwh": 6.0 if planned else 4.0}
+
+    def fake_calculate_plan(predbat):
+        """Return a planner recording whether it could see a previous plan, and leaving one behind as the real one does."""
+
+        def calculate_plan(**kwargs):
+            """Record plan_valid, then mark this plan as valid."""
+            planned.append(predbat.plan_valid)
+            predbat.plan_valid = True
+
+        return calculate_plan
 
     def fake_capture(predbat, *args):
         """Record the capture and return a marker plan."""
@@ -374,24 +385,29 @@ def _test_run_scenarios():
 
     with _patch(stubs):
         # No car, no baseline tariff, plans requested.
-        predbat = SimpleNamespace(rate_import={}, load_forecast={}, soc_max=10.0, calculate_plan=lambda **kwargs: None)
+        predbat = SimpleNamespace(rate_import={}, load_forecast={}, soc_max=10.0, plan_valid=True)
+        predbat.calculate_plan = fake_calculate_plan(predbat)
         plans = {}
         results = annual._run_scenarios(predbat, config, FakeWeather(), _StubTariff(), None, day, midnight, 0.0, 7.0, plans=plans)
         assert list(results) == ["no_pvbat", "pv_only", "without_predbat", "with_predbat"]
-        # The timer battery settles in two passes, and Predbat starts from the level it settled at
-        assert [soc for _, soc in billed[2:]] == [START_SOC_KWH, 4.0, 4.0]
-        assert [kwargs["soc_kw"] for _, kwargs in prediction_calls[2:]] == [START_SOC_KWH, 4.0, 4.0]
-        assert len(billed) == 5 and len(captured) == 4 and len(prediction_calls) == 5
+        # The timer battery settles in two passes, then Predbat takes two more from the level it settled at
+        assert [soc for _, soc in billed[2:]] == [START_SOC_KWH, 4.0, 4.0, 6.0]
+        assert [kwargs["soc_kw"] for _, kwargs in prediction_calls[2:]] == [START_SOC_KWH, 4.0, 4.0, 6.0]
+        assert len(billed) == 6 and len(captured) == 4 and len(prediction_calls) == 6
+        # Neither pass may see an earlier plan, or calculate_plan() could keep that one instead
+        assert planned == [False, False]
         assert predbat.car_charging_slots == [[]] and predbat.num_cars == 0
         assert predbat.pv_forecast_minute90 == predbat.pv_forecast_minute
 
         # Car leg with a distinct baseline tariff: the tariff swap runs and the car is planned.
         billed.clear()
-        predbat_car = SimpleNamespace(rate_import={}, load_forecast={}, soc_max=10.0, calculate_plan=lambda **kwargs: None)
+        planned.clear()
+        predbat_car = SimpleNamespace(rate_import={}, load_forecast={}, soc_max=10.0)
+        predbat_car.calculate_plan = fake_calculate_plan(predbat_car)
         results = annual._run_scenarios(predbat_car, config, FakeWeather(), _StubTariff(), None, day, midnight, 12.0, 7.0, baseline_tariff=_StubTariff(import_rate=20.0))
         assert prepared[-1] == 12.0
         assert predbat_car.num_cars == 1
         assert predbat_car.car_charging_slots == [[{"kwh": 12.0}]]
         assert predbat_car.car_charging_battery_size == [max(12.0 * 2, 50.0)]
         assert predbat_car.car_charging_from_battery is True
-        assert len(billed) == 5
+        assert len(billed) == 6

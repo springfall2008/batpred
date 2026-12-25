@@ -959,8 +959,9 @@ def select_samples(weather, year, month, samples_per_month, has_solar=True, samp
 DAY_MINUTES = 24 * 60
 PLAN_MINUTES = 48 * 60
 
-# The level the first pass of a sampled day starts from. _settle_day() then repeats the
-# day from its own finishing level, so this only decides how many passes that takes.
+# The level the timer-charged battery's first pass of a sampled day starts from; Predbat's
+# starts from the level that settled at. _settle_day() then repeats the day from its own
+# finishing level, so this only decides how many passes that takes.
 START_SOC_KWH = 0.0
 
 # A day has settled once it finishes within this fraction of the battery's capacity of
