@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from sigenergy import (
     SigenergyAPI,
     SIGENERGY_ACTIVE_MODE_CHARGE,
+    SIGENERGY_HOLD_DURATION_MIN,
     SIGENERGY_ACTIVE_MODE_DISCHARGE,
     SIGENERGY_ACTIVE_MODE_SELF,
     SIGENERGY_ACTIVE_MODE_SELF_GRID,
@@ -274,7 +275,7 @@ class MockSigenergyAPI(SigenergyAPI):
         self.set_args = {}
         self.args = {}
         # The parts of PredBat that ComponentBase.set_arg_auto() reads: the apps.yaml snapshot and its one-time warning set
-        self.base = SimpleNamespace(args_from_apps_yaml={}, apps_yaml_override_warned=set(), component_clock=InstantClock())
+        self.base = SimpleNamespace(args_from_apps_yaml={}, apps_yaml_override_warned=set(), component_clock=InstantClock(), components=None, car_plan_published=None)
 
         # Now call the SigenergyAPI initialize directly
         self.initialize(
@@ -623,7 +624,7 @@ def test_sigenergy_automatic_config_charge_discharge_limits(my_predbat):
     api.automatic = True
     api.systems = {"SIG001": {"systemName": "Home"}}
 
-    run_async(api.automatic_config())
+    _apply_legacy(api)
 
     assert api.set_args.get("inverter_limit_charge") == ["sensor.predbat_sigenergy_sig001_battery_charge_rate_max"], api.set_args.get("inverter_limit_charge")
     assert api.set_args.get("inverter_limit_discharge") == ["sensor.predbat_sigenergy_sig001_battery_discharge_rate_max"], api.set_args.get("inverter_limit_discharge")
@@ -634,7 +635,7 @@ def test_sigenergy_automatic_config_charge_discharge_limits(my_predbat):
     api.base.args_from_apps_yaml = {"inverter_limit_discharge": 5000}
     api.args["inverter_limit_discharge"] = 5000
 
-    run_async(api.automatic_config())
+    _apply_legacy(api)
 
     assert "inverter_limit_discharge" not in api.set_args, "apps.yaml inverter_limit_discharge kept, got {}".format(api.set_args.get("inverter_limit_discharge"))
     assert api.args["inverter_limit_discharge"] == 5000
@@ -813,7 +814,7 @@ def test_sigenergy_automatic_config(my_predbat):
 
     api.systems = {"SIG001": {"systemName": "Home"}, "SIG002": {"systemName": "Office"}}
 
-    run_async(api.automatic_config())
+    _apply_legacy(api)
 
     assert "num_inverters" in api.set_args, "num_inverters set"
     assert api.set_args["num_inverters"] == 2, "num_inverters == 2"
@@ -847,7 +848,7 @@ def test_sigenergy_automatic_config_keeps_user_export_limit(my_predbat):
     api.base.args_from_apps_yaml = {"export_limit": 3680}
     api.args["export_limit"] = 3680
 
-    run_async(api.automatic_config())
+    _apply_legacy(api)
 
     assert "export_limit" not in api.set_args, "automatic_config must not set export_limit over the user's own, got {}".format(api.set_args.get("export_limit"))
     assert api.args["export_limit"] == 3680, "The user's 3680 W export_limit is kept, got {}".format(api.args["export_limit"])
@@ -1078,7 +1079,7 @@ def test_sigenergy_automatic_config_battery_min_soc(my_predbat):
     api.automatic = True
     api.systems = {"SIG001": {"systemName": "Home"}, "SIG002": {"systemName": "Office"}}
 
-    run_async(api.automatic_config())
+    _apply_legacy(api)
 
     assert api.set_args.get("battery_min_soc") == [
         "sensor.predbat_sigenergy_sig001_battery_reserve_min",
@@ -1097,7 +1098,7 @@ def test_sigenergy_automatic_config_keeps_user_battery_min_soc(my_predbat):
     api.base.args_from_apps_yaml = {"battery_min_soc": 5}
     api.args["battery_min_soc"] = 5
 
-    run_async(api.automatic_config())
+    _apply_legacy(api)
 
     assert "battery_min_soc" not in api.set_args, "automatic_config must not set battery_min_soc over the user's own, got {}".format(api.set_args.get("battery_min_soc"))
     assert api.args["battery_min_soc"] == 5, "The user's 5% battery_min_soc is kept, got {}".format(api.args["battery_min_soc"])
@@ -1133,57 +1134,285 @@ def test_sigenergy_load_lifetime_includes_ac_charger(my_predbat):
     return failed
 
 
+def _stub_run(api):
+    """Stub everything run() fetches, publishes or sends for api's systems, so run() is left to report them."""
+    api.current_mode = {sid: SIGENERGY_MODE_VPP for sid in api.systems}
+    task = MagicMock()
+    task.done = MagicMock(return_value=False)
+    api._mqtt_task = task
+    api._manage_vpp_registration = AsyncMock(return_value=True)
+    api.fetch_inverter_realtime = AsyncMock(return_value=True)
+    api.fetch_energy_flow = AsyncMock(return_value=True)
+    api.fetch_daily_summary = AsyncMock(return_value=True)
+    api.fetch_history_totals = AsyncMock(return_value=False)
+    api.publish_system_entities = AsyncMock()
+    api.apply_controls = AsyncMock()
+
+
+def _sig_api(history_totals, automatic=True):
+    """An API with one system for each entry of history_totals ({system id: lifetime totals})."""
+    api = MockSigenergyAPI()
+    api.automatic = automatic
+    api.systems = {sid: {"systemName": "Home", "deviceList": []} for sid in history_totals}
+    api.history_totals = dict(history_totals)
+    return api
+
+
+def _sig_attach(api, base, harness):
+    """Register api on base's real Coordinator as sigenergy, reading base's args, and return it."""
+    base.component_clock = InstantClock()
+    api.base = base
+    api.args = base.args
+    api.component_name = "sigenergy"
+    harness.register("sigenergy", api)
+    return api
+
+
+def _sig_discovery_cycle(api):
+    """The discovery calls of one run() cycle, in its order."""
+    if not api.automatic_config_done:
+        api.automatic_config_done = run_async(api.automatic_config())
+    api.refresh_discovery()
+    api._log_ev_chargers()
+
+
+def _sig_cars(history_totals, apps_yaml=None, automatic=True, plan=True):
+    """(base, api, harness): _sig_api() on a real Coordinator after a cycle, and with plan another once the first car plan is out. apps_yaml is the snapshot and the starting args."""
+    from mock_base import CoordinatorHarness, MockBase as SharedMockBase
+
+    base = SharedMockBase(**(apps_yaml or {}))
+    harness = CoordinatorHarness(base)
+    api = _sig_attach(_sig_api(history_totals, automatic), base, harness)
+    _sig_discovery_cycle(api)
+    harness.coordinator.configure()
+    if plan:
+        base.car_plan_published = base.now_utc
+        _sig_discovery_cycle(api)
+    return base, api, harness
+
+
+def _sig_ev_lines(api):
+    """The lines api has logged about its EV chargers and car_charging_energy."""
+    return [line for line in api.log_messages if "EV charger(s) found" in line]
+
+
 def test_sigenergy_automatic_config_maps_ac_charger_energy(my_predbat):
     """car_charging_energy is bound to the AC charger lifetime of only the systems whose history lists TO_EVAC."""
+    base, api, _ = _sig_cars({"SIG001": {"TO_LOAD": 987.6}, "SIG002": {"TO_LOAD": 3899.57, "TO_EVAC": 1291.47}})
+    assert base.args["car_charging_energy"] == ["sensor.predbat_sigenergy_sig002_ac_ev_charge_lifetime"], "car_charging_energy should name SIG002's charger only, got {}".format(base.args["car_charging_energy"])
+    # load_today is unchanged: the same load_lifetime sensors, which now carry the charger themselves
+    assert base.args["load_today"] == ["sensor.predbat_sigenergy_sig001_load_lifetime", "sensor.predbat_sigenergy_sig002_load_lifetime"], base.args["load_today"]
+    return False
+
+
+def test_sigenergy_load_lifetime_includes_dc_charger(my_predbat):
+    """load_lifetime is TO_LOAD plus the DC EV charger (TO_EVDC), published again as dc_ev_charge_lifetime.
+
+    TO_LOAD leaves the DC charger out: on a live DC-charger site an overnight car charge balanced only
+    with TO_EVDC as its own branch (import 41.31 + battery discharge 0.21 = TO_LOAD 15.11 + TO_EVDC
+    26.24 + battery charge 0.18). ev_charge_lifetime keeps publishing TO_EVDC under its old name.
+    """
     failed = False
     api = MockSigenergyAPI()
-    api.automatic = True
     api.systems = {"SIG001": {"systemName": "Home"}, "SIG002": {"systemName": "Office"}}
-    api.history_totals = {"SIG001": {"TO_LOAD": 987.6}, "SIG002": {"TO_LOAD": 3899.57, "TO_EVAC": 1291.47}}
+    api.history_totals = {
+        "SIG001": {"TO_LOAD": 13027.85, "TO_EVDC": 3508.34, "FROM_GRID": 9191.04},
+        "SIG002": {"TO_LOAD": 3899.57, "TO_EVAC": 1291.47, "TO_EVDC": 100.0},
+    }
 
-    run_async(api.automatic_config())
+    for system_id in api.systems:
+        run_async(api.publish_system_entities(system_id))
 
-    assert api.set_args.get("car_charging_energy") == ["sensor.predbat_sigenergy_sig002_ac_ev_charge_lifetime"], "car_charging_energy should name SIG002's charger only, got {}".format(api.set_args.get("car_charging_energy"))
-    # load_today is unchanged: the same load_lifetime sensors, which now carry the charger themselves
-    assert api.set_args.get("load_today") == ["sensor.predbat_sigenergy_sig001_load_lifetime", "sensor.predbat_sigenergy_sig002_load_lifetime"], api.set_args.get("load_today")
+    load_dc = api.dashboard_items["sensor.predbat_sigenergy_sig001_load_lifetime"]["state"]
+    assert abs(load_dc - 16536.19) < 0.001, "load_lifetime should be TO_LOAD + TO_EVDC = 16536.19, got {}".format(load_dc)
+    dc = api.dashboard_items["sensor.predbat_sigenergy_sig001_dc_ev_charge_lifetime"]
+    assert abs(dc["state"] - 3508.34) < 0.001, "dc_ev_charge_lifetime should be TO_EVDC, got {}".format(dc["state"])
+    assert dc["attributes"]["unit_of_measurement"] == "kWh" and dc["attributes"]["state_class"] == "total_increasing", dc["attributes"]
+    assert abs(api.dashboard_items["sensor.predbat_sigenergy_sig001_ev_charge_lifetime"]["state"] - 3508.34) < 0.001, "ev_charge_lifetime is still published"
+
+    # Both chargers on one system are both in the load
+    load_both = api.dashboard_items["sensor.predbat_sigenergy_sig002_load_lifetime"]["state"]
+    assert abs(load_both - 5291.04) < 0.001, "load_lifetime should be TO_LOAD + TO_EVAC + TO_EVDC = 5291.04, got {}".format(load_both)
 
     return failed
+
+
+def test_sigenergy_automatic_config_maps_dc_charger_energy(my_predbat):
+    """car_charging_energy is bound to the DC charger's dc_ev_charge_lifetime, never the old ev_charge_lifetime.
+
+    ev_charge_lifetime has history from before load_lifetime held the DC charger, so subtracting it would
+    take the car out of days whose load never held it. AC and DC chargers are bound side by side.
+    """
+    base, _, _ = _sig_cars({"SIG001": {"TO_LOAD": 13027.85, "TO_EVDC": 3508.34, "TO_EVAC": 0.0}})
+    assert base.args["car_charging_energy"] == ["sensor.predbat_sigenergy_sig001_dc_ev_charge_lifetime"], "DC only: got {}".format(base.args["car_charging_energy"])
+
+    # AC and DC, across two systems
+    base, api, _ = _sig_cars({"SIG001": {"TO_LOAD": 3899.57, "TO_EVAC": 1291.47, "TO_EVDC": 100.0}, "SIG002": {"TO_LOAD": 987.6, "TO_EVDC": 3508.34}, "SIG003": {"TO_LOAD": 50.0}})
+    expected = [
+        "sensor.predbat_sigenergy_sig001_ac_ev_charge_lifetime",
+        "sensor.predbat_sigenergy_sig001_dc_ev_charge_lifetime",
+        "sensor.predbat_sigenergy_sig002_dc_ev_charge_lifetime",
+    ]
+    assert base.args["car_charging_energy"] == expected, "AC and DC: got {}".format(base.args["car_charging_energy"])
+    assert len(_sig_ev_lines(api)) == 1 and "3 EV charger(s) found, car_charging_energy mapped to their lifetime energy" in _sig_ev_lines(api)[0], api.log_messages
+    return False
+
+
+def test_sigenergy_ac_and_dc_records(my_predbat):
+    """Each charger that has recorded energy is a record of its own, the AC one first, with its energy and no car; reported with automatic off too."""
+    for automatic in (True, False):
+        base, api, harness = _sig_cars({"SIG001": {"TO_EVAC": 1291.47, "TO_EVDC": 100.0}, "SIG-002": {"TO_EVAC": 0.0}}, automatic=automatic)
+        assert harness.coordinator.charger_records("sigenergy") == [
+            {
+                "device_id": "sigenergy:{}:sig001".format(kind),
+                "connection": "cloud",
+                "entities": {"car_charging_energy": {"entity_id": "sensor.predbat_sigenergy_sig001_{}_ev_charge_lifetime".format(leaf), "access": "r", "domain": "sensor", "unit": "kWh"}},
+            }
+            for kind, leaf in (("evac", "ac"), ("evdc", "dc"))
+        ], harness.coordinator.charger_records("sigenergy")
+        assert ("car_charging_energy" in base.args) is automatic and "num_cars" not in base.args and "car_charging_power" not in base.args, base.args
+        told = api.discovery_charger_car("sigenergy:evac:sig001")
+        assert (told is not None and told[0] is None) if automatic else told is None, told
+        if not automatic:
+            assert _sig_ev_lines(api) == [], api.log_messages
+    return False
+
+
+def test_sigenergy_keeps_user_energy(my_predbat):
+    """On its own Sigenergy leaves a car_charging_energy the user wrote, and once the first plan is out says once which sensors to add to it."""
+    ac, dc = ("sensor.predbat_sigenergy_sig001_{}_ev_charge_lifetime".format(leaf) for leaf in ("ac", "dc"))
+    totals = {"SIG001": {"TO_LOAD": 3899.57, "TO_EVAC": 1291.47, "TO_EVDC": 100.0}}
+    for value, missing in (("sensor.my_charger_energy", (ac, dc)), (["sensor.my_charger_energy", ac], (dc,)), ([dc, ac], ())):
+        base, api, _ = _sig_cars(totals, apps_yaml={"car_charging_energy": value}, plan=False)
+        assert base.args["car_charging_energy"] == value and _sig_ev_lines(api) == [], "nothing is said during start up"
+        base.car_plan_published = base.now_utc
+        for _ in range(3):
+            _sig_discovery_cycle(api)
+        assert base.args["car_charging_energy"] == value, base.args["car_charging_energy"]
+        lines = _sig_ev_lines(api)
+        assert len(lines) == 1, lines
+        if missing:
+            assert "car_charging_energy is set in apps.yaml so it is kept" in lines[0] and "so add {} to your".format(", ".join(missing)) in lines[0], lines
+        else:
+            assert "mapped to their lifetime energy" in lines[0], lines
+    return False
+
+
+def test_sigenergy_ignores_unset_energy(my_predbat):
+    """A pattern that matches nothing, as in templates/sigenergy_cloud.yaml, or an empty setting is no value: the chargers are mapped, and stay mapped once Predbat has dropped the pattern."""
+    totals = {"SIG001": {"TO_LOAD": 3899.57, "TO_EVAC": 1291.47}}
+    charger = "sensor.predbat_sigenergy_sig001_ac_ev_charge_lifetime"
+    for value in ("re:(sensor.no_such_charger)", ["re:(sensor.no_such_charger)"], "", []):
+        base, api, harness = _sig_cars(totals, apps_yaml={"car_charging_energy": value})
+        harness.coordinator.configure()
+        _sig_discovery_cycle(api)
+        assert base.args["car_charging_energy"] == [charger], base.args["car_charging_energy"]
+        lines = _sig_ev_lines(api)
+        assert len(lines) == 1 and "mapped to their lifetime energy" in lines[0], lines
+
+    # Without a charger there is nothing to map, and the pattern is left for Predbat to drop
+    base, _, _ = _sig_cars({"SIG001": {"TO_LOAD": 3899.57}}, apps_yaml={"car_charging_energy": "re:(sensor.no_such_charger)"})
+    assert base.args["car_charging_energy"] == "re:(sensor.no_such_charger)", base.args["car_charging_energy"]
+    return False
+
+
+def test_sigenergy_keeps_user_energy_matched_pattern_and_template(my_predbat):
+    """A pattern that found a sensor is the user's own value and is kept; a template naming the charger's sensor lists it."""
+    import types
+
+    from userinterface import UserInterface
+
+    totals = {"SIG001": {"TO_LOAD": 3899.57, "TO_EVAC": 1291.47}}
+    # As auto_config() leaves it: apps.yaml still has the pattern, the live setting the sensor it found
+    base, api, harness = _sig_cars(totals, apps_yaml={"car_charging_energy": "sensor.myenergi_zappi_1_charge_added_session"}, plan=False)
+    base.args_from_apps_yaml["car_charging_energy"] = "re:(sensor.myenergi_zappi_[0-9a-z]+_charge_added_session)"
+    harness.coordinator.configure()
+    base.car_plan_published = base.now_utc
+    _sig_discovery_cycle(api)
+    assert base.args["car_charging_energy"] == "sensor.myenergi_zappi_1_charge_added_session", base.args["car_charging_energy"]
+    lines = _sig_ev_lines(api)
+    assert len(lines) == 1 and "is set in apps.yaml so it is kept" in lines[0], lines
+
+    template = {"system": "sig001", "car_charging_energy": ["sensor.predbat_sigenergy_{system}_ac_ev_charge_lifetime"]}
+    base, api, _ = _sig_cars(totals, apps_yaml=template, plan=False)
+    base.get_arg = types.MethodType(UserInterface.get_arg, base)
+    base.resolve_arg = types.MethodType(UserInterface.resolve_arg, base)
+    api.get_arg = base.get_arg
+    base.car_plan_published = base.now_utc
+    _sig_discovery_cycle(api)
+    assert base.args["car_charging_energy"] == template["car_charging_energy"], base.args["car_charging_energy"]
+    assert len(_sig_ev_lines(api)) == 1 and "mapped to their lifetime energy" in _sig_ev_lines(api)[0], _sig_ev_lines(api)
+    return False
+
+
+def test_sigenergy_restart_keeps_its_chargers(my_predbat):
+    """A restarted component whose first history fetch fails leaves the charger the previous instance reported."""
+    base, _, harness = _sig_cars({"SIG001": {"TO_EVAC": 1291.47}})
+    before = list(base.args["car_charging_energy"])
+    api = _sig_attach(_sig_api({"SIG001": {}}), base, harness)
+    _sig_discovery_cycle(api)
+    assert base.args["car_charging_energy"] == before, base.args["car_charging_energy"]
+    # Without a previous instance there is nothing to say it has one
+    base, _, _ = _sig_cars({"SIG001": {}})
+    assert "car_charging_energy" not in base.args, base.args
+    return False
+
+
+def test_sigenergy_failed_car_pass_is_retried(my_predbat):
+    """A car pass that failed is run again next cycle, though the report has not changed, and nothing says the charger is mapped before that."""
+    base, api, _ = _sig_cars({"SIG001": {"TO_EVAC": 0.0}})
+    real_set_arg = base.set_arg
+    lines = _sig_ev_lines(api)
+
+    def set_arg(key, value, index=None):
+        """Fail on the energy."""
+        if key == "car_charging_energy":
+            raise ValueError("boom")
+        real_set_arg(key, value, index=index)
+
+    base.set_arg = set_arg
+    api.history_totals = {"SIG001": {"TO_EVAC": 5.0}}
+    _sig_discovery_cycle(api)
+    assert "car_charging_energy" not in base.args and _sig_ev_lines(api) == lines, _sig_ev_lines(api)
+    base.set_arg = real_set_arg
+    _sig_discovery_cycle(api)
+    assert base.args["car_charging_energy"] == ["sensor.predbat_sigenergy_sig001_ac_ev_charge_lifetime"], base.args
+    assert "mapped to their lifetime energy" in _sig_ev_lines(api)[-1], _sig_ev_lines(api)
+    return False
+
+
+def test_sigenergy_quiet_while_the_car_pass_fails(my_predbat):
+    """While the coordinator's car pass keeps failing nothing is said about car_charging_energy, as what it holds is not what it will."""
+    for totals, apps_yaml, expected in (
+        ({"TO_EVAC": 5.0}, {"car_charging_energy": "sensor.my_charger_energy"}, "so it is kept"),
+        ({"TO_EVAC": 0.0}, None, "is left unset"),
+    ):
+        base, api, harness = _sig_cars({"SIG001": totals}, apps_yaml=apps_yaml, plan=False)
+
+        def lines(api=api):
+            """Everything said about car_charging_energy."""
+            return [line for line in api.log_messages if "car_charging_energy" in line]
+
+        run_pass = harness.coordinator._car_pass
+        harness.coordinator._car_pass = MagicMock(side_effect=ValueError("boom"))
+        base.car_plan_published = base.now_utc
+        # Another integration's change runs the pass that fails, and Sigenergy's own retries of it do too
+        harness.coordinator.configure()
+        for _ in range(2):
+            _sig_discovery_cycle(api)
+        assert api.discovery_car_pass_failed() and lines() == [], lines()
+        harness.coordinator._car_pass = run_pass
+        for _ in range(2):
+            _sig_discovery_cycle(api)
+        assert len(lines()) == 1 and expected in lines()[0], lines()
+    return False
 
 
 def test_sigenergy_automatic_config_no_ac_charger(my_predbat):
     """With no TO_EVAC in any system's history, car_charging_energy is left unset so the threshold heuristic still applies."""
-    failed = False
-    api = MockSigenergyAPI()
-    api.automatic = True
-    api.systems = {"SIG001": {"systemName": "Home"}}
-    api.history_totals = {"SIG001": {"TO_LOAD": 987.6, "TO_EVDC": 0.0}}
-
-    run_async(api.automatic_config())
-
-    assert "car_charging_energy" not in api.set_args, "car_charging_energy must not be set without an AC charger, got {}".format(api.set_args.get("car_charging_energy"))
-
-    return failed
-
-
-def test_sigenergy_automatic_config_keeps_user_car_charging_energy(my_predbat):
-    """A car_charging_energy the user set in apps.yaml survives automatic_config() rather than being replaced."""
-    failed = False
-    api = MockSigenergyAPI()
-    api.automatic = True
-    api.systems = {"SIG001": {"systemName": "Home"}}
-    api.history_totals = {"SIG001": {"TO_LOAD": 3899.57, "TO_EVAC": 1291.47}}
-    api.base.args_from_apps_yaml = {"car_charging_energy": "sensor.my_charger_energy"}
-    api.args["car_charging_energy"] = "sensor.my_charger_energy"
-
-    run_async(api.automatic_config())
-
-    assert "car_charging_energy" not in api.set_args, "automatic_config must not set car_charging_energy over the user's own, got {}".format(api.set_args.get("car_charging_energy"))
-    assert api.args["car_charging_energy"] == "sensor.my_charger_energy", api.args["car_charging_energy"]
-    # The log must not claim the charger was mapped, and must say how to add it to the user's own list
-    assert not any("mapped to its lifetime energy" in message for message in api.log_messages), api.log_messages
-    assert any("apps.yaml" in message and "sensor.predbat_sigenergy_sig001_ac_ev_charge_lifetime" in message for message in api.log_messages), api.log_messages
-
-    return failed
+    base, _, _ = _sig_cars({"SIG001": {"TO_LOAD": 987.6, "TO_EVDC": 0.0}})
+    assert "car_charging_energy" not in base.args, "car_charging_energy must not be set without an AC charger, got {}".format(base.args.get("car_charging_energy"))
+    return False
 
 
 def test_sigenergy_automatic_config_zero_ac_charger(my_predbat):
@@ -1193,60 +1422,29 @@ def test_sigenergy_automatic_config_zero_ac_charger(my_predbat):
     binding must not depend on the node merely being present. The log must not claim the user's own
     car_charging_energy was left unset either.
     """
-    failed = False
-    api = MockSigenergyAPI()
-    api.automatic = True
-    api.systems = {"SIG001": {"systemName": "Home"}}
-    api.history_totals = {"SIG001": {"TO_LOAD": 987.6, "TO_EVDC": 0.0, "TO_EVAC": 0.0}}
-
-    run_async(api.automatic_config())
-
-    assert "car_charging_energy" not in api.set_args, "a zero TO_EVAC must not bind car_charging_energy, got {}".format(api.set_args.get("car_charging_energy"))
+    totals = {"SIG001": {"TO_LOAD": 987.6, "TO_EVDC": 0.0, "TO_EVAC": 0.0}}
+    base, api, _ = _sig_cars(totals)
+    assert "car_charging_energy" not in base.args, "a zero TO_EVAC must not bind car_charging_energy, got {}".format(base.args.get("car_charging_energy"))
+    _sig_discovery_cycle(api)
+    assert len([line for line in api.log_messages if "car_charging_energy is left unset" in line]) == 1, api.log_messages
 
     # No charger, but the user set their own car_charging_energy: the log must not say it is unset
-    api = MockSigenergyAPI()
-    api.automatic = True
-    api.systems = {"SIG001": {"systemName": "Home"}}
-    api.history_totals = {"SIG001": {"TO_LOAD": 987.6}}
-    api.base.args_from_apps_yaml = {"car_charging_energy": "sensor.my_charger_energy"}
-    api.args["car_charging_energy"] = "sensor.my_charger_energy"
-
-    run_async(api.automatic_config())
-
-    assert api.args["car_charging_energy"] == "sensor.my_charger_energy", api.args["car_charging_energy"]
+    base, api, _ = _sig_cars(totals, apps_yaml={"car_charging_energy": "sensor.my_charger_energy"})
+    assert base.args["car_charging_energy"] == "sensor.my_charger_energy", base.args["car_charging_energy"]
     assert not any("left unset" in message for message in api.log_messages), api.log_messages
-
-    return failed
+    return False
 
 
 def test_sigenergy_run_binds_ac_charger_after_history_refresh(my_predbat):
     """car_charging_energy is bound when a later history refresh first shows the AC charger, not only at startup.
 
-    automatic_config() runs once, on the first run, and can see a history_totals cache restored from
-    before the charger was read (or a failed first fetch). The binding is re-checked whenever a history
-    refresh lands, and logged only when it changes.
+    The first run can see a history_totals cache restored from before the charger was read (or a failed
+    first fetch). The report is built again each cycle, and logged only when it changes.
     """
-    failed = False
-    sid = "SIG001"
-    api = MockSigenergyAPI()
-    api.automatic = True
-    api.systems = {sid: {"systemName": "Home", "deviceList": []}}
-    api.current_mode = {sid: SIGENERGY_MODE_VPP}
-    api.system_id_filter = {sid}
-    task = MagicMock()
-    task.done = MagicMock(return_value=False)
-    api._mqtt_task = task
-    api._manage_vpp_registration = AsyncMock(return_value=True)
-    api.fetch_inverter_realtime = AsyncMock(return_value=True)
-    api.fetch_energy_flow = AsyncMock(return_value=True)
-    api.fetch_daily_summary = AsyncMock(return_value=True)
-    api.publish_system_entities = AsyncMock()
-    api.apply_controls = AsyncMock()
-
-    # First run: the restored cache predates TO_EVAC, so nothing is bound
-    api.history_totals = {sid: {"TO_LOAD": 3899.57}}
-    run_async(api.automatic_config())
-    assert "car_charging_energy" not in api.set_args, api.set_args.get("car_charging_energy")
+    # The restored cache predates TO_EVAC, so nothing is bound
+    base, api, harness = _sig_cars({"SIG001": {"TO_LOAD": 3899.57}})
+    _stub_run(api)
+    assert "car_charging_energy" not in base.args, base.args.get("car_charging_energy")
 
     async def _fetch_history(system_id):
         """Stand in for a history fetch that now reports the AC charger."""
@@ -1254,19 +1452,20 @@ def test_sigenergy_run_binds_ac_charger_after_history_refresh(my_predbat):
         return True
 
     api.fetch_history_totals = AsyncMock(side_effect=_fetch_history)
-    run_async(api.run(seconds=300, first=False))
+    assert run_async(api.run(seconds=300, first=False)) is True
+    assert base.args["car_charging_energy"] == ["sensor.predbat_sigenergy_sig001_ac_ev_charge_lifetime"], base.args["car_charging_energy"]
+    assert len([line for line in _sig_ev_lines(api) if "mapped to their lifetime energy" in line]) == 1, _sig_ev_lines(api)
 
-    assert api.set_args.get("car_charging_energy") == ["sensor.predbat_sigenergy_sig001_ac_ev_charge_lifetime"], api.set_args.get("car_charging_energy")
-    mapped_logs = [message for message in api.log_messages if "mapped to its lifetime energy" in message]
-    assert len(mapped_logs) == 1, mapped_logs
-
-    # A further refresh with the same chargers neither rebinds nor logs again
+    # A further refresh with the same chargers neither writes nor logs again
+    writes = []
+    real_set_arg = base.set_arg
+    base.set_arg = lambda *args, **kwargs: (writes.append(args), real_set_arg(*args, **kwargs))
     api.data_age = {}
-    run_async(api.run(seconds=600, first=False))
-    mapped_logs = [message for message in api.log_messages if "mapped to its lifetime energy" in message]
-    assert len(mapped_logs) == 1, mapped_logs
-
-    return failed
+    lines = len(harness.log_lines)
+    assert run_async(api.run(seconds=600, first=False)) is True
+    assert writes == [] and harness.log_lines[lines:] == [], (writes, harness.log_lines[lines:])
+    assert len([line for line in _sig_ev_lines(api) if "mapped to their lifetime energy" in line]) == 1, _sig_ev_lines(api)
+    return False
 
 
 def test_sigenergy_battery_reserve_min_live_change_message(my_predbat):
@@ -2668,7 +2867,7 @@ def test_sigenergy_apply_controls_freeze_export_no_window(my_predbat):
         commands_sent = []
 
         async def mock_send_battery_command(sid, active_mode, duration_min, charging_power_kw=None, **kwargs):
-            commands_sent.append(("battery_cmd", sid, active_mode, duration_min, charging_power_kw))
+            commands_sent.append(("battery_cmd", sid, active_mode, duration_min, charging_power_kw, kwargs.get("charge_priority_type")))
             return True
 
         api.send_battery_command = mock_send_battery_command
@@ -2684,25 +2883,29 @@ def test_sigenergy_apply_controls_freeze_export_no_window(my_predbat):
     # chargingPower is bidirectional on this API, so a freeze export must not cap it — that
     # would also stop the battery serving the house, which is a freeze charge not a freeze export
     assert bat_cmds[0][4] is None, "no charging power cap sent for freeze export, got {}".format(bat_cmds[0][4])
+    assert bat_cmds[0][3] == 720, "a plain freeze export keeps the 720 minute duration, got {}".format(bat_cmds[0][3])
 
     # Both rates zero — a freeze export with a car-charging or iBoost discharge hold on top.
     # selfConsumption-grid would let the battery discharge to serve the house, which the hold
-    # forbids, so this is plain self-consumption with the bidirectional power pinned to zero
+    # forbids, so this is the hold command: a charge command at 0kW
     bat_cmds = run_case(0, 0)
     assert len(bat_cmds) >= 1, "send_battery_command called for freeze export with a discharge hold"
-    assert bat_cmds[0][2] == SIGENERGY_ACTIVE_MODE_SELF, "selfConsumption sent for freeze export with a discharge hold, got {}".format(bat_cmds[0][2])
+    assert bat_cmds[0][2] == SIGENERGY_ACTIVE_MODE_CHARGE, "charge sent for freeze export with a discharge hold, got {}".format(bat_cmds[0][2])
     assert bat_cmds[0][4] == 0, "charging power pinned to 0 for freeze export with a discharge hold, got {}".format(bat_cmds[0][4])
+    assert bat_cmds[0][5] == "PV", "PV charge priority for freeze export with a discharge hold, got {}".format(bat_cmds[0][5])
+    # A hold left behind if Predbat stops sending must lapse quickly, not hold the battery idle for 12 hours
+    assert bat_cmds[0][3] == SIGENERGY_HOLD_DURATION_MIN, "freeze export with a discharge hold lasts {} min, got {}".format(SIGENERGY_HOLD_DURATION_MIN, bat_cmds[0][3])
 
     # A discharge hold on its own - the state execute.py leaves for "Hold for car" or an iBoost
     # hold in demand: export rate 0, charge rate still at maximum. Plain self-consumption would
     # let the battery discharge into the car, which is what the hold exists to stop, so the
-    # bidirectional power is pinned to 0. That also stops surplus PV charging the battery for
-    # the length of the hold, which the power cannot avoid ("charge allowed, discharge blocked"
-    # has no expression on this API) and is the lesser cost.
+    # hold command is sent: a charge command at 0kW, which neither charges nor discharges.
     bat_cmds = run_case(3000, 0)
     assert len(bat_cmds) >= 1, "send_battery_command called for a discharge hold alone"
-    assert bat_cmds[0][2] == SIGENERGY_ACTIVE_MODE_SELF, "selfConsumption sent for a discharge hold alone, got {}".format(bat_cmds[0][2])
+    assert bat_cmds[0][2] == SIGENERGY_ACTIVE_MODE_CHARGE, "charge sent for a discharge hold alone, got {}".format(bat_cmds[0][2])
     assert bat_cmds[0][4] == 0, "charging power pinned to 0 for a discharge hold alone, got {}".format(bat_cmds[0][4])
+    assert bat_cmds[0][3] == SIGENERGY_HOLD_DURATION_MIN, "a discharge hold alone lasts {} min, got {}".format(SIGENERGY_HOLD_DURATION_MIN, bat_cmds[0][3])
+    assert bat_cmds[0][5] == "PV", "PV charge priority for a discharge hold alone, got {}".format(bat_cmds[0][5])
 
     # A normal demand period with both rates live stays in demand
     bat_cmds = run_case(3000, 3000)
@@ -3760,8 +3963,8 @@ def test_sigenergy_fetch_energy_flow(my_predbat):
 
     The raw /energyFlow API returns batteryPower positive=charging, but Predbat
     (and every other sigenergy.py ingestion path) expects positive=discharging.
-    gridPower/pvPower/loadPower/evPower already match Predbat's convention and
-    must pass through unchanged.
+    gridPower/pvPower/evPower already match Predbat's convention and must pass through
+    unchanged; loadPower gains evPower, as the vendor's loadPower leaves the DC EV charger out.
     """
     failed = False
     api = MockSigenergyAPI()
@@ -3793,7 +3996,7 @@ def test_sigenergy_fetch_energy_flow(my_predbat):
     assert flow.get("batteryPower") == -4.0, "batteryPower negated to -4.0 (charging, Predbat convention)"
     assert flow.get("pvPower") == 10.1, "pvPower = 10.1 (unchanged)"
     assert flow.get("gridPower") == 2.5, "gridPower = 2.5 (unchanged, already Predbat convention)"
-    assert flow.get("loadPower") == 3.2, "loadPower = 3.2 (unchanged)"
+    assert abs(flow.get("loadPower") - 3.6) < 0.0001, "loadPower = 3.2 + evPower 0.4, got {}".format(flow.get("loadPower"))
     assert flow.get("evPower") == 0.4, "evPower = 0.4 (unchanged)"
 
     return failed
@@ -3943,16 +4146,19 @@ def test_sigenergy_fetch_energy_flow_third_party_pv_from_balance(my_predbat):
     return False
 
 
-def test_sigenergy_fetch_energy_flow_load_excludes_ev(my_predbat):
-    """energyFlow's loadPower leaves out the DC EV charger: grid import meets load + evPower.
+def test_sigenergy_fetch_energy_flow_load_includes_ev(my_predbat):
+    """energyFlow's loadPower leaves out the DC EV charger, so evPower is added to it.
 
-    Live sample at night with no PV and the battery idle: importing 9.22kW, load 0.42kW, EV 8.8kW.
-    This is why the third-party PV balance has to add evPower back in.
+    Live sample at night with no PV and the battery idle: importing 9.22kW, load 0.42kW, EV 8.8kW. The
+    published load then matches the MQTT-derived load (pv + battery - grid) and load_lifetime, which
+    both hold the charger; car_charging_energy takes it back out of the load history.
     """
     response = {"code": 0, "data": '{"pvPower":0.0,"gridPower":-9.22,"evPower":8.8,"acPower":0.0,"loadPower":0.42,"heatPumpPower":0.0,"batteryPower":0.0,"batterySoc":25.5}'}
     flow = _fetch_energy_flow_with_totals(None, response)
     # Predbat convention: grid +export/-import, so import = -gridPower
-    assert abs(-flow["gridPower"] - (flow["loadPower"] + flow["evPower"])) < 0.01, "import = load + EV: {}".format(flow)
+    assert abs(flow["loadPower"] - 9.22) < 0.01, "loadPower should be house 0.42 + EV 8.8: {}".format(flow)
+    assert abs(flow["loadPower"] - (flow["pvPower"] + flow["batteryPower"] - flow["gridPower"])) < 0.01, "same balance as the MQTT-derived load: {}".format(flow)
+    assert flow["evPower"] == 8.8, "evPower passed through"
     return False
 
 
@@ -3966,6 +4172,7 @@ def test_sigenergy_fetch_energy_flow_third_party_pv_with_ev_charging(my_predbat)
     flow = _fetch_energy_flow_with_totals(AC_COUPLED_TOTALS, response)
     assert abs(flow["pvPower"] - 9.2) < 0.01, "PV includes what the EV took, got {}".format(flow["pvPower"])
     assert flow["evPower"] == 7.0, "evPower passed through"
+    assert abs(flow["loadPower"] - 8.0) < 0.01, "loadPower includes the EV, got {}".format(flow["loadPower"])
     return False
 
 
@@ -6233,7 +6440,7 @@ def test_sigenergy_catalogue_none_before_discovery(my_predbat):
 
 
 def test_sigenergy_record_shape(my_predbat):
-    """One record per system: inverter serial, readable system id, read-only reserve, third-party PV flag, reported ratings."""
+    """One record per system: inverter serial, readable system id, its entity slug as the account id, read-only reserve, third-party PV flag, reported ratings."""
     report = _discovery_sigenergy().build_discovery()
     record = report["inverters"][0]
     sid = DISCOVERY_SYSTEM[:-1] + "0"
@@ -6241,7 +6448,8 @@ def test_sigenergy_record_shape(my_predbat):
     assert record["device_id"] == "sigenergy:110A00010", record
     assert record["inverter_type"] == "SIGCLOUD" and record["composition"] == "direct"
     assert record["hardware_ids"] == {"serial": "110A00010", "system_id": sid}, record["hardware_ids"]
-    assert "account_ids" not in record
+    # The slug every predbat_sigenergy_<system>_* entity carries (the last 12 characters, lowercased), so a hand-written slot naming it is taken over
+    assert record["account_ids"] == {"system": "ta1700000000"}, record.get("account_ids")
     assert record["flags"] == ["third_party_gen"]
     assert record["entities"]["reserve"]["access"] == "r", "SIGCLOUD has no reserve control"
     assert record["entities"]["soc_kw"]["unit"] == "kWh"
@@ -6269,15 +6477,15 @@ def test_sigenergy_record_rebuilds_its_inverter_def_row(my_predbat):
 
 
 def test_sigenergy_record_agrees_with_automatic_config(my_predbat):
-    """Each system's record binds exactly what automatic_config() binds at its index, for one and for two systems."""
+    """Each system's record binds exactly what the previous automatic configuration (_legacy_bindings()) bound at its index, for one and for two systems."""
     import predbat  # noqa: F401 - imported before tests.discovery_contract, which imports config (circular-import guard)
-    from tests.discovery_contract import assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, validated_inverters
+    from tests.discovery_contract import assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 
     for systems in (1, 2):
         api = _discovery_sigenergy(systems)
         records = validated_inverters(api.build_discovery())
         assert len(records) == systems
-        captured = capture_automatic_config(api)
+        captured = api._legacy_bindings()
         for index, record in enumerate(records):
             assert_record_agrees(record, captured, index=index)
             assert_record_binds_nothing_extra(record, captured, index=index)
@@ -6299,6 +6507,306 @@ def test_sigenergy_round_trip_keeps_system_id(my_predbat):
     entity = catalogue["inverters"][0]["entities"]["soc_kw"]["entity_id"]
     assert entity == "sensor.predbat_sigenergy_{}_battery_soc".format(sid[-12:].lower()), entity
     assert not [line for line in logs if line.startswith("Warn")], logs
+    return False
+
+
+# Automatic configuration through the discovery coordinator (batch B)
+
+
+def _sig_third_party(api, sid):
+    """The third-party PV lifetime sensor of one system."""
+    return "sensor.predbat_sigenergy_{}_third_party_pv_lifetime".format(api._system_slug(sid))
+
+
+def _sig_opt_in_only(api, answer=True):
+    """Replace api's coordinator calls (not its setters) with recorders: (opt-in keyword dicts, refresh count list)."""
+    opt_ins, refreshes = [], []
+
+    def allow(**kwargs):
+        """Record one opt-in and answer as the coordinator would."""
+        opt_ins.append(kwargs)
+        return answer
+
+    api.allow_automatic_config = allow
+    api.allow_automatic_charger_config = lambda **kwargs: opt_ins.append(dict(kwargs, chargers=True)) or answer
+    api.refresh_discovery = lambda: refreshes.append(1)
+    return opt_ins, refreshes
+
+
+def _apply_legacy(api):
+    """Write api._legacy_bindings() as the previous automatic_config() did: set_arg_auto, overwrite=False where it used that; return the bindings."""
+    from sigenergy import SIGENERGY_KEEP_USER_SETTINGS
+
+    bindings = api._legacy_bindings()
+    for setting, value in bindings.items():
+        api.set_arg_auto(setting, value, overwrite=setting not in SIGENERGY_KEEP_USER_SETTINGS + ("inverter_limit_charge", "inverter_limit_discharge"))
+    return bindings
+
+
+def _sigenergy_site(systems=1, apps_yaml=None, ev=False, automatic=True):
+    """_discovery_sigenergy(systems) on a MockBase with a real Coordinator (CoordinatorHarness), opted in as run() would: (base, api, harness).
+
+    apps_yaml is the snapshot and the starting args; ev gives every system an AC charger with recorded energy.
+    """
+    import copy
+
+    from mock_base import CoordinatorHarness, MockBase as SharedMockBase
+
+    base = SharedMockBase()
+    harness = CoordinatorHarness(base)
+    base.args_from_apps_yaml = copy.deepcopy(apps_yaml or {})
+    base.args.update(copy.deepcopy(apps_yaml or {}))
+    base.apps_yaml_override_warned = set()
+    api = _discovery_sigenergy(systems)
+    if ev:
+        for sid in api.systems:
+            api.history_totals[sid] = {"TO_LOAD": 100.0, "TO_EVAC": 50.0}
+    api.automatic = automatic
+    _sig_attach(api, base, harness)
+    if automatic:
+        assert run_async(api.automatic_config()) is True
+    return base, api, harness
+
+
+def _sig_site_lines(api, harness):
+    """Every line the site logged: the coordinator's and the component's."""
+    return list(harness.log_lines) + list(api.log_messages)
+
+
+def _assert_sig_matches_legacy(base, api, offset=0, skip=()):
+    """Every key the previous automatic configuration bound has the same value in args, Sigenergy's slots from offset (skip: settings the user's value replaced)."""
+    from bindings import SUMMED_SETTINGS, slot_value
+    from tests.test_discovery_automatic import _summed_ids
+
+    legacy = api._legacy_bindings()
+    assert legacy, "the previous automatic configuration bound nothing"
+    systems = legacy["num_inverters"]
+    for setting, value in legacy.items():
+        if setting in skip:
+            continue
+        live = base.args.get(setting)
+        if setting in SUMMED_SETTINGS:
+            assert _summed_ids(live) == _summed_ids(value), (setting, live, value)
+        elif setting == "num_inverters":
+            assert live == value + offset, (setting, live, value)
+        elif setting == "inverter_type":
+            assert list(live)[offset:] == value, (setting, live, value)
+        else:
+            assert [slot_value(live, offset + index) for index in range(systems)] == value, (setting, live, value)
+
+
+def test_sigenergy_record_has_third_party_pv_extra(my_predbat):
+    """Each record counts its own system's third-party PV lifetime in pv_today, through extra_entities."""
+    import predbat  # noqa: F401 - imported before tests.discovery_contract, which imports config (circular-import guard)
+    from tests.discovery_contract import validated_inverters
+
+    api = _discovery_sigenergy(2)
+    report = api.build_discovery()
+    for record, sid in zip(report["inverters"], api.systems):
+        assert record["extra_entities"] == {"pv_today": [{"entity_id": _sig_third_party(api, sid), "access": "r", "unit": "kWh"}]}, record.get("extra_entities")
+    for record, sid in zip(validated_inverters(report), api.systems):
+        assert [descriptor["entity_id"] for descriptor in record["extra_entities"]["pv_today"]] == [_sig_third_party(api, sid)], record.get("extra_entities")
+    return False
+
+
+def test_sigenergy_legacy_bindings(my_predbat):
+    """_legacy_bindings() is the previous automatic configuration, pure: native PV lifetimes then the third-party ones."""
+    api = _discovery_sigenergy(2)
+    legacy = api._legacy_bindings()
+    slugs = [api._system_slug(sid) for sid in api.systems]
+    assert legacy["inverter_type"] == ["SIGCLOUD", "SIGCLOUD"] and legacy["num_inverters"] == 2, legacy
+    assert legacy["pv_today"] == ["sensor.predbat_sigenergy_{}_pv_lifetime".format(slug) for slug in slugs] + [_sig_third_party(api, sid) for sid in api.systems], legacy["pv_today"]
+    assert legacy["export_limit"] == ["sensor.predbat_sigenergy_{}_export_limit".format(slug) for slug in slugs], legacy["export_limit"]
+    assert "car_charging_energy" not in legacy, "it comes from the charger records"
+    assert api.set_args == {}, "pure: nothing written"
+    assert MockSigenergyAPI()._legacy_bindings() == {}, "nothing with no system"
+    return False
+
+
+def test_sigenergy_legacy_bindings_write_no_none(my_predbat):
+    """Drift guard: the previous configuration never wrote None, so Sigenergy needs no reset_settings."""
+    for systems in (1, 2):
+        legacy = _discovery_sigenergy(systems)._legacy_bindings()
+        assert legacy
+        for setting, value in legacy.items():
+            assert value is not None and None not in (value if isinstance(value, list) else [value]), (setting, value)
+    return False
+
+
+def test_sigenergy_automatic_config_opts_in(my_predbat):
+    """automatic_config() opts in keeping the user's export_limit and battery_min_soc, files the report, then opts in the chargers keeping their car_charging_energy, and binds nothing itself."""
+    from sigenergy import SIGENERGY_KEEP_USER_SETTINGS
+
+    assert SIGENERGY_KEEP_USER_SETTINGS == ("export_limit", "battery_min_soc")
+    api = _discovery_sigenergy()
+    sid = next(iter(api.systems))
+    api.history_totals[sid] = {"TO_LOAD": 100.0, "TO_EVAC": 50.0}
+    opt_ins, refreshes = _sig_opt_in_only(api)
+    assert run_async(api.automatic_config()) is True
+    assert opt_ins == [{"keep_user_settings": SIGENERGY_KEEP_USER_SETTINGS, "match_account_ids": True}, {"keep_resolved_user_settings": ("car_charging_energy",), "chargers": True}], opt_ins
+    assert refreshes == [1], refreshes
+    assert api.set_args == {}, api.set_args
+    return False
+
+
+def test_sigenergy_no_coordinator_warns_once(my_predbat):
+    """With no coordinator automatic_config() returns False, warns once and binds nothing, not even the car energy."""
+    api = _discovery_sigenergy()
+    sid = next(iter(api.systems))
+    api.history_totals[sid] = {"TO_LOAD": 100.0, "TO_EVAC": 50.0}
+    assert run_async(api.automatic_config()) is False
+    assert run_async(api.automatic_config()) is False
+    for what in ("inverter", "charger"):
+        warned = [line for line in api.log_messages if line == "Warn: SigenergyAPI: automatic configuration needs the discovery coordinator, which is not available - no {} is configured".format(what)]
+        assert len(warned) == 1, (what, api.log_messages)
+    assert api.set_args == {}, api.set_args
+    return False
+
+
+def test_sigenergy_run_asks_until_opted_in(my_predbat):
+    """run() asks every cycle until automatic_config() answers True, and never after - not only on the first run."""
+    sid = "SIG001"
+    api = MockSigenergyAPI()
+    api.automatic = True
+    api.systems = {sid: {"systemName": "Home", "deviceList": []}}
+    _stub_run(api)
+    answers = [False, True]
+    calls = []
+
+    async def fake_automatic_config():
+        """Record the call and answer False, then True."""
+        calls.append(1)
+        return answers.pop(0) if answers else True
+
+    api.automatic_config = fake_automatic_config
+    for seconds in (300, 600, 900):
+        run_async(api.run(seconds=seconds, first=False))
+    assert len(calls) == 2, calls
+    assert api.automatic_config_done is True
+    return False
+
+
+def test_sigenergy_automatic_off_writes_nothing(my_predbat):
+    """With automatic off nothing opts in and nothing is written, but the report is still filed."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.givtcp_charge_rate"]}
+    base, api, harness = _sigenergy_site(apps_yaml=apps_yaml, automatic=False)
+    assert run_async(api.automatic_config()) is False
+    api.refresh_discovery()
+    assert base.args["inverter_type"] == ["GE"] and base.args["num_inverters"] == 1, base.args
+    assert "soc_kw" not in base.args, base.args
+    assert next(iter(api.systems)) in str(harness.coordinator.catalogue()), "the report is filed"
+    return False
+
+
+def test_accept_sigenergy_two_systems(my_predbat):
+    """Through the real Coordinator: args equal the previous configuration for two systems (pv_today by what it counts, in any order) and the checker is quiet."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    base, api, harness = _sigenergy_site(systems=2)
+    lines = _sig_site_lines(api, harness)
+    _assert_sig_matches_legacy(base, api)
+    assert not _checker_warnings(lines, "SigenergyAPI"), _checker_warnings(lines, "SigenergyAPI")
+    assert "SigenergyAPI: discovery configuration matches the previous automatic configuration" in lines, lines
+    return False
+
+
+def test_accept_sigenergy_apps_yaml_holds_old_config(my_predbat):
+    """An apps.yaml holding the previous configuration names the system slug, never a serial: the slug is the record's account id (match_account_ids), so its SIGCLOUD slot is taken over and the system is one slot, not two."""
+    old = _discovery_sigenergy()._legacy_bindings()
+    base, api, harness = _sigenergy_site(apps_yaml=old)
+    lines = _sig_site_lines(api, harness)
+    assert base.args["inverter_type"] == ["SIGCLOUD"] and base.args["num_inverters"] == 1, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    assert [line for line in lines if "Inverter slot 0: sigenergy account id ta1700000000 is also configured manually in apps.yaml - discovery is taking over this slot" in line], lines
+    assert not [line for line in lines if line.startswith("Warn: SigenergyAPI: inverter slot 0 is configured by hand as SIGCLOUD")], lines
+    _assert_sig_matches_legacy(base, api)
+    return False
+
+
+def test_accept_sigenergy_user_values_win(my_predbat):
+    """export_limit and battery_min_soc from apps.yaml are kept, each with one Info line and no Warn."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    apps_yaml = {"export_limit": [3000], "battery_min_soc": [8]}
+    base, api, harness = _sigenergy_site(apps_yaml=apps_yaml)
+    lines = _sig_site_lines(api, harness)
+    for setting, value in apps_yaml.items():
+        assert base.args[setting][0] == value[0], (setting, base.args.get(setting))
+        assert len([line for line in lines if line.startswith("Info: SigenergyAPI: {}[0] keeps your apps.yaml value".format(setting))]) == 1, (setting, lines)
+    _assert_sig_matches_legacy(base, api, skip=tuple(apps_yaml))
+    assert not _checker_warnings(lines, "SigenergyAPI"), _checker_warnings(lines, "SigenergyAPI")
+    return False
+
+
+def test_accept_sigenergy_manual_slot_kept(my_predbat):
+    """A hand-written GivTCP slot stays slot 0 and Sigenergy takes slot 1, with no Warn."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.givtcp_charge_rate"]}
+    base, api, harness = _sigenergy_site(apps_yaml=apps_yaml)
+    lines = _sig_site_lines(api, harness)
+    assert base.args["inverter_type"] == ["GE", "SIGCLOUD"] and base.args["num_inverters"] == 2, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    assert base.args["charge_rate"][0] == "number.givtcp_charge_rate", base.args.get("charge_rate")
+    _assert_sig_matches_legacy(base, api, offset=1)
+    assert not _checker_warnings(lines, "SigenergyAPI"), _checker_warnings(lines, "SigenergyAPI")
+    assert not [line for line in lines if "configured by hand" in line], lines
+    return False
+
+
+def test_accept_sigenergy_leftover_sig_slot_warns(my_predbat):
+    """A slot left over from the Sigenergy Modbus template (inverter_type SIG) is kept, with one Warn naming it."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["SIG"], "charge_rate": ["number.sigen_charge_rate"]}
+    base, api, harness = _sigenergy_site(apps_yaml=apps_yaml)
+    lines = _sig_site_lines(api, harness)
+    assert base.args["inverter_type"] == ["SIG", "SIGCLOUD"], base.args.get("inverter_type")
+    assert len([line for line in lines if line.startswith("Warn: SigenergyAPI: inverter slot 0 is configured by hand as SIG")]) == 1, lines
+    return False
+
+
+def test_accept_sigenergy_scalar_tuning_is_slot_zero_only(my_predbat):
+    """A single apps.yaml inverter_limit_charge is system 0's only (the coordinator's rule for reported tuning): the checker warns for system 1 rather than claiming it was kept."""
+    base, api, harness = _sigenergy_site(systems=2, apps_yaml={"inverter_limit_charge": 3000})
+    lines = _sig_site_lines(api, harness)
+    second = list(api.systems)[1]
+    assert base.args["inverter_limit_charge"] == [3000, "sensor.predbat_sigenergy_{}_battery_charge_rate_max".format(api._system_slug(second))], base.args.get("inverter_limit_charge")
+    assert not [line for line in lines if line.startswith("Info: SigenergyAPI: inverter_limit_charge[1] keeps your apps.yaml value")], lines
+    assert len([line for line in lines if line.startswith("Warn: SigenergyAPI: discovery set inverter_limit_charge[1]")]) == 1, lines
+    assert len([line for line in lines if line.startswith("Info: SigenergyAPI: inverter_limit_charge[0] keeps your apps.yaml value 3000")]) == 1, lines
+    return False
+
+
+def test_accept_sigenergy_car_energy_still_bound(my_predbat):
+    """car_charging_energy is bound to the AC charger once Sigenergy has opted in, by the coordinator."""
+    base, api, harness = _sigenergy_site(ev=True)
+    sid = next(iter(api.systems))
+    assert base.args["car_charging_energy"] == ["sensor.predbat_sigenergy_{}_ac_ev_charge_lifetime".format(api._system_slug(sid))], base.args["car_charging_energy"]
+    assert api.set_args == {}, api.set_args
+    return False
+
+
+def test_sigenergy_checker_warns_on_difference(my_predbat):
+    """A setting changed after configuring is one Warn naming it at the slot."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    base, api, harness = _sigenergy_site()
+    base.args["reserve"][0] = "number.someone_else"
+    warnings = api.check_automatic_config([])
+    assert len(warnings) == 1 and "reserve[0]" in warnings[0], warnings
+    assert len(_checker_warnings(api.log_messages, "SigenergyAPI")) == 1, api.log_messages
+    return False
+
+
+def test_sigenergy_checker_never_raises(my_predbat):
+    """A checker failure is one Info line and no warnings."""
+    base, api, harness = _sigenergy_site()
+
+    def broken():
+        """Fail as a bug in the legacy bindings would."""
+        raise ValueError("boom")
+
+    api._legacy_bindings = broken
+    assert api.check_automatic_config([]) == []
+    assert api.check_automatic_config([]) == []
+    assert len([line for line in api.log_messages if line.startswith("Info: SigenergyAPI: could not compare")]) == 1, api.log_messages
     return False
 
 
@@ -7736,11 +8244,13 @@ def test_sigenergy_publish_system_entities_last_mqtt_update(my_predbat):
 
 
 def test_sigenergy_automatic_config_no_systems(my_predbat):
-    """automatic_config with no systems warns and configures nothing."""
+    """automatic_config with no systems does not opt in and configures nothing (run() has already returned False then)."""
     failed = False
     api = MockSigenergyAPI()
-    run_async(api.automatic_config())
-    assert any("automatic_config called with no systems" in m for m in api.log_messages), "the warning was logged"
+    api.automatic = True
+    opt_ins, _ = _sig_opt_in_only(api)
+    assert run_async(api.automatic_config()) is False
+    assert opt_ins == [], "no system: no opt-in, got {}".format(opt_ins)
     assert api.set_args == {}, "nothing configured, got {}".format(api.set_args)
     return failed
 
@@ -7866,7 +8376,7 @@ def test_sigenergy_apply_controls_freeze_and_eco(my_predbat):
 
     async def mock_send_battery_command(system_id, active_mode, duration_min, charging_power_kw=None, charge_priority_type=None, discharge_priority_type=None):
         """Record the command apply_controls would send."""
-        commands.append({"mode": active_mode, "duration": duration_min, "kw": charging_power_kw})
+        commands.append({"mode": active_mode, "duration": duration_min, "kw": charging_power_kw, "priority": charge_priority_type})
         return True
 
     api.send_battery_command = mock_send_battery_command
@@ -7875,8 +8385,12 @@ def test_sigenergy_apply_controls_freeze_and_eco(my_predbat):
     with patch("sigenergy.datetime", _FixedNow):
         _FixedNow.fixed = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
         run_async(api.apply_controls("SIG001"))
-    assert commands and commands[-1]["mode"] == SIGENERGY_ACTIVE_MODE_SELF, "freeze charge is self-consumption, got {}".format(commands)
+    # A charge command at 0kW: self-consumption at 0kW lets the house drain the battery
+    assert commands and commands[-1]["mode"] == SIGENERGY_ACTIVE_MODE_CHARGE, "freeze charge is a charge command, got {}".format(commands)
     assert commands[-1]["kw"] == 0, "freeze charge pins the power to 0, got {}".format(commands[-1]["kw"])
+    assert commands[-1]["priority"] == "PV", "freeze charge uses PV priority, got {}".format(commands[-1]["priority"])
+    # The charge window runs to 23:59:59, but the hold is capped so it lapses soon if Predbat stops resending it
+    assert commands[-1]["duration"] == SIGENERGY_HOLD_DURATION_MIN, "freeze charge lasts {} min, got {}".format(SIGENERGY_HOLD_DURATION_MIN, commands[-1]["duration"])
 
     # Target below the current SOC: eco
     api.controls["SIG001"]["charge"]["target_soc"] = 40
@@ -7885,6 +8399,7 @@ def test_sigenergy_apply_controls_freeze_and_eco(my_predbat):
         _FixedNow.fixed = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
         run_async(api.apply_controls("SIG001"))
     assert commands[-1]["mode"] == SIGENERGY_ACTIVE_MODE_SELF, "eco is self-consumption, got {}".format(commands)
+    assert commands[-1]["duration"] > SIGENERGY_HOLD_DURATION_MIN, "eco is not capped like a hold, got {}".format(commands[-1]["duration"])
     assert commands[-1]["kw"] is None, "eco sends no power figure, got {}".format(commands[-1]["kw"])
 
     # Unknown system: refused
@@ -7979,15 +8494,19 @@ def test_sigenergy_run_starts_and_restarts_mqtt_task(my_predbat):
 
 
 def test_sigenergy_run_first_automatic_config(my_predbat):
-    """The first run with automatic on wires the config args through automatic_config."""
+    """The first run with automatic on opts in to the discovery coordinator through automatic_config, writing no inverter setting itself."""
+    from sigenergy import SIGENERGY_KEEP_USER_SETTINGS
+
     failed = False
     api = _make_discovery_api()
     api.automatic = True
     _device_list_ok(api)
     api.fetch_system_list = AsyncMock(return_value=True)
+    opt_ins, _ = _sig_opt_in_only(api)
     run_async(api.run(seconds=0, first=True))
-    assert api.set_args.get("num_inverters") == 1, "num_inverters wired, got {}".format(api.set_args)
-    assert api.set_args.get("inverter_type") == ["SIGCLOUD"], "inverter_type wired"
+    assert opt_ins == [{"keep_user_settings": SIGENERGY_KEEP_USER_SETTINGS, "match_account_ids": True}, {"keep_resolved_user_settings": ("car_charging_energy",), "chargers": True}], "opted in, got {}".format(opt_ins)
+    assert api.automatic_config_done is True
+    assert "num_inverters" not in api.set_args and "inverter_type" not in api.set_args, "the coordinator writes these, got {}".format(api.set_args)
     return failed
 
 
@@ -8063,8 +8582,16 @@ def run_sigenergy_tests(my_predbat):
         ("automatic_config_keeps_user_battery_min_soc", test_sigenergy_automatic_config_keeps_user_battery_min_soc),
         ("load_lifetime_includes_ac_charger", test_sigenergy_load_lifetime_includes_ac_charger),
         ("automatic_config_maps_ac_charger_energy", test_sigenergy_automatic_config_maps_ac_charger_energy),
+        ("load_lifetime_includes_dc_charger", test_sigenergy_load_lifetime_includes_dc_charger),
+        ("automatic_config_maps_dc_charger_energy", test_sigenergy_automatic_config_maps_dc_charger_energy),
         ("automatic_config_no_ac_charger", test_sigenergy_automatic_config_no_ac_charger),
-        ("automatic_config_keeps_user_car_charging_energy", test_sigenergy_automatic_config_keeps_user_car_charging_energy),
+        ("ac_and_dc_records", test_sigenergy_ac_and_dc_records),
+        ("keeps_user_energy", test_sigenergy_keeps_user_energy),
+        ("ignores_unset_energy", test_sigenergy_ignores_unset_energy),
+        ("keeps_user_energy_matched_pattern_and_template", test_sigenergy_keeps_user_energy_matched_pattern_and_template),
+        ("restart_keeps_its_chargers", test_sigenergy_restart_keeps_its_chargers),
+        ("failed_car_pass_is_retried", test_sigenergy_failed_car_pass_is_retried),
+        ("quiet_while_the_car_pass_fails", test_sigenergy_quiet_while_the_car_pass_fails),
         ("automatic_config_zero_ac_charger", test_sigenergy_automatic_config_zero_ac_charger),
         ("run_binds_ac_charger_after_history_refresh", test_sigenergy_run_binds_ac_charger_after_history_refresh),
         ("battery_reserve_min_live_change_message", test_sigenergy_battery_reserve_min_live_change_message),
@@ -8144,7 +8671,7 @@ def run_sigenergy_tests(my_predbat):
         ("fetch_inverter_realtime_live_sample_holds_grid_and_load", test_sigenergy_fetch_inverter_realtime_live_sample_holds_grid_and_load),
         ("fetch_energy_flow_live_sample_balances", test_sigenergy_fetch_energy_flow_live_sample_balances),
         ("fetch_energy_flow_third_party_pv_from_balance", test_sigenergy_fetch_energy_flow_third_party_pv_from_balance),
-        ("fetch_energy_flow_load_excludes_ev", test_sigenergy_fetch_energy_flow_load_excludes_ev),
+        ("fetch_energy_flow_load_includes_ev", test_sigenergy_fetch_energy_flow_load_includes_ev),
         ("fetch_energy_flow_third_party_pv_with_ev_charging", test_sigenergy_fetch_energy_flow_third_party_pv_with_ev_charging),
         ("fetch_energy_flow_hybrid_pv_not_derived", test_sigenergy_fetch_energy_flow_hybrid_pv_not_derived),
         ("record_reports_hybrid_from_the_ac_coupled_verdict", test_sigenergy_record_reports_hybrid_from_the_ac_coupled_verdict),
@@ -8226,6 +8753,22 @@ def run_sigenergy_tests(my_predbat):
         ("record_rebuilds_its_inverter_def_row", test_sigenergy_record_rebuilds_its_inverter_def_row),
         ("record_agrees_with_automatic_config", test_sigenergy_record_agrees_with_automatic_config),
         ("round_trip_keeps_system_id", test_sigenergy_round_trip_keeps_system_id),
+        ("record_has_third_party_pv_extra", test_sigenergy_record_has_third_party_pv_extra),
+        ("legacy_bindings", test_sigenergy_legacy_bindings),
+        ("legacy_bindings_write_no_none", test_sigenergy_legacy_bindings_write_no_none),
+        ("automatic_config_opts_in", test_sigenergy_automatic_config_opts_in),
+        ("no_coordinator_warns_once", test_sigenergy_no_coordinator_warns_once),
+        ("run_asks_until_opted_in", test_sigenergy_run_asks_until_opted_in),
+        ("automatic_off_writes_nothing", test_sigenergy_automatic_off_writes_nothing),
+        ("accept_two_systems", test_accept_sigenergy_two_systems),
+        ("accept_apps_yaml_holds_old_config", test_accept_sigenergy_apps_yaml_holds_old_config),
+        ("accept_user_values_win", test_accept_sigenergy_user_values_win),
+        ("accept_manual_slot_kept", test_accept_sigenergy_manual_slot_kept),
+        ("accept_leftover_sig_slot_warns", test_accept_sigenergy_leftover_sig_slot_warns),
+        ("accept_car_energy_still_bound", test_accept_sigenergy_car_energy_still_bound),
+        ("accept_scalar_tuning_is_slot_zero_only", test_accept_sigenergy_scalar_tuning_is_slot_zero_only),
+        ("checker_warns_on_difference", test_sigenergy_checker_warns_on_difference),
+        ("checker_never_raises", test_sigenergy_checker_never_raises),
         ("instances_use_their_own_mqtt_factory", test_sigenergy_instances_use_their_own_mqtt_factory),
         ("virtual_clock_drives_rate_limit_and_retry", test_sigenergy_virtual_clock_drives_rate_limit_and_retry),
         ("wall_clock_jump_does_not_change_rate_limit", test_sigenergy_wall_clock_jump_does_not_change_rate_limit),

@@ -43,6 +43,7 @@ from const import (
     INVERTER_CLOCK_SKEW_RESTART_MINUTES,
     INVERTER_CLOCK_SKEW_WARN_MINUTES,
     INVERTER_CLOCK_SKEW_WARN_REPEAT_MINUTES,
+    BATTERY_SIZE_ESTIMATE_MAX_KWH,
     BATTERY_SIZE_RETRY_MINUTES,
     INVERTER_LIMIT_DEFAULT_W,
     EXPORT_LIMIT_DEFAULT_W,
@@ -52,6 +53,12 @@ from control_ledger import generation_from_state, OWNED, UNOWNED
 from utils import services_send_power, calc_percent_limit, compute_window_minutes, dp0, dp1, dp2, dp3, is_entity_id, time_string_to_stamp, minute_data, window2minutes, pack_export_limit, strptime_aware
 
 TIME_FORMAT_HMS = "%H:%M:%S"
+
+# The settings that name a hand-wired GivEnergy EMS's discharge slot 1, and the times that make it span the whole day
+EMS_DISCHARGE_SLOT_WHOLE_DAY = {"idle_start_time": "00:00:00", "idle_end_time": "23:59:00"}
+# A reset of that slot that did not land is not tried again for this long, doubling on each further failure up to the maximum
+EMS_DISCHARGE_SLOT_HOLD_SECONDS = 60 * 60
+EMS_DISCHARGE_SLOT_HOLD_MAX_SECONDS = 24 * 60 * 60
 
 # Inverter types whose readings arrive only every so many minutes, and the component that polls them (a GE Cloud
 # inverter is polled every ge_cloud_status_poll_minutes, #6471). The rest are read every minute.
@@ -352,9 +359,18 @@ class Inverter(BatteryCurve):
             return None
         # A re: pattern that matched nothing leaves the slot empty, so from the second cycle on it holds
         # the dummy Predbat wrote there - under whichever inverter type was current at the time
-        if re.fullmatch(r"sensor\.{}_.+_{}_{}".format(re.escape(self.base.prefix), self.id, re.escape(arg)), value):
+        if self._is_predbat_dummy(value, arg):
             return None
         return value
+
+    def _is_predbat_dummy(self, entity_id, arg=None):
+        """True when entity_id is this inverter's create_entity() dummy, sensor.<prefix>_<type>_<id>_<arg>.
+
+        The type is left open: a dummy keeps the name of whichever inverter type was current when it
+        was written. With no arg, a dummy for any setting matches.
+        """
+        name = re.escape(arg) if arg else ".+"
+        return bool(re.fullmatch(r"sensor\.{}_.+_{}_{}".format(re.escape(self.base.prefix), self.id, name), entity_id))
 
     def __init__(self, base, id=0, quiet=False):
         """
@@ -580,9 +596,11 @@ class Inverter(BatteryCurve):
         # polled only every ge_cloud_status_poll_minutes (#6471), so the control-failure monitor must wait longer for it.
         # Taken from the running component rather than parsed from args again, so it is always the interval actually polled
         # (the component rounds some values that args would accept, and reads the setting only when it starts). While the
-        # component is not running - before it starts, or for the seconds of a restart - the last interval seen is kept
+        # component is not running - before it starts, or for the seconds of a restart - the last interval seen is kept.
+        # It does not apply when the battery power, which the monitor judges, comes from GivTCP: an EMS (GEE) it drives is
+        # read every minute, even with GE Cloud running beside it
         reading_component = READING_INTERVAL_COMPONENT.get(self.inverter_type)
-        if reading_component:
+        if reading_component and "givtcp_" not in str(self.base.get_arg("battery_power", None, indirect=False, index=self.id)):
             components = getattr(self.base, "components", None)
             component = components.get_component(reading_component) if components else None
             if component:
@@ -633,6 +651,13 @@ class Inverter(BatteryCurve):
         self.inv_has_ge_eco_toggle = INVERTER_DEF[self.inverter_type].get("has_ge_eco_toggle", False)
         self.inv_num_load_entities = INVERTER_DEF[self.inverter_type]["num_load_entities"]
         self.inv_write_and_poll_sleep = INVERTER_DEF[self.inverter_type]["write_and_poll_sleep"]
+        # Seconds to wait after the export window times are rewritten, before the mode write and discharge_start_service (#4180)
+        discharge_window_service_write_delay = INVERTER_DEF[self.inverter_type].get("discharge_window_service_write_delay", 30)
+        try:
+            self.inv_discharge_window_service_write_delay = max(0.0, float(discharge_window_service_write_delay))
+        except (TypeError, ValueError):
+            self.log("Warn: Inverter {}: discharge_window_service_write_delay {} is not a number of seconds, using 30".format(self.id, discharge_window_service_write_delay))
+            self.inv_discharge_window_service_write_delay = 30.0
         # Only take effect when a row sets them explicitly - currently only GWMQTT does
         self.inv_write_max_retry = INVERTER_DEF[self.inverter_type].get("write_max_retry", INVERTER_MAX_RETRY)
         self.inv_write_backoff = INVERTER_DEF[self.inverter_type].get("write_backoff", False)
@@ -935,12 +960,14 @@ class Inverter(BatteryCurve):
                     self.create_missing_arg(entity_name, "23:59:00")
                     self.base.args[entity_name][self.id] = configured if configured else self.create_entity(entity_name, "23:59:00")
 
-        # Create dummy idle time entities
+        # Create dummy idle time entities. A GivEnergy EMS wired up by hand (GivTCP or GE Local) keeps the entities
+        # apps.yaml gives it: they are the EMS's discharge slot 1, which ems_discharge_slot_reset() holds at the whole day
         if not self.inv_has_idle_time:
-            self.create_missing_arg("idle_start_time", "00:00:00")
-            self.create_missing_arg("idle_end_time", "00:00:00")
-            self.base.args["idle_start_time"][self.id] = self.create_entity("idle_start_time", "00:00:00")
-            self.base.args["idle_end_time"][self.id] = self.create_entity("idle_end_time", "00:00:00")
+            for entity_name in EMS_DISCHARGE_SLOT_WHOLE_DAY:
+                # Read before create_missing_arg(), which turns a single value into a list of defaults
+                configured = self.user_configured_entity(entity_name) if self.inverter_type == "GEE" else None
+                self.create_missing_arg(entity_name, "00:00:00")
+                self.base.args[entity_name][self.id] = configured if configured else self.create_entity(entity_name, "00:00:00")
 
     def battery_size_tracking(self):
         # Battery size determination: fused auto-scaling + find_battery_size logic
@@ -997,6 +1024,12 @@ class Inverter(BatteryCurve):
         # skip that night's charge for a whole day. The attempt time is kept on the sensor, as a new
         # Inverter is built every cycle and the history already survives a restart there.
         retry_due = False
+        # A mean above BATTERY_SIZE_ESTIMATE_MAX_KWH with no nominal was stored before find_battery_size capped its samples
+        # (#6454). Planning with it for the rest of the day is what broke the plan, so drop it and measure again today
+        if (not self.nominal_capacity or self.nominal_capacity <= 0) and trimmed_mean and trimmed_mean > BATTERY_SIZE_ESTIMATE_MAX_KWH:
+            self.log("Warn: Inverter {} stored battery size {:.2f} kWh is implausible with no soc_max configured, measuring again".format(self.id, trimmed_mean))
+            trimmed_mean = None
+            retry_due = True
         if today_key in existing_history and existing_history[today_key] is None:
             last_attempt = self.base.load_previous_value_from_ha(soc_max_sensor_name, attribute="last_attempt")
             try:
@@ -1089,8 +1122,15 @@ class Inverter(BatteryCurve):
         sorted_keys = sorted(history.keys(), reverse=True)[:7]
         history = {k: history[k] for k in sorted_keys}
 
-        # Filter out None entries (days where calculation failed) before computing the mean
+        # Filter out None entries (days where calculation failed) before computing the mean. With no nominal configured, a
+        # day stored above BATTERY_SIZE_ESTIMATE_MAX_KWH is also left out: it was recorded before find_battery_size capped
+        # its samples (#6454) and would otherwise stay in the mean for a week
         values = [v for v in history.values() if v is not None]
+        if nominal_capacity <= 0:
+            implausible = [v for v in values if v > BATTERY_SIZE_ESTIMATE_MAX_KWH]
+            if implausible:
+                self.log("Warn: Inverter {} battery size tracking ignoring implausible stored sizes {} kWh (above {} kWh with no soc_max configured)".format(self.id, implausible, BATTERY_SIZE_ESTIMATE_MAX_KWH))
+                values = [v for v in values if v <= BATTERY_SIZE_ESTIMATE_MAX_KWH]
         if not values:
             self.log("Inverter {} battery size tracking: found_size None, history {}, no valid data for mean calculation".format(self.id, history))
             self.base.dashboard_item(
@@ -1246,7 +1286,8 @@ class Inverter(BatteryCurve):
             size_hint = self.soc_max if self.soc_max and self.soc_max > 0 else 0
             capacity_reference = nominal_capacity if nominal_capacity and nominal_capacity > 0 else 0
             plausible_min = capacity_reference * 0.65 if capacity_reference else 0
-            plausible_max = capacity_reference * 1.20 if capacity_reference else 0
+            # With no nominal there is nothing to check a sample against, so cap it: one sample read 1000x too large (#6454) became the planned size and the plan could not finish
+            plausible_max = capacity_reference * 1.20 if capacity_reference else BATTERY_SIZE_ESTIMATE_MAX_KWH
             reference_for_energy = capacity_reference or size_hint
             min_power_added_kwh = max(0.5, min(1.0, reference_for_energy * 0.04)) if reference_for_energy else 0.5
 
@@ -2149,10 +2190,15 @@ class Inverter(BatteryCurve):
 
         fuzzy is 5% of rate_max - the rate ceiling, battery_rate_max_charge/discharge per minute. On an
         inverter that stores the rate coarsely, fuzzy_below widens a read-back SHORT of the rate to one
-        hardware step. GivEnergy holds it as a whole percent of nominal battery capacity, rounded down:
-        1300W on a 13.41kWh battery reads back 1206W, a 94W miss that a 1300W ceiling's 65W tolerance
-        rejected - re-writing it ten times every cycle (#5324). A read-back over the rate is never that
-        rounding, so it keeps fuzzy: a rate held one step up (134W) is still written down to a 0W hold.
+        hardware step. GivEnergy holds it as a whole percent of nominal battery capacity: 1300W on a
+        13.41kWh battery read back 1206W, a 94W miss that a 1300W ceiling's 65W tolerance rejected -
+        re-writing it ten times every cycle (#5324). Some units round to the nearest percent instead
+        (#6688), so a read-back can also land up to half a step over. A strict export cap is written on a
+        whole step (adjust_discharge_rate), so it confirms. An ordinary rate is covered only while fuzzy
+        exceeds half a step, i.e. while rate_max is above about 10% of nominal capacity in watts: below
+        that (a low inverter limit, or a large battery on a small inverter) a read-back rounded up is still
+        rejected and re-written every cycle. A rate held a whole step up (134W) is still written down to a
+        0W hold.
 
         Deliberately relaxed rather than predicting the exact read-back, which would need Predbat's
         capacity to match the inverter's to the watt. The cost is a ~1W boundary: a short read-back can
@@ -2162,10 +2208,24 @@ class Inverter(BatteryCurve):
         """
         fuzzy = rate_max * MINUTE_WATT / 20
         fuzzy_below = None
-        if self.inv_rate_step_percent_of_capacity and self.nominal_capacity:
-            step = self.nominal_capacity * 1000 * self.inv_rate_step_percent_of_capacity / 100
+        step = self.rate_step_watts()
+        if step:
             fuzzy_below = max(fuzzy, step + 1)
         return fuzzy, fuzzy_below
+
+    def rate_step_watts(self):
+        """
+        The watts one hardware rate step holds, or 0 on an inverter that takes its rate to the watt.
+
+        Only an inverter that stores its rate as a whole percent of nominal capacity has a step: the GE row
+        sets rate_step_percent_of_capacity, and GWMQTT marks it on the charge_rate entity of its GivEnergy
+        units only. Every other type leaves it 0 (a custom type copied from GE drops it), so the callers'
+        step handling - rate_tolerances(), limit_export_rate() and the strict cap in adjust_discharge_rate() -
+        does nothing there.
+        """
+        if self.inv_rate_step_percent_of_capacity and self.nominal_capacity:
+            return self.nominal_capacity * 1000 * self.inv_rate_step_percent_of_capacity / 100
+        return 0
 
     def adjust_charge_rate(self, new_rate, notify=True):
         """
@@ -2316,8 +2376,7 @@ class Inverter(BatteryCurve):
         minimum = max(1, self.battery_rate_min * MINUTE_WATT)
         if self.rate_controls("discharge_rate")[1] and not self.rate_without_entity("discharge"):
             minimum = max(minimum, self.battery_rate_max_raw / 100)
-        if self.inv_rate_step_percent_of_capacity and self.nominal_capacity:
-            minimum = max(minimum, self.nominal_capacity * 10 * self.inv_rate_step_percent_of_capacity)
+        minimum = max(minimum, self.rate_step_watts())
         if self.inv_output_charge_control == "current":
             if not self.battery_voltage:
                 return 0
@@ -2349,9 +2408,19 @@ class Inverter(BatteryCurve):
         held_by_predbat = self.rate_without_entity("discharge")
         fuzzy, fuzzy_below = self.rate_tolerances(self.battery_rate_max_discharge)
         if strict_limit:
-            # Keep the allowance for devices that round down, but never accept a higher rate.
+            # Keep the allowance for devices that round down, but never accept a higher setting.
             fuzzy_below = fuzzy if fuzzy_below is None else fuzzy_below
             fuzzy = 0
+            step = self.rate_step_watts() if self.inv_output_charge_control != "current" else 0
+            if step:
+                # A ceiling between two steps can be held one step up, which the zero tolerance above rejects
+                # and so stops the export every cycle (#6688). Write the step at or below the ceiling instead,
+                # and accept any read-back up to the ceiling itself: the inverter rounds that percent against
+                # its own capacity, which can sit a little off Predbat's. Current control floors its own amps
+                # register instead (set_current_from_power)
+                ceiling = new_rate
+                new_rate = int(math.floor(ceiling / step + 1e-9) * step)
+                fuzzy = ceiling - new_rate
         applied = True
         if self.rate_changed(current_rate, new_rate, fuzzy, fuzzy_below, held_by_predbat):
             self.base.log("Inverter {} current discharge rate is {}W and new target is {}W".format(self.id, current_rate, new_rate))
@@ -2446,6 +2515,23 @@ class Inverter(BatteryCurve):
                 self.mimic_target_soc(soc, discharge=True)
             else:
                 self.mimic_target_soc(0)
+
+    def _ledger_for(self, entity_id):
+        """The control ledger to use for this entity, or None when the ledger must not judge it.
+
+        A dummy from create_entity() - sensor.<prefix>_<type>_<id>_<name>, matched on its name so an
+        apps.yaml that names one directly is covered too - carries Predbat's own intent and nothing
+        else writes it; the inverter's real setting lives elsewhere. It changes under Predbat's own
+        hand: create_entity() re-seeding a default after Home Assistant has restarted and lost the
+        state, or refresh_config() putting the reserve dummy back. The ledger read either as somebody
+        else changing the setting, so Predbat's dummies are kept out of it altogether.
+
+        Other sensors stay in: templates point controls at integration and template sensors
+        (solaredge charge_limit, sunsynk charge_rate) that do report a real device setting.
+        """
+        if self._is_predbat_dummy(entity_id):
+            return None
+        return self.base.control_ledger
 
     def _ledger_generation(self, entity_id):
         """Return the entity's observation generation, or None if it exposes no timing metadata.
@@ -2576,7 +2662,7 @@ class Inverter(BatteryCurve):
 
         raw_state = self.base.get_state_wrapper(entity_id=entity_id)
 
-        ledger = self.base.control_ledger
+        ledger = self._ledger_for(entity_id)
         if ledger is not None:
             self._ledger_observe(ledger, name, entity_id, raw_state)
             if not switch_matched(raw_state):
@@ -2673,7 +2759,7 @@ class Inverter(BatteryCurve):
         current_state = value_state(raw_state, warn=True)
         matched = value_matched(raw_state)
 
-        ledger = self.base.control_ledger
+        ledger = self._ledger_for(entity_id)
         if ledger is not None:
             self._ledger_observe(ledger, name, entity_id, raw_state)
             if not matched:
@@ -2951,10 +3037,10 @@ class Inverter(BatteryCurve):
                 return
             self.eco_toggle_warned = None
 
-        if changed_start_end:
+        if changed_start_end and self.inv_discharge_window_service_write_delay > 0:
             # XXX: Workaround for GivTCP window state update time to take effort
-            self.base.log("Sleeping (workaround) as start/end of discharge window was just adjusted")
-            self.sleep(30)
+            self.base.log("Sleeping (workaround) {:g} seconds as start/end of discharge window was just adjusted".format(self.inv_discharge_window_service_write_delay))
+            self.sleep(self.inv_discharge_window_service_write_delay)
         old_inverter_mode = self.base.get_arg("inverter_mode", index=self.id)
 
         if self.inv_has_ge_eco_toggle:
@@ -2990,10 +3076,60 @@ class Inverter(BatteryCurve):
 
             self.base.log("Inverter {} set force export to {}".format(self.id, force_export))
 
+    def ems_discharge_slot_entities(self):
+        """
+        The entities apps.yaml gives a GivEnergy EMS as idle_start_time/idle_end_time, keyed by setting name.
+
+        They are the EMS's own discharge slot 1. Empty for any other inverter type, for one given an idle window of
+        its own (has_idle_time), and where apps.yaml names none - on GE Cloud, whose component looks after the slot.
+        """
+        if self.inverter_type != "GEE" or self.inv_has_idle_time:
+            return {}
+        entities = {name: self.user_configured_entity(name) for name in EMS_DISCHARGE_SLOT_WHOLE_DAY}
+        return {name: entity_id for name, entity_id in entities.items() if entity_id}
+
+    def ems_discharge_slot_reset(self):
+        """
+        Put the discharge slot 1 of a GivEnergy EMS wired up by hand (GivTCP or GE Local) back to 00:00-23:59.
+
+        The plant cannot discharge outside that slot, and versions before v10.0.1 wrote it as an idle window that
+        could be left at 00:00-00:00. GE Cloud does the same in repair_ems_baseline(). Only called while Predbat is
+        in control. A time that cannot be read is left alone.
+
+        A write that does not land spends the whole retry ladder (up to 100 seconds) finding out, so the entity is
+        then held off for EMS_DISCHARGE_SLOT_HOLD_SECONDS, doubling to EMS_DISCHARGE_SLOT_HOLD_MAX_SECONDS, rather than
+        stalling every plan cycle. The hold is kept on the base, as every inverter behind an EMS names the same entities,
+        and in seconds, as a debug dump holding a timedelta cannot be read back.
+        """
+        holds = self.base.ems_discharge_slot_hold
+        for name, entity_id in self.ems_discharge_slot_entities().items():
+            whole_day = EMS_DISCHARGE_SLOT_WHOLE_DAY[name]
+            current = self.base.get_state_wrapper(entity_id)
+            # Compared to the minute, as some entities hold HH:MM and some HH:MM:SS
+            if not isinstance(current, str) or ":" not in current:
+                continue
+            if current[:5] == whole_day[:5]:
+                holds.pop(entity_id, None)
+                continue
+            hold = holds.get(entity_id)
+            if hold and self.base.now_utc < hold["until"]:
+                continue
+            self.base.log("Inverter {} setting EMS discharge slot 1 {} to {}, previous value was {}".format(self.id, entity_id, whole_day, current))
+            if self.write_and_poll_option(name, entity_id, whole_day):
+                holds.pop(entity_id, None)
+            else:
+                seconds = min(hold["seconds"] * 2, EMS_DISCHARGE_SLOT_HOLD_MAX_SECONDS) if hold else EMS_DISCHARGE_SLOT_HOLD_SECONDS
+                holds[entity_id] = {"until": self.base.now_utc + timedelta(seconds=seconds), "seconds": seconds}
+                self.base.log("Warn: Inverter {} could not set EMS discharge slot 1 {} to {}, will try again in {} hours - set it by hand, as the battery cannot discharge outside this slot".format(self.id, entity_id, whole_day, seconds // 3600))
+
     def adjust_idle_time(self, charge_start=None, charge_end=None, discharge_start=None, discharge_end=None):
         """
         Adjust inverter idle time based on charge/discharge times
         """
+        if self.ems_discharge_slot_entities():
+            # An EMS's discharge slot 1 spans the whole day, it is not an idle window
+            return
+
         if charge_start:
             self.track_charge_start = charge_start
         if charge_end:
@@ -3469,6 +3605,10 @@ class Inverter(BatteryCurve):
         new_current = math.floor(current * steps_per_amp) / steps_per_amp if strict_limit else round(current, self.inv_current_dp)
         return self.write_and_poll_value(f"timed_{direction}_current", self.base.get_arg(f"timed_{direction}_current", indirect=False, index=self.id), new_current, fuzzy=0 if strict_limit else 1)
 
+    def service_hash_key(self, domain):
+        """Key of this inverter's "previously called" service record for a domain (charge/discharge)."""
+        return "{}_{}".format(self.id, domain)
+
     def call_service_template(self, service, data, domain="charge", extra_data=None):
         """
         Call a service template with data
@@ -3482,7 +3622,11 @@ class Inverter(BatteryCurve):
         if not isinstance(service_list, list):
             service_list = [service_list]
 
-        hash_index = domain
+        # Each inverter keeps its own record per domain. A record shared by every inverter judged this
+        # inverter against whatever the previous inverter had just sent: divergent start/freeze calls
+        # overwrote each other and were re-sent every cycle, and an identical stop already sent by
+        # another inverter skipped this inverter's stop, leaving it force charging (#5627).
+        hash_index = self.service_hash_key(domain)
         last_service_hash = self.base.last_service_hash.get(hash_index, "")
         this_service_hash = hash(str(service) + "_" + str(data) + "_" + str(extra_data))
         service_repeat = last_service_hash == this_service_hash
@@ -3514,8 +3658,8 @@ class Inverter(BatteryCurve):
                         use_index = None
                         if isinstance(value, list):
                             use_index = self.id
-                        value = self.base.resolve_arg(service_template, value, indirect=False, index=use_index, default="", extra_args=full_data)
-                        if value:
+                        value = self.base.resolve_arg(service_template, value, indirect=False, index=use_index, default=None, extra_args=full_data)
+                        if value is not None:
                             service_data[key] = value
 
             if service_name and service_repeat and not service_always:

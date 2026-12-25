@@ -19,8 +19,12 @@ and historical data extraction from incrementing energy counters.
 import math
 import re
 import array
+import contextlib
 import ctypes
+import errno
 import os
+import shutil
+import tempfile
 from multiprocessing import cpu_count
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone, time
@@ -49,6 +53,7 @@ from const import (
     OCTOPUS_LEGACY_API_HOST,
     BATTERY_TEMPERATURE_CURVE_TEMP_MAX,
     BATTERY_TEMPERATURE_CURVE_TEMP_FALLBACK,
+    RATE_SOURCES,
 )
 import copy
 import pytz
@@ -67,6 +72,20 @@ PREDBAT_LOG_FILE = "predbat.log"
 PREDBAT_LOG_COUNT_DEFAULT = 10
 PREDBAT_LOG_COUNT_MIN = 2
 PREDBAT_LOG_COUNT_MAX = 100
+
+# The thread counts NumPy's BLAS libraries read when they load: OpenBLAS (Linux and Windows wheels), OpenMP builds,
+# MKL, and Accelerate's vecLib (macOS wheels)
+BLAS_THREAD_VARIABLES = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")
+
+# More BLAS threads than this gain little on LoadML's matrices, however many cores there are
+BLAS_THREADS_MAX = 4
+
+
+def normalise_currency_code(code):
+    """Return code as an upper-case three-letter ISO 4217 currency code, or None when it isn't one."""
+    if isinstance(code, str) and re.fullmatch(r"[A-Za-z]{3}", code.strip()):
+        return code.strip().upper()
+    return None
 
 
 def available_cpu_count():
@@ -114,6 +133,18 @@ def available_cpu_count():
     # Round down - a 3.5-core quota sustains three fully-busy lanes - but never below one, and never
     # above what the host actually has.
     return max(1, min(host_count, int(quota)))
+
+
+def default_blas_threads(environ):
+    """Limit NumPy's BLAS threads in environ to half the usable CPUs, from 1 to BLAS_THREADS_MAX, keeping what is already set.
+
+    Left alone OpenBLAS starts a thread per core, so a LoadML training takes the whole machine from Home Assistant. An
+    OMP_NUM_THREADS already set is the default for the others too: OpenBLAS and MKL fall back to it, but only while
+    their own variable is unset, so a default there would override the number the user chose.
+    """
+    threads = environ.get("OMP_NUM_THREADS") or str(max(1, min(BLAS_THREADS_MAX, available_cpu_count() // 2)))
+    for name in BLAS_THREAD_VARIABLES:
+        environ.setdefault(name, threads)
 
 
 def predbat_log_name(number):
@@ -330,9 +361,11 @@ class MinuteArray:
         return range(len(self._data))
 
     def copy(self):
-        """Return a shallow copy of this MinuteArray."""
+        """Copy the values and preserve the missing sensor marker on a partial load history."""
         new = MinuteArray.__new__(MinuteArray)
         new._data = array.array("d", self._data)
+        if getattr(self, "missing_load_sensor", False):
+            new.missing_load_sensor = True
         return new
 
 
@@ -500,6 +533,8 @@ DEBUG_EXCLUDE_LIST = [
     "secrets",
     "status_lock",
     "io_slot_log_gate",
+    "load_power_warned",
+    "load_power_warn_lock",
     "battery_rate_grid_samples",
     "battery_rate_grid_cache",
     "battery_rate_grid_manual",
@@ -1314,6 +1349,37 @@ def is_entity_id(value):
     return isinstance(value, str) and "." in value
 
 
+def load_exclude_entity_ids(value):
+    """
+    The entity ids a load_exclude_energy value names, in order and each once, and the (name, value) pairs that are not entities.
+
+    load_exclude_energy maps a name of the user's choosing to a kWh sensor, so anything other than a dict
+    gives no entities; callers that warn about a bad setting do so themselves. A sensor given under two names
+    is read once, as the histories are summed and it would otherwise be removed twice. A None value is an re:
+    pattern resolve_arg_re() found no match for, which it has already warned about, so it is skipped, not bad.
+    """
+    if not isinstance(value, dict):
+        return [], []
+    entities = list(dict.fromkeys(entity for entity in value.values() if is_entity_id(entity)))
+    bad = [(name, entity) for name, entity in value.items() if entity is not None and not is_entity_id(entity)]
+    return entities, bad
+
+
+def load_exclude_split(entities, *others):
+    """
+    Split load_exclude_energy's sensors into those to subtract and those already subtracted another way.
+
+    others are the values of the other subtractions that are on (car_charging_energy while car_charging_hold is on,
+    iboost_energy_today while iboost_energy_subtract is), each a sensor or a list. A sensor in one of them is left
+    to it, so it is removed once rather than twice. Returns (kept, twice).
+    """
+    active = []
+    for value in others:
+        active += value if isinstance(value, list) else [value]
+    twice = [entity for entity in entities if entity in active]
+    return [entity for entity in entities if entity not in twice], twice
+
+
 def is_data_numerical(history, attribute=None):
     """
     Check if history data is numerical (supports both state and attribute checking)
@@ -1822,6 +1888,7 @@ def minute_data(
     debug=False,
     can_modify_history=False,
     pad=True,
+    spread_held=True,
 ):
     """
     Turns data from HA into a hash of data indexed by minute with the data being the value
@@ -1830,6 +1897,11 @@ def minute_data(
     Backwards history is filled minute by minute between records. With pad (the default) the minutes of the window older
     than the oldest record are filled too, with that record's value; pad=False leaves them out, so the result only covers
     the history that exists.
+
+    For an incrementing counter (clean_increment, backwards) a rise after a run of repeated readings is spread back to
+    when the value last changed, as a counter that only steps in whole units collects the energy over the whole run.
+    spread_held=False keeps a repeated reading as a measurement that nothing was added, for history whose records
+    themselves say what was measured.
     """
     if accumulate is None:
         accumulate = []
@@ -1838,6 +1910,8 @@ def minute_data(
     io_adjusted = {}
     newest_state = 0
     newest_age = 999999
+    # Start of the current run of equal readings, so a held counter's rise is measured from its last change
+    run_start_time = None
 
     # Bounds on the data we store
     minute_min = -days * 24 * 60
@@ -2030,6 +2104,16 @@ def minute_data(
                         # Otherwise linearly interpolate between the two points, ignoring small dips in the data
                         if clean_increment and state < last_state:
                             state = last_state
+
+                        # A counter only steps when its reading crosses a unit, and a source that republishes the held
+                        # value (or a cache refresh that keeps a boundary sample) repeats it until then. The energy in a
+                        # step came in over the whole time the value was held, so spread the rise back to the last change,
+                        # as for a recorder that keeps changes only.
+                        sample_minutes_to = minutes_to
+                        if spread_held and clean_increment and backwards and state > last_state and run_start_time and run_start_time < prev_last_updated_time:
+                            minutes_delta = (last_updated_time - run_start_time).total_seconds() / 60.0
+                            minutes_to = int((now - run_start_time).total_seconds() / 60)
+
                         diff = (state - last_state) / minutes_delta
 
                         if debug:
@@ -2040,6 +2124,8 @@ def minute_data(
                             if debug:
                                 print(f"    Increment larger than max {max_increment}, setting diff to 0.")
                             diff = 0
+                            # Leave the rejected step at the sample it came in, not at the start of the held run
+                            minutes_to = sample_minutes_to
 
                         index = 0
                         while minute < minutes_to:
@@ -2080,7 +2166,9 @@ def minute_data(
                 if minutes >= minute_min and minutes <= minute_max:
                     mdata[minutes] = state
 
-        # Store previous time & state
+        # Store previous time & state, and when the value last changed
+        if run_start_time is None or state != last_state:
+            run_start_time = last_updated_time
         if to_time and not backwards:
             prev_last_updated_time = to_time
         else:
@@ -2332,6 +2420,30 @@ def round_out_to_period(start_minutes, end_minutes, period=30):
     period takes the whole of it. Octopus prices and bills a dispatch by whole half hours.
     """
     return (start_minutes // period) * period, ((end_minutes + period - 1) // period) * period
+
+
+def merge_car_slots(slots):
+    """
+    Merge time-sorted car slots that run back to back at the same rate and price into one slot.
+
+    With a site import limit the car planner works one plan slot at a time (#5490), so this keeps
+    the published plan as short as it was when the whole window runs at one rate. Only slots at the
+    same rate (to within 0.06 W) are merged: averaging two nearly equal rates would put one of them
+    over the limit.
+    """
+    merged = []
+    for slot in slots:
+        if merged:
+            last = merged[-1]
+            last_rate = last["kwh"] / (last["end"] - last["start"]) if last["end"] > last["start"] else 0
+            rate = slot["kwh"] / (slot["end"] - slot["start"]) if slot["end"] > slot["start"] else 0
+            if last["end"] == slot["start"] and last.get("average") == slot.get("average") and last.get("octopus") == slot.get("octopus") and abs(last_rate - rate) < 1e-6:
+                last["end"] = slot["end"]
+                last["kwh"] = dp3(last["kwh"] + slot["kwh"])
+                last["cost"] = dp2(last.get("cost", 0) + slot.get("cost", 0))
+                continue
+        merged.append(dict(slot))
+    return merged
 
 
 def in_car_slot(minute, num_cars, car_charging_slots, slot_cap=None, slot_cap_period=None):
@@ -2883,9 +2995,14 @@ def clone_windows(windows):
     return [w.copy() for w in windows]
 
 
-def remove_intersecting_windows(charge_limit_best, charge_window_best, export_limit_best, export_window_best):
+def remove_intersecting_windows(charge_limit_best, charge_window_best, export_limit_best, export_window_best, slot_minutes=0):
     """
     Filters and removes intersecting charge windows
+
+    slot_minutes > 0 is used when calculate_export_oncharge is off: each enabled export window is widened out
+    to whole plan slots of that length before it clips, so a charge never shares a slot with an export (#6553).
+    Without it a charge cut to 18:00-18:15 by an export from 18:15 survives, and the slot charges then exports.
+    The C++ kernel does the same in build_export_active (export_charge_slot_minutes).
 
     This runs on every simulation (see Prediction.run_prediction and run_prediction_kernel), so it
     sits in front of the C++ kernel on the hot path and only does the work that can change something:
@@ -2905,7 +3022,11 @@ def remove_intersecting_windows(charge_limit_best, charge_window_best, export_li
     the result against a naive reference implementation over randomised window layouts.
     """
     # Enabled export windows only - the sole candidates for clipping anything
-    export_active = sorted((export_window_best[n]["start"], export_window_best[n]["end"]) for n in range(len(export_limit_best)) if export_mode_of(export_limit_best[n]) != EXPORT_MODE_IDLE)
+    if slot_minutes > 0:
+        # Rounding out keeps the start order, so widening before the sort gives the same order
+        export_active = sorted(round_out_to_period(export_window_best[n]["start"], export_window_best[n]["end"], slot_minutes) for n in range(len(export_limit_best)) if export_mode_of(export_limit_best[n]) != EXPORT_MODE_IDLE)
+    else:
+        export_active = sorted((export_window_best[n]["start"], export_window_best[n]["end"]) for n in range(len(export_limit_best)) if export_mode_of(export_limit_best[n]) != EXPORT_MODE_IDLE)
     if not export_active:
         # Rebuild the windows rather than passing the caller's dicts back, so the returned windows
         # carry exactly the same keys (and are as freshly owned) as on the clipping path below
@@ -3684,7 +3805,7 @@ def balance_inverters(intent, snapshot, balance_charge, balance_discharge, balan
     # one inverter discharging looks like less load to another, the PV wiring is not declared, and
     # an AC-coupled unit has no PV of its own. The fleet totals can, and they are trustworthy.
     #
-    # Predbat's grid convention is +ve EXPORT, -ve import (apps-yaml.md, grid_power_invert), and
+    # Predbat's grid convention is +ve EXPORT, -ve import (apps-yaml-inverter.md, grid_power_invert), and
     # battery_power is +ve discharging, so conservation at the house gives:
     #
     #     PV + battery = load + grid  =>  load  = total_pv + total_battery_power - total_grid
@@ -3999,3 +4120,112 @@ def givenergy_model_is_hybrid(model):
     if re.search(r"(?:^|[^a-z])\d*hy(?:[^a-z]|$)", model):
         return True
     return None
+
+
+def rate_source(args, direction):
+    """
+    Work out which rate source is selected, the first of RATE_SOURCES[direction] that has a key in args.
+
+    :param args: The apps.yaml args, or a Compare tariff - anything that supports "key in args"
+    :param direction: "import" or "export"
+    :return: The name of the source (the first key of its group in RATE_SOURCES) or None if none of them is set
+    """
+    for group in RATE_SOURCES.get(direction, []):
+        for key in group:
+            if key in args:
+                return group[0]
+    return None
+
+
+def rate_sources_below_octopus(direction):
+    """
+    The apps.yaml keys of the rate sources ranked below metric_octopus_<direction> in RATE_SOURCES.
+
+    Auto-discovery of metric_octopus_<direction> (the Octopus and Kraken components) would silently out-rank any of these
+    that the user set, so it leaves metric_octopus_<direction> alone when one is.
+
+    :param direction: "import" or "export" - anything else (gas) has no rate sources and gives []
+    :return: list of apps.yaml keys
+    """
+    keys = []
+    below = False
+    for group in RATE_SOURCES.get(direction, []):
+        if below:
+            keys.extend(group)
+        elif group[0] == "metric_octopus_{}".format(direction):
+            below = True
+    return keys
+
+
+def rate_slot_keys(first_slot):
+    """
+    Work out the layout of a list of rate slots from its first slot, for sensors that publish raw_today / raw_tomorrow /
+    rates / prices. Shared by fetch_octopus_rates() and fetch_spot_rates() so a sensor gives the same rates under
+    either apps.yaml name.
+
+    Layouts that work (rate key / from key / to key):
+    - rate / from / to - pence or cents, used as is
+    - value_inc_vat / valid_from / valid_to - pence or cents, used as is
+    - value / start / end - currency per kWh, scaled by 100
+    - price / from / till - currency per kWh, scaled by 100
+    - price / start / end - currency per kWh, scaled by 100
+
+    :param first_slot: The first dict of the list
+    :return: tuple of (rate_key, from_key, to_key, scale)
+    """
+    rate_key = "rate"
+    from_key = "from"
+    to_key = "to"
+    scale = 1.0
+    if rate_key not in first_slot:
+        rate_key = "value_inc_vat"
+        from_key = "valid_from"
+        to_key = "valid_to"
+    if from_key not in first_slot:
+        from_key = "start"
+        to_key = "end"
+        scale = 100.0
+    if rate_key not in first_slot:
+        rate_key = "value"
+    if rate_key not in first_slot:
+        rate_key = "price"
+        if "start" in first_slot and "end" in first_slot and "from" not in first_slot:
+            # price / start / end
+            from_key = "start"
+            to_key = "end"
+            scale = 100.0
+        else:
+            # Nord Pool style: price / from / till
+            from_key = "from"
+            to_key = "till"
+    return rate_key, from_key, to_key, scale
+
+
+def write_apps_yaml(content, path="apps.yaml", backup_path="apps.yaml.backup"):
+    """Back up apps.yaml, then replace it in one step so a crash or a full disk can't leave half a file."""
+    shutil.copy2(path, backup_path)
+    # Replacing a symlink itself would leave the file it points to unchanged
+    path = os.path.realpath(path)
+    name = None
+    try:
+        with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(path), prefix="apps.yaml.", suffix=".tmp", delete=False) as handle:
+            name = handle.name
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        # Keep the owner and group too, or a save would lock other users out. Only root can set the owner, but a member can set the group
+        owner = os.stat(path)
+        with contextlib.suppress(OSError):
+            os.chown(name, -1, owner.st_gid)
+            os.chown(name, owner.st_uid, -1)
+        shutil.copymode(path, name)
+        os.replace(name, path)
+    except OSError as error:
+        # Some files can be written to but not replaced: one mounted on its own by Docker, or one in a folder Predbat can't write to
+        if error.errno not in (errno.EBUSY, errno.EACCES, errno.EPERM, errno.EROFS):
+            raise
+        with open(path, "w") as handle:
+            handle.write(content)
+    finally:
+        if name and os.path.exists(name):
+            os.unlink(name)

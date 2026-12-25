@@ -867,6 +867,53 @@ def _run_untrusted(my_predbat):
         due = my_predbat.dynamic_load_car_poll(now=my_predbat.midnight_utc + timedelta(minutes=875))
         failed |= _check("t25 not due leaving the slot already untrusted", not due, "due {}".format(due))
 
+        # A cycle with no Octopus slots listed must not trust the car: the stored decision carries into the start band
+        # of the next dispatch, which gives no evidence, so that dispatch was trusted until the grace ran out (#6820)
+        print("Test 25b: trust Off - a cycle with no slots listed does not trust the next dispatch")
+        saved_iog_25b = my_predbat.octopus_intelligent_charging
+        had_slot_sensor_25b = "octopus_intelligent_slot" in my_predbat.args
+        saved_slot_sensor_25b = my_predbat.args.get("octopus_intelligent_slot")
+        try:
+            _reset(my_predbat)
+            _sensor(my_predbat, "off")
+            my_predbat.octopus_intelligent_trust_slots = False
+            my_predbat.octopus_intelligent_charging = True
+            my_predbat.args["octopus_intelligent_slot"] = "binary_sensor.octopus_intelligent_slot_test"
+            my_predbat.dynamic_load_car_cancelled = {0: True}
+            dispatch = [{"start": 854, "end": 930, "kwh": 9.71, "octopus": True}]
+            _cycle(my_predbat, 840, slots=[])
+            failed |= _check("t25b untrusted with no slots listed", my_predbat.dynamic_load_car_cancelled.get(0) is True, "cancelled {}".format(my_predbat.dynamic_load_car_cancelled))
+            # The dispatch begins at 14:14: inside the start band the sensor reading off is no evidence either way
+            _cycle(my_predbat, 855, 3, slots=dispatch)
+            failed |= _check("t25b new dispatch untrusted in its start band", _kwh(my_predbat) == [0] and my_predbat.dynamic_load_car_effective.get(0) is True, "kwh {} effective {}".format(_kwh(my_predbat), my_predbat.dynamic_load_car_effective))
+            _sensor(my_predbat, "on")
+            changed = _cycle(my_predbat, 861, 3, slots=dispatch)
+            failed |= _check("t25b trusted once seen charging", changed and _kwh(my_predbat) == [9.71], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+
+            print("Test 25c: trust On - a car on Intelligent with no slots listed is still trusted")
+            _reset(my_predbat)
+            _sensor(my_predbat, "off")
+            changed = _cycle(my_predbat, 840, slots=[])
+            failed |= _check("t25c trusted with no slots", (not changed) and my_predbat.dynamic_load_car_cancelled.get(0) is False, "changed {} cancelled {}".format(changed, my_predbat.dynamic_load_car_cancelled))
+
+            print("Test 25d: trust Off - a car not on Intelligent with no slots listed is still trusted")
+            _reset(my_predbat)
+            _sensor(my_predbat, "off")
+            my_predbat.octopus_intelligent_trust_slots = False
+            my_predbat.args.pop("octopus_intelligent_slot", None)
+            changed = _cycle(my_predbat, 840, slots=[])
+            failed |= _check("t25d no slot sensor trusted", (not changed) and my_predbat.dynamic_load_car_cancelled.get(0) is False, "changed {} cancelled {}".format(changed, my_predbat.dynamic_load_car_cancelled))
+            my_predbat.args["octopus_intelligent_slot"] = "binary_sensor.octopus_intelligent_slot_test"
+            my_predbat.octopus_intelligent_charging = False
+            changed = _cycle(my_predbat, 845, slots=[])
+            failed |= _check("t25d Intelligent charging off trusted", (not changed) and my_predbat.dynamic_load_car_cancelled.get(0) is False, "changed {} cancelled {}".format(changed, my_predbat.dynamic_load_car_cancelled))
+        finally:
+            my_predbat.octopus_intelligent_charging = saved_iog_25b
+            if had_slot_sensor_25b:
+                my_predbat.args["octopus_intelligent_slot"] = saved_slot_sensor_25b
+            else:
+                my_predbat.args.pop("octopus_intelligent_slot", None)
+
         print("Test 27: trust Off warns about an Intelligent car with nothing to confirm its slots, once")
         saved_iog = my_predbat.octopus_intelligent_charging
         try:

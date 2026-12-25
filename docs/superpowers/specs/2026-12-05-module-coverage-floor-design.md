@@ -1,7 +1,7 @@
 # Design: every module ≥90% statement coverage
 
 Date: 2026-12-05
-Status: approved 2026-12-05 (maintainer); campaign executing via subagent-driven development
+Status: approved-and-delivered 2026-12-07 (maintainer); campaign delivered via subagent-driven development - web layer in PR #6578, nightly enforcement in the stacked PR. Post-baseline drift (two upstream commits landed on main 2026-12-06) stays maintenance per Goals decision 7, caught by the new nightly job.
 Scope: the 109 measured modules of `apps/predbat/*.py` (as reported by `coverage/run_cov`)
 
 ## Intent and why
@@ -171,6 +171,15 @@ whether anything plugs into it yet.
   already has a nightly schedule on main, and a full-suite coverage run per PR would add
   ≈23 minutes to every PR. A PR gate can follow once the floor is real and the nightly has
   proven the check.
+- **PR gate (added 2026-12-21, #6871):** PRs gate on the `--quick` suite, not the full one,
+  via `PREDBAT_COVERAGE=1` on the existing `--jobs` test step: each worker measures itself
+  under `coverage run --parallel-mode`, the runner combines the data and fails when a
+  measured module sits below 90%. This deliberately makes the PR gate stricter than the
+  floor definition above: every module must clear 90% *without* the slow tests. The nightly
+  full run stays as the backstop for slow-test-only coverage. Consequence for marking a
+  test `slow`: its coverage leaves the PR gate (not the nightly), so if it is the only
+  cover for a module, the PR gate fails until fast coverage replaces it — see
+  `docs/developing.md`.
 
 ### Where the work happens
 

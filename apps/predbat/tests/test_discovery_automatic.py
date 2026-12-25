@@ -265,6 +265,21 @@ def test_configure_fills_in_on_second_report():
     return 0
 
 
+def test_late_inverter_keeps_a_resolved_pattern():
+    """A kept re: entry Predbat resolved before the first pass is the resolved entity for an inverter that joins late; an unresolved one is never written."""
+    records = [_record(serial, dict(_entities(serial), export_limit=_ro("sensor.predbat_gecloud_{}_export".format(serial)))) for serial in ("ce1111g111", "ce2222g222")]
+    apps_yaml = {"export_limit": ["re:(sensor.a_cap)", "re:(sensor.b_cap)"]}
+    for resolved, expected in ((["sensor.a_cap", "sensor.b_cap"], ["sensor.a_cap", "sensor.b_cap"]), (["sensor.a_cap", "re:(sensor.b_cap)"], ["sensor.a_cap", None])):
+        base, registry, coordinator = _setup(args={"export_limit": resolved}, apps_yaml=apps_yaml)
+        coordinator.allow_automatic("gecloud", keep_user_settings=("export_limit",))
+        coordinator.report("gecloud", {"automatic": True, "inverters": records[:1]})
+        assert base.args["export_limit"] == ["sensor.a_cap"], base.args["export_limit"]
+        coordinator.report("gecloud", {"automatic": True, "inverters": records})
+        assert base.args["export_limit"] == expected, (resolved, base.args["export_limit"])
+    print("PASS: a late inverter keeps a resolved pattern")
+    return 0
+
+
 def test_checker_called_only_on_change():
     """check_automatic_config gets the record slots after a pass that wrote, and is not called after one that did not."""
     gecloud = _GECloud()
@@ -697,7 +712,9 @@ def test_allow_automatic_config_wrapper():
     component.base = base
     component.component_name = "gecloud"
     assert component.allow_automatic_config(skip_settings=("load_today",), keep_user_settings=("inverter_mode",), include_pv_only=True) is True
-    assert coordinator.automatic["gecloud"] == {"skip_settings": frozenset({"load_today"}), "keep_user_settings": frozenset({"inverter_mode"}), "include_pv_only": True, "reset_settings": frozenset()}
+    assert coordinator.automatic["gecloud"] == {"skip_settings": frozenset({"load_today"}), "keep_user_settings": frozenset({"inverter_mode"}), "include_pv_only": True, "reset_settings": frozenset(), "match_account_ids": False, "match_own_entities": False}
+    assert component.allow_automatic_config(match_account_ids=True) is True
+    assert coordinator.automatic["gecloud"]["match_account_ids"] is True, coordinator.automatic["gecloud"]
     component.base = _Base(args={"num_inverters": 1})  # no registry
     assert component.allow_automatic_config() is False
     print("PASS: allow_automatic_config wrapper")
@@ -2003,7 +2020,7 @@ def test_standby_records_exposed():
 def test_standby_ems_line():
     """GE Cloud reports an EMS, GivTCP the inverter directly: GE Cloud configures it and the EMS line names givtcp."""
     base, coordinator, _, _ = _shared_setup(gecloud_composition="ems")
-    line = "Coordinator: inverter slot 0: ab123456 is reported by givtcp as direct but by gecloud as ems - configured from gecloud, givtcp cannot drive it as ems yet"
+    line = "Coordinator: inverter slot 0: ab123456 is reported by givtcp as direct but by gecloud as ems - configured from gecloud, as givtcp does not report the EMS itself"
     assert base.log_messages.count(line) == 1, [m for m in base.log_messages if "reported by" in m]
     assert base.args["charge_rate"] == ["number.predbat_gecloud_AB123456_battery_charge_rate"], base.args.get("charge_rate")
     print("PASS: standby EMS line")
@@ -2085,6 +2102,78 @@ def test_accept_givtcp_template_rest_only():
     return 0
 
 
+def _energy_blob(serial):
+    """A _blob() for serial that also reports the day's energy totals, so GivTCP publishes its *_today counters."""
+    blob = _blob(serial)
+    blob["Energy"] = {"Today": {"Load_Energy_Today_kWh": 5.0, "Import_Energy_Today_kWh": 3.0, "Export_Energy_Today_kWh": 1.0, "PV_Energy_Today_kWh": 4.0}}
+    return blob
+
+
+def test_accept_givtcp_whole_house_totals():
+    """
+    [2b] Two endpoints, apps.yaml naming one whole-site sensor for load, import and PV (#6562): each named total is the user's
+    whole list, as before discovery, so no slot adds its inverter's own counter; export_today, left out, is a grid-CT total
+    and is bound from the first inverter only. With no total named, load, import and export come from the first inverter
+    and pv_today from both.
+    The shipped layout names no total. Beside a hand-configured inverter, or in an older template's num_inverters 1 layout, a named total is kept as written, no warning.
+    """
+    apps_yaml = {"num_inverters": 2, "load_today": ["sensor.house_load_today"], "import_today": ["sensor.house_import_today"], "pv_today": ["sensor.site_pv_today"]}
+    base, _, lines = _givtcp_site([_energy_blob("AB123456"), _energy_blob("CD654321")], apps_yaml=apps_yaml)
+    assert base.args["load_today"] == ["sensor.house_load_today"], base.args.get("load_today")
+    assert base.args["import_today"] == ["sensor.house_import_today"], base.args.get("import_today")
+    assert base.args["pv_today"] == ["sensor.site_pv_today"], base.args.get("pv_today")
+    assert base.args["export_today"] == ["sensor.predbat_givtcp_0_export_today"], base.args.get("export_today")
+    assert base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate", "number.predbat_givtcp_1_charge_rate"], base.args.get("charge_rate")
+    assert not _checker_warnings(lines), _checker_warnings(lines)
+    # No total named: the grid-CT totals come from the first inverter only, PV from each inverter
+    base, component, lines = _givtcp_site([_energy_blob("AB123456"), _energy_blob("CD654321")], apps_yaml={"num_inverters": 2})
+    for key in ("load_today", "import_today", "export_today"):
+        assert base.args[key] == ["sensor.predbat_givtcp_0_{}".format(key)], (key, base.args.get(key))
+    assert base.args["pv_today"] == ["sensor.predbat_givtcp_0_pv_today", "sensor.predbat_givtcp_1_pv_today"], base.args.get("pv_today")
+    assert not _checker_warnings(lines), _checker_warnings(lines)
+    # The checker still compares a grid-CT total, against the first inverter's counter: the wrong one is a warning
+    base.args["load_today"] = ["sensor.predbat_givtcp_1_load_today"]
+    warnings = component.check_automatic_config([])
+    assert any("load_today" in line for line in warnings), warnings
+    # The first inverter reports no energy totals: the next one that does supplies them, rather than none
+    base, _, lines = _givtcp_site([_blob("AB123456"), _energy_blob("CD654321")], apps_yaml={"num_inverters": 2})
+    for key in ("load_today", "import_today", "export_today"):
+        assert base.args[key] == ["sensor.predbat_givtcp_1_{}".format(key)], (key, base.args.get(key))
+    assert base.args["pv_today"] == ["sensor.predbat_givtcp_1_pv_today"], base.args.get("pv_today")
+    # A hand-configured inverter at slot 0 and GivTCP's at slot 1: the user's total is kept and the checker says so at Info, not Warn
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.my_inverter_charge_rate"], "load_today": ["sensor.house_load_today"]}
+    base, _, lines = _givtcp_site([_energy_blob("AB123456")], apps_yaml=apps_yaml)
+    assert base.args["charge_rate"] == ["number.my_inverter_charge_rate", "number.predbat_givtcp_0_charge_rate"], base.args.get("charge_rate")
+    assert base.args["load_today"] == ["sensor.house_load_today"], base.args.get("load_today")
+    assert not _checker_warnings(lines), _checker_warnings(lines)
+    # The shipped apps.yaml and template as they come name no total and no num_inverters: with two endpoints, load, import
+    # and export come from the first inverter and pv_today from both
+    base, _, lines = _givtcp_site([_energy_blob("AB123456"), _energy_blob("CD654321")], apps_yaml={})
+    for key in ("load_today", "import_today", "export_today"):
+        assert base.args[key] == ["sensor.predbat_givtcp_0_{}".format(key)], (key, base.args.get(key))
+    assert base.args["pv_today"] == ["sensor.predbat_givtcp_0_pv_today", "sensor.predbat_givtcp_1_pv_today"], base.args.get("pv_today")
+    assert not _checker_warnings(lines), _checker_warnings(lines)
+    # An apps.yaml written from an older template, one entry per total and two endpoints: each list is used as written,
+    # so the second inverter's PV is counted only once the user adds it
+    apps_yaml = {"num_inverters": 1, "load_today": ["sensor.givtcp_a_load_today"], "pv_today": ["sensor.givtcp_a_pv_today"]}
+    base, _, lines = _givtcp_site([_energy_blob("AB123456"), _energy_blob("CD654321")], apps_yaml=apps_yaml)
+    assert base.args["load_today"] == ["sensor.givtcp_a_load_today"], base.args.get("load_today")
+    assert base.args["pv_today"] == ["sensor.givtcp_a_pv_today"], base.args.get("pv_today")
+    assert not _checker_warnings(lines), _checker_warnings(lines)
+    # Two inverters' own sensors listed under num_inverters 1, as that comment asks for pv_today: each is counted once, none twice
+    apps_yaml = {"num_inverters": 1, "load_today": ["sensor.givtcp_a_load_today", "sensor.givtcp_b_load_today"]}
+    base, _, lines = _givtcp_site([_energy_blob("AB123456"), _energy_blob("CD654321")], apps_yaml=apps_yaml)
+    assert base.args["load_today"] == ["sensor.givtcp_a_load_today", "sensor.givtcp_b_load_today"], base.args.get("load_today")
+    assert not _checker_warnings(lines), _checker_warnings(lines)
+    from givtcp import givtcp_user_total_keys
+
+    snapshot = {"load_today": "sensor.house", "import_today": [None], "export_today": [], "pv_today": [None, "sensor.pv_b"], "export_limit": [3600]}
+    assert givtcp_user_total_keys(snapshot) == ("load_today", "pv_today"), givtcp_user_total_keys(snapshot)
+    assert givtcp_user_total_keys(None) == (), givtcp_user_total_keys(None)
+    print("PASS: accept GivTCP whole-house totals")
+    return 0
+
+
 def test_accept_givtcp_two_endpoints():
     """[2] Two endpoints both answering: slots 0 and 1 in endpoint order."""
     base, _, lines = _givtcp_site([_blob("AB123456"), _blob("CD654321")])
@@ -2137,7 +2226,7 @@ def test_accept_gecloud_ems_keeps_givtcp_standby():
     """[10] GE Cloud reports an EMS for the inverter GivTCP reads directly: GE Cloud configures it, GivTCP waits, one line says why."""
     base, _, lines = _givtcp_site([_blob("AB123456")], gecloud_records=[_ge_record("AB123456", composition="ems")])
     assert base.args["charge_rate"] == ["number.predbat_gecloud_AB123456_battery_charge_rate"], base.args.get("charge_rate")
-    ems = [l for l in lines if "configured from gecloud, givtcp cannot drive it as ems yet" in l]
+    ems = [l for l in lines if "configured from gecloud, as givtcp does not report the EMS itself" in l]
     assert len(ems) == 1, ems
     print("PASS: accept GE Cloud EMS keeps GivTCP on standby")
     return 0
@@ -3206,6 +3295,7 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_second_device_leaves_first_alone()
     failures += test_unreported_source_left_out()
     failures += test_configure_fills_in_on_second_report()
+    failures += test_late_inverter_keeps_a_resolved_pattern()
     failures += test_checker_called_only_on_change()
     failures += test_checker_failure_is_logged()
     failures += test_unconverted_component_warns()
@@ -3277,6 +3367,7 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_givtcp_rest_manual()
     failures += test_accept_givtcp_template_rest_only()
     failures += test_accept_givtcp_two_endpoints()
+    failures += test_accept_givtcp_whole_house_totals()
     failures += test_accept_givtcp_and_gecloud_direct()
     failures += test_accept_givtcp_automatic_off()
     failures += test_accept_givtcp_power_ignore()

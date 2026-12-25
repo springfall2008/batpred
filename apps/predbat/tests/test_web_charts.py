@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from utils import str2time
 from const import TIME_FORMAT
 from web import WebInterface
 
@@ -102,6 +103,156 @@ def run_web_timeline_fidelity_tests(web):
     return failed
 
 
+def run_power_chart_actual_tests(my_predbat):
+    """The Power chart plots today's actual battery/PV/grid/load power from history ahead of the plan (#301)."""
+    failed = 0
+    print("Test: get_chart('Power') plots today's actual power from history, grid sign matched to the plan, colours paired")
+
+    prefix = my_predbat.prefix
+    original_dashboard_values = getattr(my_predbat, "dashboard_values", None)
+    original_now_utc = my_predbat.now_utc
+    try:
+        web = make_web(my_predbat)
+        midnight = web.midnight_utc
+        my_predbat.now_utc = midnight + timedelta(hours=1, minutes=30)
+        plan_stamp = (midnight + timedelta(hours=12)).isoformat()
+        # get_chart() draws nothing unless soc_kw_best has results
+        my_predbat.dashboard_values = {
+            prefix + ".soc_kw_best": {"attributes": {"results": {plan_stamp: 5.0}}},
+            prefix + ".battery_power_best": {"attributes": {"results": {plan_stamp: 1.0}}},
+            prefix + ".pv_power_best": {"attributes": {"results": {plan_stamp: 2.0}}},
+            prefix + ".grid_power_best": {"attributes": {"results": {plan_stamp: 0.5}}},
+            prefix + ".load_power_best": {"attributes": {"results": {plan_stamp: 0.7}}},
+            # Cumulative iBoost energy in kWh, not power: it must stay off the kW Power chart
+            prefix + ".iboost_best": {"attributes": {"results": {plan_stamp: 3.0}}},
+        }
+
+        yesterday = (midnight - timedelta(hours=1)).isoformat()
+        t1 = (midnight + timedelta(hours=1)).isoformat()
+        t1_jitter = (midnight + timedelta(hours=1, minutes=2)).isoformat()
+        t2 = (midnight + timedelta(hours=1, minutes=10)).isoformat()
+
+        def history(values):
+            """A recorded history: a point from yesterday, then three from today, the second within 5 minutes of the first."""
+            return [[{"last_updated": stamp, "state": str(value), "attributes": {}} for stamp, value in zip((yesterday, t1, t1_jitter, t2), values)]]
+
+        # (value recorded at 23:00 yesterday, 01:00, 01:02, 01:10, current state at now = 01:30)
+        values = {
+            "battery": (0.0, -1.5, 7.0, 0.8, 0.5),
+            "pv": (0.0, 2.5, 7.0, 3.0, 3.5),
+            # Importing 0.3 kW overnight, exporting 2 kW, then importing 0.4 kW: the sensor is positive when exporting
+            "grid": (-0.3, 2.0, 7.0, -0.4, 1.0),
+            "load": (0.3, 0.6, 7.0, 1.2, 0.9),
+        }
+        histories = {prefix + ".{}_power".format(name): history(v[:4]) for name, v in values.items()}
+        states = {prefix + ".{}_power".format(name): str(v[4]) for name, v in values.items()}
+        web.get_history_wrapper = lambda entity_id, *a, **kw: histories.get(entity_id)
+        web.get_state_wrapper = lambda entity_id, *a, **kw: states.get(entity_id)
+
+        captured = {}
+        titles = []
+
+        def capture(series_data, yaxis_name, chart_name, *args, **kwargs):
+            """Record each series by name, and the chart title, instead of rendering it."""
+            captured.update({series["name"]: series for series in series_data})
+            titles.append(chart_name)
+            return ""
+
+        web.render_chart = capture
+        web.get_chart("Power")
+
+        for plan_name, (overnight, v1, _, v2, current) in values.items():
+            name = plan_name + " actual"
+            # Negated, so importing is positive like grid_power_best
+            sign = -1.0 if plan_name == "grid" else 1.0
+            # 00:00-00:55 holds yesterday's last value, 01:00-01:05 the 01:00 one (01:02 is under 5 minutes
+            # after it and dropped), 01:10-01:25 the 01:10 one, and 01:30 is the current state
+            want = {midnight + timedelta(minutes=minute): overnight * sign for minute in range(0, 60, 5)}
+            want.update({midnight + timedelta(minutes=minute): v1 * sign for minute in (60, 65)})
+            want.update({midnight + timedelta(minutes=minute): v2 * sign for minute in (70, 75, 80, 85)})
+            want[midnight + timedelta(minutes=90)] = current * sign
+            got = captured.get(name, {}).get("data") or {}
+            got = {str2time(stamp): value for stamp, value in got.items()}
+            if got != want:
+                print(f"  ERROR: Power chart series '{name}' should be today's history held in 5-minute steps from midnight to now {sorted(want.items())}, got {sorted(got.items())}")
+                failed += 1
+            plan_name = name.replace(" actual", " forecast")
+            actual_colour = captured.get(name, {}).get("color")
+            plan_colour = captured.get(plan_name, {}).get("color")
+            if not actual_colour or actual_colour != plan_colour:
+                print(f"  ERROR: Power chart '{name}' colour {actual_colour!r} should match plan series '{plan_name}' colour {plan_colour!r}")
+                failed += 1
+        if captured.get("grid forecast", {}).get("data") != {plan_stamp: 0.5}:
+            print(f"  ERROR: Power chart plan series 'grid forecast' should be grid_power_best unchanged, got {captured.get('grid forecast')}")
+            failed += 1
+        # The plan lines are named as forecasts, so they are not mistaken for actuals
+        plan_names = sorted(name for name in captured if not name.endswith(" actual"))
+        if plan_names != ["battery forecast", "grid forecast", "load forecast", "pv forecast"]:
+            print(f"  ERROR: Power chart plan series should be named 'battery/pv/grid/load forecast', got {plan_names}")
+            failed += 1
+        # The modern chart has the same actual lines, but keeps the sensor's own grid sign: its API sends the forecast grid that way too
+        print("Test: the modern power chart gets today's actual power, with grid import negative")
+        power_data = web.get_power_chart_data()
+        for name, key in (("battery", "battery"), ("pv", "solar"), ("grid", "grid"), ("load", "load")):
+            sign = -1.0 if name == "grid" else 1.0
+            want = {stamp: value * sign for stamp, value in captured[name + " actual"]["data"].items()}
+            if not want or power_data["actual"][key] != want:
+                print(f"  ERROR: modern power chart actual '{key}' should be {want}, got {power_data['actual'][key]}")
+                failed += 1
+        if list(power_data["actual"]["grid"].values())[-1] != 1.0 or power_data["series"]["grid"] != {plan_stamp: -0.5}:
+            print(f"  ERROR: exporting 1 kW now should be positive and a 0.5 kW import forecast negative, got {power_data}")
+            failed += 1
+        if titles != ["Today and Best Forecast Power"]:
+            print(f"  ERROR: Power chart title should be 'Today and Best Forecast Power', got {titles}")
+            failed += 1
+        iboost_series = [name for name in captured if "iboost" in name.lower()]
+        if iboost_series:
+            print(f"  ERROR: Power chart should not plot iboost_best (cumulative kWh, not kW), got series {iboost_series}")
+            failed += 1
+
+        # The clipped line only appears when it differs from the forecast (#4112), and goes in just ahead of it so
+        # the forecast is drawn on top
+        print("Test: get_chart('Power') adds the PV after clipping line only when the plan clips")
+        for clipped_kw, expected in [(2.0, False), (1.4, True)]:
+            my_predbat.dashboard_values[prefix + ".pv_power_after_clipping_best"] = {"attributes": {"results": {plan_stamp: clipped_kw}}}
+            captured.clear()
+            web.get_chart("Power")
+            names = list(captured)
+            if ("pv forecast after clipping" in names) != expected:
+                print(f"  ERROR: with a 2.0kW forecast and {clipped_kw}kW after clipping, clipped line drawn should be {expected}, got series {names}")
+                failed += 1
+            elif expected:
+                clipped = captured["pv forecast after clipping"]
+                if clipped["data"] != {plan_stamp: 1.4} or clipped["color"] == captured["pv forecast"]["color"]:
+                    print(f"  ERROR: clipped line should plot pv_power_after_clipping_best in its own colour, got {clipped}")
+                    failed += 1
+                if names.index("pv forecast after clipping") + 1 != names.index("pv forecast"):
+                    print(f"  ERROR: clipped line should be just ahead of the pv forecast, got {names}")
+                    failed += 1
+
+        # No history at all (a fresh install, or the recorder excludes the sensors): the plan lines still draw
+        print("Test: get_chart('Power') still draws the plan when no actual history is recorded")
+        web.get_history_wrapper = lambda entity_id, *a, **kw: None
+        power_data = web.get_power_chart_data()
+        if not power_data["ready"] or any(power_data["actual"].values()):
+            print(f"  ERROR: the modern power chart should be ready with empty actual lines, got {power_data}")
+            failed += 1
+        del web.render_chart
+        html = web.get_chart("Power")
+        if "name: 'battery forecast'," not in html or "actual" in html:
+            print(f"  ERROR: with no history the Power chart should draw the plan series and no actual series, got: {html}")
+            failed += 1
+    finally:
+        my_predbat.now_utc = original_now_utc
+        if original_dashboard_values is None:
+            if hasattr(my_predbat, "dashboard_values"):
+                del my_predbat.dashboard_values
+        else:
+            my_predbat.dashboard_values = original_dashboard_values
+
+    return failed
+
+
 def run_web_charts_tests(my_predbat):
     """Unit tests for chart rendering - entities with a '%' unit must still be able to chart."""
     failed = 0
@@ -113,7 +264,7 @@ def run_web_charts_tests(my_predbat):
     forecast = {stamp: 21.5}
     entities = {"heating_test." + name: {"attributes": {"results": forecast}} for name in ("internal_temp", "external_temp", "target_temp", "heat_to_temp")}
     with (
-        patch.object(my_predbat, "predheat", SimpleNamespace(prefix="heating_test")),
+        patch.object(my_predbat, "predheat", SimpleNamespace(prefix="heating_test", display_unit="°F")),
         patch.object(my_predbat, "dashboard_values", {}),
         patch.object(my_predbat, "get_arg", return_value=True),
         patch.object(web, "get_state_wrapper", side_effect=lambda entity, attribute=None, default=None: entities.get(entity, {}).get("attributes", {}).get(attribute, default)),
@@ -124,6 +275,7 @@ def run_web_charts_tests(my_predbat):
             assert data["series"]["internal_forecast"] == forecast
             assert data["series"]["target"] == forecast and data["series"]["heat_to"] == forecast
             assert 20.5 in data["series"]["internal_actual"].values()
+            assert data["unit"] == "°F", "the Modern chart must label temperatures in PredHeat's own display unit"
             response = asyncio.run(web.html_api_chart_data(SimpleNamespace(query={"chart": "predheat"})))
             assert response.status == 200 and json.loads(response.text) == data
         with patch.object(my_predbat, "get_arg", return_value=False), patch.object(web, "get_history_wrapper") as history:
@@ -200,6 +352,7 @@ def run_web_charts_tests(my_predbat):
         my_predbat.dashboard_values = {
             my_predbat.prefix + ".battery_power_best": {"attributes": {"results": {forecast_stamp: -2.5}}},
             my_predbat.prefix + ".pv_power_best": {"attributes": {"results": {forecast_stamp: 3.2}}},
+            my_predbat.prefix + ".pv_power_after_clipping_best": {"attributes": {"results": {forecast_stamp: 2.9}}},
             # The prediction engine stores import as positive; the modern chart
             # API normalises it to Predbat's live negative-import convention.
             my_predbat.prefix + ".grid_power_best": {"attributes": {"results": {forecast_stamp: 0.4}}},
@@ -217,6 +370,9 @@ def run_web_charts_tests(my_predbat):
             failed += 1
         if power_data["series"]["grid"].get(forecast_stamp) != -0.4:
             print(f"  ERROR: grid import was not normalised to negative power: {power_data}")
+            failed += 1
+        if power_data["series"]["solar"].get(forecast_stamp) != 3.2 or power_data["series"].get("solar_after_clipping", {}).get(forecast_stamp) != 2.9:
+            print(f"  ERROR: PV forecast before and after clipping missing from chart JSON: {power_data}")
             failed += 1
         if power_data["series"]["iboost_energy"].get(forecast_stamp) != 0.25:
             print(f"  ERROR: iBoost energy forecast missing from chart JSON: {power_data}")
@@ -287,6 +443,55 @@ def run_web_charts_tests(my_predbat):
             failed += 1
         if rates_data["currency_symbol"] != "€" or rates_data["currency_unit"] != "c":
             print(f"  ERROR: rates chart currency metadata is incorrect: {rates_data}")
+            failed += 1
+
+        # The live rate at now goes in time order, not after the last future slot: a point out of order makes the
+        # chart draw a line from the end of the forecast back to now, and the Export area fills against it
+        before = (my_predbat.now_utc - timedelta(minutes=30)).strftime(TIME_FORMAT)
+        after = (my_predbat.now_utc + timedelta(minutes=30)).strftime(TIME_FORMAT)
+        later = (my_predbat.now_utc + timedelta(hours=5)).strftime(TIME_FORMAT)
+        now_key = my_predbat.now_utc.strftime(TIME_FORMAT)
+        for entity in (".rates", ".rates_export"):
+            my_predbat.dashboard_values[my_predbat.prefix + entity] = {"state": 13.5, "attributes": {"results": {before: 12.0, after: 14.0, later: 16.0}}}
+        with patch.object(web, "get_state_wrapper", return_value=13.5):
+            rates_data = web.get_rates_chart_data()
+        for name in ("import", "export"):
+            if list(rates_data["series"][name]) != [before, now_key, after, later]:
+                print(f"  ERROR: {name} rates should be in time order with now in place, got {list(rates_data['series'][name])}")
+                failed += 1
+
+        # On a clock change day the published times keep midnight's offset while now has the new one: 01:30+0000
+        # is after 02:00+0100 (01:00 UTC), though it sorts before it as text
+        clock_now = datetime(2026, 3, 29, 2, 0, tzinfo=timezone(timedelta(hours=1)))
+        early = datetime(2026, 3, 29, 0, 30, tzinfo=timezone.utc).strftime(TIME_FORMAT)
+        same_instant = datetime(2026, 3, 29, 1, 0, tzinfo=timezone.utc).strftime(TIME_FORMAT)
+        late = datetime(2026, 3, 29, 1, 30, tzinfo=timezone.utc).strftime(TIME_FORMAT)
+        for entity, results in ((".rates", {early: 12.0, late: 14.0}), (".rates_export", {early: 5.0, same_instant: 6.0, late: 7.0})):
+            my_predbat.dashboard_values[my_predbat.prefix + entity] = {"state": 13.5, "attributes": {"results": results}}
+        with patch.object(web, "get_state_wrapper", return_value=13.5), patch.object(type(web), "now_utc", new=property(lambda _self: clock_now)):
+            rates_data = web.get_rates_chart_data()
+        clock_key = clock_now.strftime(TIME_FORMAT)
+        if list(rates_data["series"]["import"]) != [early, clock_key, late]:
+            print(f"  ERROR: rates with mixed UTC offsets should be in time order, got {list(rates_data['series']['import'])}")
+            failed += 1
+        # ... and the live rate replaces a published point at the same instant written with the old offset
+        if rates_data["series"]["export"] != {early: 5.0, clock_key: 13.5, late: 7.0}:
+            print(f"  ERROR: the live rate should replace the point at the same instant, got {rates_data['series']['export']}")
+            failed += 1
+
+        # With every published point before now the live rate goes last, and with no live rate the series is a copy
+        # of the published one, unchanged
+        past = {early: 12.0, same_instant.replace("01:00", "00:45"): 13.0}
+        my_predbat.dashboard_values[my_predbat.prefix + ".rates"] = {"state": 13.5, "attributes": {"results": past}}
+        with patch.object(web, "get_state_wrapper", return_value=13.5), patch.object(type(web), "now_utc", new=property(lambda _self: clock_now)):
+            rates_data = web.get_rates_chart_data()
+        if list(rates_data["series"]["import"]) != list(past) + [clock_key]:
+            print(f"  ERROR: the live rate should follow published points that are all in the past, got {list(rates_data['series']['import'])}")
+            failed += 1
+        with patch.object(web, "get_state_wrapper", return_value=None), patch.object(type(web), "now_utc", new=property(lambda _self: clock_now)):
+            rates_data = web.get_rates_chart_data()
+        if rates_data["series"]["import"] != past or rates_data["series"]["import"] is past:
+            print(f"  ERROR: with no live rate the series should be an unchanged copy, got {rates_data['series']['import']}")
             failed += 1
     finally:
         my_predbat.dashboard_values = original_dashboard_values
@@ -383,6 +588,7 @@ def run_web_charts_tests(my_predbat):
     try:
         history_stamp = my_predbat.now_utc.strftime("%Y-%m-%dT%H:%M:%S%z")
         my_predbat.currency_symbols = ["€", "c"]
+        my_predbat.currency_code = "EUR"
         web.get_history_wrapper = lambda entity, *args, **kwargs: [] if ".savings_total_" in entity else [[{"state": 125, "last_updated": history_stamp}]]
         for entity, value in total_entities.items():
             my_predbat.ha_interface.dummy_items[entity] = {"state": value, "attributes": {}}
@@ -401,7 +607,7 @@ def run_web_charts_tests(my_predbat):
         if savings_data["totals"] != {"predbat": 3.01, "pv_battery": 4.5}:
             print(f"  ERROR: current savings totals are missing from chart JSON: {savings_data}")
             failed += 1
-        if savings_data["currency_symbol"] != "€":
+        if savings_data["currency_symbol"] != "€" or savings_data.get("currency_code") != "EUR":
             print(f"  ERROR: savings chart currency metadata is incorrect: {savings_data}")
             failed += 1
 
@@ -416,6 +622,7 @@ def run_web_charts_tests(my_predbat):
             failed += 1
     finally:
         my_predbat.currency_symbols = original_currency_symbols
+        my_predbat.currency_code = None
         web.get_history_wrapper = original_history_wrapper
         for entity, value in original_total_states.items():
             if value is None:
@@ -499,6 +706,25 @@ def run_web_charts_tests(my_predbat):
             failed += 1
         if not marginal_data["levels"][0]["cheap"] or marginal_data["currency_unit"] != my_predbat.currency_symbols[1]:
             print(f"  ERROR: marginal cost metadata is incomplete: {marginal_data}")
+            failed += 1
+
+        # The heatmaps: forecast windows without the history, on a scale wide enough for everything drawn on it
+        my_predbat.dashboard_values[my_predbat.prefix + ".soc_kw_best"] = {"attributes": {"results": {my_predbat.now_utc.strftime(TIME_FORMAT): 1.0}}}  # The classic page draws nothing without a plan
+        with patch.multiple(my_predbat, create=True, marginal_time_offsets=list(range(0, 13 * 60, 120)), rate_min=-2.0, rate_max=30.0, marginal_costs_min=10, marginal_costs_max=86):
+            marginal_data = web.get_marginal_costs_chart_data()
+            classic_html = web.get_chart("MarginalCosts")
+        windows = marginal_data["windows"]
+        if windows["times"] != time_labels or windows["grid_import"] != list(range(20, 27)) or windows["grid_export"] != list(range(5, 12)):
+            print(f"  ERROR: the marginal heatmap windows are wrong: {windows}")
+            failed += 1
+        if [level["forecast"] for level in marginal_data["levels"]] != [[kwh * 10 + index for index in range(7)] for kwh in (1, 2, 4, 8)]:
+            print(f"  ERROR: the marginal heatmap rows are wrong: {[level['forecast'] for level in marginal_data['levels']]}")
+            failed += 1
+        if (windows["range_min"], windows["range_max"]) != (-2.0, 86):
+            print(f"  ERROR: the marginal heatmap scale should span the rates and every marginal cost, got {windows['range_min']} to {windows['range_max']}")
+            failed += 1
+        if "from: -2.0, to: 15.6" not in classic_html:
+            print("  ERROR: the classic heatmaps should be coloured on the same scale")
             failed += 1
     finally:
         my_predbat.dashboard_values = original_dashboard_values
@@ -718,6 +944,7 @@ def run_web_charts_tests(my_predbat):
         failed += 1
 
     failed += run_web_timeline_fidelity_tests(web)
+    failed += run_power_chart_actual_tests(my_predbat)
     failed += run_web_predheat_chart_tests(my_predbat)
 
     return failed
@@ -759,6 +986,14 @@ def run_web_predheat_chart_tests(my_predbat):
                 if listed != expected:
                     print(f"  ERROR: with PredHeat configured={configured} and predheat_enable={enabled} the {chart} chart link is {'listed' if listed else 'missing'}, expected {'listed' if expected else 'missing'}")
                     failed += 1
+
+        # -------------------------------------------------------------------------
+        print("Test: a chart name with markup is percent-encoded before it reaches the menu's JS and the entity page's href")
+        payload = "';alert(1)//\"><b>"
+        response = asyncio.run(web.html_charts(FakeChartsRequest({"chart": payload})))
+        if payload in response.text or "';alert(1)" in response.text or "'" in web.default_page or '"' in web.default_page or "<" in web.default_page:
+            print(f"  ERROR: the chart query value was reflected unencoded, default_page={web.default_page!r}")
+            failed += 1
 
         # -------------------------------------------------------------------------
         print("Test: get_chart() draws the PredHeat charts from PredHeat's 'results' attributes and history, without waiting for a Predbat plan")
@@ -817,6 +1052,30 @@ def run_web_predheat_chart_tests(my_predbat):
         plus_1h = list(captured.get("Internal Temp +1h", {}).keys())
         if len(plus_1h) != 1 or datetime.fromisoformat(plus_1h[0]) != my_predbat.midnight_utc + timedelta(hours=2):
             print(f"  ERROR: a +1h prediction recorded at 01:00 should be drawn at 02:00, the time it forecast, got {plus_1h}")
+            failed += 1
+
+        # -------------------------------------------------------------------------
+        print("Test: the Modern PredHeat charts return the classic charts' series")
+        with patch.object(my_predbat, "get_arg", return_value=True):
+            payloads = {name: json.loads(asyncio.run(web.html_api_chart_data(SimpleNamespace(query={"chart": name}))).text) for name in ("predheat", "predheat_cost", "predheat_calibration")}
+        for name, payload in payloads.items():
+            if payload["chart"] != name or not payload["ready"]:
+                print(f"  ERROR: the {name} chart should be ready, got {payload}")
+                failed += 1
+        series = payloads["predheat"]["series"]
+        if series["heat_to"] != {stamp_1h: None, stamp_2h: 21.0} or series["energy_forecast"] != {stamp_1h: 2.5, stamp_2h: 3.0} or list(series["energy_actual"].values()) != [1.5]:
+            print(f"  ERROR: the PredHeat chart JSON should carry heating energy, and null while the heating is off, got {series}")
+            failed += 1
+        cost = payloads["predheat_cost"]
+        if cost["series"] != {"cost_actual": {stamp_1h: 5.0}, "cost_forecast": {stamp_1h: 10.0, stamp_2h: 20.0}} or cost["unit"] != my_predbat.currency_symbols[1]:
+            print(f"  ERROR: the PredHeat cost chart JSON should plot cost_today and cost in the minor currency unit, got {cost}")
+            failed += 1
+        series = payloads["predheat_calibration"]["series"]
+        if [datetime.fromisoformat(stamp) for stamp in series["internal_h1"]] != [my_predbat.midnight_utc + timedelta(hours=2)] or list(series["internal_h1"].values()) != [19.9]:
+            print(f"  ERROR: a +1h prediction recorded at 01:00 should be drawn at 02:00 in the chart JSON, got {series['internal_h1']}")
+            failed += 1
+        if set(series) != {"internal_actual", "external_actual", "target_actual", "volume_actual", "energy_actual", "internal_h1", "internal_h2", "internal_h8", "energy_h1", "energy_h8"}:
+            print(f"  ERROR: the calibration chart JSON has the wrong series: {sorted(series)}")
             failed += 1
 
         # -------------------------------------------------------------------------

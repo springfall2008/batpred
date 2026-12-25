@@ -37,9 +37,13 @@ component's own exceptions.
 5. Writes that are not bindings (`num_cars`, feature switches) stay in the component, unless the coordinator
    already owns them (`inverter_type`, `num_inverters`, `inverter_hybrid`).
 6. Docs: the component's section in `components.md`, and the catalogue's list of converted components.
-   If the component's inverter records carry `account_ids`, each value takes over a hand-written slot whose entities name
-   it as a whole word (`bindings.slot_account_ids()`). Check that the ids are long enough not to be found by chance in
-   another device's entity names, and drop `account_ids` from the inverter record if they never name its entities.
+   If the component's entities are named by an account id rather than a serial (as SolaX's plant and Enphase's site
+   are), opt in with `match_account_ids=True`: each id one record carries then takes over a hand-written slot whose
+   entities name it as a whole word (`bindings.slot_account_ids()`). Check the ids are long enough not to be found by
+   chance in another device's entity names. Without it (the default) a record's `account_ids` never take a slot over.
+   If the entities carry no serial or account id at all (Teslemetry's `predbat_teslemetry_*`), opt in with
+   `match_own_entities=True` instead: a hand-written slot whose per-inverter entry is exactly one of the record's own
+   entity ids is taken over (`bindings.slot_own_entities()`).
 7. predbat.com: roll out on the alpha ring and compare each site's configuration before and after.
 
 ## 1. Gateway (PredBat Hub, `gateway.py`), next
@@ -73,7 +77,7 @@ Questions to settle in the spec:
       gains a battery size, a new charger) becomes a `refresh_discovery()` call. Check how a deferred
       configuration (no battery telemetry yet, or a `gateway_inverter_serial` that matches nothing) maps to
       reporting no record.
-- [ ] **Startup with stored records.** Deferred: not in the first Hub PR. `_load_discovery()` keeps each unit's record across restarts. Should
+- [x] **Startup with stored records.** Dropped (maintainer, 21 Dec 2026). `_load_discovery()` keeps each unit's record across restarts. The question was: should
       the Hub report from stored records before the first telemetry, so a restarted engine has
       `inverter_type` straight away instead of assuming GE? That would remove the "no inverter_type is set,
       so GivEnergy is assumed" warning after a restart while the hub is offline.
@@ -105,6 +109,9 @@ Work:
 
 Agreed as the follow-up to #6514, with no spec written yet.
 
+Held until batch C (section 3) is done (maintainer, 21 Dec 2026). A Hub that has lost its cloud link runs its
+last plan itself, so switching away from it could leave two controllers driving one inverter.
+
 - [ ] Spec: switch from the active source when its records go `online: false`, waiting 10 minutes before
       switching either way.
 - [ ] A liveness check in the coordinator, and re-evaluation on a timer as well as on a report.
@@ -121,7 +128,7 @@ already binds are listed first, then each one's extras.
 | AlphaESS | 24 | `car_charging_energy`/`car_charging_power` (a charger, section 4) |
 | Deye | 22 | none; see 6(a) first |
 | Sunsynk | 24 | `soc_max_fallback` (already in `WRITTEN_TUNING`) |
-| Hanchu | 24 | `inverter_reserve_max`, which is not a binding setting |
+| Hanchu | 24 | `inverter_reserve_max`, which is not a binding setting (placed: a device limit, `LIMITED_SETTINGS`) |
 | Growatt | 23 | none |
 | Enphase | 23 | none |
 | Sigenergy | 26 | `inverter_limit_charge`/`inverter_limit_discharge` (in `WRITTEN_TUNING`); `car_charging_energy` |
@@ -129,21 +136,37 @@ already binds are listed first, then each one's extras.
 | Teslemetry | 23 | `battery_export_permitted` (in `WRITTEN_TUNING`); `battery_min_soc`/`soc_max` written with `overwrite` |
 | `dummy_inverter` | - | test fixture; convert last or leave |
 
-- [x] Batch A, closest in shape to Fox and Solis: SolaX (#6558), Enphase (#6560), Growatt; hand-written cloud slots named
-      by an account id are taken over (#6561).
-- [ ] Batch B, with tuning: Sigenergy, Teslemetry, Sunsynk.
-- [ ] Batch C, after 6(a): Deye, AlphaESS, Hanchu (decide where `inverter_reserve_max` belongs).
+- [x] Batch A, closest in shape to Fox and Solis: SolaX (#6558), Enphase (#6560), Growatt (#6564); hand-written cloud slots
+      named by an account id are taken over (#6561), for a component that opts in with `match_account_ids`.
+- [x] Batch B, with tuning: Sigenergy, Teslemetry, Sunsynk (spec docs/superpowers/specs/2026-12-08-discovery-batch-b-design.md).
+- [x] Batch C, after 6(a): Deye, AlphaESS, Hanchu (`inverter_reserve_max`: each inverter gets the lower of its own limit and the user's value; spec
+      docs/superpowers/specs/2026-12-21-discovery-batch-c-design.md).
+  - [x] Deye.
+  - [x] AlphaESS.
+  - [x] Hanchu.
 - [ ] For each one: the recipe above, and a drift test deriving `reset_settings` (if any) from
       `_legacy_bindings()`.
 
 ## 4. Car chargers
 
-- [ ] Spec: the coordinator gives out car slots from `chargers`/`cars` records, as it does inverter slots
-      (part of the original coordinator design, not started).
-- [ ] Move car registration over from the Hub, GE Cloud EVC, myenergi, Wallbox, Hypervolt, Ohme and the
-      Kraken SmartFlex cars.
+Nothing here has been tried on real chargers yet. In particular, a home with both the Hub and GivEnergy Cloud is
+needed to show that the Hub's charge point id is GivEnergy Cloud's serial, which is how one charger seen by both is
+known to be one car.
+
+- [x] Spec: the coordinator gives out car slots from `chargers`/`cars` records, as it does inverter slots
+      (docs/superpowers/specs/2026-12-22-discovery-car-chargers-design.md).
+- [x] Move car registration over from the Hub, GE Cloud EVC, myenergi, Wallbox, Hypervolt and Ohme, and the
+      energy of the AlphaESS and Sigenergy chargers, which know nothing of a car.
+- [ ] The Kraken SmartFlex and Octopus Intelligent cars still set `num_cars` and take the first car numbers themselves.
 - [ ] Loose ends in the catalogue: `contested_car_slots` is silent for two charger integrations; the spec
       still lists `car_charging_now`.
+
+Left for later by the spec:
+
+- [ ] A setting to choose which car uses which charger.
+- [ ] One charger serving several cars.
+- [ ] Matching a charger enrolled with a supplier (Octopus Intelligent, Kraken) to the supplier's car.
+- [ ] Saving the car numbers across restarts.
 
 ## 5. Devices read their configuration from discovery, not from args
 
@@ -208,9 +231,10 @@ Stopping the replay into args needs every reader moved first.
 
 These carry over from #5228 and matter once the coordinator writes the settings.
 
-- [ ] (a) Deye and AlphaESS drop their energy bindings when a poll comes back incomplete, while Sunsynk keeps
+- [x] (a) Deye and AlphaESS dropped their energy bindings when a poll came back incomplete, while Sunsynk keeps
       them once it has seen them. Under the coordinator that difference makes the configuration flip back
-      and forth. Pick one rule (probably Sunsynk's) before batch C.
+      and forth. Decided (21 Dec 2026): Sunsynk's rule. A total is kept once seen, and bound only when every
+      inverter has reported it. Deye, AlphaESS and Hanchu follow it.
 - [ ] (b) `inverter_definition` reads the battery level in kWh first (`soc_kw`), but `inverter.py` reads the
       percentage first (`soc_percent`). Make them agree.
 - [ ] (c) Fox `export_limit`/`import_limit` ratings are numeric only, but live settings may return strings.

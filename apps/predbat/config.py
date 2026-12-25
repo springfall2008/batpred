@@ -1001,6 +1001,12 @@ CONFIG_ITEMS = [
         "default": 0,
     },
     {
+        "name": "octopus_event_baseline",
+        "friendly_name": "Octopus event plan against baseline",
+        "type": "switch",
+        "default": False,
+    },
+    {
         "name": "octopus_intelligent_ignore_unplugged",
         "friendly_name": "Ignore Intelligent slots when car is unplugged",
         "description": "Ignores Intelligent Octopus charging slots when Predbat knows the car is not connected.",
@@ -1092,14 +1098,6 @@ CONFIG_ITEMS = [
         "type": "switch",
         "enable": "expert_mode",
         "default": False,
-    },
-    {
-        "name": "calculate_export_on_pv",
-        "friendly_name": "Calculate export slots during solar production",
-        "description": "Allows forced battery export opportunities to be considered while solar generation is expected.",
-        "type": "switch",
-        "enable": "expert_mode",
-        "default": True,
     },
     {
         "name": "calculate_second_pass",
@@ -1293,6 +1291,14 @@ CONFIG_ITEMS = [
         "reset_inverter": True,
     },
     {
+        "name": "set_export_block_cheap_import",
+        "friendly_name": "Set Export Block Cheap Import",
+        "description": "Prevents export windows where the import rate is cheaper than the export rate after losses, so the battery is not exported and refilled at the same cheap price.",
+        "type": "switch",
+        "enable": "expert_mode",
+        "default": False,
+    },
+    {
         "name": "set_discharge_during_charge",
         "friendly_name": "Set discharge During Charge",
         "description": "Controls whether Predbat prevents battery discharge during charge slots, mainly to avoid cross-charging in multi-inverter systems.",
@@ -1416,10 +1422,11 @@ CONFIG_ITEMS = [
     },
     {
         "name": "debug_enable",
-        "friendly_name": "Debug Enable",
-        "description": "Enables detailed Predbat diagnostic logging and debug output; intended for troubleshooting rather than normal operation.",
+        "friendly_name": "Developer Debug Mode",
+        "description": "Developer tool: verbose diagnostic logging and a debug file every cycle. Only available in expert mode, not needed to report a problem, and turns itself off automatically.",
         "type": "switch",
         "icon": "mdi:bug-outline",
+        "enable": "expert_mode",
         "default": False,
     },
     {
@@ -1968,6 +1975,15 @@ CONFIG_ITEMS = [
         "default": 0.7,
     },
     {
+        "name": "heat_pump",
+        "friendly_name": "Heat pump",
+        "description": "Whether your home is heated by a heat pump, so the load forecast follows the outside temperature. Auto works it out from your past load and, for now, only reports what it finds.",
+        "type": "select",
+        "options": ["auto", "yes", "no"],
+        "icon": "mdi:heat-pump",
+        "default": "auto",
+    },
+    {
         "name": "forecast_plan_hours",
         "friendly_name": "Plan forecast hours",
         "description": "Sets the minimum number of future hours Predbat considers when constructing and optimising the plan.",
@@ -2138,7 +2154,7 @@ INVERTER_DEF = {
         "has_time_window": True,
         "support_charge_freeze": True,
         "support_discharge_freeze": False,
-        "has_idle_time": True,
+        "has_idle_time": False,
         "can_span_midnight": False,
         "charge_discharge_with_rate": False,
         "target_soc_used_for_discharge": False,
@@ -2968,6 +2984,7 @@ CURRENCY_UNITS = ("p", "p/kWh", "p/kg")
 
 # Apps.yaml validation schema
 APPS_SCHEMA = {
+    "currency_code": {"type": "string", "description": "Optional ISO 4217 currency code, for example GBP, EUR or SEK, used by the web interface to place the currency symbol and separators for your locale. Defaults to Home Assistant's currency setting."},
     "currency_symbols": {"type": "string|string_list", "description": "Currency symbols used throughout Predbat. Supply the major-unit symbol first and the minor-unit symbol second, for example ['£', 'p'] or ['$', 'c']."},
     "currency_scale": {"type": "float", "description": "Roughly how many of your minor currency units make one penny. Predbat scales the minimum and maximum of every setting measured in the minor unit by it."},
     "db_enable": {"type": "boolean", "description": "Enables Predbat's local history database for longer-term statistics and charts."},
@@ -2989,6 +3006,7 @@ APPS_SCHEMA = {
     # WebInterface stringifies these, so an unquoted all-digit login (an int in YAML) is valid
     "web_username": {"type": "string|integer", "description": "Login name for the web interface's settings pages, used with web_password."},
     "web_password": {"type": "string|integer", "description": "Password for the web interface's settings pages, used with web_username. Keep it in secrets.yaml."},
+    "web_bind": {"type": "string", "empty": False, "description": "Network address the built-in web server listens on; defaults to all interfaces (0.0.0.0). Set 127.0.0.1 to allow only the same host."},
     # The chat agent's LLM endpoint. Named chat_api_* rather than openrouter_* because the
     # endpoint no longer has to be OpenRouter: any OpenAI-compatible API works, including a local
     # Ollama. The openrouter_* names are still accepted so an existing apps.yaml keeps working.
@@ -3043,8 +3061,12 @@ APPS_SCHEMA = {
     "ge_cloud_automatic_split_ct": {"type": "boolean", "description": "Treats discovered GivEnergy inverters as having separate grid current transformers and combines their readings."},
     "ge_cloud_automatic_split_pv": {"type": "boolean", "description": "Combines separate PV readings discovered across multiple GivEnergy inverters."},
     "num_inverters": {"type": "integer", "zero": False, "description": "Number of battery inverters Predbat should model and control. Inverter-specific lists normally require one entry per inverter."},
-    "validate_config_retries": {"type": "integer", "zero": True, "description": "Number of times Predbat retries unavailable Home Assistant entities while validating apps.yaml during startup."},
-    "validate_config_retry_minutes": {"type": "integer", "zero": True, "description": "Minutes between startup configuration-validation retries when required entities are unavailable."},
+    "validate_config_retries": {
+        "type": "integer",
+        "zero": True,
+        "description": "Number of quick retries after a failed apps.yaml validation (for example unavailable Home Assistant entities). If errors remain, Predbat keeps re-checking every 15 minutes for an hour, then hourly, until validation passes. Set 0 to turn off all retries.",
+    },
+    "validate_config_retry_minutes": {"type": "integer", "zero": True, "description": "Minutes between the quick retries after a failed apps.yaml validation. It does not change the later 15-minute and hourly re-checks, which are fixed."},
     "givtcp_rest": {"type": "string_list", "entries": "num_inverters", "description": "GivTCP REST base URL for each inverter. Direct REST control is faster and more reliable than writing Home Assistant entities."},
     "geserial": {"type": "string", "description": "GivTCP serial-number value or regular-expression lookup used by {geserial} placeholders in entity IDs."},
     "geserial2": {"type": "string", "description": "Second GivTCP serial-number value or lookup used by {geserial2} placeholders in multi-inverter entity IDs."},
@@ -3126,6 +3148,13 @@ APPS_SCHEMA = {
     "inverter_can_charge_during_export": {"type": "boolean", "description": "Allows an inverter to charge one battery while another inverter is deliberately exporting."},
     "inverter_freeze_export_discharge_rate": {"type": "float", "zero": True, "description": "Discharge rate used when implementing a freeze-export action on inverters that require a small forced-discharge setting."},
     "pv_ac_limit": {"type": "float", "zero": True, "description": "Maximum AC output from connected PV in watts. Predbat uses it to cap modelled solar generation after inverter conversion."},
+    "site_import_limit": {
+        "type": "sensor|float",
+        "sensor_type": "float",
+        "zero": True,
+        "transient_ok": True,
+        "description": "Whole-site grid import limit in watts, or a power entity (0 means no limit). Predbat plans charging within it but does not enforce it.",
+    },
     "inverter_limit_charge": {"type": "sensor_list", "sensor_type": "integer", "modify": False, "zero": False, "entries": "num_inverters", "description": "Maximum AC battery charging power for each inverter in watts."},
     "inverter_limit_charge_dc": {"type": "sensor_list", "sensor_type": "integer", "modify": False, "zero": False, "entries": "num_inverters", "description": "Maximum DC battery charging power for each inverter in watts."},
     "inverter_limit_discharge": {"type": "sensor_list", "sensor_type": "integer", "modify": False, "zero": False, "entries": "num_inverters", "description": "Maximum battery discharge power for each inverter in watts."},
@@ -3179,7 +3208,7 @@ APPS_SCHEMA = {
     "solcast_host": {"type": "string", "empty": False, "description": "Solcast API base URL. Leave at the documented default unless using a compatible proxy or alternative endpoint."},
     "solcast_poll_hours": {"type": "float", "zero": False, "description": "Minimum hours between direct Solcast forecast downloads, used to stay within API request limits."},
     "solcast_sites": {"type": "string_list", "description": "Solcast rooftop site resource IDs to download and combine into the PV forecast."},
-    "pv_forecast_today": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant energy entity containing today's total forecast solar generation in kWh, used by Overview and forecast comparison views."},
+    "pv_forecast_today": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant sensor for today's solar forecast in kWh. Forecast comparisons use this sensor. Overview uses it only when Predbat's own forecast is unavailable."},
     # DC array size in kWp, capping how far the p90 cloud model may extrapolate above the forecast.
     # Auto-detected from the forecast_solar / open_meteo_forecast arrays; set here only for sources
     # that declare no array size, such as Solcast and the HA integrations.
@@ -3193,6 +3222,10 @@ APPS_SCHEMA = {
         "transient_ok": True,
         "description": "Home Assistant energy entity for each EV charger, used for today's charging total on Overview.",
     },
+    "load_exclude_energy": {
+        "type": "dict",
+        "description": "Named Home Assistant energy entities (kWh, counting up through the day) for loads other than EV chargers, such as a heat pump or hot-water tank, removed from the house load history so the load forecast leaves them out.",
+    },
     "car_charging_power": {"type": "sensor|sensor_list", "sensor_type": "float", "transient_ok": True, "description": "Live EV-charger power entity or list of entities, used to show charging power and separate EV demand from household load."},
     "car_charging_status": {
         "type": "sensor|sensor_list",
@@ -3203,6 +3236,7 @@ APPS_SCHEMA = {
         "description": "Home Assistant status entity for each EV charger, such as unplugged, connected or charging.",
     },
     "num_cars": {"type": "integer", "zero": True, "description": "Number of EVs or chargers Predbat should model. Car-specific lists normally require one entry per car."},
+    "car_names": {"type": "string_list", "entries": "num_cars", "optional_entries": True, "description": "Optional display names for each car on the modern Overview page, in the same order as other car settings."},
     "car_charging_planned": {"type": "sensor|sensor_list", "sensor_type": "string|boolean", "entries": "num_cars", "description": "Entity for each car indicating whether a charging session is planned by its external charger or tariff integration."},
     "car_charging_plugged": {
         "type": "sensor|sensor_list",
@@ -3218,7 +3252,8 @@ APPS_SCHEMA = {
         "type": "sensor|sensor_list",
         "sensor_type": "float",
         "entries": "num_cars",
-        "description": "Home Assistant state-of-charge entity for each configured car.",
+        "optional_entries": True,
+        "description": "Home Assistant state-of-charge entity for each configured car, in car order. The last cars can be left out if they have none; a single value is car 0's.",
     },
     "car_charging_limit": {"type": "sensor", "sensor_type": "float", "entries": "num_cars", "description": "Desired EV charge limit for each car, normally a percentage reported by the vehicle or charger."},
     "car_charging_exclusive": {"type": "boolean_list", "entries": "num_cars", "description": "For each car, prevents its planned charging slots from overlapping other modelled EV charging."},
@@ -3230,7 +3265,7 @@ APPS_SCHEMA = {
     },
     "ashp_enable": {
         "type": "boolean",
-        "description": "Optional Overview ASHP-card override. PredHeat in pump mode shows the card automatically; set false to hide it or true when PredHeat is not configured.",
+        "description": "Optional override for the Overview heat-pump card. PredHeat in pump mode shows the card automatically; set false to hide it or true when PredHeat is not configured.",
     },
     "ashp_power": {
         "type": "sensor",
@@ -3248,7 +3283,7 @@ APPS_SCHEMA = {
         "type": "sensor",
         "sensor_type": "float",
         "transient_ok": True,
-        "description": "Home Assistant indoor-temperature entity shown on the Overview ASHP card when PredHeat is not configured.",
+        "description": "Home Assistant indoor-temperature entity shown on the Overview heat-pump card when PredHeat is not configured.",
     },
     "heat_energy": {
         "type": "sensor",
@@ -3331,12 +3366,12 @@ APPS_SCHEMA = {
     "myenergi_zappi_control": {"type": "boolean", "description": "Allows Predbat to control the configured myenergi Zappi charger."},
     "wallbox_username": {"type": "string", "empty": False, "description": "Wallbox account email address."},
     "wallbox_password": {"type": "string", "empty": False, "description": "Wallbox account password. Keep it in secrets.yaml."},
-    "wallbox_automatic": {"type": "boolean", "description": "Sets Predbat's car charging entities to the Wallbox chargers and raises num_cars to match (default true)."},
+    "wallbox_automatic": {"type": "boolean", "description": "Adds the Wallbox chargers to Predbat's car charging entities and raises num_cars to match (default true)."},
     "wallbox_control": {"type": "boolean", "description": "Lets Predbat pause and resume each Wallbox charger from its own car charging plan. Needs wallbox_automatic; released by read only mode."},
     "wallbox_poll_seconds": {"type": "integer", "zero": False, "description": "How often to poll the Wallbox cloud in seconds, 60 to 1800 in steps of 60 (default 120)."},
     "hypervolt_username": {"type": "string", "empty": False, "description": "Hypervolt account email address."},
     "hypervolt_password": {"type": "string", "empty": False, "description": "Hypervolt account password. Keep it in secrets.yaml."},
-    "hypervolt_automatic": {"type": "boolean", "description": "Sets Predbat's car charging entities to the Hypervolt chargers and raises num_cars to match (default true)."},
+    "hypervolt_automatic": {"type": "boolean", "description": "Adds the Hypervolt chargers to Predbat's car charging entities and raises num_cars to match (default true)."},
     "hypervolt_control": {"type": "boolean", "description": "Lets Predbat stop and start each Hypervolt charger from its own car charging plan. Needs hypervolt_automatic; released by read only mode."},
     "fox_key": {"type": "string", "empty": False, "description": "FoxESS Cloud API credential or access key."},
     "fox_automatic": {"type": "boolean", "description": "Allows Predbat to discover FoxESS Cloud devices and populate matching apps.yaml settings automatically."},
@@ -3461,6 +3496,8 @@ APPS_SCHEMA = {
     "metric_octopus_import": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant entity containing Octopus import cost or consumption data used for metric comparisons."},
     "metric_octopus_export": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant entity containing Octopus export income or energy data used for metric comparisons."},
     "metric_standing_charge": {"type": "sensor|float", "sensor_type": "float", "transient_ok": True, "description": "Current daily electricity standing-charge entity, included in Predbat cost totals and comparisons."},
+    "metric_spot_import": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant entity containing Spot rate import cost used for metric comparisons."},
+    "metric_spot_export": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant entity containing Spot rate export cost used for metric comparisons."},
     "octopus_api_key": {"type": "string", "empty": False, "description": "Octopus Energy API key used to retrieve account tariffs, rates and supported smart-tariff data."},
     "octopus_api_account": {"type": "string", "empty": False, "description": "Octopus Energy account number associated with the configured API key."},
     "rates_import": {"type": "dict_list", "description": "Manual import-tariff periods. Each item defines a rate and its start and end time."},

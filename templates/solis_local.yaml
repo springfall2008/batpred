@@ -51,7 +51,9 @@ pred_bat:
     charge_control_immediate: false
 
     current_dp: 1
-    charge_discharge_with_rate: false
+    # The RC force charge/discharge powers are setpoints for the RC force modes, and the hold below runs in
+    # RC Force Battery Discharge, so the discharge power must be 0 whenever a charge window is active
+    charge_discharge_with_rate: true
 
     has_charge_enable_time: false
     has_discharge_enable_time: false
@@ -111,6 +113,16 @@ pred_bat:
       entity_id: 're:(select\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_rc_force_charge_discharge)'
       option: "None"
 
+  # Hold the battery (Hold for car, Hold for iBoost, and holding at a charge target): the RC select has no
+  # hold option, and on "None" the inverter is in self-use, where the 0W discharge power Predbat writes
+  # for a hold is ignored and the battery keeps discharging (#6772). Force discharge with that 0W power
+  # holds the battery instead.
+  charge_freeze_service:
+    - service: select.select_option
+      entity_id: 're:(select\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_rc_force_charge_discharge)'
+      option: "Solis RC Force Battery Discharge"
+      repeat: true
+
   discharge_start_service:
     - service: select.select_option
       entity_id: 're:(select\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_rc_force_charge_discharge)'
@@ -143,7 +155,8 @@ pred_bat:
   car_charging_power: 're:(sensor.myenergi_zappi_[0-9a-z]+_internal_load_ct1|sensor.wallbox_portal_charging_power)'
 
   # Defines the number of cars modelled by the system, set to 0 for no car
-  num_cars: 1
+  # Counted for you, 0 until a car or charger is found; set it here only to add cars you wire up by hand
+  #num_cars: 1
 
   # car_charging_planned is set to a sensor which when positive indicates the car will charged in the upcoming low rate slots
   # This should not be needed if you use Intelligent Octopus slots which will take priority if enabled

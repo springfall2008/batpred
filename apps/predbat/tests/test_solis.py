@@ -119,6 +119,7 @@ class MockSolisAPI(SolisAPI):
         self.quota_exhausted_until = None
         self.datalogger_offline_until = {}
         self.datalogger_cooldown_code = {}
+        self.export_blocked_warned = set()
         self.automatic_config_done = False
         self.automatic_unavailable_warned = False
         self.no_battery_logged = set()
@@ -2371,6 +2372,8 @@ def run_solis_tests(my_predbat):
         failed |= asyncio.run(test_quota_pause_is_capped_at_an_hour_and_at_utc_midnight())
         failed |= asyncio.run(test_quota_pause_expires_and_requests_resume())
         failed |= asyncio.run(test_health_message_names_the_quota_limit())
+        failed |= test_health_message_names_a_lost_oauth_connection()
+        failed |= test_export_blocked_warned_once_per_change()
         failed |= asyncio.run(test_quota_diagnostic_survives_until_a_request_succeeds())
         failed |= asyncio.run(test_offline_datalogger_stops_being_polled())
         failed |= asyncio.run(test_run_survives_startup_register_reset_refusal())
@@ -2469,6 +2472,12 @@ def run_solis_tests(my_predbat):
         failed |= test_solis_checker_unread_pv_is_info()
         failed |= test_solis_checker_warns_on_a_leftover_modbus_slot()
         failed |= test_solis_checker_never_raises()
+        failed |= test_solis_export_limit_in_apps_yaml_wins()
+        failed |= test_solis_checker_reports_a_kept_export_limit_as_info()
+        failed |= test_solis_checker_export_limit_beside_a_manual_inverter()
+        failed |= test_solis_checker_export_limit_logs_the_live_value()
+        failed |= test_solis_checker_single_export_limit_equal_to_the_inverters_own()
+        failed |= test_solis_export_limit_list_outlives_a_late_inverter()
         failed |= asyncio.run(test_parallel_probe_upper_saved_and_loaded())
         failed |= asyncio.run(test_control_write_failure_withholds_success_timestamp())
         failed |= asyncio.run(test_control_write_success_updates_success_timestamp())
@@ -2516,6 +2525,11 @@ def run_solis_tests(my_predbat):
         failed |= asyncio.run(test_switch_event_time_of_use())
         failed |= asyncio.run(test_switch_event_allow_export())
         failed |= asyncio.run(test_switch_event_unknown_service())
+        failed |= asyncio.run(test_switch_event_foreign_entity())
+        failed |= asyncio.run(test_switch_event_unknown_inverter())
+        failed |= asyncio.run(test_switch_event_slot_guards())
+        failed |= asyncio.run(test_switch_event_mode_switch_services())
+        failed |= asyncio.run(test_switch_event_write_failure_contained())
         failed |= asyncio.run(test_number_event_charge_soc())
         failed |= asyncio.run(test_number_event_charge_power())
         failed |= asyncio.run(test_number_event_discharge_soc())
@@ -4256,7 +4270,7 @@ def test_solis_automatic_config_opts_in():
     api.automatic = True
     calls = _record_opt_in(api)
     assert asyncio.run(api.automatic_config()) is True
-    assert calls["allow"] == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": True}], calls["allow"]
+    assert calls["allow"] == [{"skip_settings": (), "keep_user_settings": ("export_limit",), "include_pv_only": True}], calls["allow"]
     assert calls["refresh"] == 1 and calls["set_arg_auto"] == 0, calls
     return False
 
@@ -4516,6 +4530,93 @@ def test_solis_checker_warns_on_a_leftover_modbus_slot():
     assert base.args["inverter_type"] == ["GS", "SolisCloud"], base.args["inverter_type"]
     warnings = [line for line in api.check_automatic_config([]) if line.startswith("Warn: Solis API: inverter slot 0 is configured by hand as GS")]
     assert len(warnings) == 1, api.check_automatic_config([])
+    return False
+
+
+def test_solis_export_limit_in_apps_yaml_wins():
+    """An export_limit apps.yaml gives wins over Solis's own: a single value as written, a list per slot, a slot it gives no value taking the inverter's."""
+    own = {sn: "number.predbat_solis_{}_max_export_power".format(sn.lower()) for sn in ("BAT001", "BAT002")}
+    one, two = ("BAT001",), ("BAT001", "BAT002")
+    cases = [
+        ("single value", one, {"export_limit": 3600}, 3600),
+        ("zero", one, {"export_limit": 0}, 0),
+        ("list", two, {"export_limit": [2000, 1600]}, [2000, 1600]),
+        ("zero in a list", two, {"export_limit": [0, 0]}, [0, 0]),
+        ("short list", two, {"export_limit": [2000]}, [2000, own["BAT002"]]),
+        ("None entry", two, {"export_limit": [None, 1600]}, [own["BAT001"], 1600]),
+        ("single value, two inverters", two, {"export_limit": 3600}, 3600),
+        ("nothing set", two, {}, [own["BAT001"], own["BAT002"]]),
+    ]
+    for name, serials, apps_yaml, expected in cases:
+        base, harness, api = _solis_on_coordinator({sn: _DETAIL_WITH_BATTERY for sn in serials}, apps_yaml=apps_yaml)
+        assert base.args.get("inverter_type") == ["SolisCloud"] * len(serials), (name, base.args.get("inverter_type"))
+        assert base.args.get("export_limit") == expected, "{}: {}".format(name, base.args.get("export_limit"))
+        harness.coordinator.configure()
+        assert base.args.get("export_limit") == expected, "{}, second pass: {}".format(name, base.args.get("export_limit"))
+    return False
+
+
+def test_solis_checker_reports_a_kept_export_limit_as_info():
+    """A kept export_limit is one Info line per slot the user gave a value, never a Warn."""
+    details = {sn: _DETAIL_WITH_BATTERY for sn in ("BAT001", "BAT002")}
+    for apps_value, kept in ((3600, ["export_limit[0]", "export_limit[1]"]), ([None, 0], ["export_limit[1]"]), (None, [])):
+        apps_yaml = {} if apps_value is None else {"export_limit": apps_value}
+        base, harness, api = _solis_on_coordinator(details, apps_yaml=apps_yaml)
+        assert api.check_automatic_config([]) == [] and api.check_automatic_config([]) == []
+        assert _solis_checker_warns(harness) == [], (apps_value, _solis_checker_warns(harness))
+        infos = [line for line in harness.log_lines if line.startswith("Info: Solis API: export_limit[")]
+        assert [line.split()[3] for line in infos] == kept, (apps_value, infos)
+    return False
+
+
+def test_solis_checker_export_limit_beside_a_manual_inverter():
+    """With a manual inverter in slot 0 the Solis one is slot 1: the checker reads apps.yaml at the slot, not at Solis's own index."""
+    manual = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.ge_charge_rate"]}
+    own = "number.predbat_solis_bat001_max_export_power"
+    for given, live, lines in (([5000], [5000, own], []), ([5000, 3000], [5000, 3000], ["Info: Solis API: export_limit[1] keeps your apps.yaml value 3000"])):
+        base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY}, apps_yaml=dict(manual, export_limit=given))
+        assert base.args["inverter_type"] == ["GE", "SolisCloud"] and base.args["export_limit"] == live, (given, base.args["inverter_type"], base.args["export_limit"])
+        api.check_automatic_config([])
+        assert [line for line in harness.log_lines if "export_limit" in line and line.startswith(("Info: Solis API", "Warn: Solis API"))] == lines, (given, harness.log_lines)
+    return False
+
+
+def test_solis_checker_single_export_limit_equal_to_the_inverters_own():
+    """A single value that equals an inverter's own reading still counts for every inverter: no Warn."""
+    details = {sn: _DETAIL_WITH_BATTERY for sn in ("BAT001", "BAT002")}
+    for value in ("number.predbat_solis_bat002_max_export_power", "number.predbat_solis_bat001_max_export_power"):
+        base, harness, api = _solis_on_coordinator(details, apps_yaml={"export_limit": value})
+        assert api.check_automatic_config([]) == [] and _solis_checker_warns(harness) == [], (value, _solis_checker_warns(harness))
+    return False
+
+
+def test_solis_checker_export_limit_logs_the_live_value():
+    """The kept line gives what is in use, not the apps.yaml text; a kept slot with no live value is a Warn."""
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY}, apps_yaml={"export_limit": "re:(sensor.my_cap)"})
+    base.args["export_limit"] = "sensor.my_cap"
+    assert api.check_automatic_config([]) == []
+    assert "Info: Solis API: export_limit[0] keeps your apps.yaml value sensor.my_cap" in harness.log_lines, harness.log_lines
+    base.args["export_limit"] = [None]
+    warnings = api.check_automatic_config([])
+    assert len(warnings) == 1 and warnings[0].startswith("Warn: Solis API: discovery set export_limit[0] to None"), warnings
+    return False
+
+
+def test_solis_export_limit_list_outlives_a_late_inverter():
+    """A second Solis inverter whose detail arrives late gets its own apps.yaml list entry, with no Warn."""
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY, "BAT002": None}, apps_yaml={"export_limit": [2000, 1600]})
+    assert base.args["inverter_type"] == ["SolisCloud"], base.args["inverter_type"]
+    api.inverter_details["BAT002"] = dict(_DETAIL_WITH_BATTERY)
+    api.refresh_discovery()
+    assert base.args["export_limit"] == [2000, 1600], base.args["export_limit"]
+    assert api.check_automatic_config([]) == [] and _solis_checker_warns(harness) == [], _solis_checker_warns(harness)
+
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY}, apps_yaml={"export_limit": ["re:(sensor.no_such_cap)"]})
+    base.args["export_limit"] = [None]
+    harness.coordinator.configure()
+    assert base.args.get("export_limit") is None, "every entry unset, so no key: {}".format(base.args.get("export_limit"))
+    warnings = api.check_automatic_config([])
+    assert len(warnings) == 1 and warnings[0].startswith("Warn: Solis API: discovery set export_limit[0] to None"), warnings
     return False
 
 
@@ -6778,6 +6879,181 @@ async def test_switch_event_unknown_service():
     assert api.charge_discharge_time_windows[inverter_sn][1]["charge_enable"] == 0, "Value should not change for unknown service"
 
     print("PASSED: Unknown service handled correctly")
+    return False
+
+
+async def test_switch_event_foreign_entity():
+    """Test switch_event silently ignores entities that are not Solis switch controls"""
+    print("\n=== Test: switch_event foreign entity ===")
+
+    api = MockSolisAPI()
+    inverter_sn = "123456"
+    api.inverter_sn = [inverter_sn]
+
+    # An entity from another integration carries none of the switch.{prefix}_solis_ prefix
+    await api.switch_event_handler("switch.not_solis_123456_battery_reserve", "turn_on")
+    # A Solis entity with no field suffix is dropped by the len(parts) < 2 guard
+    await api.switch_event_handler(f"switch.predbat_solis_{inverter_sn}", "turn_on")
+
+    # Both guards return before any inverter work, and neither logs
+    assert api.read_and_write_cid_calls == [], "Foreign or no-suffix entities must not trigger inverter writes"
+    assert api.log_messages == [], "Foreign or no-suffix entities are ignored silently"
+
+    print("PASSED: Foreign and no-suffix switch entities ignored")
+    return False
+
+
+async def test_switch_event_unknown_inverter():
+    """Test switch_event warns and drops events for an inverter it does not know"""
+    print("\n=== Test: switch_event unknown inverter ===")
+
+    api = MockSolisAPI()
+    api.inverter_sn = ["123456"]
+
+    # Call switch_event with an unknown inverter
+    entity_id = "switch.predbat_solis_888888_battery_reserve"  # 888888 is unknown
+    await api.switch_event_handler(entity_id, "turn_on")
+
+    # Verify warning was logged
+    warn_log = any("Unknown inverter" in msg and "888888" in msg for msg in api.log_messages)
+    assert warn_log, "Should log warning for unknown inverter"
+    assert api.read_and_write_cid_calls == [], "Unknown inverter must not trigger inverter writes"
+
+    print("PASSED: Unknown inverter switch event dropped with a warning")
+    return False
+
+
+async def test_switch_event_slot_guards():
+    """Test switch_event rejects malformed, out-of-range and wrongly-serviced slot entities"""
+    print("\n=== Test: switch_event slot guards ===")
+
+    api = MockSolisAPI()
+    inverter_sn = "123456"
+    api.inverter_sn = [inverter_sn]
+
+    # A charge slot entity with no slot number fails int() and is dropped with a warning
+    await api.switch_event_handler(f"switch.predbat_solis_{inverter_sn}_charge_slot_enable", "turn_on")
+    assert any("Cannot parse slot number from charge_slot_enable" in msg for msg in api.log_messages), "Should warn about the unparseable charge slot"
+
+    # A charge slot number above the six available slots is dropped with a warning
+    await api.switch_event_handler(f"switch.predbat_solis_{inverter_sn}_charge_slot7_enable", "turn_on")
+    assert any("Slot number 7 out of range in charge_slot7_enable" in msg for msg in api.log_messages), "Should warn about the out-of-range charge slot"
+
+    # The discharge twins of both guards
+    await api.switch_event_handler(f"switch.predbat_solis_{inverter_sn}_discharge_slot_enable", "turn_on")
+    assert any("Cannot parse slot number from discharge_slot_enable" in msg for msg in api.log_messages), "Should warn about the unparseable discharge slot"
+
+    await api.switch_event_handler(f"switch.predbat_solis_{inverter_sn}_discharge_slot7_enable", "turn_on")
+    assert any("Slot number out of range in switch_event" in msg for msg in api.log_messages), "Should warn about the out-of-range discharge slot"
+
+    # A well-formed slot entity with an unrecognised service is dropped with a warning
+    await api.switch_event_handler(f"switch.predbat_solis_{inverter_sn}_discharge_slot1_enable", "unknown_service")
+    assert any("Unknown service 'unknown_service'" in msg for msg in api.log_messages), "Should warn about the unknown service"
+
+    # None of the guards touched the schedule or the register cache
+    assert api.charge_discharge_time_windows == {}, "Slot guards must not change the schedule"
+    assert api.cached_values == {}, "Slot guards must not change the register cache"
+    assert api.read_and_write_cid_calls == [], "Slot guards must not trigger inverter writes"
+
+    print("PASSED: Slot guard paths rejected malformed entities")
+    return False
+
+
+async def test_switch_event_mode_switch_services():
+    """Test the turn_off/toggle and unknown-service arms of the four mode-field switches, driven from an empty cache"""
+    print("\n=== Test: switch_event mode switch services ===")
+
+    api = MockSolisAPI()
+    # One inverter per field: each field's first event must find its cache entry absent, which is what
+    # exercises the per-branch cached_values[inverter_sn] = {} guard
+    battery_sn = "246801"
+    grid_sn = "246802"
+    tou_sn = "246803"
+    export_sn = "246804"
+    api.inverter_sn = [battery_sn, grid_sn, tou_sn, export_sn]
+
+    # The empty-cache default mode is 1 << SOLIS_BIT_SELF_USE: bit 0 only
+    default_mode = 1 << SOLIS_BIT_SELF_USE
+
+    # battery_reserve: turn_on sets bit 4 from the default, an unknown service is refused without a write
+    entity_id = f"switch.predbat_solis_{battery_sn}_battery_reserve"
+    await api.switch_event_handler(entity_id, "turn_on")
+    assert len(api.read_and_write_cid_calls) == 1, "battery_reserve turn_on should write once"
+    call = api.read_and_write_cid_calls[0]
+    expected = default_mode | (1 << SOLIS_BIT_BACKUP_MODE)  # 1 | 16 = 17
+    assert call["cid"] == SOLIS_CID_STORAGE_MODE, f"Expected CID {SOLIS_CID_STORAGE_MODE}, got {call['cid']}"
+    assert call["value"] == str(expected), f"Expected value {expected}, got {call['value']}"
+    # One api instance serves all four arms below: clear the log before each unknown-service call so
+    # each any() check pins only that arm's warning
+    api.log_messages.clear()
+    await api.switch_event_handler(entity_id, "unknown_service")
+    assert any("Unknown service 'unknown_service'" in msg for msg in api.log_messages), "Should warn about the unknown service"
+    assert len(api.read_and_write_cid_calls) == 1, "Unknown service must not write"
+
+    # allow_grid_charging: turn_on sets bit 5, turn_off clears it, toggle flips it, unknown service refused
+    entity_id = f"switch.predbat_solis_{grid_sn}_allow_grid_charging"
+    await api.switch_event_handler(entity_id, "turn_on")
+    mode_on = default_mode | (1 << SOLIS_BIT_GRID_CHARGING)  # 1 | 32 = 33
+    assert api.read_and_write_cid_calls[-1]["value"] == str(mode_on), f"Expected value {mode_on}, got {api.read_and_write_cid_calls[-1]['value']}"
+    await api.switch_event_handler(entity_id, "turn_off")
+    mode_off = mode_on & ~(1 << SOLIS_BIT_GRID_CHARGING)  # 33 & ~32 = 1
+    assert api.read_and_write_cid_calls[-1]["value"] == str(mode_off), f"Expected value {mode_off}, got {api.read_and_write_cid_calls[-1]['value']}"
+    await api.switch_event_handler(entity_id, "toggle")
+    assert api.read_and_write_cid_calls[-1]["value"] == str(mode_on), f"Toggle from {mode_off} should give {mode_on}, got {api.read_and_write_cid_calls[-1]['value']}"
+    api.log_messages.clear()
+    await api.switch_event_handler(entity_id, "unknown_service")
+    assert any("Unknown service 'unknown_service'" in msg for msg in api.log_messages), "Should warn about the unknown service"
+    assert len(api.read_and_write_cid_calls) == 4, "Unknown service must not write"
+
+    # time_of_use: the same three services against bit 1
+    entity_id = f"switch.predbat_solis_{tou_sn}_time_of_use"
+    await api.switch_event_handler(entity_id, "turn_on")
+    tou_on = default_mode | (1 << SOLIS_BIT_TOU_MODE)  # 1 | 2 = 3
+    assert api.read_and_write_cid_calls[-1]["value"] == str(tou_on), f"Expected value {tou_on}, got {api.read_and_write_cid_calls[-1]['value']}"
+    await api.switch_event_handler(entity_id, "turn_off")
+    tou_off = tou_on & ~(1 << SOLIS_BIT_TOU_MODE)  # 3 & ~2 = 1
+    assert api.read_and_write_cid_calls[-1]["value"] == str(tou_off), f"Expected value {tou_off}, got {api.read_and_write_cid_calls[-1]['value']}"
+    await api.switch_event_handler(entity_id, "toggle")
+    assert api.read_and_write_cid_calls[-1]["value"] == str(tou_on), f"Toggle from {tou_off} should give {tou_on}, got {api.read_and_write_cid_calls[-1]['value']}"
+    api.log_messages.clear()
+    await api.switch_event_handler(entity_id, "unknown_service")
+    assert any("Unknown service 'unknown_service'" in msg for msg in api.log_messages), "Should warn about the unknown service"
+    assert len(api.read_and_write_cid_calls) == 7, "Unknown service must not write"
+
+    # allow_export: the unknown-service arm; the empty-cache guard still creates the cache entry
+    entity_id = f"switch.predbat_solis_{export_sn}_allow_export"
+    api.log_messages.clear()
+    await api.switch_event_handler(entity_id, "unknown_service")
+    assert any("Unknown service 'unknown_service'" in msg for msg in api.log_messages), "Should warn about the unknown service"
+    assert api.cached_values.get(export_sn) == {}, "The unknown-service call should still have created the cache entry"
+    assert all(call["cid"] != SOLIS_CID_ALLOW_EXPORT for call in api.read_and_write_cid_calls), "Unknown service must not write"
+
+    print("PASSED: Mode switch turn_off/toggle and unknown-service arms handled correctly")
+    return False
+
+
+async def test_switch_event_write_failure_contained():
+    """Test switch_event contains a failing inverter write and logs it instead of raising"""
+    print("\n=== Test: switch_event write failure contained ===")
+
+    api = MockSolisAPI()
+    inverter_sn = "345678"
+    api.inverter_sn = [inverter_sn]
+
+    async def failing_write(sn, cid, value, field_description=None):
+        raise RuntimeError("inverter refused the write")
+
+    api.read_and_write_cid = failing_write
+
+    entity_id = f"switch.predbat_solis_{inverter_sn}_battery_reserve"
+    await api.switch_event_handler(entity_id, "turn_on")  # Must not raise: the handler contains the failure
+
+    # Verify the failure was logged and the cache left untouched
+    error_log = any("Error: Solis API switch_event failed" in msg and entity_id in msg for msg in api.log_messages)
+    assert error_log, "Should log the contained write failure"
+    assert SOLIS_CID_STORAGE_MODE not in api.cached_values.get(inverter_sn, {}), "A failed write must not update the cache"
+
+    print("PASSED: Write failure contained and logged")
     return False
 
 
@@ -9925,6 +10201,84 @@ async def test_datalogger_offline_does_not_sleep():
 
     if not failed:
         print("PASSED: B0115 is reported as an offline datalogger with no sleep")
+    return failed
+
+
+def test_health_message_names_a_lost_oauth_connection():
+    """An OAuth connection that needs reconnecting is named in the run status, ahead of anything else."""
+    failed = False
+    api = MockSolisAPI()
+    api.auth_method = "oauth"
+
+    if api.health_message() is not None:
+        print("ERROR: a connected OAuth component should offer no message, got {}".format(api.health_message()))
+        failed = True
+
+    api.oauth_failed = True
+    api.oauth_failed_reason = "needs_reauth"
+    message = api.health_message()
+    if not message or "reconnecting" not in message:
+        print("ERROR: expected the health message to ask for a reconnect, got {}".format(message))
+        failed = True
+
+    # Every request is refused before it is sent while the token is gone, so a quota pause left over
+    # from earlier is not what the user needs to act on.
+    api.quota_exhausted_until = datetime(2026, 3, 4, 13, 0, 0, tzinfo=UTC)
+    message = api.health_message()
+    if not message or "reconnecting" not in message:
+        print("ERROR: expected the reconnect to outrank a quota pause, got {}".format(message))
+        failed = True
+
+    # API-key mode never uses OAuth, so a stale flag there must not claim a reconnect is needed
+    api.auth_method = "api_key"
+    message = api.health_message()
+    if message and "reconnecting" in message:
+        print("ERROR: an API-key connection should not ask for an OAuth reconnect, got {}".format(message))
+        failed = True
+
+    if not failed:
+        print("PASSED: health_message names a SolisCloud connection that needs reconnecting")
+    return failed
+
+
+def test_export_blocked_warned_once_per_change():
+    """A battery inverter with Allow Export off is warned about once, again only after it is turned back on and off."""
+    failed = False
+    api = MockSolisAPI()
+    api.inverter_sn = ["BAT001", "STR001"]
+    api.inverter_details = {"BAT001": _DETAIL_WITH_BATTERY, "STR001": _DETAIL_NO_BATTERY}
+    api.cached_values = {"BAT001": {SOLIS_CID_ALLOW_EXPORT: SOLIS_ALLOW_EXPORT_OFF}, "STR001": {SOLIS_CID_ALLOW_EXPORT: SOLIS_ALLOW_EXPORT_OFF}}
+
+    def warnings():
+        return [m for m in api.log_messages if m.startswith("Warn:") and "Allow Export turned off" in m]
+
+    api.check_export_allowed()
+    api.check_export_allowed()
+    if len(warnings()) != 1 or "BAT001" not in warnings()[0]:
+        print("ERROR: expected one warning for the battery inverter only, got {}".format(warnings()))
+        failed = True
+
+    # A failed read leaves the value unknown: neither a new warning nor a false all-clear
+    api.cached_values["BAT001"] = {}
+    api.check_export_allowed()
+    if len(warnings()) != 1 or "BAT001" not in api.export_blocked_warned:
+        print("ERROR: an unread value should leave the warning state alone, got {} / {}".format(warnings(), api.export_blocked_warned))
+        failed = True
+
+    api.cached_values["BAT001"] = {SOLIS_CID_ALLOW_EXPORT: SOLIS_ALLOW_EXPORT_ON}
+    api.check_export_allowed()
+    if "BAT001" in api.export_blocked_warned or not any("Allow Export turned on again" in m for m in api.log_messages):
+        print("ERROR: turning export back on should be logged and clear the warning, got {}".format(api.log_messages))
+        failed = True
+
+    api.cached_values["BAT001"] = {SOLIS_CID_ALLOW_EXPORT: SOLIS_ALLOW_EXPORT_OFF}
+    api.check_export_allowed()
+    if len(warnings()) != 2:
+        print("ERROR: blocking export again should warn again, got {}".format(warnings()))
+        failed = True
+
+    if not failed:
+        print("PASSED: a blocked Allow Export is warned about once per change, battery inverters only")
     return failed
 
 

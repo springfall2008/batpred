@@ -16,9 +16,10 @@ from web_house import MAX_IMAGE_SIZE, POINTS, WebHouse, image_type
 class Request:
     """Minimal JSON or streamed image request."""
 
-    def __init__(self, data=None, variant="day-house", body=b""):
+    def __init__(self, data=None, variant="day-house", body=b"", headers=None):
         """Capture the request payload."""
         self.data = data
+        self.headers = headers or {}
         self.body = body
         self.match_info = {"variant": variant}
         self.content_length = len(body)
@@ -59,6 +60,8 @@ async def check_house_api(root):
     assert result == {"images": ["day-house"], "positions": positions}
     response = await restarted.get_image(Request())
     assert response.body == image and response.content_type == "image/png"
+    etag = response.headers["ETag"]
+    assert (await restarted.get_image(Request(headers={"If-None-Match": etag}))).status == 304
     webp = b"RIFF" + struct.pack("<I", 18) + b"WEBP" + b"VP8L" + struct.pack("<I", 5) + b"12345\x00"
     assert image_type(webp) == "image/webp" and image_type(webp[:-1]) is None
     original_write = api.atomic_write
@@ -79,6 +82,7 @@ async def check_house_api(root):
     await api.put_image(Request(body=webp))
     assert (Path(root) / "customisation" / "house" / "day-house-1.webp").read_bytes() == webp
     assert (await restarted.get_image(Request())).content_type == "image/webp"
+    assert (await restarted.get_image(Request(headers={"If-None-Match": etag}))).status == 200, "a replaced image must not match the old ETag"
     try:
         await api.put_image(Request(body=b"bad image"))
         assert False, "invalid images must be rejected"
@@ -111,7 +115,46 @@ async def check_house_api(root):
     assert not list((Path(root) / "customisation" / "house").glob("*.png"))
 
 
-def run_web_house_tests():
-    """Run the custom house tests from the standard test suite."""
+async def check_house_storage_corruption(root):
+    """Corrupt the stored manifest in turn; load() must refuse each corruption with a 5xx."""
+    api = WebHouse(SimpleNamespace(config_root=root))
+    directory = Path(root) / "customisation" / "house"
+    directory.mkdir(parents=True, exist_ok=True)
+    api.manifest.write_text("{not json")
+    try:
+        await api.load()
+        assert False, "an unparseable manifest must be reported"
+    except web.HTTPServiceUnavailable:
+        pass
+    api.manifest.write_text(json.dumps({"images": [], "positions": None}))
+    try:
+        await api.load()
+        assert False, "a non-dict image inventory must be reported as invalid"
+    except web.HTTPInternalServerError:
+        pass
+    api.manifest.write_text(json.dumps({"images": {"day-house": "not-a-slot.png"}, "positions": None}))
+    try:
+        await api.load()
+        assert False, "a filename outside the variant slots must be reported as invalid"
+    except web.HTTPInternalServerError:
+        pass
+    (directory / "day-car-1.png").write_bytes(png_image())
+    api.manifest.write_text(json.dumps({"images": {}, "positions": {"retiredPoint": {"x": 1, "y": 1}}}))
+    assert json.loads((await api.reset(None)).text) == {"images": [], "positions": None}, "reset must recover from a manifest it cannot read"
+    assert not (directory / "day-car-1.png").exists() and await api.load() == {"images": {}, "positions": None}
+
+
+def run_web_house_tests(my_predbat=None):
+    """Run the custom house tests from the standard test suite. Returns True on failure, False on success."""
     with tempfile.TemporaryDirectory() as root:
-        asyncio.run(check_house_api(root))
+        try:
+            asyncio.run(check_house_api(root))
+            asyncio.run(check_house_storage_corruption(root))
+            print("PASS: custom house storage")
+            return False
+        except Exception:
+            import traceback
+
+            traceback.print_exc()
+            print("FAIL: custom house storage")
+            return True

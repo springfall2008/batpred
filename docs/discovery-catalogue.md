@@ -10,9 +10,8 @@ itself.
 It exists because a real installation is rarely as simple as one inverter and one tariff: several
 components can each see part of the same physical setup (a GivEnergy inverter visible through both
 GivTCP and GE Cloud, say), or claim the same car slot, and today those situations are resolved
-silently by whichever component happens to run first. The catalogue does not change that behaviour
-
-- **nothing about it writes to your configuration, or changes anything Predbat does**, except for the
+silently by whichever component happens to run first. The catalogue does not change that behaviour -
+**nothing about it writes to your configuration, or changes anything Predbat does**, except for the
 inverters of a component that hands their configuration to it (see [Automatic configuration](#automatic-configuration)). It only
 makes what was already happening visible, so a maintainer reading a bug report can see the whole
 picture at a glance instead of reconstructing it from log lines, and so a genuine ambiguity (two
@@ -36,8 +35,9 @@ with email addresses removed. "Show raw values" (`?raw=1`) switches to the docum
 raw view is labelled on screen and is **not safe to share**: Predbat's web interface has no
 authentication of its own, so treat raw mode the way you already treat the Apps page.
 
-**A debug dump.** Every `predbat_debug.yaml` (written to `debug/` when
-`switch.predbat_debug_enable` is on, and what you normally attach to a bug report) carries the full
+**A debug dump.** In the modern interface, open [Log](web-interface.md#log-view) and select **Download debug YAML**.
+In the classic interface, select **Create** on the dashboard **Debug** panel.
+Predbat generates the dump from the live state even with debug mode off. The downloaded dump and every debug history snapshot each carry the full
 catalogue under a top-level `discovery:` key. This is the complete document, in the form described
 below: no passwords, keys or email addresses, but every identifier readable.
 
@@ -93,7 +93,7 @@ A charger integration that knows nothing about the vehicle it charges still repo
 vehicle the integration actually described (Ohme can, when the account names one).
 
 Every record carries a `source` field naming the component that reported it, a `device_id` unique
-within that component, and whichever typed containers below the component chose to populate. Two
+within that component, and whichever typed containers (see [The container model](discovery-reporters.md#the-container-model-and-why-it-is-typed)) the component chose to populate. Two
 extra top-level sections describe the fleet as a whole rather than any one device:
 
 - **`components`** - a status (`ok`, `no_report`, `not_started` or `load_error`) for each component
@@ -134,10 +134,28 @@ Discovery is more than an observer for the components that hand their inverter c
 it configures their inverters from their inverter records. **GE Cloud** (`ge_cloud_automatic`),
 **GivTCP** (`givtcp_automatic`), **Fox Cloud** (`fox_automatic`), **Solis Cloud** (`solis_automatic`), the **PredBat Hub**
 (unless `gateway_display_only` is set), **SolaX Cloud** (`solax_automatic`), **Enphase** (`enphase_automatic`, once the site
-has a battery and both charge and export scheduling) and **Growatt** (`growatt_automatic`) do so far, and none of them writes any inverter setting itself. Every other component with an
+has a battery and both charge and export scheduling), **Growatt** (`growatt_automatic`), **Teslemetry** (`teslemetry_automatic`), **Sigenergy** (`sigenergy_automatic`), **Sunsynk** (`sunsynk_automatic`), **Deye** (`deye_automatic`), **AlphaESS** (`alphaess_automatic`) and **Hanchu** (`hanchu_automatic`) do so far, and none of them writes any inverter setting itself. Every other component with an
 automatic option still configures itself as before, and running one of them alongside one of these is not
 supported - Predbat now always logs a warning naming both when they run together. Until a component hands its configuration over, nothing
 here runs, except the site-wide `inverter_hybrid` rule (see [The hybrid setting](#the-hybrid-setting)).
+
+### Chargers
+
+The **PredBat Hub** (`gateway_evc_automatic`), **GivEnergy Cloud** (`ge_cloud_automatic_evc`), **Hypervolt** (`hypervolt_automatic`),
+**myenergi** (`myenergi_automatic` and `myenergi_automatic_zappi`), **Ohme** (`ohme_automatic`) and **Wallbox** (`wallbox_automatic`) integrations hand their
+chargers over too, the Hub one of those it reports. The coordinator
+writes `car_charging_planned`, `car_charging_plugged`, `car_charging_now`, `car_charging_energy`, `car_charging_power` and `num_cars` from
+every charger handed over: the Ohme first, then the other integrations in name order (the Hub is `gateway`), each one's chargers in its own order. A charger that both the Hub and
+GivEnergy Cloud report under one serial is one car, configured through the Hub. A `num_cars` in `apps.yaml` is a minimum, the
+entries of a car wired by hand are kept after the chargers, and a `car_charging_now` you wrote is kept, except by the Hub.
+A `car_charging_energy` you wrote is kept while an Ohme is the only charger, and `car_charging_power` is then left as you have it too. Each placed charger's catalogue
+entry names its `car`.
+
+**AlphaESS** (`alphaess_automatic`) and **Sigenergy** (`sigenergy_automatic`) hand over chargers that measure energy but cannot say whether a car is plugged in.
+These serve no car, so they do not count towards `num_cars` and Predbat does not plan them. Their sensors are added to `car_charging_energy` (and
+`car_charging_power` for AlphaESS) after every car, hand-wired ones included, so their charging is taken out of the house load. AlphaESS replaces a
+`car_charging_energy` you wrote; Sigenergy, like the Ohme, keeps it unless another integration replaces it, or it is empty or a `re:` pattern that matches no sensor. When the last of these chargers goes,
+the settings go back to what `apps.yaml` gives.
 
 ### Slots
 
@@ -186,17 +204,20 @@ slots' entries, in slot order. Entries you put past your own `num_inverters` in 
 extras and are kept after those; the PV-only devices' entries follow them, for a component that
 counts PV-only devices (GE Cloud with `ge_cloud_automatic_split_pv`). An entity already in the list,
 because you listed it yourself, say, is not added a second time. `battery_temperature_history` is set once, from the lowest-numbered
-discovered slot.
+discovered slot. GivTCP puts `load_today`, `import_today` and `export_today` on its first driven inverter's record only, because
+inverters on one site share the grid CT and would each report the same figures.
 
 ### Options a component passes
 
 - **Skipped settings** are left exactly as `apps.yaml` has them: GE Cloud skips `load_today` when
   `ge_cloud_load_today_ignore` is set, Fox skips `pv_today` and `pv_power` when `fox_automatic_ignore_pv`
   is set, and Solis skips `load_today`, `pv_today`, `load_power` and `pv_power` when
-  `solis_cloud_pv_load_ignore` is set. A skipped summed setting such as `load_today` is left alone as a
+  `solis_cloud_pv_load_ignore` is set. GivTCP skips each of `load_today`, `import_today`, `export_today` and
+  `pv_today` that `apps.yaml` names, so your list is the whole total. A skipped summed setting such as `load_today` is left alone as a
   whole - no slot's entry, extra or PV-only device is added to it, whatever your `num_inverters`.
 - **Kept settings** yield to a value you wrote in `apps.yaml` for that slot: for GE Cloud,
-  `inverter_mode` and `export_limit`, the same keys the old configuration never overwrote. A single value
+  `inverter_mode` and `export_limit`, the same keys the old configuration never overwrote. Fox Cloud and
+  Solis Cloud keep `export_limit` too, so that you can give Predbat your grid connection's export cap. A single value
   (not a list) for one of them in `apps.yaml` is kept as it is, for every inverter.
   The PredBat Hub keeps every inverter setting and `battery_temperature_history`: its inverters are almost
   never configured by hand, so a value in `apps.yaml` (or a predbat.com override) is a deliberate override
@@ -230,12 +251,36 @@ record names it, and only at a slot you gave no value for it in `apps.yaml`: you
 is never cleared: when no record names it any more, it stays as it is. A cap discovery wrote moves with its
 inverter when the slots compact.
 
+### A limit a record names
+
+Some inverters only accept a reserve up to a limit of their own, and their record names it
+(`inverter_reserve_max`). A value above it would have Predbat hold a charge level the inverter cannot hold, so
+here your value does not always win: each inverter with a limit gets the lower of its limit and your value.
+Every other inverter gets your value, or 100 where you gave none. A single value in `apps.yaml` counts for every
+inverter, and a value that is not a number gives way to the limit, with a warning. Where no record names a
+limit, `apps.yaml` is left exactly as you wrote it.
+
+| Site | `apps.yaml` | Result |
+|---|---|---|
+| One Hanchu, limit 45 | none | `[45]` |
+| One Hanchu, limit 45 | `98` | `[45]` |
+| One Hanchu, limit 45 | `30` | `[30]` |
+| Two Hanchus, limits 45 and 40 | none | `[45, 40]` |
+| Hanchu (45), then a discovered GE Cloud inverter | `98` | `[45, 98]` |
+| Hanchu (45), then a discovered GE Cloud inverter | none | `[45, 100]` |
+| Hand-configured inverter in slot 0, Hanchu (45) in slot 1 | `98` | `[98, 45]` |
+| Hand-configured inverter in slot 0, Hanchu (45) in slot 1 | `[90, 30]` | `[90, 30]` |
+| No Hanchu | `98` | `98`, untouched |
+
+A value discovery wrote is not cleared if no record names a limit any more; a restart clears it. The manual API
+still overrides it.
+
 ### Takeover
 
 A manual slot whose entities name a discovered inverter's serial (casefolded, six characters or more,
 found in any per-inverter entry of that slot, or in `ge_cloud_serial` for slot 0) is the same
 inverter configured twice. Entries are read as Predbat reads them, with `{geserial}`-style templates
-filled in from your other settings, so the template's `sensor.ge_inverter_{geserial}_...` entities name
+filled in from your other settings, so the `sensor.ge_inverter_{geserial}_...` entities of an older `givenergy_cloud.yaml` template name
 the serial you set in `geserial`. A template naming a `re:` pattern that has not matched yet when
 discovery first runs is not filled in. Your settings are read only that once, so it cannot name a serial
 until Predbat next starts with the pattern already matched. Discovery takes the slot over and says so:
@@ -245,7 +290,7 @@ Warn: Coordinator: Inverter slot 0: gecloud inverter ce1234g567 is also configur
 ```
 
 A GivTCP inverter also takes over the manual slot whose `givtcp_rest` entry is its own endpoint URL (compared without
-surrounding spaces or a trailing `/`). On a REST-only install the template's `{geserial}` entities never resolve, so the URL is
+surrounding spaces or a trailing `/`). On a REST-only install the `{geserial}` entities an older GivTCP template carries never resolve, so the URL is
 the only thing naming the inverter:
 
 ```text
@@ -253,22 +298,32 @@ Warn: Coordinator: Inverter slot 0: givtcp inverter at http://192.168.1.10:6345 
 ```
 
 A cloud inverter whose own entities are named by its account rather than a serial (SolaX Cloud's plant id, Enphase's
-site id) also takes over the manual slot whose entities name that account id, looked for much as a serial is
+site id, Sigenergy's system id) also takes over the manual slot whose entities name that account id, looked for much as a serial is
 (casefolded, six characters or more, in a per-inverter entry) but only as a whole word, so `220712` is not found inside
 another inverter's serial `2207120345`. This is how an older hand-written or saved copy of the
 cloud configuration is recognised. An account id counts only when exactly one discovered inverter reports it, so an
-account covering several devices never takes a slot over:
+account covering several devices never takes a slot over. Only the integrations whose entities are named this way use it
+(SolaX Cloud, Enphase and Sigenergy today); another integration's account or station id never takes a slot over:
 
 ```text
 Warn: Coordinator: Inverter slot 0: enphase account id 4815162 is also configured manually in apps.yaml - discovery is taking over this slot
 ```
 
-So an install still carrying the `givenergy_cloud.yaml` template bindings for its own serial ends up
+Teslemetry's entities (`predbat_teslemetry_*`) name no serial or account at all, so it is recognised by its entities
+themselves: a manual slot whose per-inverter entry is exactly one of the entity ids the Powerwall's record binds is
+taken over. Only Teslemetry publishes those entities, and an entity counts only when exactly one discovered inverter
+binds it. A longer entity id that merely starts with one of them does not count:
+
+```text
+Warn: Coordinator: Inverter slot 0: teslemetry inverter with entity number.predbat_teslemetry_schedule_charge_soc is also configured manually in apps.yaml - discovery is taking over this slot
+```
+
+So an install still carrying an older `givenergy_cloud.yaml` template's bindings for its own serial ends up
 configured exactly as one with no template at all - except for a kept setting such as
-`inverter_mode`, where your value stays. Any other manual slot naming the same serial (or account id) is cleared,
-with its own warning. The serials are looked for in your settings as they were before discovery first
+`inverter_mode`, where your value stays. Any other manual slot naming the same serial (or account id, or own
+entity) is cleared, with its own warning. The serials are looked for in your settings as they were before discovery first
 wrote anything, so a slot taken over or cleared stays that way on every later pass. A manual inverter
-that shares no serial, URL or account id with a discovered one is never changed.
+that shares no serial, URL, account id or own entity with a discovered one is never changed.
 
 ### A slot with no inverter_type
 
@@ -306,7 +361,7 @@ source configuring that inverter instead and the slot it uses. The log says so o
 
 ```text
 Coordinator: inverter slot 0: ce1234g567 is reported by givtcp (local) and gecloud (cloud) - configured from givtcp
-Coordinator: inverter slot 0: ce1234g567 is reported by givtcp as direct but by gecloud as ems - configured from gecloud, givtcp cannot drive it as ems yet
+Coordinator: inverter slot 0: ce1234g567 is reported by givtcp as direct but by gecloud as ems - configured from gecloud, as givtcp does not report the EMS itself
 ```
 
 An inverter keeps its slot when the source configuring it changes. GivTCP records carry their endpoint URL as
@@ -348,7 +403,7 @@ the inverters they drive (records with an `inverter_type`; PV-only devices do no
 - otherwise, any inverter reported as hybrid (`hybrid: true`) turns it **on**;
 - otherwise, when no inverter says either way, the switch is left as it is.
 
-[`inverter_hybrid_override`](apps-yaml.md#inverter_hybrid_override) in `apps.yaml` comes first: a single value holds the switch
+[`inverter_hybrid_override`](apps-yaml-inverter.md#inverter_hybrid_override) in `apps.yaml` comes first: a single value holds the switch
 at that value and the records are not read, and a per-inverter list replaces the verdict of the inverter in each slot it gives
 `true` or `false` for (named `inverter_hybrid_override[<slot>]` in the log), including an inverter you configured by hand, before
 the rule above runs.
@@ -390,7 +445,7 @@ A component counts only while its automatic configuration is on, so with GE Clou
 Enphase, SolaX, Solis, Fox or Growatt in automatic mode, or the Predbat Gateway (unless `gateway_display_only` is set),
 the inverter now sets `inverter_hybrid` - from its model, or for Hanchu its AC-coupled field. GivTCP's automatic configuration (`givtcp_automatic`) is on by
 default, so a GivTCP install now has the switch set from its `Invertor_Type`. A value you set by hand is put
-back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml.md#inverter_hybrid_override) to manage the switch
+back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml-inverter.md#inverter_hybrid_override) to manage the switch
 yourself - a single value holds it, a per-inverter list stands in for what chosen inverters report.
 
 ### The invert settings
@@ -457,13 +512,15 @@ configuration` when they agree and a `Warn: Fox API: discovery ...` line for eac
 compares `pv_today`, `pv_power` and the energy totals by what they count rather than their order:
 everything the old configuration counted must still be there, and an entity listed twice is a
 warning because it would be counted twice. Entries beyond the old configuration's, such as your own
-extras or another component's inverters, are not differences. It also warns about an inverter you
+extras or another component's inverters, are not differences. An `export_limit` you set in `apps.yaml` is yours
+and is an `Info` line. It also warns about an inverter you
 configured by hand as `FoxESS` or `FoxCloud` beside the ones discovery configures, which is usually
 the same inverter left over from the Fox Modbus template.
 
 Solis Cloud does the same again, logging `Solis API: discovery configuration matches the previous
 automatic configuration` or a `Warn: Solis API: discovery ...` line per difference. A slot power cap
-you set in `apps.yaml` is yours and is not compared; `battery_power_invert` is compared as on or off,
+you set in `apps.yaml` is yours and is not compared; an `export_limit` you set there is yours too and is an
+`Info` line; `battery_power_invert` is compared as on or off,
 as the old configuration wrote the text `True`. An inverter whose details Solis Cloud has not returned
 yet is one `Info` line, since it joins the PV totals once they are read. It warns about an inverter
 you configured by hand as `GS`, `GS_fb00`, `solis_rc` or `SolisCloud` beside the ones discovery
@@ -498,6 +555,52 @@ Growatt does the same, logging `Growatt: discovery configuration matches the pre
 line, and the energy totals are compared by what they count. A hand-written slot whose entities name an inverter's
 serial is taken over; it warns about any other inverter you configured by hand as `GrowattCloud`.
 
+Teslemetry does the same, logging `Teslemetry: discovery configuration matches the previous automatic configuration`
+or a `Warn: Teslemetry: discovery ...` line per difference. A `soc_max`, `battery_rate_max`, `inverter_limit`,
+`export_limit` or `battery_min_soc` you set in `apps.yaml` is yours, as before, and so is `battery_export_permitted`
+now: each is an `Info` line. A slot you configured by hand that binds any of Teslemetry's own `predbat_teslemetry_*`
+entities, such as the previous automatic configuration saved into `apps.yaml`, is taken over (see Takeover above). It
+warns about any other slot you configured by hand as `TESLA`, such as one left from a Tesla template naming the Home
+Assistant integration's entities: Teslemetry drives one site, so that slot is almost certainly the same Powerwall,
+counted and driven twice until you remove it from `apps.yaml`.
+
+Sigenergy does the same, logging `SigenergyAPI: discovery configuration matches the previous automatic configuration`
+or a `Warn: SigenergyAPI: discovery ...` line per difference. Each record counts its system's third-party PV lifetime
+in `pv_today` through `extra_entities`, so `pv_today` is compared by what it counts, in any order. An `export_limit` or
+`battery_min_soc` you set in `apps.yaml` is yours, as before, and is an `Info` line. Sigenergy's entities are named by
+the system id (its last 12 characters, lowercased), not a serial, so each record reports that as its account id: a slot
+you configured by hand whose entities name it, such as the previous automatic configuration saved into `apps.yaml`, is
+taken over (see Takeover above). It warns about any other slot you configured by hand as `SIG` or `SIGCLOUD`.
+
+Sunsynk does the same, logging `Sunsynk: discovery configuration matches the previous automatic configuration` or a
+`Warn: Sunsynk: discovery ...` line per difference. As with Growatt, an energy total is bound only when every inverter
+reports it and a rating per inverter, and only what the previous configuration bound is compared. A
+`battery_size_power` you set in `apps.yaml` is yours and is an `Info` line. A hand-written slot whose entities name an
+inverter's serial is taken over; it warns about any other inverter you configured by hand as `SK` or `SunsynkCloud`.
+
+Deye does the same, logging `DEYE: discovery configuration matches the previous automatic configuration` or a
+`Warn: DEYE: discovery ...` line per difference. As with Sunsynk, an energy total is bound only when every inverter
+reports it and a rating per inverter, and only what the previous configuration bound is compared. A hand-written slot
+whose entities name an inverter's serial is taken over; it warns about any other inverter you configured by hand as
+`DeyeCloud`.
+
+AlphaESS does the same, logging `AlphaESS: discovery configuration matches the previous automatic configuration` or a
+`Warn: AlphaESS: discovery ...` line per difference. An energy total is bound only when every inverter reports it and a
+rating per inverter, and only what the previous configuration bound is compared. Its EV chargers are
+handed over too, for the systems whose load is counted (see [Chargers](#chargers)). A
+hand-written slot whose entities name an inverter's serial is taken over; it warns about any other inverter you
+configured by hand as `AlphaESSCloud`. A system you unbind leaves the report, so its slot is released while other
+systems remain, unless `apps.yaml` itself configures the system (see the
+[AlphaESS notes](components-inverters.md#important-notes-alphaess)).
+
+Hanchu does the same, logging `Hanchu: discovery configuration matches the previous automatic configuration` or a
+`Warn: Hanchu: discovery ...` line per difference. An energy total is bound only when every inverter reports it and a
+rating per inverter, and only what the previous configuration bound is compared. A total you name in `apps.yaml` covers
+the whole site and is an `Info` line. `inverter_reserve_max` follows [its own rule](#a-limit-a-record-names), so it is not
+compared with the previous configuration; a `Warn` says if it is missing or above what the inverter can hold. A
+hand-written slot whose entities name an inverter's serial is taken over; it warns about any other inverter you
+configured by hand as `HanchuCloud`.
+
 ## What is, and is not, redacted
 
 Only **credentials and email addresses** are kept out of the catalogue. Everything else a component
@@ -519,141 +622,4 @@ reports is published exactly as reported (maintainer decision, 2 Nov 2026):
 Bear that in mind before attaching a dump to a public issue: it carries your serial numbers, MPAN
 and account ids.
 
-## For developers: the report schema
-
-A component describes what it found by implementing `build_discovery()`, returning a plain dict:
-
-```python
-def build_discovery(self):
-    return {
-        "automatic": self.automatic,   # whether THIS component wired apps.yaml to what it found
-        "inverters": [...],            # any section keys you have records for - omit the rest
-    }
-```
-
-and reporting it - typically once per `run()` cycle - via the base class helper:
-
-```python
-self.report_discovery(report)
-```
-
-which routes to `Coordinator.report(component_name, report)` if a coordinator is running, and is a
-safe no-op otherwise (the standalone CLI harnesses have no registry at all). The coordinator
-validates the report - see the container model below - keyed on `component_name`
-(`ComponentBase` sets this to your registry key automatically), and a later `report()` call for the
-same component fully replaces its previous one; there is no need to compute a diff yourself.
-
-A record needs a `device_id` (a string, unique within your component - anything else is dropped
-with a warning) plus whichever *structural* fields that section defines (`inverter_type`,
-`direction`, `serves_cars`, ...) and *containers* you have facts for.
-
-### The container model, and why it is typed
-
-Rather than trying to name every field a future reporter might need, the schema instead defines a
-small set of **containers**, each declaring the *type* of value it accepts:
-
-| Container | Accepts |
-| --------- | ------- |
-| `hardware_ids` | Short strings |
-| `info` | Short strings, no `@` |
-| `ratings` | Numbers and booleans, keyed by Predbat's setting name where one exists (`inverter_limit`, `export_limit`, `import_limit`, `battery_rate_max`, `soc_max`, `battery_min_soc`) |
-| `coverage` | A number/boolean, or a list of lowercase tokens |
-| `entities` | An entity descriptor: `access` (`rw` or `r`, required), exactly one of `entity_id` or a fixed `value`, and typed fields such as `domain`, `unit`, `format`, `min`/`max`, `invert` |
-| `extra_entities` | Inverter records only. For a summed setting (`load_today`, `import_today`, `export_today`, `pv_today`, `pv_power`), a list of entity descriptors, each with an `entity_id`: more entities to count in that setting wherever the inverter is configured, beside the one `entities` binds. Fox uses it for a third-party generator the inverter meters. A list with any entry that does not fit is dropped whole |
-| `capabilities` | `true`/`false` for the seven behaviour keys of an inverter definition (`support_charge_freeze`, `support_discharge_freeze`, `support_feedin_first`, `can_span_midnight`, `charge_discharge_with_rate`, `charge_control_immediate`, `target_soc_used_for_discharge`) and the optional `reserve_above_soc_charges_from_grid`, `reserve_full_only_above_80` and `reserve_via_discharge_rate`; and a positive whole number of minutes for `min_export_minutes` |
-| `account_ids` | Any scalar: an identifier that names your account or site rather than hardware (an MPAN, an account number, a site id) |
-| `functions` / `flags` / `effects` | Lists of short lowercase tokens |
-
-A value that does not fit its container's declared type is silently **dropped**, not coerced and
-not raised as an error - a string offered to `ratings`, or free text over 64 characters offered to
-`info`, simply never reaches the assembled catalogue. The one key typed differently inside its container is
-`min_export_minutes` in `capabilities`: it takes a positive whole number, and `true`/`false` or any other value is
-dropped the same way. This is the actual safety property the design
-rests on: it does not depend on enumerating every dangerous field name a component might one day
-introduce, because a container that only accepts numbers structurally cannot carry a name, an
-address or a pasted credential, however the schema grows. Choose whichever container matches the
-*kind* of fact you are reporting, not the one that happens to accept the value you have.
-
-### Inverter records and inverter definitions
-
-An inverter record holds enough to rebuild that inverter's definition - the per-type table
-(`INVERTER_DEF`) that tells Predbat how to drive it. `capabilities` carries its behaviour; whether it
-has a reserve, a target SoC, charge/discharge enable switches, idle times or a timed pause follows
-from which settings `entities` binds to a writable (`rw`) entity; and protocol detail such as the time
-format or whether the charge rate is set in watts or amps is read from those entities' descriptors.
-A setting Predbat replaces with a placeholder for this inverter type - the Solis Modbus (`GS`) type's
-`reserve`, say - is left out of `entities`.
-
-The structural field `hybrid` says whether the inverter is a hybrid: `true` (PV on its own DC inputs),
-`false` (AC coupled, or a battery-only unit), or left out when the component cannot tell. It must be a
-bool - anything else is dropped with a warning - and `false` is a fact, kept like any other value. It
-feeds the `inverter_hybrid` rule (see [The hybrid setting](#the-hybrid-setting)); pass it to
-`inverter_record(..., hybrid=...)`. See the design in
-`docs/superpowers/specs/2026-09-24-discovery-inverter-record-vocabulary-design.md`.
-
-The structural field `connection` says how the component reaches the device: `local` (its own
-connection on your network) or `cloud` (a vendor's cloud API). Every inverter record Predbat drives
-must carry it; any other value is dropped with a warning. When two components report the same inverter,
-discovery configures it from one of them and prefers the local one (see the design in
-`docs/superpowers/specs/2026-12-04-givtcp-discovery-automatic-config-design.md`). Pass it to
-`inverter_record(..., connection=...)`; it is a constant per component:
-
-| Component | `connection` |
-| --------- | ------------ |
-| GivTCP, Gateway | `local` |
-| AlphaESS, Deye, Enphase, Fox, GE Cloud, Growatt, Hanchu, Sigenergy, Solis, SolaX, Sunsynk, Teslemetry | `cloud` |
-
-The structural field `online` says whether the component currently holds fresh data for the device: its
-last read succeeded and the data is no more than 10 minutes old. It must be a bool, and is left out by a
-component that does not say. GivTCP and GE Cloud report it.
-
-### Writing a reporter
-
-A component reports by defining **`build_discovery()`**, returning its report dict - or `None` when
-it has not discovered enough to describe yet (no serial, no account) - and calling
-**`self.refresh_discovery()`** once per `run()` cycle, unconditionally. That is the whole contract.
-`ComponentBase.refresh_discovery()` owns the reporting loop itself, and with it three rules the
-first five reporters each had to remember, and between them got wrong more than once:
-
-- **A report is rebuilt and compared in full on every call**, never keyed on a hand-maintained
-  snapshot of whatever `build_discovery()` reads. Such a key has to be kept in step with the build
-  by hand, and when it drifts the report freezes in its first, incomplete state for the life of the
-  process. Comparing the built report cannot drift, and needs no completeness check either: a
-  report that fills in later simply differs from the stored one and replaces it. Builds are dict
-  work over data already in hand, so rebuilding to compare costs nothing measurable, and nothing is
-  filed unless something actually moved.
-- **The marker only advances after a report is filed**, never on the failure path, so a transient
-  failure is retried next cycle. This is why the call must sit *outside* any one-shot `if first:`
-  gate: `first` flips to False forever the instant `run()` returns True, so a single failed cycle
-  inside it could never be retried.
-- **A failure is caught and logged, never raised.** An observer must not be able to degrade the
-  health of the component it observes - an exception escaping `run()` withholds the success
-  timestamp and eventually pushes a healthy component toward unhealthy. It is logged only, never
-  through `non_fatal_error_occurred()`, which would set `had_errors` and suppress `record_status()`.
-
-Two rules remain yours to follow:
-
-1. **Report only entities that actually exist in the state store, never every entry in a static
-   table.** An entity spec describes what a component *can* publish, not what it *has* published on
-   this particular install with this particular firmware version. Pass your descriptors through
-   `self.discovery_entities(descriptors)`, which keeps only those Home Assistant has actually seen -
-   claiming an entity exists that Home Assistant has never seen is worse than omitting it.
-
-2. **Never invent a record to resolve a cross-link - a dangling one is fine.** A device can point at
-   another with a cross-link field (`measures_meter`, `charged_by`, ...) without the thing on the
-   other end existing as a record in its own right. GE Cloud's CT-clamp cross-link is the clearest
-   example: a battery can report which meter serial its own clamp measures without a `meters`
-   section record ever being fabricated for that clamp, because a CT clamp is not itself a billing
-   supply point. Resolving a dangling cross-link against a genuine record reported by another
-   component is exactly what `observations` is for - it is not this reporter's job to guess one into
-   existence.
-
-For the `inverters` section, build each record with `inverter_record()` from `coordinator.py`
-rather than assembling the dict by hand. It takes the section's fields as keyword-only parameters and
-omits whatever is unset or empty, so a reporter can pass everything it gathered without writing
-its own `if info: record["info"] = info` ladder. A mistyped field name is a `TypeError` at the
-call site rather than a key silently dropped from a user's dump.
-
-For `chargers` and `cars`, use `charger_record()` and `car_record()` the same way. A charger with
-no vehicle data at all can use `charger_with_stub_car()`, which returns the charger and its stub
-car already cross-linked (`serves_cars` / `charged_by`).
+To add discovery to a component, see [Writing a discovery reporter](discovery-reporters.md).

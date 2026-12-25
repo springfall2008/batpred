@@ -27,6 +27,8 @@ import copy
 from datetime import datetime
 import json
 
+from utils import normalise_currency_code
+
 
 class MockHAInterface:
     """Minimal stand-in for the HA interface, used by the standalone CLI harnesses.
@@ -69,18 +71,27 @@ class MockBase:
         # As reset() leaves them: no car force-held off by a charger, and none a guest's (see car_charger_control.py)
         self.car_force_hold_until = {}
         self.car_charging_guest = {}
+        # As reset() leaves it: no car plan published yet, which charger control waits for under discovery
+        self.car_plan_published = None
         # As reset() leaves it: no Axle VPP event is forcing read only
         self.set_read_only_axle = False
         # As PredBat.__init__ leaves it: no cloud source has recorded a load reading time (see note_load_reading() in gecloud.py)
         self.load_reading_at = {}
         self.currency_symbols = "£p"
+        self.currency_code = None
         self.arg_errors = {}
         self.args = {key: value for key, value in kwargs.items() if value is not None}
         # What the user wrote in apps.yaml, as PredBat keeps it before any component configures anything: the
         # discovery coordinator and set_arg_auto() decide by it
         self.args_from_apps_yaml = copy.deepcopy(self.args)
         self.apps_yaml_override_warned = set()
+        self.apps_yaml_overridden = set()
         self.ha_interface = MockHAInterface()
+
+    def get_currency_code(self):
+        """As PredBat.get_currency_code() with no Home Assistant: the apps.yaml currency_code, or None"""
+        self.currency_code = normalise_currency_code(self.args.get("currency_code"))
+        return self.currency_code
 
     def log(self, message, quiet=True):
         """Print a timestamped log line.
@@ -91,13 +102,22 @@ class MockBase:
         print(f"[{datetime.now().strftime('%H:%M:%S')}] {message}")
 
     def get_state_wrapper(self, entity_id=None, default=None, attribute=None, refresh=False, required_unit=None, raw=False):
-        """Return a stored entity state, one of its attributes, or the whole record when raw is set."""
+        """Return a stored entity state, one of its attributes, or the whole record when raw is set; every record with no entity id, as PredBat does."""
+        if entity_id is None:
+            return self.entities
         entity = self.entities.get(entity_id, {})
         if raw:
             return entity
         if attribute is not None:
             return entity.get("attributes", {}).get(attribute, default)
         return entity.get("state", default)
+
+    def resolve_arg_re(self, arg, arg_value, state_keys):
+        """Resolve re: patterns with PredBat's own method; returns (matched, value)."""
+        # Imported here so the command-line runs that never resolve a pattern do not load it
+        from userinterface import UserInterface
+
+        return UserInterface.resolve_arg_re(self, arg, arg_value, state_keys)
 
     def set_state_wrapper(self, entity_id, state, attributes=None, app=None, required_unit=None):
         """Store an entity's state and attributes in memory.
@@ -159,8 +179,8 @@ class MockBase:
         print(f"Set arg {key}{'' if index is None else f'[{index}]'} = {value} (state={state})")
 
     def get_ha_config(self, name, default):
-        """Return the caller's default - a standalone run has no Home Assistant config."""
-        return default
+        """Return (None, default) - a standalone run has no Home Assistant config, so as PredBat does for a name it does not know."""
+        return None, default
 
     def get_history_wrapper(self, entity_id, days=30, required=True, tracked=True):
         """Return None - a standalone run has no Home Assistant recorder, matching PredBat's no-interface path."""

@@ -19,14 +19,6 @@
   transform: translateY(0);
 }
 
-.dashboard-loading {
-  display: grid;
-  min-height: 100dvh;
-  place-items: center;
-  padding: 1rem;
-  color: var(--color-text-secondary);
-}
-
 .dashboard-loading-status {
   padding: 0.8rem 1rem;
   border: 1px solid var(--color-border);
@@ -111,17 +103,30 @@
   box-shadow: var(--shadow-card);
 }
 
+.dashboard-load-error h1 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.dashboard-load-error button:disabled {
+  opacity: 0.6;
+}
+
 .dashboard-load-error span {
   font-size: 0.8rem;
   color: var(--color-text-secondary);
 }
 
 .app-shell {
+  /* Height left for a page under the top navigation; full-height pages size themselves with it. */
+  --page-height: 100dvh;
   min-height: 100vh;
   min-height: 100dvh;
 }
 
 .app-content {
+  /* Stop a page's top margin collapsing out of the content area, which made short pages scroll. */
+  display: flow-root;
   margin-left: 240px;
   width: calc(100% - 240px);
   min-width: 0;
@@ -136,6 +141,10 @@
 }
 
 @media (min-width: 1080px) {
+  .app-shell.navigation-horizontal {
+    --page-height: calc(100dvh - 56px);
+  }
+
   .app-shell.navigation-horizontal .app-content {
     width: 100%;
     margin-left: 0;
@@ -144,6 +153,10 @@
 }
 
 @media (width < 1080px) {
+  .app-shell {
+    --page-height: calc(100dvh - var(--mobile-app-header-height, 52px));
+  }
+
   .app-content,
   .app-shell.navigation-collapsed .app-content {
     margin-left: 0;
@@ -200,6 +213,11 @@
  */
 .app-shell.is-calculating {
   user-select: none;
+}
+
+/* Notices sit above the open phone menu, but with the page inert a tap on one would go through to the menu's links */
+.app-content[inert] .api-error-notice {
+  visibility: hidden;
 }
 
 /*

@@ -41,6 +41,12 @@ repos:
     entry: python tools/test_triage_daemon.py
     files: ^tools/(triage_daemon\.py|test_triage_daemon\.py|issue_attachment_nudge\.py)$
     pass_filenames: false
+  - id: triage-supervisor-tests
+    name: triage supervisor unit tests
+    language: python
+    entry: python tools/test_triage_supervisor.py
+    files: ^tools/(triage_supervisor\.py|test_triage_supervisor\.py|triage_daemon\.py)$
+    pass_filenames: false
   - id: triage-replay-tests
     name: triage replay wrapper unit tests
     language: python
@@ -79,6 +85,19 @@ repos:
     entry: python tools/test_issue_attachment_nudge.py
     files: ^(\.github/workflows/issue-attachment-nudge\.yml|\.github/ISSUE_TEMPLATE/.*|tools/(test_)?issue_attachment_nudge\.py)$
     pass_filenames: false
+  - id: contribution-terms-tests
+    name: contribution terms check tests
+    language: python
+    additional_dependencies: [pyyaml]
+    entry: python tools/test_contribution_terms.py
+    files: ^(\.github/workflows/contribution-terms\.yml|\.github/pull_request_template\.md|docs/developing\.md|tools/(test_)?contribution_terms\.py)$
+    pass_filenames: false
+  - id: shuffle-fuzz-tests
+    name: shuffle fuzz output parser tests
+    language: python
+    entry: python tools/test_shuffle_fuzz.py
+    files: ^tools/(shuffle_fuzz\.py|test_shuffle_fuzz\.py)$
+    pass_filenames: false
   - id: coverage-floor-check-tests
     name: coverage floor checker tests
     language: python
@@ -109,8 +128,17 @@ repos:
 - repo: https://github.com/igorshubovych/markdownlint-cli
   rev: v0.37.0
   hooks:
-  - id: markdownlint-fix # Configure in .mdlrc
+  - id: markdownlint-fix # Configure in .markdownlint.jsonc
+    # docs/ is linted by the hook below; the PR template becomes the start of a PR description, where a
+    # top-level heading (MD041) would be out of place
+    exclude: ^(docs/|\.github/pull_request_template\.md$)
+  - id: markdownlint-fix
+    name: markdownlint-fix (docs, anchors checked by mkdocs build --strict)
+    files: ^docs/
     exclude: ^docs/superpowers/ # internal planning artifacts, not published docs
+    # MkDocs builds the site and makes anchors differently from markdownlint (" - " becomes "-",
+    # non-ASCII letters are dropped), so the docs-build workflow checks docs/ anchors instead
+    args: [--disable, MD051]
 - repo: https://github.com/streetsidesoftware/cspell-cli
   rev: v8.0.0
   hooks:

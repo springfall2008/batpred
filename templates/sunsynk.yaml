@@ -32,6 +32,14 @@ pred_bat:
   # To disable set it to 1440
   load_filter_threshold: 30
 
+  ## SunSynk Modbus (via https://github.com/kellerza/sunsynk) - Start ##
+
+  #
+  # Controls/status - must by 1 per inverter
+  #
+  num_inverters: 1
+  inverter_type: SK
+
   #
   # Sensors, more than one can be specified and they will be summed up automatically
   #
@@ -41,140 +49,90 @@ pred_bat:
   # For pv_today if you have multiple solar inverter inputs then you should include one entry for each inverter
   #
   load_today:
-    - sensor.sunsynk_load_power_daily_2 # load_power_daily_kWh
+  - sensor.ss_day_load_energy
   import_today:
-    - sensor.smart_meter_electricity_import_today # electric_import_daily_kWh
+  - sensor.ss_day_grid_import
   export_today:
-    - sensor.smart_meter_electricity_total_export_daily # electric_export_daily_kWh
+  - sensor.ss_day_grid_export
   pv_today:
-    - sensor.sunsynk_total_pv_power_daily
+  - sensor.ss_day_pv_energy
 
-  # Load forecast can be used to add to the historical load data (heat-pump)
-  # To link to Predheat
-  # Data must be in the format of 'last_updated' timestamp and 'energy' for incrementing kWh
-  #load_forecast:
-  #  - predheat.heat_energy$external
-  #
-  # Controls/status - must by 1 per inverter
-  #
-  num_inverters: 1
-  inverter_type: SK
-
-  # **** Start of Outputs to Sunsynk Inverter ****
-
-  charge_start_service:
-    - service: select.select_option
-      entity_id: "select.sunsynk_prog1_charge_option"
-      option: "Allow Grid & Gen"
-    - service: select.select_option
-      entity_id: "select.sunsynk_prog2_charge_option"
-      option: "Allow Grid & Gen"
-    - service: select.select_option
-      entity_id: "select.sunsynk_prog3_charge_option"
-      option: "Allow Grid & Gen"
-    - service: select.select_option
-      entity_id: "select.sunsynk_prog4_charge_option"
-      option: "Allow Grid & Gen"
-    - service: select.select_option
-      entity_id: "select.sunsynk_prog5_charge_option"
-      option: "Allow Grid & Gen"
-    - service: select.select_option
-      entity_id: "select.sunsynk_work_mode" # Inverter work mode
-      option: "Limited to Home"
-  charge_stop_service:
-    - service: select.select_option
-      entity_id: "select.sunsynk_prog1_charge_option"
-      option: "Allow Gen"
-    - service: select.select_option
-      entity_id: "select.sunsynk_prog2_charge_option"
-      option: "Allow Gen"
-    - service: select.select_option
-      entity_id: "select.sunsynk_prog3_charge_option"
-      option: "Allow Gen"
-    - service: select.select_option
-      entity_id: "select.sunsynk_prog4_charge_option"
-      option: "Allow Gen"
-    - service: select.select_option
-      entity_id: "select.sunsynk_prog5_charge_option"
-      option: "Allow Gen"
-    - service: select.select_option
-      entity_id: "select.sunsynk_work_mode" # Inverter work mode
-      option: "Limited to Home"
-  discharge_start_service:
-    - service: select.select_option
-      entity_id: "select.sunsynk_prog1_charge_option"
-      option: "No Grid or Gen"
-    - service: select.select_option
-      entity_id: "select.sunsynk_prog2_charge_option"
-      option: "No Grid or Gen"
-    - service: select.select_option
-      entity_id: "select.sunsynk_prog3_charge_option"
-      option: "No Grid or Gen"
-    - service: select.select_option
-      entity_id: "select.sunsynk_prog4_charge_option"
-      option: "No Grid or Gen"
-    - service: select.select_option
-      entity_id: "select.sunsynk_prog5_charge_option"
-      option: "No Grid or Gen"
-    - service: select.select_option
-      entity_id: "select.sunsynk_work_mode"  # Inverter work mode
-      option: "Selling First"
-
-  timed_charge_current:
-    - number.sunsynk_battery_max_charge_current # Inverter battery max charge setting in A
-
-  timed_discharge_current:
-    - number.sunsynk_battery_max_discharge_current # Inverter battery max discharge setting in A
-
+  # Set all timers to 00:00, then use the last timer (prog6)
   charge_limit:
-    - number.sunsynk_set_soc_timezone1 # Inverter SoC time slot1
+  - "number.ss_prog6_capacity"
 
-  # **** End of Outputs to Sunsynk Inverter ****
+  # Inverter max AC limit (one per inverter). E.g for a 3.6kw inverter set to 3600
+  # If you have a second inverter for PV only please add the two values together
+  inverter_limit:
+  - "input_number.ss_inverter_size" # change to inverter size in W
 
+  # Export limit is a software limit set on your inverter that prevents exporting above a given level
+  # When enabled Predbat will model this limit
+  export_limit:
+  - "input_number.ss_discharge_rate" # change to export limit in W
 
-  #
+  # Charge/discharge control
+  charge_start_service:
+  - service: select.select_option
+    entity_id: "select.ss_prog6_charge"   # Timer 6 grid charge on
+    option: "Allow Grid"
+  charge_stop_service:
+  - service: select.select_option
+    entity_id: "select.ss_prog6_charge"   # Timer 6 grid charge off
+    option: "No Grid or Gen"
+  discharge_start_service:
+  - service: select.select_option
+    entity_id: "select.ss_load_limit"   # Inverter work mode to exporting to grid
+    option: "Allow Export"
+  discharge_stop_service:
+  - service: select.select_option
+    entity_id: "select.ss_load_limit"   # Inverter work mode to demand/zero export
+    option: "Zero Export"
 
-  # Custom sensors to get the BMS charge/discharge limit, based on inverter size (8000kW, BMS reported limit, and inverter set limit)
+  # Charges/Discharge rate:
   inverter_limit_charge:
-    - sensor.sunsynk_battery_max_charge_rate # Needs template sensor see docs
-
+  - "sensor.ss_inverter_limit_charge" # Needs template sensor see docs
   inverter_limit_discharge:
-    - sensor.sunsynk_battery_max_discharge_rate # Needs template sensor see docs
+  - "sensor.ss_inverter_limit_discharge" # Needs template sensor see docs
 
-  # calculations to tell predbat the actual charge/discharge power of the inverter
-  charge_rate:
-    - sensor.sunsynk_charge_rate_calc # Needs template sensor see docs
-
-  discharge_rate:
-    - sensor.sunsynk_discharge_rate_calc # Needs template sensor see docs
+  # Charge/discharge current limits, in Amps, for the inverter to use.
+  # Instead of using the inverter's own limits, Predbat will set the current to HA values
+  # As setting the Battery charge/discharge limit current can cause the inverter to stop charging/discharging if the current is too low, these values should be set to the maximum current your inverter can charge/discharge at (in Amps)
+  timed_charge_current:
+  - "input_number.ss_timed_charge_limit_amps"
+  timed_discharge_current:
+  - "input_number.ss_timed_discharge_limit_amps"
 
   # Set to the maximum rate your inverter can charge your battery at (in Watts)
   battery_rate_max:
-    - 8000
-
+  - "input_number.ss_charge_rate" #in W
   battery_voltage:
-    - sensor.sunsynk_battery_voltage
-
+  - "sensor.ss_battery_voltage" #in V
   battery_power:
-    - sensor.sunsynk_battery_output_power #in watts
-
+  - "sensor.ss_battery_power" #in W
   pv_power:
-    - sensor.sunsynk_total_solar #in watts
-
+  - "sensor.ss_pv_power" #in W
   load_power:
-    - sensor.sunsynk_load_power #in watts
-
+  - "sensor.ss_load_power" #in W
+  soc_percent:
+  - "sensor.ss_battery_soc" #in %
   soc_kw:
-    - sensor.bcc_battery_soc_kwh #in kWh
-
+  - "sensor.ss_battery_soc_kwh" #in kWh (needs template sensor see docs)
   soc_max:
-    - input_number.battery_capacity #in kWh
-
+  - "input_number.ss_battery_capacity" #in kWh
   battery_min_soc:
-    - sensor.sunsynk_battery_capacity_shutdown #in %
+  - "number.ss_battery_shutdown_capacity" #in %
+  grid_power:
+  - "sensor.ss_grid_ct_power"
+  grid_power_invert:
+  - true
+  # reserve:
+  #   - "number.ss_battery_shutdown_capacity" #in % (believe this is disabled for Sunsynk)
 
-  #  reserve:
-  #    - sensor.sunsynk_battery_capacity_shutdown #in % (believe this is disabled for Sunsynk)
+  battery_temperature_history: sensor.ss_battery_temperature
+
+  ## SunSynk Modbus (via https://github.com/kellerza/sunsynk) - End ##
+
 
   # Pause mode is not supported by all firmware's and will be ignored if not present
   #  pause_mode:
@@ -187,10 +145,6 @@ pred_bat:
   #  pause_end_time:
   #   - select.givtcp_{geserial}_battery_pause_end_time_slot
 
-  # Inverter max AC limit (one per inverter). E.g for a 3.6kw inverter set to 3600
-  # If you have a second inverter for PV only please add the two values together
-  inverter_limit:
-    - 8000 # change to inverter size in W
 
   # Export limit is a software limit set on your inverter that prevents exporting above a given level
   # When enabled Predbat will model this limit

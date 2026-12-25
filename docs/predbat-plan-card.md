@@ -69,7 +69,7 @@ Battery SoC symbols:
 - &rarr; - Current SoC expected to remain level
 - &searr; - Current SoC expected to fall
 - &nearr; - Current SoC expected to rise
-- &#9888; - The slot is inside an active [weather alert](apps-yaml.md#weather-alert-system), so Predbat will try to keep the battery at or above the alert's `keep` percentage
+- &#127785; - The slot is inside an active [weather alert](apps-yaml-advanced.md#weather-alert-system), so Predbat will try to keep the battery at or above the alert's `keep` percentage
 - &#9998; - A [manual SoC target](customisation.md#manual-control) (minimum SoC, set with **select.predbat_manual_soc**) applies to the slot
 - &#11015; - A [manual SoC maximum](customisation.md#manual-control) (SoC ceiling, set with **select.predbat_manual_soc_max**) applies to the slot
 
@@ -125,7 +125,7 @@ charging and discharging activity - if Predbat plans this, the state will show a
 e.g. 'Charge&nearr; 70%' is charge to 70% SoC, and 'Exp&searr; 4%' is force exporting the battery to the 4% reserve level.<BR>
 If Predbat is planning a slow charge or slow export then the limit will be preceded by a snail symbol (&#x1F40C;) and will be shown as 'limit.tens_of_percentage_rate_reduction'. e.g.: 16.3 means limit of 16% and charge/discharge at 70% of normal rate.
 
-- **PV kWh** - The predicted solar forecast for the half-hour slot, estimated from the [Solcast Forecast](apps-yaml.md#solcast-solar-forecast).<BR>
+- **PV kWh** - The predicted solar forecast for the half-hour slot, estimated from the [Solcast Forecast](apps-yaml-forecasts.md#solcast-solar-forecast).<BR>
 If the PV forecast is above 0.2kWh for the slot it will be coloured Melon Red with a little sun symbol, above 0.1kWh it will be Yellow with a sun symbol,
 otherwise, it will be Silver-Grey.
 
@@ -141,7 +141,7 @@ If the amount of solar clipping predicted to occur in that slot is more than 0.1
 - **Xload kWh** - (Only shown if **switch.predbat_plan_debug** is turned on), shows the load that was added externally to Predbat with **load_forecast** settings, this might come from
 PredAI, PredHeat or other sources depending on your configuration.
 
-- **Car kWh** - The total predicted car charging for the half-hour slot. This column will only be shown if *num_cars* in `apps.yaml` is 1 or more.<BR>
+- **Car kWh** - The total predicted car charging for the half-hour slot. This column will only be shown if *num_cars* is 1 or more.<BR>
 If the car is planned to be charged in that slot then the kWh will be coloured Yellow, otherwise, it will be White.
 
 - **iBoost kWh** - The energy planned for solar diverter immersion heating such as iBoost or MyEnergi Eddi.
@@ -152,7 +152,7 @@ If the solar diverter is planned to be on in that slot then the kWh will be colo
 together with an arrow pointing up, to the right or downwards to indicate whether the battery SoC is increasing, remaining constant or decreasing during the time slot.<BR>
 The 'SoC %' can be read in conjunction with the 'Limit %'; the SoC column gives the estimated SoC at the beginning of the slot,
 the Limit column the estimated SoC at the end of the slot.<BR>
-A warning triangle (&#9888;) before the arrow means the slot is inside an active [weather alert](apps-yaml.md#weather-alert-system),
+A cloud with lightning (&#127785;) before the arrow means the slot is inside an active [weather alert](apps-yaml-advanced.md#weather-alert-system),
 a pencil (&#9998;) means a manual SoC target applies to the slot, and a down arrow (&#11015;) means a manual SoC maximum applies to it.<BR>
 If the SoC is 50% or greater it will be coloured Green, 20% or greater, Yellow, and if less than 20%, Orangey-Red.
 
@@ -162,7 +162,8 @@ otherwise, it will be coloured White.
 
 - **Total** - The total cumulative cost so far for 'today' at the start of the slot, including the standing charge.
 At midnight tonight this cumulative cost will be incremented by the daily standing charge (or zero if metric_standing_charge wasn't set in `apps.yaml`).<BR>
-Due to the way Predbat works, the total cost is always reported (in Predbat output entities, this HTML plan, in the [Apex charts](creating-charts.md), etc) as starting from midnight today and adding on from there into the future - it does NOT reset to zero at midnight.<BR>
+Due to the way Predbat works, the total cost is always reported (in Predbat output entities, this HTML plan, in the [Apex charts](creating-charts.md), etc) as starting from midnight today and adding on from there into the future - it does NOT reset to zero at midnight.
+The one exception is the plan table in the modern web interface, which restarts the total at each midnight when [switch.predbat_plan_daily_cost](customisation.md#calculation-options) is turned On.<BR>
 Looking at the sample Predbat plan above as an example, the plan starts at 10:00 with the total cost today already being £3.13. The house load is then fully met through the day and evening
 by the battery (with some PV top-up charging) so the total cost remains constant at £3.13.<BR>
 In the 22:30 and 23:00 slots there is a little grid import, and then at 23:30 there's grid import and the battery starts to be charged.

@@ -22,6 +22,7 @@ from aiohttp import web as aiohttp_web
 from annual import AnnualConfigError, config_warnings, validate_config
 from annual_store import list_runs, load_run, save_run
 from tariff_catalogue import BASELINE_DEFAULT_IMPORT_ID, CUSTOM_ID, EXPORT_TARIFFS, IMPORT_TARIFFS, NO_EXPORT_ID, PRICE_CAP_IMPORT_P
+from utils import SECRET_MASK
 from web import WebInterface
 from web_annual import DEFAULT_CONFIG, AnnualPage, _json_for_script
 
@@ -36,6 +37,12 @@ class FakeRequest:
 
     async def post(self):
         """Return the posted fields, mimicking aiohttp's async ``Request.post()``."""
+        return self._postdata
+
+    async def json(self):
+        """Return the posted body, mimicking aiohttp's async ``Request.json()``."""
+        if self._postdata == "not json":
+            raise ValueError("not json")
         return self._postdata
 
 
@@ -2429,6 +2436,117 @@ def test_web_annual_pages(my_predbat):
     return failed
 
 
+def test_web_annual_compare_page(my_predbat):
+    """Drive the GET /annual_compare handler itself, not just its renderer.
+
+    test_web_annual_pages exercises the compare table by calling
+    ``page.render_compare`` directly, and test_web_annual_routes_registered only
+    checks the route table - so nothing had ever driven the handler that wires
+    request, storage, backfill and renderer together, and its body sat at 0%
+    coverage. This drives it against two runs genuinely stored through
+    ``save_run``, asserting the page's own figures and wiring rather than its
+    mere existence.
+    """
+    failed = False
+    print("**** Testing web_annual compare page handler ****")
+
+    saved_args = dict(my_predbat.args)
+    try:
+        # The coverage fixture ships a demo compare_list whose entries reuse the
+        # built-ins' URL templates; clearing it keeps the catalogue naming
+        # deterministic for the assertions below (same reasoning as
+        # test_web_annual_form's own clearing of the demo entries).
+        my_predbat.args.pop("compare_list", None)
+
+        page = make_page(my_predbat)
+        storage = RaceStorage()
+        page._storage = lambda: storage
+
+        # Two genuinely different systems, stored through the real save_run path so
+        # the index entries and summaries are the production ones, not hand-built.
+        agile_run = copy.deepcopy(sample_run_results())
+        big_run = copy.deepcopy(sample_run_results())
+        big_run["config"]["battery"]["size_kwh"] = 20.0
+        big_run["config"]["solar"] = [{"kwp": 12.0, "declination": 35, "azimuth": 180}]
+        big_run["annual"]["costs"]["total_kwp"] = 12.0
+        big_run["annual"]["costs"]["battery_kwh"] = 20.0
+        big_run["annual"]["costs"]["total_gbp"] = 25000.0
+        big_run["annual"]["scenarios"]["no_pvbat"]["cost_p"] = 20000.0
+        big_run["annual"]["scenarios"]["with_predbat"]["cost_p"] = 5000.0
+        asyncio.run(save_run(storage, agile_run, agile_run["config"], "20260728-0900"))
+        asyncio.run(save_run(storage, big_run, big_run["config"], "20260728-0800"))
+
+        print("Test: the handler returns a 200 HTML page that closes its document and claims the compare tab")
+        response = asyncio.run(page.html_annual_compare(FakeRequest(query={"run": "20260728-0900"})))
+        text = response.text
+        if response.status != 200:
+            print("  ERROR: expected a 200 response, got {}".format(response.status))
+            failed = True
+        if "text/html" not in response.content_type:
+            print("  ERROR: expected a text/html response, got {!r}".format(response.content_type))
+            failed = True
+        if page.web.default_page != "./annual_compare":
+            print("  ERROR: the handler should claim the compare page, default_page was {!r}".format(page.web.default_page))
+            failed = True
+        if not text.endswith("</body></html>\n"):
+            print("  ERROR: the handler must close the document it opened, got {!r}".format(text[-40:]))
+            failed = True
+        if 'name="solar_kwp_0"' in text:
+            print("  ERROR: the compare page must not render the configuration form")
+            failed = True
+
+        print("Test: the nav marks Compare as the current tab, and the progress area is on the page")
+        if '<a class="annual-nav-tab annual-nav-current" href="./annual_compare">Compare</a>' not in text:
+            print("  ERROR: the nav should mark the Compare tab as current")
+            failed = True
+        if '<div class="annual-progress" id="annual-progress"' not in text:
+            print("  ERROR: the compare page should carry the progress area")
+            failed = True
+
+        print("Test: each stored run is listed as its own row, carrying its own figures and not the other's")
+        data_rows = [row for row in re.findall(r"<tr[^>]*>.*?</tr>", text, re.S) if "<th>" not in row]
+        if len(data_rows) != 2:
+            print("  ERROR: expected one row per stored run, got {}".format(len(data_rows)))
+            failed = True
+        else:
+            for row_id, must_contain, must_not_contain in [
+                ("20260728-0900", ["5.6 kWp", "9.5 kWh", "£66.00", "£114.00", "£12,250"], ["12 kWp", "20 kWh", "£50.00", "£150.00", "£25,000"]),
+                ("20260728-0800", ["12 kWp", "20 kWh", "£50.00", "£150.00", "£25,000"], ["5.6 kWp", "9.5 kWh", "£66.00", "£114.00", "£12,250"]),
+            ]:
+                matching = [row for row in data_rows if row_id in row]
+                if len(matching) != 1:
+                    print("  ERROR: expected exactly one row for {}, got {}".format(row_id, matching))
+                    failed = True
+                    continue
+                row = matching[0]
+                for expected in must_contain:
+                    if expected not in row:
+                        print("  ERROR: the {} row should show {}, got {}".format(row_id, expected, row))
+                        failed = True
+                for unexpected in must_not_contain:
+                    if unexpected in row:
+                        print("  ERROR: the {} row should not show {}, got {}".format(row_id, unexpected, row))
+                        failed = True
+
+        print("Test: the ?run query marks exactly the queried run's row, and no row is marked without one")
+        selected_rows = [row for row in data_rows if "annual-compare-current" in row]
+        if len(selected_rows) != 1 or "20260728-0900" not in selected_rows[0]:
+            print("  ERROR: the ?run query should mark exactly the queried run's row, got {!r}".format(selected_rows))
+            failed = True
+        # Checked per row, not against the page text: the stylesheet itself defines
+        # the .annual-compare-current rule on every compare page, selected or not.
+        plain_rows = [row for row in re.findall(r"<tr[^>]*>.*?</tr>", asyncio.run(page.html_annual_compare(FakeRequest())).text, re.S) if "<th>" not in row]
+        if any("annual-compare-current" in row for row in plain_rows):
+            print("  ERROR: with no query string no row should carry the selected-row class")
+            failed = True
+
+    finally:
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+
+    return failed
+
+
 def _collect_stringy_numbers(node, path, failures):
     """Recursively record every path in ``node`` whose value is a string that parses as a number.
 
@@ -2553,6 +2671,10 @@ def test_web_annual_routes_registered(my_predbat):
         ("GET", "/annual_plan"),
         ("GET", "/annual_view"),
         ("GET", "/annual_compare"),
+        ("GET", "/api/annual"),
+        ("POST", "/api/annual"),
+        ("GET", "/api/annual_runs"),
+        ("GET", "/api/annual_results"),
     }
     missing = expected - registered
     if missing:
@@ -2567,6 +2689,93 @@ def test_web_annual_routes_registered(my_predbat):
     if modern_routes[("GET", "/annual")].__name__ != "html_annual":
         print("  ERROR: /annual should retain the classic page")
         failed = True
+
+    return failed
+
+
+def test_web_annual_api(my_predbat):
+    """Verify the JSON the modern What If page uses, and that it never carries an API key."""
+    failed = False
+    print("**** Testing web_annual API ****")
+
+    page = make_page(my_predbat)
+    storage = RaceStorage()
+    page._storage = lambda: storage
+    held = {"config": copy.deepcopy(DEFAULT_CONFIG)}
+    page.load_config = lambda: copy.deepcopy(held["config"])
+    page.save_config = lambda config: held.update(config=copy.deepcopy(config))
+
+    def check(label, condition, detail=""):
+        """Report one failed expectation."""
+        nonlocal failed
+        if not condition:
+            print("  ERROR: {} {}".format(label, detail))
+            failed = True
+
+    def post(body):
+        """Post a body and return (status, decoded response)."""
+        response = asyncio.run(page.html_api_annual_post(FakeRequest(body)))
+        return response.status, json.loads(response.body)
+
+    print("Test: saving keeps the key and only ever answers with the mask")
+    fields = dict(valid_postdata(), load_source="octopus", load_octopus_api_key="sk_live_what_if", load_octopus_account_id="A-1234")
+    status, saved = post({"action": "save", "fields": fields})
+    check("save should succeed", status == 200, saved)
+    check("the key should be saved", held["config"]["load"]["octopus"]["api_key"] == "sk_live_what_if")
+    loaded = asyncio.run(page.html_api_annual(FakeRequest()))
+    for text in (json.dumps(saved), loaded.text):
+        check("the key must not be sent to the page", "sk_live_what_if" not in text)
+        check("the page should see that a key is held", json.loads(text)["octopus"] == {"api_key": SECRET_MASK, "account_id": "A-1234"}, text[:300])
+    check("the custom tariff should be selected", json.loads(loaded.text)["selected"]["import"] == CUSTOM_ID)
+
+    print("Test: posting the mask back keeps the saved key")
+    status, _ = post({"action": "save", "fields": dict(fields, load_octopus_api_key=SECRET_MASK, battery_size_kwh="13.5")})
+    check("the key should survive a masked save", held["config"]["load"]["octopus"]["api_key"] == "sk_live_what_if" and held["config"]["battery"]["size_kwh"] == 13.5, held["config"])
+
+    print("Test: a bad configuration is refused and not saved")
+    before = copy.deepcopy(held["config"])
+    status, body = post({"action": "save", "fields": dict(fields, postcode="", battery_size_kwh="-1")})
+    check("an invalid save should be a 400 with a reason", status == 400 and body.get("error"), body)
+    check("an invalid save must not change what is saved", held["config"] == before)
+    for bad in ({}, {"action": "save"}, {"action": "nope", "fields": fields}, [], "not json"):
+        status, body = post(bad)
+        check("an unknown action should be a 400", status == 400 and body.get("error"), bad)
+
+    print("Test: a run starts once, and says why when it cannot")
+    started = []
+
+    async def start(command, *_args, **_kwargs):
+        """Record the command instead of running it."""
+        started.append(command)
+        return len(started) == 1
+
+    page.job.start = start
+    status, body = post({"action": "run", "fields": dict(fields, load_octopus_api_key=SECRET_MASK)})
+    check("the run should start with the real key", status == 200 and len(started) == 1 and held["config"]["load"]["octopus"]["api_key"] == "sk_live_what_if", body)
+    status, body = post({"action": "run", "fields": fields})
+    check("a run that does not start should be a 400 with a reason", status == 400 and body.get("error"), body)
+
+    print("Test: runs and results")
+    results = copy.deepcopy(sample_run_results())
+    results["months"][0]["plans"] = [{"day": "2025-01-08", "leg": "single", "scenarios": {"with_predbat": {"rows": []}}}]
+    asyncio.run(save_run(storage, results, held["config"], "20250108-api"))
+    runs = json.loads(asyncio.run(page.html_api_annual_runs(FakeRequest())).text)["runs"]
+    check("the stored run should be listed", [run["id"] for run in runs] == ["20250108-api"], runs)
+    check("tariffs belong beside the figures, not in them", "tariff" not in runs[0]["summary"] and "import" in runs[0]["tariffs"], runs)
+    response = asyncio.run(page.html_api_annual_results(FakeRequest(query={"run": "20250108-api"})))
+    body = json.loads(response.text)
+    check("the results should load", response.status == 200 and body["results"]["annual"] and body["details"], body)
+    check("the plan should be offered but not sent", body["plans"][0]["value"] == "1:0" and not any("plans" in month for month in body["results"]["months"]), body["plans"])
+    check("a run's results must not carry the key", "sk_live_what_if" not in response.text)
+    for run in ("missing", None, "../secrets"):
+        response = asyncio.run(page.html_api_annual_results(FakeRequest(query={"run": run})))
+        check("an unknown run should be a 404", response.status == 404 and json.loads(response.text).get("error"), run)
+
+    print("Test: delete and reset")
+    post({"action": "delete", "run": "20250108-api"})
+    check("the run should be gone", json.loads(asyncio.run(page.html_api_annual_runs(FakeRequest())).text)["runs"] == [])
+    status, body = post({"action": "reset"})
+    check("reset should save the prefilled configuration", status == 200 and held["config"] == page.prefill_config(), body)
 
     return failed
 

@@ -22,6 +22,7 @@ put a freeze exactly where the question is, and what it measures is how the batt
 """
 
 import contextlib
+import copy
 from dataclasses import dataclass, field
 from datetime import timedelta
 from unittest.mock import patch
@@ -64,13 +65,38 @@ class TeslemetryHAInterface(ComponentRoutingHAInterface):
 class NoComponents:
     """Stands in for Predbat's component registry, which a test build leaves unset.
 
-    automatic_config writes Predbat's own inverter_hybrid switch through set_state_external, and the user
-    interface then offers the event to every component; the harness's one component is driven directly.
+    It holds a real discovery Coordinator, as components.Components does, so Teslemetry's automatic
+    configuration configures the inverter args from its record exactly as in production. The coordinator
+    writes Predbat's own inverter_hybrid switch through set_state_external, and the user interface then
+    offers the event to every component; the harness's one component is driven directly, so the events
+    go nowhere. get_component() finds only that component (set as .component), for the coordinator's
+    check_automatic_config() call.
     """
 
+    def __init__(self, base):
+        """Build the real Coordinator on base; the harness sets .component when it starts Teslemetry."""
+        from coordinator import Coordinator
+
+        self.component = None
+        self.coordinator = Coordinator(base)
+
     def get_component(self, name):
-        """No other component is running."""
+        """The harness's Teslemetry under its own name; no other component is running."""
+        if self.component is not None and name == self.component.component_name:
+            return self.component
         return None
+
+    def get_all(self):
+        """The one component's name, once it is started."""
+        return [self.component.component_name] if self.component is not None else []
+
+    def is_active(self, name):
+        """Whether name is the harness's component."""
+        return self.get_component(name) is not None
+
+    def is_alive(self, name):
+        """Same as is_active: the harness has no component threads."""
+        return self.is_active(name)
 
     async def switch_event(self, entity_id, service):
         """No other component to tell."""
@@ -114,8 +140,10 @@ class HoldResult:
 class TeslemetryHoldHarness:
     """One scripted run of a TESLA inverter driven by teslemetry against the fake Powerwall."""
 
-    def __init__(self, soc_percent, windows, reserve=4, capacity_kwh=13.5, load_w=None, pv_w=None, tbc_control=True, extra_args=None, restart_at=None):
-        """soc_percent is the battery at the start, windows the scripted PlanWindow list, reserve Predbat's set_reserve_min; restart_at restarts teslemetry at that minute."""
+    def __init__(self, soc_percent, windows, reserve=4, capacity_kwh=13.5, load_w=None, pv_w=None, tbc_control=True, extra_args=None, restart_at=None, percent_refresh_minutes=1, percent_refresh_offset=0):
+        """soc_percent is the battery at the start, windows the scripted PlanWindow list, reserve Predbat's set_reserve_min; restart_at restarts teslemetry at that minute, percent_refresh_* say when the cloud's SoC moves on (FakeTeslemetry)."""
+        self.percent_refresh_minutes = percent_refresh_minutes
+        self.percent_refresh_offset = percent_refresh_offset
         self.initial_soc_percent = soc_percent
         self.windows = windows
         self.reserve_min = reserve
@@ -178,7 +206,15 @@ class TeslemetryHoldHarness:
         my_predbat.fetch_inverter_data()
         self.apply_plan()
         status, _ = my_predbat.execute_plan()
+        self.settle()
         self.statuses.append((self.sim_time(minute), status))
+
+    def settle(self):
+        """Let the last commit's settle wait run out, as it does on the component's own loop seconds after execute's last write.
+
+        The harness runs the component without a loop of its own, so nothing has scheduled the wait.
+        """
+        run_async(self.teslemetry._assert_when_settled(self.teslemetry._assert_request))
 
     def startup(self, start_minute):
         """Build Predbat and teslemetry, cold-start teslemetry against the fake, then execute once at start_minute."""
@@ -202,18 +238,30 @@ class TeslemetryHoldHarness:
         for arg in [arg for arg, value in my_predbat.args.items() if "givtcp" in str(value) or "predbat_GE_0" in str(value)]:
             del my_predbat.args[arg]
         my_predbat.args.update(self.extra_args)
-        my_predbat.components = NoComponents()
+        # What is left is the user's apps.yaml: the snapshot the discovery coordinator keeps user values from
+        my_predbat.args_from_apps_yaml = copy.deepcopy(my_predbat.args)
+        my_predbat.components = NoComponents(my_predbat)
         self.my_predbat = my_predbat
         self.midnight = my_predbat.midnight_utc
         my_predbat.update_time(print=False, now=self.sim_time(start_minute))
 
-        self.fake = FakeTeslemetry(clock=lambda: self.teslemetry.sim_now, capacity_kwh=self.capacity_kwh, soc_percent=self.initial_soc_percent, reserve=self.reserve_min, load_w=self.load_w, pv_w=self.pv_w)
+        self.fake = FakeTeslemetry(
+            clock=lambda: self.teslemetry.sim_now,
+            capacity_kwh=self.capacity_kwh,
+            soc_percent=self.initial_soc_percent,
+            reserve=self.reserve_min,
+            load_w=self.load_w,
+            pv_w=self.pv_w,
+            percent_refresh_minutes=self.percent_refresh_minutes,
+            percent_refresh_offset=self.percent_refresh_offset,
+        )
         with self.patched():
             self.start_teslemetry(start_minute)
             my_predbat.inverters = []
             my_predbat.fetch_inverter_data()
             self.apply_plan()
             status, _ = my_predbat.execute_plan()
+            self.settle()
             self.statuses.append((self.sim_time(start_minute), status))
 
     def start_teslemetry(self, minute):
@@ -227,6 +275,7 @@ class TeslemetryHoldHarness:
         self.teslemetry.sim_now = self.sim_time(minute)
         self.teslemetry.test_storage = self.storage
         self.my_predbat.ha_interface.component = self.teslemetry
+        self.my_predbat.components.component = self.teslemetry
         run_async(self.teslemetry.run(0, True))
 
     def simulate(self, start_minute, end_minute):

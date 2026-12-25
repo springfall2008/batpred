@@ -19,12 +19,16 @@ export type BatteryChartData = {
   ready: boolean
   generated_at: string
   soc_max: number
+  /** Each battery's own SoC in %, only sent with more than one inverter. */
+  inverters?: { id: number; data: TimestampSeries }[]
   series: BatteryChartSeries
 }
 
 export type PowerChartSeries = {
   battery: TimestampSeries
   solar: TimestampSeries
+  /** The solar forecast less what the plan expects to lose to the inverter or export limit. */
+  solar_after_clipping: TimestampSeries
   grid: TimestampSeries
   load: TimestampSeries
   iboost_energy: TimestampSeries
@@ -35,6 +39,8 @@ export type PowerChartData = {
   ready: boolean
   generated_at: string
   series: PowerChartSeries
+  /** Measured power since midnight, with the forecast's signs. A sensor with no recorded history is empty. */
+  actual?: Partial<Record<'battery' | 'solar' | 'grid' | 'load', TimestampSeries>>
 }
 
 export type CostChartSeries = {
@@ -53,6 +59,7 @@ export type CostChartData = {
   generated_at: string
   currency_symbol: string
   currency_unit: string
+  currency_code?: string | null
   series: CostChartSeries
 }
 
@@ -119,6 +126,7 @@ export type SavingsChartData = {
   ready: boolean
   generated_at: string
   currency_symbol: string
+  currency_code?: string | null
   totals: {
     predbat: number
     pv_battery: number
@@ -149,6 +157,18 @@ export type MarginalCostLevel = {
   cheap: boolean
   moderate: boolean
   series: TimestampSeries
+  /** The cost in each of the chart's forecast windows. */
+  forecast?: (number | null)[]
+}
+
+/** The forecast windows on their own, for the heatmaps. Rates are in the minor currency unit per kWh. */
+export type MarginalCostWindows = {
+  /** Each window's start as HH:MM. */
+  times: string[]
+  grid_import: (number | null)[]
+  grid_export: (number | null)[]
+  range_min: number
+  range_max: number
 }
 
 export type MarginalCostsChartData = {
@@ -157,6 +177,7 @@ export type MarginalCostsChartData = {
   generated_at: string
   currency_unit: string
   levels: MarginalCostLevel[]
+  windows?: MarginalCostWindows
   grid_import: TimestampSeries
   grid_export: TimestampSeries
 }
@@ -196,19 +217,17 @@ export type LoadMlChartData = {
   }
 }
 
+/** A null value is a gap: PredHeat's heating target while the heating is off. */
+export type PredheatSeries = Record<string, number | null>
+
 export type PredheatChartData = {
-  chart: 'predheat'
+  chart: 'predheat' | 'predheat_cost' | 'predheat_calibration'
   ready: boolean
   enabled: boolean
   generated_at: string
-  series: {
-    internal_actual: TimestampSeries
-    external_actual: TimestampSeries
-    internal_forecast: TimestampSeries
-    external_forecast: TimestampSeries
-    target: TimestampSeries
-    heat_to: TimestampSeries
-  }
+  /** The unit of everything but the energy series, which are in kWh. */
+  unit: string | null
+  series: Record<string, PredheatSeries>
 }
 
 export type CurvesChartData = {
@@ -227,4 +246,29 @@ export type CurvesChartData = {
   }>
 }
 
-export type ChartData = BatteryChartData | PowerChartData | CostChartData | RatesChartData | InDayChartData | SolarChartData | SavingsChartData | BatteryDegradationChartData | MarginalCostsChartData | CarbonChartData | LoadMlChartData | PredheatChartData | CurvesChartData
+export type PvCalibrationChartData = {
+  chart: 'pv_calibration'
+  ready: boolean
+  state: 'On' | 'Off' | 'Waiting' | null
+  /** The status table: each label and its value, which may be blank. */
+  rows: [string, string][]
+  description: string
+  /** Why there is nothing to draw, when there is not. */
+  message: string | null
+  slots: {
+    /** Minute of the day, actual / forecast, forecast kWh and the day's weight. */
+    points: [number, number, number, number][]
+    raw_adj: Record<string, number>
+    adj: Record<string, number>
+    evidence_minutes: number[]
+  } | null
+  days: {
+    /** Day as YYYY-MM-DD, actual / forecast, forecast kWh and whether it was a down day. */
+    points: [string, number | null, number, boolean][]
+    raw_total: number
+    total: number
+  } | null
+  bands: { time: string; forecast_kwh: number; actual_kwh: number; unshrunk: number; applied: number; points: number }[] | null
+}
+
+export type ChartData = PvCalibrationChartData | BatteryChartData | PowerChartData | CostChartData | RatesChartData | InDayChartData | SolarChartData | SavingsChartData | BatteryDegradationChartData | MarginalCostsChartData | CarbonChartData | LoadMlChartData | PredheatChartData | CurvesChartData

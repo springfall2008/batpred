@@ -11,7 +11,7 @@
 from datetime import timedelta
 
 from tests.test_infra import reset_inverter
-from const import EXPORT_MODE_TARGET, EXPORT_MODE_FREEZE, EXPORT_LIMIT_IDLE, MINUTE_WATT
+from const import EXPORT_LIMIT_DEFAULT_W, EXPORT_MODE_TARGET, EXPORT_MODE_FREEZE, EXPORT_LIMIT_IDLE, MINUTE_WATT
 from utils import pack_export_limit
 from utils import calc_percent_limit
 from utils import services_send_power
@@ -55,6 +55,7 @@ class ActiveTestInverter:
         self.current_hold_cycle_calls = []
         self.current_holds_released_directions = []
         self.battery_target_calls = []
+        self.ems_discharge_slot_resets = 0
         self.inv_reserve_above_soc_charges_from_grid = False
         self.inv_reserve_full_only_above_80 = False
         self.inv_reserve_via_discharge_rate = False
@@ -169,6 +170,10 @@ class ActiveTestInverter:
         self.idle_charge_end = charge_end
         self.idle_discharge_start = discharge_start
         self.idle_discharge_end = discharge_end
+
+    def ems_discharge_slot_reset(self):
+        """Count the calls, so a test can see when execute_plan() asks for the EMS discharge slot to be put back."""
+        self.ems_discharge_slot_resets += 1
 
     def adjust_inverter_mode(self, force_export, changed_start_end=False):
         self.force_export = force_export
@@ -473,6 +478,7 @@ def run_execute_test(
     for inverter in my_predbat.inverters:
         inverter.current_hold_cycle_calls = []
         inverter.battery_target_calls = []
+        inverter.ems_discharge_slot_resets = 0
     status, status_extra = my_predbat.execute_plan()
 
     if assert_status_extra is not None and assert_status_extra != status_extra:
@@ -506,6 +512,12 @@ def run_execute_test(
             if rate_pass_writes != expect_writes:
                 print("ERROR: Inverter {} end_current_hold_cycle rate_pass_writes should be {} got {}".format(inverter.id, expect_writes, rate_pass_writes))
                 failed = True
+        # An EMS's discharge slot is put back every cycle Predbat controls the windows, and never when read only,
+        # calibrating or only monitoring
+        in_control = not my_predbat.set_read_only and not any(inv.in_calibration for inv in my_predbat.inverters) and (my_predbat.set_charge_window or my_predbat.set_export_window)
+        if inverter.ems_discharge_slot_resets != (1 if in_control else 0):
+            print("ERROR: Inverter {} EMS discharge slot resets should be {} got {}".format(inverter.id, 1 if in_control else 0, inverter.ems_discharge_slot_resets))
+            failed = True
         # Calibration runs at full rate, so it releases every inverter's holds before writing (#5972)
         calibrating_now = any(inv.in_calibration for inv in my_predbat.inverters) and not my_predbat.set_read_only
         calls = inverter.current_hold_cycle_calls
@@ -2046,6 +2058,14 @@ def test_expected_battery_rates(my_predbat):
             return True
         return False
 
+    def check_fraction(name, inverter, expect):
+        """Compare charge_taper_fraction() for inverter against expect (to 6 places), reporting a mismatch."""
+        got = my_predbat.charge_taper_fraction(inverter)
+        if (got is None) != (expect is None) or (got is not None and abs(got - expect) > 1e-6):
+            print("ERROR: charge_taper_fraction {}: got {} expected {}".format(name, got, expect))
+            return True
+        return False
+
     try:
         my_predbat.battery_charge_power_curve = {}
         my_predbat.battery_discharge_power_curve = {}
@@ -2070,6 +2090,19 @@ def test_expected_battery_rates(my_predbat):
         my_predbat.battery_discharge_power_curve = {percent: 0.5 for percent in range(101)}
         my_predbat.apply_rate_grids()
         failed |= check("charge/discharge curve", expected_rate_inverter(my_predbat, soc_kw=9.5), (400, 500))
+        # A curve that only falls off near full: charge_taper_fraction() is its value at this SoC over its peak
+        my_predbat.battery_charge_power_curve = {percent: (1.0 if percent < 90 else 0.4) for percent in range(101)}
+        my_predbat.apply_rate_grids()
+        inverter = expected_rate_inverter(my_predbat, soc_kw=9.5)
+        failed |= check("SoC taper", inverter, (400, 500))
+        failed |= check_fraction("SoC taper", inverter, 0.4)
+        # The fraction is the curve's, whatever was written: 300W written (under the curve's 400W) gives the same
+        inverter.requested_charge_w = 300
+        failed |= check("SoC taper, low written rate", inverter, (300, 500))
+        failed |= check_fraction("SoC taper, low written rate", inverter, 0.4)
+        failed |= check_fraction("below the taper", expected_rate_inverter(my_predbat, soc_kw=5.0), 1.0)
+        inverter.requested_charge_w = None
+        failed |= check_fraction("unwritten rate", inverter, None)
         my_predbat.battery_charge_power_curve = {}
         my_predbat.battery_discharge_power_curve = {}
         my_predbat.apply_rate_grids()
@@ -2081,6 +2114,8 @@ def test_expected_battery_rates(my_predbat):
         inverter = expected_rate_inverter(my_predbat)
         inverter.battery_temperature = 0
         failed |= check("temperature cap", inverter, (500, 300))
+        # A cold battery's cap applies at every SoC, so it does not count as a taper
+        failed |= check_fraction("temperature cap", inverter, 1.0)
         my_predbat.battery_temperature_charge_curve = {}
         my_predbat.battery_temperature_discharge_curve = {}
 
@@ -2106,8 +2141,18 @@ def test_expected_battery_rates(my_predbat):
         inverter.pv_power = 1800
         failed |= check("export headroom, not hybrid", inverter, (1000, 700))
 
-        # A limit of 0 is unset: no cap from it
+        # A limit of 0 is a zero-export site, as the plan reads it: only the 500W of load less the
+        # 1.8kW of PV would be left, so none
         inverter.export_limit = 0
+        failed |= check("zero export limit", inverter, (1000, 0))
+
+        # Zero export with 800W of load and 300W of PV: the battery can cover the other 500W
+        inverter.load_power = 800
+        inverter.pv_power = 300
+        failed |= check("zero export limit, load to cover", inverter, (1000, 500))
+
+        # An unset limit is the 99999W default: no cap from it
+        inverter.export_limit = EXPORT_LIMIT_DEFAULT_W / MINUTE_WATT
         failed |= check("export limit unset", inverter, (1000, 1000))
     finally:
         for name, value in saved.items():
@@ -2150,6 +2195,72 @@ def test_control_monitor_tapered_charge_not_failing(my_predbat):
         total = run_slot()
         if total != 0:
             print("ERROR: charging at the tapered rate was judged a failure, total {}".format(total))
+            failed = True
+    finally:
+        my_predbat.control_monitor = saved_monitor
+        my_predbat.inverters = saved_inverters
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+    return failed
+
+
+def test_control_monitor_deep_taper_judges_stall_only(my_predbat):
+    """
+    #6817: where the curve's fall-off near full cuts the 1000W written to 300W, the battery's BMS
+    sets the rate, so 70W (under 25% of the curve's 300W) is not a failure - only a stalled battery
+    (20W) is. A milder cut to 800W is still judged at 25%, so 150W fails there, and so does 70W
+    on a cold battery capped to 300W at every SoC: that cap is the temperature, not the taper. With
+    only 500W written (under the curve's 1000W peak, as an inverter or fuse limit would leave it) the
+    300W taper is still the taper, so 70W still passes there.
+    """
+    saved_monitor = my_predbat.control_monitor
+    saved_inverters = my_predbat.inverters
+    saved = {name: getattr(my_predbat, name) for name in EXPECTED_RATE_SETTINGS}
+    failed = False
+
+    def run_slot(power, soc_kw=9.5, temperature=20, written_w=1000):
+        """Charge one inverter (near full by default) at power W for a slot past grace, returning the count the monitor reached."""
+        inverter = expected_rate_inverter(my_predbat, soc_kw=soc_kw)
+        inverter.requested_charge_w = written_w
+        inverter.battery_power = power
+        inverter.battery_temperature = temperature
+        my_predbat.inverters = [inverter]
+        my_predbat.control_monitor = ControlMonitor()
+        my_predbat.control_monitor.set_expectation(0, MODE_CHARGING, 0, 10**10, 100.0, 0)
+        for offset in (GRACE_S, GRACE_S + 60, GRACE_S + 120, GRACE_S + 180):
+            my_predbat.observe_control_failures(now=offset)
+        return my_predbat.control_monitor.total
+
+    try:
+        my_predbat.soc_max = 10.0
+        my_predbat.battery_rate_max_charge = 1000 / MINUTE_WATT
+        my_predbat.battery_rate_max_discharge = 1000 / MINUTE_WATT
+        my_predbat.battery_temperature_charge_curve = {}
+        my_predbat.battery_charge_power_curve = {percent: (1.0 if percent < 90 else 0.3) for percent in range(101)}
+        my_predbat.apply_rate_grids()
+        for power, expect, what in ((-70, 0, "charging at 70W in the taper"), (-20, 1, "stalled at 20W in the taper")):
+            total = run_slot(power)
+            if total != expect:
+                print("ERROR: {} counted {} failures, expected {}".format(what, total, expect))
+                failed = True
+        # 500W written, under the curve's peak: the taper test must not compare against the written rate
+        total = run_slot(-70, written_w=500)
+        if total != 0:
+            print("ERROR: charging at 70W in the taper with 500W written counted {} failures, expected 0".format(total))
+            failed = True
+        my_predbat.battery_charge_power_curve = {percent: (1.0 if percent < 90 else 0.8) for percent in range(101)}
+        my_predbat.apply_rate_grids()
+        total = run_slot(-150)
+        if total != 1:
+            print("ERROR: 150W against a mild 800W cap counted {} failures, expected 1".format(total))
+            failed = True
+        # Cold: 0C allows 0.03C on a 10kWh battery = 300W at every SoC, so half-full is not in the taper
+        my_predbat.battery_charge_power_curve = {}
+        my_predbat.battery_temperature_charge_curve = {0: 0.03}
+        my_predbat.apply_rate_grids()
+        total = run_slot(-70, soc_kw=5.0, temperature=0)
+        if total != 1:
+            print("ERROR: 70W against a cold battery's 300W cap at half full counted {} failures, expected 1".format(total))
             failed = True
     finally:
         my_predbat.control_monitor = saved_monitor
@@ -3577,6 +3688,81 @@ def run_execute_tests(my_predbat):
         reserve_max=90,
         has_timed_pause=False,
         soc_kw_array=[5, 4],
+    )
+    if failed:
+        return failed
+
+    # Inverters with their own reserve limits (98% and 45%): the targets are the same, only the way of holding differs
+    mixed = dict(set_charge_window=True, set_export_window=True, soc_max=20, reserve_max_array=[98, 45], has_timed_pause_array=[False, False])
+    failed |= run_execute_test(
+        my_predbat,
+        "reserve_max_mixed_freeze",
+        charge_window_best=charge_window_best,
+        charge_limit_best=[1],
+        soc_kw=16,
+        assert_reserve_array=[81, 0],
+        assert_soc_target_array=[100, 80],
+        assert_discharge_rate=0,
+        assert_charge_time_enable_array=[False, True],
+        assert_charge_end_time_minutes_array=[-1, my_predbat.minutes_now + 60],
+        assert_status="Freeze charging",
+        assert_immediate_soc_target=80,
+        **mixed,
+    )
+    failed |= run_execute_test(
+        my_predbat,
+        "reserve_max_mixed_hold",
+        charge_window_best=charge_window_best,
+        charge_limit_best=[12],
+        soc_kw=12,
+        assert_reserve_array=[61, 0],
+        assert_soc_target_array=[100, 60],
+        assert_discharge_rate=0,
+        assert_charge_time_enable_array=[False, True],
+        assert_charge_end_time_minutes_array=[-1, my_predbat.minutes_now + 60],
+        assert_status="Hold charging",
+        assert_immediate_soc_target=60,
+        **mixed,
+    )
+    failed |= run_execute_test(
+        my_predbat,
+        "reserve_max_mixed_hold_above",
+        charge_window_best=charge_window_best,
+        charge_limit_best=[12],
+        soc_kw=16,
+        assert_reserve_array=[61, 0],
+        assert_soc_target_array=[100, 60],
+        assert_discharge_rate=1000,
+        assert_charge_time_enable_array=[False, True],
+        assert_charge_end_time_minutes_array=[-1, my_predbat.minutes_now + 60],
+        assert_status="Hold charging",
+        assert_immediate_soc_target=60,
+        **mixed,
+    )
+    failed |= run_execute_test(
+        my_predbat,
+        "reserve_max_mixed_hold_low",
+        charge_window_best=charge_window_best,
+        charge_limit_best=[8],
+        soc_kw=8,
+        assert_reserve_array=[41, 41],
+        assert_soc_target_array=[100, 100],
+        assert_discharge_rate=0,
+        assert_status="Hold charging",
+        assert_immediate_soc_target=40,
+        **mixed,
+    )
+    failed |= run_execute_test(
+        my_predbat,
+        "reserve_max_mixed_car",
+        car_slot=charge_window_best_slot,
+        soc_kw=16,
+        assert_reserve_array=[81, 81],
+        assert_soc_target_array=[100, 100],
+        assert_discharge_rate=0,
+        assert_status="Hold for car",
+        assert_immediate_soc_target=80,
+        **mixed,
     )
     if failed:
         return failed
@@ -6592,6 +6778,7 @@ def run_execute_tests(my_predbat):
         test_control_monitor_uses_written_rate,
         test_expected_battery_rates,
         test_control_monitor_tapered_charge_not_failing,
+        test_control_monitor_deep_taper_judges_stall_only,
         test_control_monitor_invalid_battery_power_not_judged,
         test_control_monitor_export_target_respects_inverter_reserve,
         test_control_monitor_slot_stops_at_freeze_window,
