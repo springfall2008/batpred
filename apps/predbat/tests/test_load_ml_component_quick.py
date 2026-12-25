@@ -20,8 +20,9 @@ trips. No training, no network, all deterministic.
 
 import json
 import os
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from unittest.mock import AsyncMock, MagicMock, Mock
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
@@ -48,6 +49,14 @@ def test_load_ml_component_quick(my_predbat=None):
         ("fine_tune_single_pass", _test_fine_tune_single_pass, "_do_training makes one full-dataset pass for a fine-tune and the curriculum for the initial training"),
         ("database_round_trip", _test_database_round_trip, "save_database_history writes NaN-sentinel channels and load restores them"),
         ("database_iboost_mismatch", _test_database_iboost_mismatch, "load_database_history discards a database saved under different iBoost subtraction"),
+        ("reset_select", _test_reset_select, "the reset select is published, queues a valid option and returns to Off"),
+        ("reset_retrain", _test_reset_retrain, "Retrain from scratch discards the model and keeps the history"),
+        ("reset_list_unusual", _test_reset_list_unusual, "List unusual days reports and notifies but changes nothing"),
+        ("reset_remove_unusual", _test_reset_remove_unusual, "Remove unusual days drops only the faulty stored days, for good"),
+        ("reset_remove_old", _test_reset_remove_old, "Remove days older than HA's history trims every channel"),
+        ("reset_all", _test_reset_all, "Reset history and model leaves only what is fetched again"),
+        ("reset_nothing_to_do", _test_reset_nothing_to_do, "the reset options leave the model alone when nothing is removed or the history can't be read"),
+        ("unusual_days_few_days", _test_unusual_days_few_days, "no day is unusual until there are enough days to say what is typical"),
     ]
 
     failed_tests = []
@@ -417,3 +426,289 @@ def _test_database_iboost_mismatch():
     _run_async(component.load_database_history())
     assert component.load_data is None
     assert any("iBoost subtraction mismatch" in message for message in base.log_messages)
+
+
+RESET_SELECT = "select.predbat_load_ml_reset"
+RESET_NOW = datetime(2026, 11, 20, 14, 0, tzinfo=timezone.utc)
+CAR_DAY = date(2026, 10, 30)  # A 7 kW car charge from 01:00 to 05:00, older than Home Assistant's history
+SCALED_DAY = date(2026, 11, 2)  # Every reading four times too high, also older
+BUSY_DAY = date(2026, 10, 28)  # A normal high-usage day: big meals and the washing
+RECENT_CAR_DAY = date(2026, 11, 17)  # Another car charge, still inside Home Assistant's history
+FAULTY_DAYS = (CAR_DAY, SCALED_DAY, RECENT_CAR_DAY)
+HA_MINUTES = 10 * 24 * 60
+
+
+def _local_start(minute):
+    """The local time at which the load_data step for this many minutes ago started."""
+    return (RESET_NOW - timedelta(minutes=minute + PREDICT_STEP)).astimezone(ZoneInfo("Europe/London"))
+
+
+def _stored_load(days=30, faulty=FAULTY_DAYS):
+    """Build stored load of about 14 kWh a day up to RESET_NOW, across the clocks going back on 25 October, with the faulty days given."""
+    load = {}
+    for minute in range(0, days * 24 * 60, PREDICT_STEP):
+        start = _local_start(minute)
+        hour, day = start.hour, start.date()
+        energy = 0.3 if hour < 8 else (1.5 if 17 <= hour < 21 else 0.5)
+        energy *= 0.8 + 0.1 * (day.toordinal() % 5)
+        if day == BUSY_DAY and hour in (12, 13, 18):
+            energy += 2.5
+        if day in faulty:
+            energy = energy * 4 if day == SCALED_DAY else energy + (7.0 if 1 <= hour < 5 else 0.0)
+        load[minute] = energy / 12
+    return load
+
+
+def _make_reset_component(name, load=None, recent=None):
+    """Build a trained component holding 30 days of history, of which Home Assistant can still give the last 10, with its files on disk."""
+    base = _make_base(config_root=_fixture_dir(name), load_today=["sensor.load_today"])
+    base.local_tz = ZoneInfo("Europe/London")
+    base.now_utc = RESET_NOW.astimezone(base.local_tz)
+    base.notifications = []
+    base.call_notify = base.notifications.append
+    component = LoadMLComponent(base, load_ml_enable=True, load_ml_database_days=90)
+    component.load_data = _stored_load() if load is None else load
+    component.pv_data = {minute: 0.1 for minute in component.load_data}
+    component.pv_data[-5] = 0.2  # a forecast
+    component.temperature_data = {minute: 8.0 for minute in component.load_data}
+    component.import_rates_data = {minute: 25.0 for minute in component.load_data}
+    component._recompute_age_days()
+    component.data_ready = True
+    component.database_history_loaded = True
+    component.last_data_fetch = base.now_utc
+    component.initial_training_done = True
+    component.model_valid = True
+    component.last_train_time = base.now_utc
+    component.current_predictions = {0: 1.0}
+    if recent is None:
+        recent = {minute: energy for minute, energy in component.load_data.items() if minute < HA_MINUTES}
+    component._fetch_load_data = AsyncMock(side_effect=lambda: (dict(recent), 10, 5.0, None, None, None, None))
+    component._do_training = AsyncMock()
+    component._get_predictions = Mock(return_value={})
+    component._publish_entity = Mock()
+    _run_async(component.save_database_history())
+    with open(component.model_filepath, "wb") as handle:
+        handle.write(b"model")
+    return component
+
+
+def _choose(component, option):
+    """Choose an option on the reset select and let the next run() act on it."""
+    _run_async(component.select_event(RESET_SELECT, option))
+    assert component.base.entities[RESET_SELECT]["state"] == option
+    assert _run_async(component.run(seconds=60, first=False)) is True
+    assert component.base.entities[RESET_SELECT]["state"] == "Off"
+    assert not any("failed" in message for message in component.base.log_messages), component.base.log_messages
+
+
+def _saved_load(component):
+    """The minutes of load in the history file, as a restart would read them."""
+    with np.load(component.database_filepath, allow_pickle=False) as data:
+        return {int(index) * PREDICT_STEP for index in np.nonzero(~np.isnan(data["load"]))[0]}
+
+
+def _stored_days(minutes):
+    """The local days with any of these load_data keys."""
+    return {_local_start(minute).date() for minute in minutes}
+
+
+def _assert_retrained(component):
+    """The model, its file and its forecast are gone and an initial training was started."""
+    assert component.initial_training_done is False and component.model_valid is False and component.last_train_time is None
+    assert component.current_predictions == {}
+    assert not os.path.exists(component.model_filepath)
+    component._do_training.assert_awaited_once_with(True)
+
+
+def _assert_model_kept(component):
+    """The model and its file are untouched and no training was started."""
+    assert component.initial_training_done is True
+    assert component.last_train_time == component.now_utc
+    assert component.current_predictions == {0: 1.0}
+    assert os.path.exists(component.model_filepath)
+    assert component._do_training.await_count == 0
+
+
+def _test_reset_select():
+    """The select is published with its options, takes only its own valid options, and is put back to Off."""
+    component = _make_reset_component("reset_select")
+    entities = component.base.entities
+    before = dict(component.load_data)
+    _run_async(component.run(seconds=0, first=True))
+    assert entities[RESET_SELECT]["state"] == "Off"
+    assert entities[RESET_SELECT]["attributes"]["options"] == ["Off", "Retrain from scratch", "List unusual days", "Remove unusual days", "Remove days older than HA's history", "Reset history and model"]
+
+    # Published again later, as Home Assistant forgets it when it restarts
+    del entities[RESET_SELECT]
+    _run_async(component.run(seconds=60, first=False))
+    assert RESET_SELECT not in entities
+    _run_async(component.run(seconds=1800, first=False))
+    assert entities[RESET_SELECT]["state"] == "Off"
+
+    # Only an option of this select is taken
+    _run_async(component.select_event("select.predbat_load_ml_other", "Reset history and model"))
+    _run_async(component.select_event(RESET_SELECT, "Reset everything"))
+    _run_async(component.select_event(RESET_SELECT, None))
+    assert not component.reset_requests and entities[RESET_SELECT]["state"] == "Off"
+    assert any("Reset everything is not an option" in message for message in component.base.log_messages)
+
+    # Choosing one changes nothing until run() acts on it, which it doesn't on a first run, and Off withdraws it
+    _run_async(component.select_event(RESET_SELECT, "Reset history and model"))
+    _run_async(component.run(seconds=0, first=True))
+    assert entities[RESET_SELECT]["state"] == "Reset history and model"
+    _run_async(component.select_event(RESET_SELECT, "Off"))
+    _run_async(component.run(seconds=60, first=False))
+    assert entities[RESET_SELECT]["state"] == "Off"
+    assert component.load_data == before
+    _assert_model_kept(component)
+
+    # A failure is logged, and still puts the select back to Off
+    component._do_reset = AsyncMock(side_effect=ValueError("broken"))
+    _run_async(component.select_event(RESET_SELECT, "List unusual days"))
+    _run_async(component.run(seconds=60, first=False))
+    assert entities[RESET_SELECT]["state"] == "Off" and not component.reset_requests
+    assert any("'List unusual days' failed" in message and "broken" in message for message in component.base.log_messages)
+
+
+def _test_reset_retrain():
+    """Retrain from scratch discards the model and trains again on the same history."""
+    component = _make_reset_component("reset_retrain")
+    before = dict(component.load_data)
+    _choose(component, "Retrain from scratch")
+    _assert_retrained(component)
+    assert component.load_data == before
+    assert _saved_load(component) == set(before)
+
+
+def _test_reset_list_unusual():
+    """List unusual days names the days that would be removed and why, and leaves the history, its file and the model alone."""
+    component = _make_reset_component("reset_list_unusual")
+    before = dict(component.load_data)
+    component.save_database_history = AsyncMock()
+    _choose(component, "List unusual days")
+    assert component.load_data == before
+    assert component.save_database_history.await_count == 0
+    _assert_model_kept(component)
+
+    listed = [message for message in component.base.log_messages if "Unusual day " in message]
+    assert len(listed) == 2, listed
+    assert "Mon 2026-11-02" in listed[0] and "because of the day's total" in listed[0], listed
+    assert "Fri 2026-10-30" in listed[1] and "45.28 kWh (typical 15.84), 7.36 kWh in the hour from 0" in listed[1], listed
+    assert "because of 01:00, 02:00, 03:00, 04:00, the day's total" in listed[1], listed
+    kept = [message for message in component.base.log_messages if "still inside Home Assistant's history" in message]
+    assert len(kept) == 1 and kept[0].endswith(": 2026-11-17"), kept
+
+    assert len(component.base.notifications) == 1
+    notification = component.base.notifications[0]
+    assert notification.startswith("Predbat: Load ML: 2 unusual days in the stored load history\n")
+    assert "2026-11-02" in notification and "2026-10-30" in notification and "2026-10-28" not in notification
+
+    # A long list is cut short in the notification only
+    component = _make_reset_component("reset_list_unusual", load=_stored_load(40, faulty=[CAR_DAY - timedelta(days=days) for days in range(12)]))
+    _choose(component, "List unusual days")
+    assert len([message for message in component.base.log_messages if "Unusual day " in message]) == 12
+    assert component.base.notifications[0].count("\n") == 11 and component.base.notifications[0].endswith("and 2 more, see the log")
+
+
+def _test_reset_remove_unusual():
+    """Remove unusual days drops the car-like and mis-scaled days but not a busy one, and the next saves don't write them back."""
+    component = _make_reset_component("reset_remove_unusual")
+    before = dict(component.load_data)
+    assert {CAR_DAY, SCALED_DAY} <= _stored_days(_saved_load(component))
+    _choose(component, "Remove unusual days")
+    _assert_retrained(component)
+    assert component.base.notifications == []
+
+    kept = {minute: energy for minute, energy in before.items() if _local_start(minute).date() not in (CAR_DAY, SCALED_DAY)}
+    assert component.load_data == kept
+    assert {BUSY_DAY, RECENT_CAR_DAY} <= _stored_days(kept)
+    assert _saved_load(component) == set(kept)
+    # Training leaves the gaps out, rather than learning days without any load
+    targets = component.predictor._create_dataset(component.load_data, component.now_utc)[1]
+    assert len(targets) > 0 and targets.min() > 0
+
+    # Nor do they come back with a later fetch and save, or a restart
+    component.last_train_time = component.now_utc
+    component.initial_training_done = True
+    _run_async(component.run(seconds=1800, first=False))
+    assert _saved_load(component) == set(kept)
+    restarted = LoadMLComponent(component.base, load_ml_enable=True, load_ml_database_days=90)
+    _run_async(restarted.load_database_history())
+    assert set(restarted.load_data) == set(kept)
+
+    # They were saved as soon as they were removed, not only once training had finished
+    component = _make_reset_component("reset_remove_unusual")
+    component._do_training = AsyncMock(side_effect=ValueError("stopped"))
+    _run_async(component.select_event(RESET_SELECT, "Remove unusual days"))
+    _run_async(component.run(seconds=60, first=False))
+    assert _saved_load(component) == set(kept)
+
+
+def _test_reset_remove_old():
+    """Remove days older than HA's history keeps only what the last fetch read, after a full fetch, in every channel."""
+    component = _make_reset_component("reset_remove_old")
+    component.startup_fetch_days = 2
+    _choose(component, "Remove days older than HA's history")
+    _assert_retrained(component)
+    recent = set(range(0, HA_MINUTES, PREDICT_STEP))
+    assert component.startup_fetch_days is None
+    assert set(component.load_data) == recent
+    assert set(component.pv_data) == recent | {-5}
+    assert set(component.temperature_data) == recent and set(component.import_rates_data) == recent
+    assert component.export_rates_data is None
+    assert component.load_data_age_days == 9
+    assert _saved_load(component) == recent
+
+
+def _test_reset_all():
+    """Reset history and model removes both files and starts again from what Home Assistant still has."""
+    component = _make_reset_component("reset_all")
+    _choose(component, "Reset history and model")
+    _assert_retrained(component)
+    recent = set(range(0, HA_MINUTES, PREDICT_STEP))
+    assert set(component.load_data) == recent and component.pv_data is None and component.temperature_data is None
+    assert _saved_load(component) == recent
+
+    # With Home Assistant unavailable the old history is gone from memory and from disk just the same
+    component = _make_reset_component("reset_all")
+    component._fetch_load_data = AsyncMock(return_value=(None, 0, 0, None, None, None, None))
+    _run_async(component.select_event(RESET_SELECT, "Reset history and model"))
+    _run_async(component.run(seconds=60, first=False))
+    assert component.load_data is None and component.data_ready is False and component.load_data_age_days == 0
+    assert not os.path.exists(component.database_filepath) and not os.path.exists(component.model_filepath)
+
+
+def _test_reset_nothing_to_do():
+    """A good model isn't thrown away when no days are removed, and no days are when Home Assistant's history can't be read."""
+    clean = _stored_load(faulty=())
+    component = _make_reset_component("reset_nothing_to_do", load=dict(clean))
+    _choose(component, "Remove unusual days")
+    assert component.load_data == clean
+    assert any("No unusual days in the stored load history" in message for message in component.base.log_messages)
+    _assert_model_kept(component)
+
+    component = _make_reset_component("reset_nothing_to_do", load=dict(clean), recent=clean)
+    _choose(component, "Remove days older than HA's history")
+    assert component.load_data == clean
+    assert any("No stored days are older" in message for message in component.base.log_messages)
+    _assert_model_kept(component)
+
+    for option in ("List unusual days", "Remove unusual days", "Remove days older than HA's history"):
+        component = _make_reset_component("reset_nothing_to_do")
+        component.fetched_history_minutes = HA_MINUTES  # from an earlier fetch
+        component._fetch_load_data = AsyncMock(return_value=(None, 0, 0, None, None, None, None))
+        before = dict(component.load_data)
+        _run_async(component.select_event(RESET_SELECT, option))
+        _run_async(component.run(seconds=60, first=False))
+        assert component.load_data == before
+        assert any("'{}' did nothing".format(option) in message for message in component.base.log_messages)
+        _assert_model_kept(component)
+
+
+def _test_unusual_days_few_days():
+    """With under a week of history nothing is typical yet, so no day is unusual."""
+    component = _make_reset_component("unusual_days_few_days", load=_stored_load(6, faulty=(RECENT_CAR_DAY,)))
+    assert component._find_unusual_days() == []
+    assert any("Fewer than 7 full days" in message for message in component.base.log_messages)
+    component = _make_reset_component("unusual_days_few_days", load=_stored_load(9, faulty=(RECENT_CAR_DAY,)))
+    assert [day["date"] for day in component._find_unusual_days()] == [RECENT_CAR_DAY]

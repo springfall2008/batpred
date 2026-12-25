@@ -21,6 +21,7 @@ every 30 minutes.
 
 import asyncio
 import os
+from collections import deque
 from datetime import datetime, timezone, timedelta
 from component_base import ComponentBase
 from utils import get_now_from_cumulative, dp2, dp4, minute_data, load_exclude_entity_ids, load_exclude_split
@@ -35,6 +36,26 @@ PREDICTION_INTERVAL_SECONDS = 30 * 60  # 30 minutes between predictions
 
 # Database schema version - increment when the saved format changes to force a clean rebuild
 DATABASE_VERSION = 1
+
+# Options of select.<prefix>_load_ml_reset, each acted on once before the select returns to Off
+RESET_OFF = "Off"
+RESET_RETRAIN = "Retrain from scratch"
+RESET_LIST_UNUSUAL = "List unusual days"
+RESET_REMOVE_UNUSUAL = "Remove unusual days"
+RESET_REMOVE_OLD = "Remove days older than HA's history"
+RESET_ALL = "Reset history and model"
+RESET_OPTIONS = [RESET_OFF, RESET_RETRAIN, RESET_LIST_UNUSUAL, RESET_REMOVE_UNUSUAL, RESET_REMOVE_OLD, RESET_ALL]
+
+# A stored day is unusual when an hour of it, or its total, is above the typical (median) value by more than both the
+# floor, so a quiet house isn't over-flagged, and UNUSUAL_SPREADS times the usual day-to-day spread
+UNUSUAL_HOUR_FLOOR_KWH = 5.0  # Above a big family meal, below an hour of 7 kW car charging
+UNUSUAL_DAY_FLOOR_KWH = 10.0
+UNUSUAL_SPREADS = 4.0
+UNUSUAL_MIN_DAYS = 7  # Fewer days than this with data for an hour, or fewer full days, is too few to say what is typical
+UNUSUAL_NOTIFY_DAYS = 10  # Most days named in a notification, the log has them all
+STEPS_PER_HOUR = 60 // PREDICT_STEP
+UNUSUAL_MIN_HOUR_STEPS = STEPS_PER_HOUR // 2  # An hour with less data than this is not judged
+UNUSUAL_MIN_DAY_STEPS = 24 * STEPS_PER_HOUR * 9 // 10  # A day with less data than this, such as today, has no say in the typical total
 
 
 class LoadMLComponent(ComponentBase):
@@ -109,6 +130,10 @@ class LoadMLComponent(ComponentBase):
         self.last_data_fetch = None
         # Days the first fetch after loading the saved history needs, None for a full fetch
         self.startup_fetch_days = None
+        # Minutes of load history the last successful fetch read from Home Assistant
+        self.fetched_history_minutes = 0
+        # Options chosen on the reset select, waiting for run() to act on them
+        self.reset_requests = deque()
         # The load_exclude_energy sensors last logged as removed, so the line is logged again only when they change
         self.load_exclude_logged = None
         self.load_ml_calculating = False
@@ -321,6 +346,243 @@ class LoadMLComponent(ComponentBase):
     def iboost_subtract_active(self):
         """True when iBoost/diverter energy is to be subtracted from load history, re-read so a switch change is picked up without a restart."""
         return bool(self.get_arg("iboost_energy_subtract", True) and self.get_arg("iboost_energy_today", default=None, indirect=False))
+
+    def discard_model(self):
+        """Forget the trained model, so the next training starts afresh rather than fine-tuning weights learnt from other data."""
+        self.predictor = LoadPredictor(log_func=self.log, learning_rate=self.ml_learning_rate, max_load_kw=self.ml_max_load_kw, weight_decay=self.ml_weight_decay, dropout_rate=self.ml_dropout_rate)
+        self.initial_training_done = False
+        self.model_valid = False
+        self.model_status = "not_initialized"
+        self.last_train_time = None
+
+    def _publish_reset_select(self, option):
+        """Publish the reset select showing option."""
+        self.dashboard_item(
+            "select." + self.prefix + "_load_ml_reset",
+            state=option,
+            attributes={"options": RESET_OPTIONS, "friendly_name": "ML Load Reset", "icon": "mdi:database-refresh"},
+            app="load_ml",
+        )
+
+    async def select_event(self, entity_id, value):
+        """
+        Queue the option chosen on the reset select for run() to act on, within a minute or once the current training ends.
+
+        This is called on another thread, and a training in progress would finish by marking the model it trained on the
+        old history as good, so nothing is changed here. Choosing Off drops anything still waiting.
+        """
+        if entity_id != "select." + self.prefix + "_load_ml_reset":
+            return
+        if value not in RESET_OPTIONS:
+            self.log("Warn: ML Component: {} is not an option of {}".format(value, entity_id))
+            return
+        # Published before it is queued, so run() can't have set the select back to Off already
+        self._publish_reset_select(value)
+        if value == RESET_OFF:
+            self.reset_requests.clear()
+        else:
+            self.reset_requests.append(value)
+
+    async def _process_reset_requests(self):
+        """Act on every option waiting from the reset select, then return it to Off."""
+        while True:
+            try:
+                option = self.reset_requests.popleft()
+            except IndexError:
+                break
+            self.log("ML Component: '{}' was chosen on the reset select".format(option))
+            try:
+                await self._do_reset(option)
+            except Exception:
+                self.log("Error: ML Component: '{}' failed: {}".format(option, traceback.format_exc()))
+        self._publish_reset_select(RESET_OFF)
+
+    async def _do_reset(self, option):
+        """
+        Act on one option of the reset select.
+
+        The in-memory data is changed and then saved, as every save writes all of it back over the file. When the model is
+        discarded, run() goes straight on to train a new one.
+        """
+        if option in (RESET_LIST_UNUSUAL, RESET_REMOVE_UNUSUAL, RESET_REMOVE_OLD):
+            # These depend on how far back Home Assistant's history goes, so read all of it
+            self.startup_fetch_days = None
+            self.fetched_history_minutes = 0
+            await self._do_fetch()
+            if not self.fetched_history_minutes:
+                self.log("Warn: ML Component: '{}' did nothing, as the load history could not be read from Home Assistant".format(option))
+                return
+
+        async with self.data_lock:
+            if option == RESET_LIST_UNUSUAL:
+                self._report_unusual_days()
+                return
+            if option == RESET_REMOVE_UNUSUAL and not self._remove_unusual_days():
+                return
+            if option == RESET_REMOVE_OLD and not self._remove_old_history():
+                return
+            if option == RESET_ALL:
+                self._clear_history()
+            elif option != RESET_RETRAIN and self.load_ml_database_days:
+                await self.save_database_history()
+
+            self.discard_model()
+            self.current_predictions = {}
+            self._delete_file(self.model_filepath)
+        self.log("ML Component: Discarded the model, it will be trained from scratch")
+
+    def _delete_file(self, filepath):
+        """Delete a saved file if there is one."""
+        if filepath and os.path.exists(filepath):
+            try:
+                os.remove(filepath)
+            except OSError as e:
+                self.log("Warn: ML Component: Unable to delete {}: {}".format(filepath, e))
+
+    def _clear_history(self):
+        """Forget all of the stored history, in memory and on disk."""
+        self.load_data = None
+        self.pv_data = None
+        self.temperature_data = None
+        self.import_rates_data = None
+        self.export_rates_data = None
+        self.load_data_age_days = 0
+        self.data_ready = False
+        self.last_data_fetch = None
+        self.startup_fetch_days = None
+        self._delete_file(self.database_filepath)
+        self.log("ML Component: Discarded the stored history")
+
+    def _remove_old_history(self):
+        """Drop the history from before the last fetch's, returning whether there was any."""
+        limit = self.fetched_history_minutes
+        if max(self.load_data) < limit:
+            self.log("ML Component: No stored days are older than Home Assistant's history ({:.1f} days), so nothing was removed".format(limit / (24 * 60)))
+            return False
+
+        def recent(channel):
+            """The part of a channel dict Home Assistant can still give again, with any forecast (negative keys)."""
+            return {minute: value for minute, value in channel.items() if minute < limit} if channel else channel
+
+        old_age_days = self.load_data_age_days
+        self.load_data = recent(self.load_data)
+        self.pv_data = recent(self.pv_data)
+        self.temperature_data = recent(self.temperature_data)
+        self.import_rates_data = recent(self.import_rates_data)
+        self.export_rates_data = recent(self.export_rates_data)
+        self._recompute_age_days()
+        self.log("ML Component: Removed the days older than Home Assistant's history, leaving {} of {} days".format(self.load_data_age_days, old_age_days))
+        return True
+
+    def _remove_unusual_days(self):
+        """Drop the load of the days _report_unusual_days() lists, returning whether there were any. Training skips the gaps this leaves."""
+        unusual_days = self._report_unusual_days(removing=True)
+        for day in unusual_days:
+            for minute in day["old_minutes"]:
+                del self.load_data[minute]
+        self._recompute_age_days()
+        return bool(unusual_days)
+
+    def _report_unusual_days(self, removing=False):
+        """Log the unusual days that can be removed, and why, and return them. They are also notified, unless being removed."""
+        unusual_days = self._find_unusual_days()
+        old_days = [day for day in unusual_days if day["old_minutes"]]
+        lines = []
+        for day in old_days:
+            lines.append(
+                "{}: {} kWh (typical {}), {} kWh in the hour from {:02d}:00 (typical {})".format(
+                    day["date"].strftime("%a %Y-%m-%d"), dp2(day["total"]), "unknown" if day["typical_total"] is None else dp2(day["typical_total"]), dp2(day["hour_kwh"]), day["hour"], dp2(day["typical_hour_kwh"])
+                )
+            )
+            self.log("ML Component: {} {}, because of {}".format("Removing unusual day" if removing else "Unusual day", lines[-1], day["reason"]))
+
+        summary = "{} unusual {} {} the stored load history".format(len(old_days) or "No", "day" if len(old_days) == 1 else "days", "removed from" if removing and old_days else "in")
+        self.log("ML Component: {}".format(summary))
+        kept = [day["date"].isoformat() for day in unusual_days if not day["old_minutes"]]
+        if kept:
+            self.log("Warn: ML Component: These days are also unusual, but are still inside Home Assistant's history and would only be read again. If their load is wrong, check the sensors in apps.yaml: {}".format(", ".join(kept)))
+        if not removing:
+            if len(lines) > UNUSUAL_NOTIFY_DAYS:
+                lines = lines[:UNUSUAL_NOTIFY_DAYS] + ["and {} more, see the log".format(len(lines) - UNUSUAL_NOTIFY_DAYS)]
+            self.call_notify("{}: Load ML: {}".format(self.prefix.capitalize(), "\n".join([summary] + lines)))
+        return old_days
+
+    @staticmethod
+    def _unusual_limit(values, floor):
+        """Return the typical value and the level above which a value is unusual, or (None, None) with too few values to say."""
+        if len(values) < UNUSUAL_MIN_DAYS:
+            return None, None
+        typical = float(np.median(values))
+        # The median absolute deviation, scaled to match a standard deviation: a few faulty days barely move either median
+        spread = 1.4826 * float(np.median(np.abs(np.array(values) - typical)))
+        return typical, typical + max(floor, UNUSUAL_SPREADS * spread)
+
+    def _load_by_day(self):
+        """
+        Group the stored load by local calendar day.
+
+        Returns:
+            Dict of {date: {"minutes": its load_data keys, "total": kWh, "hours": {hour: kWh}}}, hours with too little data left out
+        """
+        # In UTC, as subtracting from a local time gives the wrong time across a clock change
+        now_utc = (self.last_data_fetch or self.now_utc).astimezone(timezone.utc)
+        days = {}
+        for minute, energy in self.load_data.items():
+            # The energy is that used in the PREDICT_STEP minutes up to this many minutes ago
+            start = (now_utc - timedelta(minutes=minute + PREDICT_STEP)).astimezone(self.local_tz)
+            day = days.setdefault(start.date(), {"minutes": [], "total": 0.0, "hours": {}})
+            day["minutes"].append(minute)
+            day["total"] += energy
+            day["hours"].setdefault(start.hour, []).append(energy)
+        for day in days.values():
+            # As a rate, so that the repeated hour when the clocks go back isn't counted twice
+            day["hours"] = {hour: sum(steps) / len(steps) * STEPS_PER_HOUR for hour, steps in day["hours"].items() if len(steps) >= UNUSUAL_MIN_HOUR_STEPS}
+        return days
+
+    def _find_unusual_days(self):
+        """
+        Find the stored days whose load is far above the typical level, newest first.
+
+        Each day is judged on its total and on each of its hours, against the same hour of the other days.
+
+        Returns:
+            List of dicts: date, total and typical_total (kWh, None if unknown), the hour furthest above its typical level with its
+            hour_kwh and typical_hour_kwh, the reason, and old_minutes, the load_data keys older than Home Assistant's history
+        """
+        days = self._load_by_day()
+        typical_total, total_limit = self._unusual_limit([day["total"] for day in days.values() if len(day["minutes"]) >= UNUSUAL_MIN_DAY_STEPS], UNUSUAL_DAY_FLOOR_KWH)
+        if typical_total is None:
+            self.log("Warn: ML Component: Fewer than {} full days of load history are stored, too few to judge a day's total".format(UNUSUAL_MIN_DAYS))
+        hour_limits = {}
+        for hour in range(24):
+            typical, limit = self._unusual_limit([day["hours"][hour] for day in days.values() if hour in day["hours"]], UNUSUAL_HOUR_FLOOR_KWH)
+            if typical is not None:
+                hour_limits[hour] = (typical, limit)
+
+        unusual_days = []
+        for date in sorted(days, reverse=True):
+            total = days[date]["total"]
+            hours = {hour: energy for hour, energy in days[date]["hours"].items() if hour in hour_limits}
+            if not hours:
+                continue
+            reasons = ["{:02d}:00".format(hour) for hour in sorted(hours) if hours[hour] > hour_limits[hour][1]]
+            if total_limit is not None and total > total_limit:
+                reasons.append("the day's total")
+            if reasons:
+                worst = max(hours, key=lambda hour: hours[hour] - hour_limits[hour][0])  # pylint: disable=cell-var-from-loop
+                unusual_days.append(
+                    {
+                        "date": date,
+                        "total": total,
+                        "typical_total": typical_total,
+                        "hour": worst,
+                        "hour_kwh": hours[worst],
+                        "typical_hour_kwh": hour_limits[worst][0],
+                        "reason": ", ".join(reasons),
+                        "old_minutes": [minute for minute in days[date]["minutes"] if minute >= self.fetched_history_minutes],
+                    }
+                )
+        return unusual_days
 
     async def _fetch_load_data(self):
         """
@@ -671,6 +933,7 @@ class LoadMLComponent(ComponentBase):
         self.import_rates_data = self._merge_channel(self.import_rates_data, import_rates_data) if import_rates_data else self.import_rates_data
         self.export_rates_data = self._merge_channel(self.export_rates_data, export_rates_data) if export_rates_data else self.export_rates_data
         self._recompute_age_days()
+        self.fetched_history_minutes = max(load_data) + PREDICT_STEP
         self.load_minutes_now = load_minutes_now
         self.load_minutes_now_time = self.now_utc
         self.last_data_fetch = self.now_utc
@@ -793,6 +1056,13 @@ class LoadMLComponent(ComponentBase):
         if not self.ml_enable:
             self.api_started = True
             return True
+
+        # Not on the first run, which loads the saved history they act on
+        if self.reset_requests and not first:
+            await self._process_reset_requests()
+        elif not self.reset_requests and (first or (seconds % PREDICTION_INTERVAL_SECONDS) == 0):
+            # Again every so often, as Home Assistant forgets the select when it restarts
+            self._publish_reset_select(RESET_OFF)
 
         # Determine if training is needed
         is_initial = not self.initial_training_done

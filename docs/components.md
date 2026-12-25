@@ -445,6 +445,8 @@ ML load predictions are published to:
 
 Predbat automatically uses these predictions when making battery charge/discharge decisions.
 
+`select.predbat_load_ml_reset` repairs or resets the stored history and model, see [Repairing or resetting the history and model](load-ml.md#repairing-or-resetting-the-history-and-model).
+
 #### For more information (load_ml)
 
 See the comprehensive [ML Load Prediction documentation](load-ml.md) for:
