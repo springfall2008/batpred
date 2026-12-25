@@ -5502,7 +5502,13 @@ class Octopus:
             if running is not None:
                 source, end_minutes = running
                 held_until[period_start] = self.midnight_utc + timedelta(minutes=end_minutes)
-            if (running is not None or period_start in held) and self.octopus_car_charging_reading(car_n, period_minute, load=now is None) is True:
+            charging = self.octopus_car_charging_reading(car_n, period_minute, load=now is None) is True
+            if charging and not self.octopus_dispatch_tail(held, period_minute, minute_exact):
+                # Whether or not a dispatch is listed for it: Octopus bills a dispatch half hour off-peak whole once the car has drawn in it,
+                # and one the planned sensor dropped is judged on this (octopus_period_drawn()). Not in the tail of the half hour before,
+                # where the sensor still shows the car that has stopped at the boundary as charging
+                self.octopus_drawn_seen[car_n] = period_start
+            if (running is not None or period_start in held) and charging:
                 held_charged.add(period_start)
             # A fetch that never reached this car is not an empty supplier response.
             if running is None and car_n in self.octopus_slots_planned and self.octopus_held_withdrawn(car_n, period_start, planned, minute_exact):
@@ -5878,12 +5884,28 @@ class Octopus:
         """
         return (self.minutes_now // 30 + 1) * 30
 
-    def octopus_surplus_changed(self, previous):
+    def octopus_surplus_refresh(self):
+        """
+        Recompute octopus_surplus for this cycle and return whether it differs from the previous cycle's, so the plan must be
+        recomputed (octopus_surplus_changed()). The half hour it was computed in is kept for that comparison.
+        """
+        previous = self.octopus_surplus
+        previous_period = self.octopus_surplus_period
+        self.octopus_surplus = self.octopus_surplus_minutes()
+        self.octopus_surplus_period = (self.minutes_now // 30) * 30
+        return self.octopus_surplus_changed(previous, previous_period)
+
+    def octopus_surplus_changed(self, previous, previous_period=None):
         """
         Whether this cycle's surplus differs from the previous cycle's, so the plan must be recomputed. Only the
         part of the previous surplus still ahead is compared, so time passing alone isn't a change.
+
+        When previous was computed in this same half hour (previous_period, its start minute) the current half hour is
+        compared as well: the dispatches the planned sensor drops are stripped from it while no car has drawn in it
+        (octopus_period_drawn()), so a draw seen later puts its dispatch rate back and the plan must follow.
         """
-        start = self.octopus_surplus_from()
+        period = (self.minutes_now // 30) * 30
+        start = period if previous_period == period else self.octopus_surplus_from()
         return {minute for minute in previous if minute >= start} != {minute for minute in self.octopus_surplus if minute >= start}
 
     def octopus_skipped_dispatch_minutes(self):
@@ -5930,11 +5952,22 @@ class Octopus:
 
     def octopus_period_drawn(self, car_n):
         """
-        Whether car_n has drawn power in the current half hour, which Octopus then bills off-peak whole: it is
-        held as a running dispatch (octopus_held_update()), or the car is charging now.
+        Whether car_n has drawn power in the current half hour, which Octopus then bills off-peak whole, even
+        if it has stopped since: it is held as a running dispatch or was seen charging while held
+        (octopus_held_update()), the car is charging now (octopus_car_charging_reading(), which also reads the CT
+        clamp load) outside the tail of the half hour before (octopus_dispatch_tail()), or it was seen charging earlier in the half hour. A draw seen here is remembered for the rest
+        of the half hour in octopus_drawn_seen, as octopus_held_update() does on every 15 second poll.
         """
-        period_start = self.midnight_utc + timedelta(minutes=(self.minutes_now // 30) * 30)
-        return period_start in self.octopus_slots_held.get(car_n, {}) or (car_n < len(self.car_charging_now) and self.car_charging_now[car_n])
+        period_minute = (self.minutes_now // 30) * 30
+        period_start = self.midnight_utc + timedelta(minutes=period_minute)
+        held = self.octopus_slots_held.get(car_n, {})
+        if (
+            period_start in held
+            or period_start in self.octopus_slots_held_charged.get(car_n, set())
+            or (not self.octopus_dispatch_tail(held, period_minute) and ((car_n < len(self.car_charging_now) and self.car_charging_now[car_n]) or self.octopus_car_charging_reading(car_n, period_minute) is True))
+        ):
+            self.octopus_drawn_seen[car_n] = period_start
+        return self.octopus_drawn_seen.get(car_n) == period_start
 
     def octopus_surplus_minutes(self):
         """

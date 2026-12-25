@@ -2091,10 +2091,9 @@ class Fetch:
             rate_import_base, self.rate_min_base, self.rate_max_base = self.rate_base_min_max(import_rates)
             self.rate_import_base = PackedRates.pack(rate_import_base)
             del rate_import_base
-            previous_surplus = self.octopus_surplus
-            self.octopus_surplus = self.octopus_surplus_minutes()
+            surplus_changed = self.octopus_surplus_refresh()
             # The rates can move without the slots moving (the car's SoC changes how many half hours it needs)
-            if save and self.octopus_surplus_changed(previous_surplus):
+            if save and surplus_changed:
                 self.log("Octopus Intelligent: dispatch minutes no car needs changed to {}".format(len(self.octopus_surplus)))
                 octopus_surplus_changed = True
             import_rates = self.dynamic_load_car_strip_feed_rates(import_rates)
@@ -2860,9 +2859,6 @@ class Fetch:
             entity_id_list = entity_id_config
         else:
             entity_id_list = []
-
-        # A second sensor per car for the planned dispatches, where the one above only has a reliable
-        # record of the completed ones - see car_planned_slot_entity()
 
         # Cars whose charging plan came from Octopus Intelligent dispatch slots this cycle - used
         # below to decide which cars get a model-facing charge limit override (#4967)
