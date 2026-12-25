@@ -317,6 +317,7 @@ def run_execute_test(
     inverter_discharge_time_minutes_start=None,
     inverter_discharge_time_minutes_end=None,
     assert_battery_target_freeze=None,
+    full_hysteresis_active=False,
 ):
     if assert_immediate_charge_soc_freeze_array is None:
         assert_immediate_charge_soc_freeze_array = []
@@ -384,6 +385,8 @@ def run_execute_test(
     my_predbat.battery_rate_max_export = fleet_export_w / 1000.0 / 60.0
     my_predbat.set_reserve_enable = set_reserve_enable
     for inverter in my_predbat.inverters:
+        # Reset every scenario so a latched inverter does not leak into the next one
+        inverter.full_hysteresis_active = full_hysteresis_active
         inverter.charge_start_time_minutes = inverter_charge_time_minutes_start
         inverter.charge_end_time_minutes = inverter_charge_time_minutes_end
         if inverter_discharge_time_minutes_start is not None:
@@ -3004,6 +3007,28 @@ def run_execute_tests(my_predbat):
         assert_charge_end_time_minutes=my_predbat.minutes_now + 60,
         assert_charge_rate=600,
         battery_max_rate=2000,
+    )
+    if failed:
+        return failed
+
+    # Battery-full hysteresis: the same window as charge_low_power2a, but both inverters are latched at
+    # full, so live control must command 0W rather than 600W (the PR's live-control claim)
+    failed |= run_execute_test(
+        my_predbat,
+        "charge_low_power2a_full_hysteresis",
+        charge_window_best=charge_window_best,
+        charge_limit_best=charge_limit_best,
+        assert_charge_time_enable=True,
+        soc_kw=9,
+        set_charge_window=True,
+        set_export_window=True,
+        set_charge_low_power=True,
+        assert_status="Charging",
+        assert_charge_start_time_minutes=-1,
+        assert_charge_end_time_minutes=my_predbat.minutes_now + 60,
+        assert_charge_rate=0,
+        battery_max_rate=2000,
+        full_hysteresis_active=True,
     )
     if failed:
         return failed
