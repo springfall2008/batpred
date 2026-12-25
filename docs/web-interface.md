@@ -487,6 +487,13 @@ The Plan page's debug columns follow **HTML Plan Debug** (`switch.predbat_plan_d
 
 The **Status Notify** switch on the Dashboard status card is `switch.predbat_set_status_notify`. It turns on and off the notifications Predbat sends when it changes state, such as Charging or Exporting.
 
+### Check that Predbat is running normally
+
+The status card at the top of the modern Dashboard shows Predbat's current state and its detail, such as the target SoC. Hover over them for any extra information Predbat recorded with the status.
+
+- **(unhealthy)** after the status means Predbat isn't running normally, for example because a component has stopped or no run has finished for 15 minutes. Check **Components** and the **Log** for the cause. After a restart it isn't shown until the first run finishes, or for 15 minutes.
+- **Config** shows how many errors Predbat found in `apps.yaml`. Select it to open **Apps**, which lists them. While there are any, a warning triangle linking to **Apps** also shows in the menu on every page, and in the bar at the top of the screen on phones.
+
 ### Compare tariffs in the modern interface
 
 The **Compare** page's **Last compared** column shows when each tariff's results were calculated. If an entry in `compare_list` can't be used, for example because it has no `id` or repeats another tariff's, the page lists it under **Skipped tariffs** with the reason.

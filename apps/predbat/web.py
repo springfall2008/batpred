@@ -109,6 +109,7 @@ from const import (
     BATTERY_RATE_GRID_UNKNOWN_TEMP,
 )
 
+STARTUP_GRACE_MINUTES = 15  # /api/status: how long after a start Predbat may go without finishing a run before it counts as unhealthy
 CURVE_EVIDENCE_DAYS = 90  # Curves page: evidence segments up to this old are drawn on the grids
 CURVE_TEMPERATURE_MARGIN = 5  # Curves page: the grids are drawn this many degrees either side of the evidence
 PLOTLY_GL3D_URL = "https://cdn.jsdelivr.net/npm/plotly.js-gl3d-dist-min@2.35.2/plotly-gl3d.min.js"  # loaded on the Curves page only
@@ -1594,11 +1595,7 @@ class WebInterface(ComponentBase):
         text += "<h2>Status</h2>\n"
         text += "<table>\n"
 
-        try:
-            is_running = self.base.is_running()
-        except Exception as e:
-            self.log("Error checking if Predbat is running: {}".format(e))
-            is_running = False
+        is_running = self.check_is_running()
 
         status_entity = self.prefix + ".status"
         last_updated = self.get_state_wrapper(status_entity, attribute="last_updated", default=None)
@@ -3082,6 +3079,40 @@ chart.render();
         else:
             return web.Response(content_type="application/json", text='{"result": "error"}')
 
+    def check_is_running(self):
+        """
+        Whether Predbat is running normally; a check that fails is logged and counts as not running.
+        """
+        try:
+            return self.base.is_running()
+        except Exception as e:
+            self.log("Error checking if Predbat is running: {}".format(e))
+            return False
+
+    def get_health(self, last_updated):
+        """
+        True when Predbat is running normally, False when it isn't, None when it is still starting.
+
+        After a restart the status sensor keeps the previous run's state until the first run records a
+        new one, so is_running() is False without anything being wrong. That is only allowed for
+        STARTUP_GRACE_MINUTES, so a start that never completes a run is still reported.
+
+        last_updated is the status sensor's own last_updated attribute.
+        """
+        if self.check_is_running():
+            return True
+
+        started = getattr(self.base, "started_time", None)
+        if started is None:
+            return None
+        if (datetime.now(timezone.utc) - started).total_seconds() > STARTUP_GRACE_MINUTES * 60:
+            return False
+        try:
+            return None if datetime.fromisoformat(last_updated) < started else False
+        except (ValueError, TypeError):
+            # Missing, unreadable or without a time zone (as older versions wrote it), so not from this start
+            return None
+
     async def html_api_get_status(self, request):
         """
         Get current Predbat dashboard status.
@@ -3106,6 +3137,8 @@ chart.render();
             status = self.get_state_wrapper(status_entity, default="Unknown")
 
             detail = self.get_state_wrapper(status_entity, attribute="detail", default="")
+
+            debug = self.get_state_wrapper(status_entity, attribute="debug", default="")
 
             last_updated = self.get_state_wrapper(status_entity, attribute="last_updated", default=None)
 
@@ -3140,6 +3173,8 @@ chart.render();
                 # Dashboard status
                 "status": status,
                 "detail": detail,
+                "debug": str(debug or ""),
+                "healthy": self.get_health(last_updated),
                 "last_updated": last_updated,
                 "last_started": last_started,
                 "version": THIS_VERSION_DISPLAY,
@@ -3435,13 +3470,7 @@ chart.render();
         Check if Predbat is running
         return error 500 if not running
         """
-        try:
-            is_running = self.base.is_running()
-        except Exception as e:
-            self.log("Error checking if Predbat is running: {}".format(e))
-            is_running = False
-
-        if is_running:
+        if self.check_is_running():
             return web.Response(content_type="application/json", text='{"result": "ok"}')
         else:
             return web.Response(status=500, content_type="application/json", text='{"result": "error"}')
