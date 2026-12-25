@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 from unittest.mock import patch
 
@@ -120,6 +121,169 @@ def _add(path, value):
 def _names(compare_list):
     """Return the name of every entry in a compare_list."""
     return [entry.get("name", "") for entry in compare_list]
+
+
+def _check_apps_display(my_predbat):
+    """Check /apps_display draws an edited value exactly as the page draws a saved one (#4008), returning the failure count."""
+    failed = 0
+    print("Test: /apps_display draws an edited value with the page's own renderer")
+    web_interface = _reset_fixture(my_predbat)
+    states = {"input_number.charge_rate": "16500.0", "sensor.battery": "55"}
+
+    def get_state(entity_id=None, attribute=None, default=None, **kwargs):
+        """Answer state lookups for the entities above, with a unit and one other attribute."""
+        if entity_id not in states:
+            return default
+        return {None: states[entity_id], "unit_of_measurement": "W", "power": "1200"}.get(attribute, default)
+
+    web_interface.get_state_wrapper = get_state
+    link = '<a href="./entity?entity_id={}">{}</a> = {}'
+    for path, value, expected in (
+        ("charge_rate", "input_number.charge_rate", link.format("input_number.charge_rate", "input_number.charge_rate", "16500.0W")),
+        ("charge_rate[1]", "sensor.battery$power", link.format("sensor.battery", "sensor.battery$power", "1200")),
+        ("charge_rate", "sensor.missing", '<span style="background-color:#FFAAAA"> sensor.missing = ? </span>'),
+        ("chat.service", "sensor.battery", "sensor.battery"),
+        ("gateway_mqtt_host", "mqtt.example.com", "mqtt.example.com"),
+        ("charge_rate", "<b>&", "&lt;b&gt;&amp;"),
+        # Free text render_type() cannot resolve still comes back as escaped text, not an error
+        ("charge_rate", "{0}<b>", "{0}&lt;b&gt;"),
+        ("charge_rate", "sensor.battery$a$b", "sensor.battery$a$b"),
+    ):
+        response = asyncio.run(web_interface.html_apps_display(FakeRequest({"path": path, "value": value})))
+        result = json.loads(response.text)
+        if not result.get("success") or result.get("html") != expected:
+            print("  ERROR: expected /apps_display of {} = {} to be {!r}, got: {}".format(path, value, expected, result))
+            failed += 1
+
+    if json.loads(asyncio.run(web_interface.html_apps_display(FakeRequest({"value": "sensor.battery"}))).text).get("success"):
+        print("  ERROR: expected /apps_display to refuse a request with no path")
+        failed += 1
+    return failed
+
+
+# A stand-in for the few browser features the /apps editor uses, then the editor driven through it
+EDITED_CELL_HARNESS = r"""
+const assert = require('node:assert');
+const LINK = '<a href="./entity?entity_id=input_number.rate">input_number.rate</a> = 5W';
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+let answers = [];
+let posted = [];
+global.confirm = () => true;
+global.fetch = (url, options) => {
+    posted.push([url, options.body.get('path'), options.body.get('value')]);
+    return new Promise((resolve) => answers.push((html) => resolve({json: async () => ({success: true, html: html})})));
+};
+
+function leaving() {
+    // Whether the page would ask before being left
+    let asked = false;
+    listeners.beforeunload({preventDefault: () => { asked = true; }});
+    return asked;
+}
+
+async function checkRow(prefix, dataset, path, edit, cancel, save, search, cellId, rowId) {
+    const row = document.getElementById(rowId);
+    const cell = document.getElementById(cellId);
+    Object.assign(row.dataset, dataset);
+    cell.innerHTML = LINK;
+
+    // An input_number opens the entity picker, and Cancel puts the link back without asking the server
+    await edit(7);
+    assert.ok(cell.innerHTML.includes('entity-dropdown-container'), prefix + ' picker should open');
+    cancel(7);
+    assert.strictEqual(cell.innerHTML, LINK, prefix + ' cancel should keep the link');
+    assert.strictEqual(posted.length, 0);
+    assert.ok(!leaving(), prefix + ' nothing to lose yet');
+
+    // Applying the value unchanged keeps the link too
+    await edit(7);
+    document.getElementById(search).value = 'input_number.rate';
+    save(7);
+    assert.strictEqual(cell.innerHTML, LINK, prefix + ' unchanged apply should keep the link');
+
+    // A new entity shows as text until the server has drawn it, and leaving now asks first
+    await edit(7);
+    document.getElementById(search).value = 'sensor.new';
+    save(7);
+    assert.strictEqual(cell.innerHTML, 'sensor.new');
+    assert.deepStrictEqual(posted.pop(), ['./apps_display', path, 'sensor.new']);
+    answers.pop()('<a>sensor.new</a> = 1');
+    await tick();
+    assert.strictEqual(cell.innerHTML, '<a>sensor.new</a> = 1', prefix + ' apply should link the new entity');
+    assert.ok(leaving(), prefix + ' pending change should be guarded');
+
+    // Cancelling a second edit goes back to the pending value, and a late answer leaves an open editor alone
+    await edit(7);
+    cancel(7);
+    assert.strictEqual(cell.innerHTML, 'sensor.new');
+    await edit(7);
+    answers.pop()('<a>sensor.new</a> = 1');
+    await tick();
+    assert.ok(cell.innerHTML.includes('entity-dropdown-container'), prefix + ' late answer closed the editor');
+
+    discardAllChanges();
+    assert.strictEqual(cell.innerHTML, LINK, prefix + ' discard should bring back the link');
+    assert.ok(!leaving());
+    posted = [];
+}
+
+async function main() {
+    await checkRow('top-level', {argName: 'charge_rate', originalValue: 'input_number.rate'}, 'charge_rate', editValue, cancelEdit, saveEntityValue, 'entity_search_7', 'value_7', 'row_7');
+    await checkRow('nested', {nestedPath: 'list[0]', nestedOriginal: 'input_number.rate'}, 'list[0]', editNestedValue, cancelNestedEdit, saveNestedEntityValue, 'nested_entity_search_7', 'nested_value_7', 'nested_row_7');
+
+    // A credential is never sent off to be drawn, and shows as escaped text
+    Object.assign(document.getElementById('row_8').dataset, {argName: 'api_key', originalValue: 'real.key', revealed: '1'});
+    const cell = document.getElementById('value_8');
+    cell.innerHTML = 'xxx';
+    await editValue(8);
+    document.getElementById('input_8').value = 'new.<key>';
+    saveValue(8);
+    assert.strictEqual(cell.innerHTML, 'new.&lt;key&gt;');
+    assert.strictEqual(posted.length, 0);
+    discardAllChanges();
+    assert.strictEqual(cell.innerHTML, 'xxx', 'discard should mask the credential again');
+}
+main().then(() => process.exit(0), (error) => { console.error(error); process.exit(1); });
+"""
+
+EDITED_CELL_DOM = r"""
+class FakeElement {
+    constructor() { this.dataset = {}; this.style = {}; this.value = ''; this.html = ''; this.classList = {add() {}, remove() {}}; }
+    set innerHTML(html) { this.html = html; }
+    get innerHTML() { return this.html; }
+    set textContent(text) { this.html = String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+    get textContent() { return this.html.replace(/<[^>]*>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'); }
+    get childNodes() { return [this.html]; }
+    replaceChildren(...nodes) { this.html = nodes.join(''); }
+    addEventListener() {}
+    appendChild() {}
+    querySelectorAll() { return []; }
+    focus() {}
+    select() {}
+}
+const elements = {};
+const listeners = {};
+global.document = {createElement: () => new FakeElement(), getElementById: (id) => elements[id] || (elements[id] = new FakeElement())};
+global.window = {addEventListener: (name, handler) => { listeners[name] = handler; }};
+"""
+
+
+def _check_edited_cell_js():
+    """Drive the /apps editor's JavaScript in Node to check an edited entity keeps its link (#4008), returning the failure count."""
+    print("Test: editing an entity on the apps page keeps its link")
+    node = shutil.which("node")
+    if not node:
+        print("Skipping the edited cell check: node is not installed")
+        return 0
+    apps_js = get_apps_js(json.dumps({"input_number.rate": {"state": "5", "unit_of_measurement": "W"}, "sensor.new": {"state": "1", "unit_of_measurement": ""}}))
+    apps_js = apps_js.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+    with open("apps_editor_test.js", "w") as handle:
+        handle.write(EDITED_CELL_DOM + apps_js + EDITED_CELL_HARNESS)
+    result = subprocess.run([node, "apps_editor_test.js"], capture_output=True, text=True, timeout=60)
+    if result.returncode != 0:
+        print("  ERROR: the edited cell check failed: {}".format(result.stderr.strip()))
+        return 1
+    return 0
 
 
 def run_web_apps_edit_tests(my_predbat):
@@ -671,11 +835,9 @@ def run_web_apps_edit_tests(my_predbat):
         if "row.dataset.revealed = '1'" not in reveal_src:
             print("  ERROR: expected revealSecretValue to mark the row as revealed")
             failed += 1
-        display_src = apps_js[apps_js.index("function getDisplayValueEntity(") :]
-        display_src = display_src[: display_src.index("\n}\n")]
-        if display_src.count("escapeHtml(") != 2:
-            print("  ERROR: expected getDisplayValueEntity to escape both of its returns, got:\n{}".format(display_src))
-            failed += 1
+
+        failed += _check_edited_cell_js()
+        failed += _check_apps_display(my_predbat)
 
     finally:
         os.chdir(original_dir)
