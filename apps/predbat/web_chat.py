@@ -20,13 +20,14 @@ import copy
 import json
 import re
 import time
+from io import StringIO
 from urllib.parse import urlsplit
 
 from aiohttp import web
 from ruamel.yaml import YAML
 
 from chat import AgentNotReadyError, ChatBusyError, PROVIDER_DEFAULT_URLS, PROVIDER_SETUP_HINTS, PROVIDERS, conversation_model_for, default_model_for, default_url_for, normalise_system_context
-from utils import ROOT_YAML_KEY, SECRET_MASK, YAML_DUMP_WIDTH
+from utils import ROOT_YAML_KEY, SECRET_MASK, YAML_DUMP_WIDTH, write_apps_yaml
 
 SSE_POLL_SECONDS = 0.1
 SSE_HEARTBEAT_SECONDS = 15
@@ -688,8 +689,9 @@ class WebChat:
             providers[entry["name"]] = target
 
         try:
-            with open(APPS_YAML_PATH, "w") as handle:
-                yaml.dump(data, handle)
+            stream = StringIO()
+            yaml.dump(data, stream)
+            write_apps_yaml(stream.getvalue(), APPS_YAML_PATH, APPS_YAML_PATH + ".backup")
         except Exception as error:
             return None, "Error writing to apps.yaml: {}".format(error)
         return chat_block, None

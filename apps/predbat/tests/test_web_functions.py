@@ -364,7 +364,7 @@ def run_compare_empty_state_tests(my_predbat, web):
     my_predbat.currency_code = "EUR"
     data = web.get_compare_data()
     my_predbat.currency_code = None
-    if data["configured"] or data["ready"] or data["tariffs"]:
+    if data["configured"] or data["ready"] or data["tariffs"] or data["problems"] != []:
         print(f"  ERROR: modern Compare API should return a clean unconfigured state")
         failed += 1
     if data.get("currency_code") != "EUR":
@@ -391,7 +391,7 @@ def run_compare_empty_state_tests(my_predbat, web):
     print("Test: a numeric compare id finds its string-keyed result, and a malformed entry doesn't break the page (#5472)")
     my_predbat.args["compare_list"] = ["not_a_dict", {"name": "No Id"}, {"id": 2024, "name": "Numeric Id Tariff"}]
     fake_comparison = MagicMock()
-    fake_comparison.get_comparison.side_effect = lambda tariff_id: {"entity_id": "predbat.compare_tariff_2024", "html": "NUMERIC_ID_PLAN"} if tariff_id == "2024" else {}
+    fake_comparison.get_comparison.side_effect = lambda tariff_id: {"entity_id": "predbat.compare_tariff_2024", "html": "NUMERIC_ID_PLAN", "raw": "NUMERIC_ID_RAW"} if tariff_id == "2024" else {}
     try:
         with patch.object(my_predbat, "comparison", fake_comparison):
             text = asyncio.run(web.html_compare(None)).text
@@ -399,6 +399,23 @@ def run_compare_empty_state_tests(my_predbat, web):
         text = None
         print(f"  ERROR: html_compare() raised {exc!r} on a compare_list with malformed entries")
         failed += 1
+
+    print("Test: the modern Compare API lists the same tariffs as the comparison ran on, and says why others were skipped (#6959)")
+    try:
+        with patch.object(my_predbat, "comparison", fake_comparison):
+            data = web.get_compare_data()
+    except Exception as exc:
+        data = None
+        print(f"  ERROR: get_compare_data() raised {exc!r} on a compare_list with malformed entries")
+        failed += 1
+    if data is not None:
+        if [(tariff["id"], tariff["name"], tariff["plan"]) for tariff in data["tariffs"]] != [("2024", "Numeric Id Tariff", "NUMERIC_ID_RAW")]:
+            print(f"  ERROR: expected only the numeric id tariff, with the result stored under '2024', got {data['tariffs']}")
+            failed += 1
+        if data.get("problems") != ["compare_list entry 1 must be a dictionary with an id and a name", "compare_list entry 2 requires a non-empty 'id'"]:
+            print(f"  ERROR: expected a problem for each skipped entry, got {data.get('problems')}")
+            failed += 1
+
     if text is not None:
         if "NUMERIC_ID_PLAN" not in text:
             print(f"  ERROR: expected the plan stored under '2024' to be shown for the numeric id")
@@ -417,6 +434,34 @@ def run_compare_empty_state_tests(my_predbat, web):
     if "compare_list entry 1 requires a non-empty" not in text:
         print(f"  ERROR: expected the page to say why the only entry was skipped")
         failed += 1
+    data = web.get_compare_data()
+    if data["configured"] or data["tariffs"] or len(data["problems"]) != 1:
+        print(f"  ERROR: modern Compare API should report the skipped entry and no tariffs, got {data}")
+        failed += 1
+
+    # -------------------------------------------------------------------------
+    print("Test: a tariff whose result was never published to an entity still renders the page (#5133)")
+
+    class _UnpublishedComparison:
+        """Stand-in for Compare holding a result it declined to publish, so there is no entity_id."""
+
+        def get_comparison(self, tariff_id):
+            """Return a stored result with no entity_id, as compare keeps for an unpublishable id."""
+            return {"cost": 123.0, "metric": 100.0, "name": "Unpublishable tariff", "date": ""}
+
+    original_comparison = my_predbat.comparison
+    my_predbat.comparison = _UnpublishedComparison()
+    my_predbat.args["compare_list"] = [{"id": "///", "name": "Unpublishable tariff"}]
+    try:
+        text = asyncio.run(web.html_compare(None)).text
+        if "Unpublishable tariff" not in text:
+            print(f"  ERROR: expected the tariff to still be listed on the Compare page")
+            failed += 1
+    except KeyError as e:
+        print(f"  ERROR: Compare page raised KeyError {e} for a stored result with no entity_id")
+        failed += 1
+    finally:
+        my_predbat.comparison = original_comparison
 
     my_predbat.args = original_args
 
@@ -732,4 +777,43 @@ def run_web_internals_css_tests(my_predbat):
             failed += 1
 
     print("**** Web internals CSS tests completed ****")
+    return failed
+
+
+def run_web_page_refresh_tests(my_predbat):
+    """Auto-refreshing classic pages reload only when visible and reachable, not by meta refresh (issue #6713)."""
+    failed = 0
+    print("**** Running web page refresh tests ****")
+
+    from web_helper import get_header_html
+
+    print("Test: a refreshing page has no meta refresh and reloads through the ping-checked script")
+    header = get_header_html("Test", False, "./dash", [], "v1.0", "", refresh=60)
+    if "http-equiv" in header.lower():
+        print("  ERROR: a meta refresh navigates even when the HA ingress session has lapsed")
+        failed += 1
+    expected_parts = [
+        "}, 60000);",
+        "fetch('./api/ping'",
+        "document.hidden",
+        "visibilitychange",
+        "window.top.location.reload()",
+        "AbortSignal.timeout(10000)",
+        "clearTimeout(retryTimer)",
+        "data.result === undefined",
+        "failures >= 2",
+        "window.location.replace(",
+    ]
+    for expected in expected_parts:
+        if expected not in header:
+            print(f"  ERROR: expected {expected!r} in the page refresh script")
+            failed += 1
+
+    print("Test: a page without refresh gets no refresh script")
+    header = get_header_html("Test", False, "./dash", [], "v1.0", "")
+    if "page-refresh-notice" in header or "http-equiv" in header.lower():
+        print("  ERROR: refresh=0 should not add any page refresh")
+        failed += 1
+
+    print("**** Web page refresh tests completed ****")
     return failed

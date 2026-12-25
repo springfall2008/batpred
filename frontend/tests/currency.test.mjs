@@ -1,25 +1,15 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import ts from 'typescript'
+import { runTs } from './load-ts.mjs'
 
 const utilityPath = fileURLToPath(new URL('../src/utils/currency.ts', import.meta.url))
 
 function loadCurrencyUtilities() {
   const source = fs.readFileSync(utilityPath, 'utf8')
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2023
-    }
-  }).outputText
-  const module = { exports: {} }
-
-  vm.runInNewContext(compiled, { module, exports: module.exports })
-  return module.exports
+  return runTs(source)
 }
 
 test('currency symbols support configured arrays and legacy strings', () => {
@@ -35,6 +25,7 @@ test('currency values and rates use their configured symbols', () => {
 
   assert.equal(formatMajorCurrency(1.25, '€'), '€1.25')
   assert.equal(formatMajorCurrency(-0.5, '$'), '-$0.50')
+  assert.equal(formatMajorCurrency(-0.004, '£'), '£0.00')
   assert.equal(formatRate(12.345, 'c'), '12.35c/kWh')
 })
 
@@ -94,4 +85,14 @@ test('small amounts of 1 or more follow a matching currency code', () => {
   assert.equal(formatSmallMoney(12.5, symbols, 'SEK'), sek.format(12.5))
   assert.equal(formatSmallMoney(0.88, symbols, 'SEK'), '88.0öre')
   assert.equal(formatSmallMoney(1.234, { major: '£', minor: 'p' }, 'EUR'), '£1.23')
+})
+
+test('a negative value that rounds to zero has no minus sign', () => {
+  const { formatRate, formatSmallMoney, formatTwoDecimals } = loadCurrencyUtilities()
+
+  assert.equal(formatTwoDecimals(-0.001), '0.00')
+  assert.equal(formatTwoDecimals(-0.01), '-0.01')
+  assert.equal(formatTwoDecimals(-10), '-10.00')
+  assert.equal(formatRate(-0.004, 'p'), '0.00p/kWh')
+  assert.equal(formatSmallMoney(-0.0001, { major: '£', minor: 'p' }), '0.0p')
 })

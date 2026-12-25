@@ -51,6 +51,7 @@ Once you get everything working please share the configuration as a GitHub issue
    | [Growatt with Solar Assistant](#growatt-with-solar-assistant) | [Solar Assistant](https://solar-assistant.io/help/home-assistant/setup) | [spa.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/solar_assistant_growatt_spa.yaml) or [sph.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/solar_assistant_growatt_sph.yaml) |
    | [Hanchu ESS Cloud](#hanchu-ess-cloud) | Predbat | [hanchu.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/hanchu.yaml) |
    | [Huawei](#huawei) | [Huawei Solar](https://github.com/wlcrs/huawei_solar) | [huawei.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/huawei.yaml) |
+   | [Indra V2H / V2G](#indra-v2h-v2g) | [ha-indrav2h](https://github.com/creatingwake/ha-indrav2h) | [indra_v2h.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/indra_v2h.yaml) |
    | [Kostal Plenticore](inverter-kostal.md#kostal-plenticore) | [Kostal Plenticore](https://www.home-assistant.io/integrations/kostal_plenticore) | [kostal.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/kostal.yaml) |
    | [LuxPower](inverter-luxpower.md#luxpower) | [LuxPython](https://github.com/guybw/LuxPython_DEV) | [luxpower.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/luxpower.yaml) |
    | [Predbat Gateway](#predbat-gateway) | Predbat built-in | Configured when the Gateway is paired through Predbat.com |
@@ -159,6 +160,12 @@ These settings are documented in the appropriate place in the documentation, but
 - If you have a single AIO then control is directly to the AIO, so make sure [givtcp_rest](apps-yaml-inverter.md#rest-interface-inverter-control) lists the AIO's own GivTCP endpoint
 - If you have multiple AIOs then all control of the AIOs is done through the Gateway; Predbat works this out from what GivTCP reports and configures them as one inverter
 - If you configure the GivTCP entities in `apps.yaml` yourself (`givtcp_automatic: false`), see [geserial in apps.yaml](apps-yaml-inverter.md#geserial) for AIO, Gateway and 3-phase setups
+- If you have a GivEnergy EMS, the simplest setup is to list the EMS's own GivTCP endpoint in **givtcp_rest**: Predbat then configures the plant through it
+  and keeps the slots it does not use right by itself, see [GivEnergy EMS through GivTCP](apps-yaml-inverter.md#givenergy-ems-through-givtcp)
+- If you have a GivEnergy EMS and configure its GivTCP entities in `apps.yaml` yourself (**inverter_type** `GEE`), set **idle_start_time** and **idle_end_time** to the EMS's discharge slot 1.
+  The battery cannot discharge outside that slot, so Predbat keeps it at 00:00-23:59 while it is in control and not read only. Without these two settings, set the slot to 00:00-23:59 by hand.
+  Leave each battery inverter's own charge slot 1 and discharge slot 1 at 00:00-23:59 too, and turn off the EMS's charge, export and discharge slots 2 and above by setting them to 00:00-00:00;
+  Predbat does not check those through GivTCP entities you configure yourself
 - If you have multiple AIOs you might want to consider setting [inverter charge and discharge limits](apps-yaml-inverter.md#inverter-control-configurations)
   unless you want to charge and discharge at the full 12kWh!
 - Predbat scales the battery size by the state of health and depth of discharge GivTCP reports. If the size it shows is still wrong (2.6kWh, 5.2kWh and AIO batteries
@@ -198,7 +205,10 @@ This is being worked on by the author of GivTCP, e.g. see [GivTCP issue: unable 
     - Set **ge_cloud_key** to your API key (ideally as `!secret ge_cloud_key`, see [Storing secrets](apps-yaml.md#storing-secrets))
     - The template already sets **ge_cloud_direct** and **ge_cloud_automatic** to `true`, so no inverter serial numbers are needed: Predbat finds the EMS and its inverters itself
 - Predbat will auto-configure itself to use the appropriate GE Cloud controls for the EMS and if you add extra inverter and battery controls to `apps.yaml`, these will be ignored
-- As Predbat will only use slot 1, turn off charge, export and discharge slots 2, 3 and 4  - set the start and end times for these to 00:00
+- Predbat only uses slot 1, and the EMS would run any other slot that is set on its own schedule, so Predbat turns off the EMS's charge, export and discharge slots 2, 3 and 4 by setting their start and end times to 00:00.
+  It does this while it is not read only: all three kinds in Control charge & discharge mode, and only the charge and discharge slots in Control charge mode, where export is left to you.
+  Predbat logs the times each slot had, so note them if you may want them back. Check once in the GivEnergy portal that the slots are off, and set them to 00:00 by hand if they are not or if the log warns that one could not be turned off.
+  Predbat re-reads these slots only every 7 days (every 10 minutes with **ge_cloud_poll_settings**), so if you set one again in the portal, turn it off there too
 - On each battery inverter, leave its own charge slot 1 and DC discharge slot 1 set to 00:00-23:59 so that they never override a command from the EMS. Predbat re-reads these windows every 12 hours, with its other control settings; if it finds a slot 1 window set to anything else it warns in the log and in the Predbat status, and, while it is in control and not read only, puts the window back to 00:00-23:59. A change made in the GivEnergy portal can therefore stand for up to 12 hours before Predbat notices it.
 - Predbat keeps the EMS's own discharge slot 1 at 00:00-23:59 too (re-reading it every 12 hours and putting it back if it has changed), and does not use it as an idle window. It controls the plant through the EMS:
     - the charge slot 1 window and its **Charge SOC % Limit 1** (the charge target),
@@ -527,7 +537,14 @@ Copy the template [hanchu.yaml](https://raw.githubusercontent.com/springfall2008
 
 With `hanchu_automatic: True` Predbat's discovery also sets **switch.predbat_inverter_hybrid** from the inverter's AC-coupled setting: off when it reports AC coupling, on otherwise, and left alone when the unit does not report it (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). A value you set by hand is put back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml-inverter.md#inverter_hybrid_override) to manage the switch yourself.
 
-If you set `load_today`, `import_today`, `export_today` or `pv_today` in `apps.yaml` yourself, your entry is kept and the automatic setup fills in only the ones you leave out. Any sensor you set must be a cumulative kWh total for the day that Home Assistant records history for.
+With `hanchu_automatic: True` Hanchu hands its inverter configuration to Predbat's discovery rather than writing it itself (see [Automatic configuration](discovery-catalogue.md#automatic-configuration)), once the first telemetry poll has succeeded:
+
+- Each inverter takes an inverter slot after any you configured by hand, and an inverter found later is configured without a restart. A slot you configured by hand as `HanchuCloud` with entities that name no inverter serial is kept, and Hanchu warns about it: if it is the same inverter, remove it from `apps.yaml`, or it is counted and driven twice. A slot whose entities name the serial, such as the old automatic configuration saved into `apps.yaml`, is taken over by discovery.
+- A rating (battery size, charge rate, inverter limit) is used for each inverter that has a figure for it, even if another inverter does not. An inverter without one keeps your `apps.yaml` value. With more than one inverter of any kind, give a list with one entry per inverter (a single value applies to the first inverter only).
+- `load_today`, `import_today`, `export_today` and `pv_today` are configured only once every inverter has reported them, as Predbat adds the inverters' totals together. Until then that total is not configured from discovery. A total you name yourself is always kept, as described below. If an inverter found later never reports one that is already configured, the total covers only the others until Predbat restarts.
+- Each inverter's `inverter_reserve_max` is the highest reserve it accepts (45% on the units seen so far), or your `apps.yaml` value where that is lower. A higher value of yours is lowered for the Hanchu only; other inverters keep it (see [A limit a record names](discovery-catalogue.md#a-limit-a-record-names)).
+
+If you name `load_today`, `import_today`, `export_today` or `pv_today` in `apps.yaml` yourself, your entry is kept as the total for the whole site: no Hanchu inverter's counter is added to it, so it must cover all of them. This includes a total you wrote for an inverter you configured by hand: add each Hanchu inverter's own sensor (`sensor.predbat_hanchu_<serial>_load_today`, and likewise for the other totals) to that list. The ones you leave out are still configured automatically. Any sensor you set must be a cumulative kWh total for the day that Home Assistant records history for.
 
 If your EV charger is wired outside the Hanchu meter, leave `import_today` to the automatic setup: turn **switch.predbat_car_energy_reported_load** off and configure your car's energy sensor (`car_charging_energy`), and Predbat adds the car's charging to today's cost itself - see [Car charging](car-charging.md). Pointing `import_today` at a smart meter sensor that already includes the car as well would count the car twice.
 
@@ -545,7 +562,7 @@ If your EV charger is wired outside the Hanchu meter, leave `import_today` to th
 
 Predbat looks your model up from the model code the inverter reports, and logs what it found, for example `Hanchu ... is a HESS-HY-S-5.0K (devModel 4): battery limit 5000 W, AC rating 5000 W`. The battery limit becomes `battery_rate_max` and the AC rating becomes `inverter_limit`, which is what Predbat plans with. What Predbat *writes* as a charge or discharge power limit stays within what the inverter is known to accept - the settings menu's maximum (0-5000 W on every unit seen so far), or a higher limit the inverter has been seen holding - and never above the model's battery limit, since a higher setting moves no more power (a HESS-HY-S-6.0K set to 6000 W still exports at 5000 W). On a larger unit Predbat logs that gap once, and forced charge and export windows run at that lower limit until the inverter is seen holding more. For a model Predbat does not know, it logs the code and falls back to the power limits the settings menu reports and the device holds - please report the code and your model so it can be added. Set `hanchu_battery_rate_max` or `hanchu_inverter_limit` to override either figure.
 
-The API does not report a grid export limit, so if your connection is capped below the inverter rating (G98/G99) set `export_limit` yourself.
+The API does not report a grid export limit, so if your connection is capped below the inverter rating (G98/G99) set `export_limit` yourself. With more than one inverter, give `export_limit` as a list with one entry per inverter adding up to your site's limit (see [export_limit](apps-yaml-inverter.md#export_limit)).
 
 ### Verifying with the Hanchu diagnostics CLI
 
@@ -624,6 +641,42 @@ Start in Monitor or Read Only mode and test all Huawei service calls manually be
 A more complete working example, including Home Assistant package sensors, EV charging and Manual API automations, is available here:
 
 <https://github.com/JohanAlvedal/Predbat-setup>
+
+## Indra V2H / V2G
+
+The Indra V2H is a bi-directional EV charger: the car plugged into it is the home battery. Predbat drives it through the [ha-indrav2h](https://github.com/creatingwake/ha-indrav2h) integration by changing one control, `select.indra_v2h_operating_mode`.
+No helpers, scripts or automations are needed.
+
+- Install the ha-indrav2h integration (copy `custom_components/indrav2h` into your Home Assistant config folder and restart) and log in with your Indra account.
+ Check that `select.indra_v2h_operating_mode` and the `sensor.indra_v2h_*` entities appear.
+- Copy the template [indra_v2h.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/indra_v2h.yaml) over your `apps.yaml`.
+- The Indra has no daily energy totals or solar data, so set **import_today**, **export_today**, **pv_today** and **pv_power** to your own energy meter and solar inverter sensors.
+- Set **load_today** to the house's own consumption, leaving out the car's charging and discharging. Don't use your smart meter's consumption or import sensor: it counts the car's charging as house load, so Predbat would forecast yesterday's car charge as load again on top of the charge it plans.
+ Build it as solar + car discharge - car charge + import - export, as in [Data from Home Assistant](apps-yaml.md#data-from-home-assistant), with the car's charge and discharge energy integrated from `sensor.indra_v2h_power_to_ev` (positive is charging).
+- Set **soc_max** to the usable size of the car battery in kWh (allow for battery degradation on older cars).
+- Set **inverter_limit**, **inverter_limit_charge**, **inverter_limit_discharge** and **battery_rate_max** to your Indra's rating in watts.
+- Set **battery_min_soc** to the lowest car SoC % you want Predbat to plan to discharge to.
+ Predbat can't enforce it: the Indra has no reserve or discharge rate control, so in Demand (`LOAD_MATCH`) the car keeps covering the house load down to the Indra's or the car's own limit. Set the minimum charge level in the Indra app or the car to protect your driving range.
+- Delete the `template: True` line and restart Predbat.
+
+Predbat maps each of its actions to one Indra operating mode:
+
+| Predbat action | Indra mode | What happens |
+| -------------- | ---------- | ------------ |
+| Charge | `CHARGE` | The car charges from the grid at full rate |
+| Freeze charge / hold | `EXPORT_MATCH` | Intended to stop the car discharging while surplus solar still goes into the car (still being verified on real hardware, see below) |
+| Demand (normal running) | `LOAD_MATCH` | The car discharges to cover the house load |
+| Force export | `DISCHARGE` | The car discharges at full rate and exports to the grid |
+
+### Indra notes
+
+- The Indra has no target SoC, reserve or charge rate controls. Predbat starts and stops charging itself, and holds the car at its target SoC with the freeze charge service.
+- `EXPORT_MATCH` as the hold mode is still being verified on real hardware. If you see the car discharge during a hold, change the `charge_freeze_service` option in your `apps.yaml` to `IDLE` and [report it](https://github.com/springfall2008/batpred/issues).
+- `sensor.indra_v2h_house_load` is the Indra's grid CT reading (positive for import, negative for export), so it is used as **grid_power** with **grid_power_invert** set.
+ `sensor.indra_v2h_power_to_ev` is positive when charging the car, so **battery_power_invert** is set.
+- When the car is unplugged the Indra sensors go `unavailable` and Predbat will log warnings. If you drive the car during the day, consider an automation that turns on `switch.predbat_set_read_only` while the car is unplugged and off again a minute after it is plugged back in, so Predbat does not plan on a stale SoC.
+- The integration uses the Indra cloud API, so a mode change can take a minute or so to show on the charger.
+- If you have a second EV on a separate charger, configure it in the car charging section as normal. Do not add the car on the Indra there; it is already the home battery.
 
 ## Kostal Plenticore
 

@@ -1,3 +1,5 @@
+import Popup from './Popup'
+import { useThemeRevision } from '../hooks/useThemeRevision'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Chart,
@@ -9,12 +11,13 @@ import {
   PointElement,
   Tooltip,
   type ChartConfiguration,
-  type ChartDataset,
-  type Plugin
+  type ChartDataset
 } from 'chart.js'
 
 import type { BatteryChartData, BatteryChartSeries } from '../types/charts'
+import { chartPlanOverlay } from '../utils/chartPlanOverlay'
 import { formatChartTimestamp } from '../utils/chartZoom'
+import { formatPlanTime } from '../utils/planTime'
 import type { Plan } from '../types/plan'
 import { useStoredState } from '../hooks/useStoredState'
 import {
@@ -148,7 +151,7 @@ function LegendHelpItem({ item, square = false }: { item: LegendItem; square?: b
         aria-hidden="true"
       />
       <span>{item.label}</span>
-      <span className="battery-chart-help-popup" role="tooltip">{item.description}</span>
+      <Popup className="battery-chart-help-popup">{item.description}</Popup>
     </span>
   )
 }
@@ -163,88 +166,12 @@ function latestValue(points: ChartPoint[], at: number): number | null {
   }, null)
 }
 
-function makeChartOverlayPlugin(
-  plan: Plan,
-  start: number,
-  end: number,
-  now: number,
-  predictionEnd: number | null,
-  textColour: string
-): Plugin<'line'> {
-  return {
-    id: 'predbat-chart-overlays',
-    beforeDatasetsDraw(chart) {
-      const { ctx, chartArea, scales } = chart
-      const rows = plan.rows
-
-      ctx.save()
-
-      // Distinguish history from the forecast without obscuring the Actual line.
-      const nowPixel = Math.min(Math.max(scales.x.getPixelForValue(now), chartArea.left), chartArea.right)
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.07)'
-      ctx.fillRect(chartArea.left, chartArea.top, nowPixel - chartArea.left, chartArea.bottom - chartArea.top)
-
-      rows.forEach((row, index) => {
-        const rowStart = Date.parse(row.time)
-        const nextStart = rows[index + 1] ? Date.parse(rows[index + 1].time) : rowStart + 30 * 60 * 1000
-        const bandStart = Math.max(rowStart, start)
-        const bandEnd = Math.min(nextStart, end)
-
-        if (bandEnd <= bandStart) {
-          return
-        }
-
-        const state = row.state.toLowerCase()
-        if (!state.includes('chrg') && !state.includes('charge') && !state.includes('exp')) {
-          return
-        }
-
-        ctx.fillStyle = state.includes('exp') ? 'rgba(124, 58, 237, 0.08)' : 'rgba(37, 99, 235, 0.08)'
-        const left = scales.x.getPixelForValue(bandStart)
-        const right = scales.x.getPixelForValue(bandEnd)
-        ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top)
-      })
-      ctx.restore()
-    },
-    afterDatasetsDraw(chart) {
-      const { ctx, chartArea, scales } = chart
-
-      function drawTimeMarker(timestamp: number, label: string, colour: string, alignRight = false) {
-        if (timestamp < start || timestamp > end) {
-          return
-        }
-
-        const x = scales.x.getPixelForValue(timestamp)
-        ctx.save()
-        ctx.strokeStyle = colour
-        ctx.lineWidth = 1.5
-        ctx.setLineDash([5, 4])
-        ctx.beginPath()
-        ctx.moveTo(x, chartArea.top)
-        ctx.lineTo(x, chartArea.bottom)
-        ctx.stroke()
-        ctx.setLineDash([])
-        ctx.fillStyle = colour
-        ctx.font = '600 11px sans-serif'
-        ctx.textAlign = alignRight ? 'right' : 'left'
-        ctx.fillText(label, x + (alignRight ? -5 : 5), chartArea.top + 13)
-        ctx.restore()
-      }
-
-      drawTimeMarker(now, 'Now', textColour)
-      if (predictionEnd !== null) {
-        drawTimeMarker(predictionEnd, 'Prediction ends', '#64748b', true)
-      }
-    }
-  }
-}
-
 /** Render the interactive battery history and forecast chart. */
 export default function BatteryChart({ data, plan }: BatteryChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [forecastHours, setForecastHours] = useStoredState<number>('predbat-chart-battery-range', 24, [12, 24, 48])
   const [comparisons, setComparisons] = useState<Set<ComparisonKey>>(new Set())
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
 
   const generatedAt = Date.parse(data.generated_at)
   const window = useMemo(
@@ -292,11 +219,6 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
     return 'No data in this range'
   }
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) {
@@ -320,7 +242,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
         backgroundColor: actualColour,
         borderWidth: 3,
         pointRadius: 0,
-        tension: 0.2
+        cubicInterpolationMode: 'monotone'
       },
       {
         label: 'Optimised forecast',
@@ -329,7 +251,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
         backgroundColor: optimizedColour,
         borderWidth: 3,
         pointRadius: 0,
-        tension: 0.2
+        cubicInterpolationMode: 'monotone'
       },
       {
         label: 'Charge limit',
@@ -366,7 +288,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
         borderWidth: 1.5,
         borderDash: [5, 5],
         pointRadius: 0,
-        tension: 0.15,
+        cubicInterpolationMode: 'monotone',
         stepped: key.includes('limit')
       })
     })
@@ -374,16 +296,12 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
     const configuration: ChartConfiguration<'line', ChartPoint[]> = {
       type: 'line',
       data: { datasets },
-      plugins: [
-        makeChartOverlayPlugin(
-          plan,
-          window.start,
-          window.end,
-          generatedAt,
-          comparisons.has('record') && comparisonAvailability.record ? predictionEnd : null,
-          nowColour
-        )
-      ],
+      plugins: chartPlanOverlay(plan, {
+        ...window,
+        now: generatedAt,
+        nowColour,
+        predictionEnd: comparisons.has('record') && comparisonAvailability.record ? predictionEnd : null
+      }),
       options: {
         animation: false,
         responsive: true,
@@ -405,7 +323,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
                   weekday: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                })
+                }, plan.timezone)
               }
             }
           },
@@ -428,14 +346,13 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
           tooltip: {
             callbacks: {
               title(items) {
-                const timestamp = Number(items[0]?.parsed.x)
-                return new Intl.DateTimeFormat(undefined, {
+                return formatChartTimestamp(items[0]?.parsed.x, {
                   weekday: 'short',
                   day: 'numeric',
                   month: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                }).format(timestamp)
+                }, plan.timezone)
               },
               label(item) {
                 const value = Number(item.parsed.y)
@@ -501,16 +418,16 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
             aria-label="Battery at chart end: forecast battery energy at the end of the selected chart range."
           >
             Battery at chart end
-            <span className="battery-chart-help-popup" role="tooltip">
+            <Popup className="battery-chart-help-popup">
               Forecast battery energy at the end of the selected {forecastHours}-hour range.
-            </span>
+            </Popup>
           </span>
           <strong>{formatEnergy(horizonEnd)}</strong>
         </div>
         <div>
           <span>Next action</span>
           <strong>{nextAction ? formatPlanAction(nextAction.state) : 'No scheduled action'}</strong>
-          {nextAction && <small>{new Date(nextAction.time).toLocaleString()}</small>}
+          {nextAction && <small>{formatPlanTime(nextAction.time, plan.timezone, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</small>}
         </div>
       </div>
 

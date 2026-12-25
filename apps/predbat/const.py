@@ -120,6 +120,11 @@ DISPATCH_SOURCE_CHARGER_SCHEDULE = "charger-schedule"
 DISPATCH_SOURCE_CHARGING_UNLISTED = "charging-unlisted"
 TIMEOUT = 60 * 5
 CONFIG_REFRESH_PERIOD = 60 * 8
+# Once the quick apps.yaml validation retries are used up and errors remain, re-check every 15 minutes
+# for the first hour and then hourly, so a sensor that recovers later clears its own warning (#6881)
+VALIDATE_CONFIG_SLOW_RETRY_MINUTES = 15
+VALIDATE_CONFIG_SLOW_RETRY_COUNT = 4
+VALIDATE_CONFIG_HOURLY_RETRY_MINUTES = 60
 INVERTER_MAX_RETRY = 10  # Maximum number of retries for inverter commands
 # How Inverter spends one write_and_poll_sleep interval while waiting for a written value to appear
 # on an entity Predbat publishes itself. The interval is a timeout, not a known duration, so it is
@@ -349,6 +354,27 @@ MCP_DEFAULT_SECRET = "predbat_mcp_secret"
 # Names of the temperature scales, after temperature_scale() has stripped degree marks and case
 TEMPERATURE_SCALES = {"c": "C", "celsius": "C", "f": "F", "fahrenheit": "F", "k": "K", "kelvin": "K"}
 
+# The rate sources fetch_sensor_data() and Compare try, highest priority first: the first group that has a key set in
+# apps.yaml (or in a Compare tariff) is used, and the first key of the group names the source. The basic rates_import /
+# rates_export lists are not here, they are the fallback when no source gives any rates.
+# The Octopus and Kraken components auto-configure metric_octopus_import / metric_octopus_export, so they must leave alone
+# any source ranked below that which the user set, see rate_sources_below_octopus() in utils.py
+RATE_SOURCES = {
+    "import": [
+        ("rates_import_octopus_url",),
+        ("metric_octopus_import",),
+        ("metric_spot_import",),
+        ("metric_energidataservice_import",),
+        ("metric_stromligning_import_today", "metric_stromligning_import_tomorrow"),
+    ],
+    "export": [
+        ("rates_export_octopus_url",),
+        ("metric_octopus_export",),
+        ("metric_spot_export",),
+        ("metric_energidataservice_export",),
+        ("metric_stromligning_export_today", "metric_stromligning_export_tomorrow"),
+    ],
+}
 # A force hold starts this long before a car slot the plan has cancelled for an export, so the charger is stopped before
 # whoever drives it (Octopus, say) starts the charge; binary_sensor.predbat_car_charging_cancelled turns on as early
 FORCE_HOLD_LEAD_MINUTES = 5

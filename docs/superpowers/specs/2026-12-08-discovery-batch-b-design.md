@@ -27,6 +27,8 @@ Non-goals:
 - Switching to a backup source.
 - Account-id takeover: none of the three opts in to `match_account_ids` (#6586). Teslemetry reports
   `energy_site_id`, but its entities are `{prefix}_teslemetry_*` and do not carry it.
+  _Superseded by #6762 (13 Dec 2026): Sigenergy now opts in, with the system slug its entity names carry as its account
+  id._
 
 ## Approaches
 
@@ -63,6 +65,9 @@ merges.
   the only signal, so for Teslemetry it says plainly that a `TESLA` slot beside Teslemetry is almost certainly the same
   Powerwall and must be removed from `apps.yaml`. Rejected: a coordinator option for a source to take over hand slots
   of a named type, and refusing to opt in while such a slot exists.
+  _Partly superseded by #6762 (13 Dec 2026): matching by `inverter_type` is still never done, but discovery can tell it
+  is the same device. A Sigenergy slot is taken over by the system slug in its entity names (`match_account_ids`), and a
+  Teslemetry slot by naming exactly one of the record's own entity ids (`match_own_entities`)._
 - **Your values win where they do today.** Every setting written today with `overwrite=False` goes in
   `keep_user_settings`, unless it is a tuning setting (WRITTEN_TUNING), whose user value already wins. Every other
   setting follows the integration, as today.

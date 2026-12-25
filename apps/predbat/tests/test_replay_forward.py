@@ -872,6 +872,33 @@ def test_replay_state_and_rates():
     return failed
 
 
+def test_replay_inday_carry():
+    """The part of the in-day factor carried from yesterday comes only from the log, never from the debug yaml or an earlier run.
+
+    A log from before it was recorded was planned with the factor applied flat, which is a carry of 0.
+    """
+    exact = "2026-10-04 11:55:01.100000: Replay input: state soc_kw 15.495 soc_max 18.08 inday 0.95 {}cost_today 47.0 load_today 3.9 import_today 21.2 export_today 8.5 pv_today None\n"
+    rounded = "2026-10-04 11:55:01.050000: Today's load divergence 100.0%, in-day adjustment 95%, damping 0.95x, yesterday 88.64% today 100.0% blend 64.58%\n"
+    cases = [("state line with a carry", exact.format("inday_carry 0.25 "), 0.25), ("state line from before the carry was logged", exact.format(""), 0.0), ("rounded in-day line only", rounded, 0.0)]
+    failed = 0
+    for label, extra, want in cases:
+        lines = STATE_RATES_LOG.splitlines(True)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "predbat.log")
+            with open(path, "w") as handle:
+                handle.write("".join(lines[:4] + [extra] + lines[5:]))
+            run = parse_log(path)[0]
+        run["rates"] = None
+        bat = SimpleNamespace(
+            minutes_now=710, now_utc=datetime(2026, 10, 4, 10, 50, tzinfo=timezone.utc), load_minutes={}, import_today={}, export_today={}, pv_today={}, inverters=[SimpleNamespace(soc_kw=0, soc_percent=0)], soc_max=18.0, load_inday_adjustment=1.3, load_inday_carry=0.5
+        )
+        apply_run(bat, {"today": None, "force": None, "time": "2026-10-04 11:50:00+01:00"}, run)
+        if bat.load_inday_adjustment != 0.95 or bat.load_inday_carry != want:
+            print("ERROR: {}: expected in-day 0.95 and carry {}, got {} and {}".format(label, want, bat.load_inday_adjustment, bat.load_inday_carry))
+            failed = 1
+    return failed
+
+
 def test_apply_logged_rates_from_before_midnight():
     """A rates line from the day before (carried over midnight by a dropped run) is moved back a day."""
     bat = SimpleNamespace(minutes_now=5, rate_import={})
@@ -1348,6 +1375,7 @@ def run_replay_forward_tests(my_predbat):
     failed += test_outcome_minutes_across_clock_change()
     failed += test_replay_runs_reads_outcome_by_real_time()
     failed += test_replay_state_and_rates()
+    failed += test_replay_inday_carry()
     failed += test_apply_logged_rates_from_before_midnight()
     failed += test_load_exact()
     failed += test_load_compact()

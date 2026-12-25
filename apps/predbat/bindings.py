@@ -12,6 +12,7 @@ docs/superpowers/specs/2026-11-14-discovery-automatic-inverter-config-design.md.
 """
 
 import copy
+import math
 import re
 from functools import lru_cache
 
@@ -116,6 +117,11 @@ BINDING_SETTINGS = frozenset(
 # at a slot apps.yaml gives no value (a single value is inverter 0's). A manual slot keeps its live entry.
 WRITTEN_TUNING = frozenset({"battery_export_permitted", "inverter_limit_charge", "inverter_limit_discharge", "soc_max_fallback"})
 
+# Settings that are a device's own limit, each with the value Predbat uses when it has none. An inverter whose record
+# gives one gets the lower of it and the user's value (_limited_values()). Like WRITTEN_TUNING they are never cleared and
+# never mark a slot manual.
+LIMITED_SETTINGS = {"inverter_reserve_max": 100}
+
 # The per-inverter settings a discovered slot keeps the user's own apps.yaml value of when its record does not bind
 # them (_fill_user_fallbacks()): every binding setting but the invert flags, which follow the setting they describe, the
 # site and summed settings, which are not per slot, and inverter_type. A source's reset_settings are left out at its
@@ -145,6 +151,23 @@ def slot_value(value, index):
     if isinstance(value, (list, tuple)):
         return value[index] if index < len(value) else None
     return value if index == 0 else None
+
+
+def user_named_totals(apps_yaml, settings) -> tuple:
+    """The members of settings apps_yaml gives a value with any entry: totals a component leaves to the user as a whole (skip_settings). Pure.
+
+    Such a list is the user's whole total, as set_arg_auto(overwrite=False) kept it before discovery: the coordinator's
+    kept-setting rule is per slot, so keeping it would pad a list shorter than the inverter count with the other
+    inverters' own counters - one whole-house load_today on a two-inverter plant gained the second inverter's load (#6562).
+    """
+    snapshot = apps_yaml or {}
+    found = []
+    for setting in settings:
+        value = snapshot.get(setting)
+        entries = value if isinstance(value, (list, tuple)) else [value]
+        if any(entry is not None for entry in entries):
+            found.append(setting)
+    return tuple(found)
 
 
 def _num_inverters(apps_yaml):
@@ -230,6 +253,17 @@ def slot_account_ids(slot: int, apps_yaml: dict, args: dict, accounts: list[str]
     return found
 
 
+def slot_own_entities(slot: int, apps_yaml: dict, args: dict, entities: list[str]) -> list[str]:
+    """Which of `entities` (entity ids, already casefolded) are bound at this slot, each as a whole entry.
+
+    Scanned in the same strings as slot_serials(), but an entity id must be the whole entry, not part of one: it names the
+    device only because the component that publishes it is the only one that does (predbat_teslemetry_..., whose names
+    carry no serial or account id).
+    """
+    bound = set(_slot_strings(slot, apps_yaml, args))
+    return [entity for entity in entities if isinstance(entity, str) and entity in bound]
+
+
 def slot_map(bindings: dict) -> dict[str, int]:
     """device_id -> slot for every discovered slot in a bindings dict (empty for None or {})."""
     if not bindings:
@@ -263,6 +297,36 @@ def _record_account_ids(record):
     return sorted({str(value).casefold() for value in accounts.values() if isinstance(value, (str, int)) and len(str(value)) >= MIN_SERIAL_LENGTH})
 
 
+def _record_own_entities(record):
+    """The entity ids a record binds to its own slot (non-summed per-inverter settings), sorted and casefolded.
+
+    Summed settings are left out because slot_own_entities() never scans them (their lists are not indexed by slot), and
+    site settings because they belong to no slot.
+    """
+    entities = set()
+    for setting, descriptor in _record_entities(record).items():
+        if setting in BINDING_SETTINGS and setting not in SUMMED_SETTINGS and setting not in SITE_SETTINGS and isinstance(descriptor, dict) and isinstance(descriptor.get("entity_id"), str):
+            entities.add(descriptor["entity_id"].casefold())
+    return sorted(entities)
+
+
+def _candidate_ids(fresh, retained, record_ids, entry_key, option):
+    """The ids (account ids or own entities) a manual slot may be matched on, sorted: each names exactly one device and is offered.
+
+    An id names one device only when one record (or retained entry) carries it: an id shared by several devices names none
+    of them. Every record counts towards that, but only a source that opted in to option offers its ids, so another
+    component's ids cannot cause a false takeover. A retained entry offers its ids (entry_key) unconditionally: it was
+    placed by a source that offered them.
+    """
+    owners = {}
+    for device_id, ids in [(record["device_id"], record_ids(record)) for _, record in fresh] + [(entry["device_id"], entry.get(entry_key) or []) for entry in retained]:
+        for value in ids:
+            owners.setdefault(value, set()).add(device_id)
+    offered = {value for source, record in fresh if source.get(option) for value in record_ids(record)}
+    offered |= {value for entry in retained for value in entry.get(entry_key) or []}
+    return sorted(value for value, device_ids in owners.items() if len(device_ids) == 1 and value in offered)
+
+
 def _record_serials(record):
     """A record's serials, sorted and casefolded: hardware_ids.serial plus its structural serials."""
     hardware = record.get("hardware_ids") if isinstance(record.get("hardware_ids"), dict) else {}
@@ -291,23 +355,33 @@ def _strong_match(slot, entry):
     return bool(set(slot["serials"]) & set(entry["serials"])) or (slot.get("rest_url") is not None and slot.get("rest_url") == entry.get("rest_url"))
 
 
-def _matches(slot, entry):
-    """Whether a manual slot names the device of a discovered entry: a shared serial, the same givtcp_rest URL, or the entry's account id.
+def _shared_own_entities(slot, entry):
+    """The record's own entity ids a manual slot binds, sorted (see slot_own_entities())."""
+    return sorted(set(slot.get("own_entities") or ()) & set(entry.get("own_entities") or ()))
 
-    An account id (an Enphase site, a SolaX plant) is in a manual slot's account_ids only when exactly one record carries it
-    (build_bindings()), so it names one device: the cloud entities Predbat publishes are named by it, not by a serial.
+
+def _matches(slot, entry):
+    """Whether a manual slot names the device of a discovered entry: a shared serial, the same givtcp_rest URL, the entry's account id or one of its own entities.
+
+    An account id (an Enphase site, a SolaX plant, a Sigenergy system) is in a manual slot's account_ids only when exactly one
+    record carries it (build_bindings()), so it names one device: the cloud entities Predbat publishes are named by it, not by a
+    serial. An own entity (one of Teslemetry's predbat_teslemetry_* entities) likewise names the one device whose record binds it.
     """
-    return _strong_match(slot, entry) or bool(set(slot.get("account_ids") or ()) & set(entry.get("account_ids") or ()))
+    return _strong_match(slot, entry) or bool(set(slot.get("account_ids") or ()) & set(entry.get("account_ids") or ())) or bool(_shared_own_entities(slot, entry))
 
 
 def _match_text(slot, entry):
-    """How a manual slot names an entry's device, for a log line: "inverter <serial>", "account id <id>", else "inverter at <url>"."""
+    """How a manual slot names an entry's device, for a log line: "inverter <serial>", "account id <id>", "inverter with entity <id>", else "inverter at <url>"."""
     shared = sorted(set(slot["serials"]) & set(entry["serials"]))
     if shared:
         return "inverter {}".format(shared[0])
+    same_url = slot.get("rest_url") is not None and slot.get("rest_url") == entry.get("rest_url")
     accounts = sorted(set(slot.get("account_ids") or ()) & set(entry.get("account_ids") or ()))
-    if accounts and not (slot.get("rest_url") is not None and slot.get("rest_url") == entry.get("rest_url")):
+    if accounts and not same_url:
         return "account id {}".format(accounts[0])
+    entities = _shared_own_entities(slot, entry)
+    if entities and not same_url:
+        return "inverter with entity {}".format(entities[0])
     return "inverter at {}".format(entry.get("rest_url"))
 
 
@@ -339,6 +413,10 @@ def _discovered_entry(source, record):
     accounts = _record_account_ids(record) if source.get("match_account_ids") else []
     if accounts:
         entry["account_ids"] = accounts
+    # Only a source whose entities name no serial or account id at all (match_own_entities) matches slots by its own entity ids
+    own = _record_own_entities(record) if source.get("match_own_entities") else []
+    if own:
+        entry["own_entities"] = own
     extras = _record_extra_entities(record)
     if extras:
         entry["extra_entities"] = extras
@@ -433,7 +511,7 @@ def _standby_entries(standby, slots):
     return sorted(entries, key=lambda entry: (str(entry["source"]), str(entry["device_id"])))
 
 
-def _manual_entries(apps_yaml, args, scan_args, candidate_serials, candidate_accounts=()):
+def _manual_entries(apps_yaml, args, scan_args, candidate_serials, candidate_accounts=(), candidate_entities=()):
     """Step 1 and 2: one entry per index below the manual num_inverters, each manual slot carrying its settings and scanned serials.
 
     Summed settings come from the apps.yaml snapshot, since replay rewrites those lists in live args and a
@@ -463,6 +541,10 @@ def _manual_entries(apps_yaml, args, scan_args, candidate_serials, candidate_acc
         accounts = sorted(slot_account_ids(index, apps_yaml, scan_args, candidate_accounts))
         if accounts:
             entry["account_ids"] = accounts
+        # Some cloud entities name neither (predbat_teslemetry_*): the entity ids one record owns, bound whole at the slot
+        own = sorted(slot_own_entities(index, apps_yaml, scan_args, candidate_entities))
+        if own:
+            entry["own_entities"] = own
         # A GivTCP template slot names no serial on a REST-only install (geserial never resolves): its URL names the endpoint
         rest_url = _normalise_url(slot_value(apps_yaml.get("givtcp_rest"), index))
         if rest_url is not None:
@@ -474,8 +556,8 @@ def _manual_entries(apps_yaml, args, scan_args, candidate_serials, candidate_acc
 def _place(slots, target, entry, matched, warnings):
     """Put entry in slot target, warning on a manual slot taken over and clearing every other manual slot that names the record.
 
-    target is only ever a manual slot that matches the entry (_matches(): a shared serial, the same givtcp_rest URL or an account id
-    one record owns), so the takeover warning always has a serial, a URL or an account id to name.
+    target is only ever a manual slot that matches the entry (_matches(): a shared serial, the same givtcp_rest URL, an account id
+    or an own entity one record owns), so the takeover warning always has a serial, a URL, an account id or an entity to name.
     """
     entry["slot"] = target
     current = slots[target]
@@ -486,10 +568,13 @@ def _place(slots, target, entry, matched, warnings):
         if other["slot"] != target and slots[other["slot"]] is other:
             shared = sorted(set(other["serials"]) & set(entry["serials"]))
             accounts = sorted(set(other.get("account_ids") or ()) & set(entry.get("account_ids") or ()))
+            entities = _shared_own_entities(other, entry)
             if shared:
                 named = shared[0]
             elif accounts and not _strong_match(other, entry):
                 named = "account id {}".format(accounts[0])
+            elif entities and not _strong_match(other, entry):
+                named = "entity {}".format(entities[0])
             else:
                 named = "the inverter at {}".format(entry.get("rest_url"))
             warnings.append("Inverter slot {}: also names {}, already configured in slot {} - clearing this slot".format(other["slot"], named, target))
@@ -499,7 +584,7 @@ def _place(slots, target, entry, matched, warnings):
 def _matched_slots(slots, entry):
     """The manual slots that name entry's device (_matches()), lowest first: the lowest is taken over and any other is cleared.
 
-    However a slot names the device (serial, URL or account id), the lowest one is kept: taking over a higher one would
+    However a slot names the device (serial, URL, account id or own entity), the lowest one is kept: taking over a higher one would
     leave the cleared lower slot as a hole below a pinned slot.
     """
     return [slot for slot in slots if slot["origin"] == "manual" and _matches(slot, entry)]
@@ -508,8 +593,8 @@ def _matched_slots(slots, entry):
 def _allocate(slots, placements, warnings):
     """Step 3: place each (entry, sticky slot) in order - a sticky slot first, then the lowest matching manual slot, then the lowest free slot.
 
-    A sticky slot is honoured only when it is free, or manual and matching the entry by serial, URL or account id (_matches()): a manual inverter
-    that shares no serial with a discovered one is never changed. Otherwise the entry - fresh or retained - takes
+    A sticky slot is honoured only when it is free, or manual and matching the entry by serial, URL, account id or own entity (_matches()): a manual
+    inverter that names a discovered one by none of these is never changed. Otherwise the entry - fresh or retained - takes
     the normal path, and with no slot left it is dropped with the no-room warning.
 
     Two passes: every sticky entry that can keep its slot is placed first, so a displaced one cannot take a free
@@ -639,8 +724,9 @@ def build_bindings(apps_yaml: dict, args: dict, sources: list[dict], previous: d
     """Return (bindings, warnings) for the apps.yaml snapshot, live args, the opted-in sources and the previous bindings. Writes nothing.
 
     sources: one dict per opted-in component, {"name", "records", "skip_settings", "keep_user_settings",
-    "include_pv_only", "reset_settings", "match_account_ids"}; with match_account_ids a manual slot naming one of the
-    source's account ids (unique to one record) is taken over as if it named the serial. A per-inverter setting the record does not bind keeps the user's own value at
+    "include_pv_only", "reset_settings", "match_account_ids", "match_own_entities"}; with match_account_ids a manual slot naming one of the
+    source's account ids (unique to one record) is taken over as if it named the serial, and with match_own_entities so is a manual slot
+    binding one of the entity ids a record binds itself (unique to one record). A per-inverter setting the record does not bind keeps the user's own value at
     that slot (from scan_args), unless it is one of the source's reset_settings, which is cleared (_fill_user_fallbacks()).
     previous: the bindings the last call returned, or None. A record previous placed
     keeps its slot. A source that reports no driven record, or is absent from sources, keeps every slot
@@ -703,17 +789,11 @@ def build_bindings(apps_yaml: dict, args: dict, sources: list[dict], previous: d
             previous_serial_slots.setdefault(serial, entry["slot"])
 
     candidate_serials = sorted({serial for _, record in fresh for serial in _record_serials(record)} | {serial for entry in retained for serial in entry.get("serials", [])})
-    # An account id names one device only when one record carries it: an account shared by several devices names none of them.
-    # Every record counts towards that, but only a source that opted in to match_account_ids (its entities are named by the
-    # account, not a serial) offers its ids for matching: another component's station id would only risk a false takeover
-    account_owners = {}
-    for device_id, accounts in [(record["device_id"], _record_account_ids(record)) for _, record in fresh] + [(entry["device_id"], entry.get("account_ids") or []) for entry in retained]:
-        for account in accounts:
-            account_owners.setdefault(account, set()).add(device_id)
-    offered = {account for source, record in fresh if source.get("match_account_ids") for account in _record_account_ids(record)}
-    offered |= {account for entry in retained for account in entry.get("account_ids") or []}
-    candidate_accounts = sorted(account for account, owners in account_owners.items() if len(owners) == 1 and account in offered)
-    slots = _manual_entries(apps_yaml, args, args if scan_args is None else scan_args, candidate_serials, candidate_accounts)
+    # match_account_ids: a source whose entities are named by the account, not a serial. match_own_entities: one whose
+    # entities carry neither, so a hand-written slot naming one of its entity ids is the same device
+    candidate_accounts = _candidate_ids(fresh, retained, _record_account_ids, "account_ids", "match_account_ids")
+    candidate_entities = _candidate_ids(fresh, retained, _record_own_entities, "own_entities", "match_own_entities")
+    slots = _manual_entries(apps_yaml, args, args if scan_args is None else scan_args, candidate_serials, candidate_accounts, candidate_entities)
     slots.extend(_free_entry(index) for index in range(len(slots), MAX_INVERTERS))
 
     sticky = [(entry, entry["slot"]) for entry in retained]
@@ -910,6 +990,68 @@ def _tuning_entry(entry, setting, apps_yaml, args):
     return None
 
 
+def _is_number(value):
+    """Whether value is an int or a float; a bool is neither here."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _as_number(value):
+    """value as a float when it is a number, or text that is one; else None. nan compares with nothing, so it is not one."""
+    if not (_is_number(value) or isinstance(value, str)):
+        return None
+    try:
+        number = float(value)
+    except ValueError:
+        return None
+    return None if math.isnan(number) else number
+
+
+def _device_limit(entry, setting):
+    """The limit a discovered slot's record gives for setting, or None."""
+    descriptor = entry["settings"].get(setting) if entry.get("origin") == "discovered" else None
+    value = descriptor.get("value") if isinstance(descriptor, dict) else None
+    return value if _is_number(value) else None
+
+
+def _limited_values(entries, setting, apps_yaml):
+    """One LIMITED_SETTINGS member as (each slot's entry, warnings, infos); three empty lists when no slot's record gives a limit.
+
+    The user's value is the snapshot's (the coordinator's holds a {name} template expanded, or as written where it cannot
+    resolve), never the live args', so an earlier pass's result is not taken for theirs. A single value counts for every inverter, as Predbat reads it, and
+    is kept as the snapshot gives it where it applies.
+    """
+    limits = [_device_limit(entry, setting) for entry in entries]
+    values, warnings, infos = [], [], []
+    if all(limit is None for limit in limits):
+        return values, warnings, infos
+    given = apps_yaml.get(setting)
+    for entry, limit in zip(entries, limits):
+        user = slot_value(given, entry["slot"]) if isinstance(given, (list, tuple)) else given
+        if limit is None:
+            values.append(LIMITED_SETTINGS[setting] if user is None else user)
+            continue
+        number = _as_number(user)
+        if number is not None and number < limit:
+            values.append(user)
+            continue
+        values.append(limit)
+        if user is not None and number is None:
+            warnings.append("Inverter slot {}: {} in apps.yaml is {!r}, which is not a number - using the inverter's own limit {}".format(entry["slot"], setting, user, limit))
+        elif number is not None and number > limit:
+            infos.append("Coordinator: inverter slot {}: {} is {}, the inverter's own limit, not the {} in apps.yaml".format(entry["slot"], setting, limit, user))
+    return values, warnings, infos
+
+
+def limit_messages(bindings: dict, apps_yaml: dict) -> tuple[list[str], list[str]]:
+    """(warnings, infos) about the user values the LIMITED_SETTINGS rule does not use as written. Pure."""
+    warnings, infos = [], []
+    for setting in LIMITED_SETTINGS:
+        _, setting_warnings, setting_infos = _limited_values((bindings or {}).get("inverters", []), setting, apps_yaml)
+        warnings += setting_warnings
+        infos += setting_infos
+    return warnings, infos
+
+
 def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
     """The full value of every arg the bindings decide: {setting: list-or-scalar}, None for a key that should be absent. Pure.
 
@@ -939,6 +1081,11 @@ def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
     single value is inverter 0's), else the record's; a manual slot keeps its live entry. It is never cleared: when no
     entry has a value, or no record binds it, args keep whatever they hold.
 
+    A LIMITED_SETTINGS member is decided only when some discovered slot's record gives it a number, the device's own
+    limit; then every slot has an entry. A slot with a limit takes the lower of it and the user's value, any other slot
+    the user's value, or Predbat's default. A user value that is not a number gives way to a limit. The user's value is
+    the snapshot's entry at the slot, a single value counting for every slot. It is never cleared.
+
     With no discovered slot, only pv_today and pv_power can be decided, where a source counts PV-only devices beside
     inverters configured by hand (_pv_only_beside_manual()); otherwise nothing is: {}.
     """
@@ -957,6 +1104,10 @@ def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
     for setting in sorted(_bound_tuning(entries)):
         values = [_tuning_entry(entry, setting, apps_yaml, args) for entry in entries]
         if any(value is not None for value in values):
+            desired[setting] = values
+    for setting in LIMITED_SETTINGS:
+        values = _limited_values(entries, setting, apps_yaml)[0]
+        if values:
             desired[setting] = values
     for name, descriptor in (site.get("settings") or {}).items():
         # A kept site setting apps.yaml gives a value is the user's, as a kept per-slot one is
