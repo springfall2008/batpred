@@ -1,5 +1,5 @@
 import Popup from './Popup'
-import { Fragment, useEffect, useId, useLayoutEffect, useState, useRef, type CSSProperties } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useState, useRef, type CSSProperties, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
@@ -16,6 +16,7 @@ import {
   faClock,
   faCloudBolt,
   faCrosshairs,
+  faDownload,
   faGaugeSimpleHigh,
   faFlag,
   faHouse,
@@ -33,7 +34,7 @@ import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 import NordPoolIcon from './NordPoolIcon'
 import { getRateSource } from './rateSource'
 
-import type { Plan, PlanOverrides } from '../types/plan'
+import type { DebugSnapshot, Plan, PlanOverrides } from '../types/plan'
 import { formatMajorCurrency, formatTwoDecimals, resolveCurrencySymbols } from '../utils/currency'
 import { parseNumberInput } from '../utils/numberInput'
 import { formatPlanTime, planDateKey, resolvePlanTimeZone } from '../utils/planTime'
@@ -45,8 +46,10 @@ import {
   DEFAULT_SOC_BOUNDARIES,
   getSocColour,
   pastSlotClickOpensExplanation,
+  debugSnapshotAt,
   fitTableToWidth,
   pickBatchSlot,
+  scenarioText,
   slotStarts,
   OVERRIDE_LIMIT_MS,
   type ActionType,
@@ -92,6 +95,8 @@ type PlanTableProps = {
   onOverrideSubmitted: () => void
   /** Battery colour boundaries from UI Settings; the theme defaults when absent. */
   socBoundaries?: SocBoundaries
+  /** Retained debug history, linked from the slots it was taken in (the History view) */
+  debugSnapshots?: DebugSnapshot[]
 }
 
 type PlanRow = Plan['rows'][number]
@@ -305,8 +310,8 @@ function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverr
     inputRef.current?.focus()
   }
 
-  /** Predbat calls the value "rate" for every kind of override. */
-  async function sendOverride(action: string, rate: number) {
+  /** Predbat calls the value "rate" for every kind of override. An error names what was being changed. */
+  async function sendOverride(action: string, rate: number, changing = subject) {
     setSaving(true)
     setError(null)
 
@@ -335,7 +340,7 @@ function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverr
       onOverrideSubmitted()
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
-      setError(`Unable to update ${subject}: ${message}`)
+      setError(`Unable to update ${changing}: ${message}`)
     } finally {
       setSaving(false)
     }
@@ -344,10 +349,25 @@ function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverr
   return { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride }
 }
 
+/** A plan value with a tip giving it in each scenario. Without a difference to show it is just the value. */
+function ScenarioValue({ tip, children }: { tip: string; children: ReactNode }) {
+  if (!tip) return children
+  return (
+    <span className="plan-scenario-value">
+      {children}
+      <Popup passive className="plan-scenario-tooltip">{tip}</Popup>
+    </span>
+  )
+}
+
+const formatEnergy = (value: number) => `${value.toFixed(2)} kWh`
+
 type RateCellProps = {
   row: PlanRow
   timezone?: string
   type: RateType
+  /** Show the car's own import rate where it differs from the house's */
+  showCarRate?: boolean
   overrides: PlanOverrides
   isPast: boolean
   /** While batch selecting, the row's click picks the slot, so this button leaves the Tab order */
@@ -364,6 +384,7 @@ function RateCell({
   row,
   timezone,
   type,
+  showCarRate = false,
   overrides,
   isPast,
   batching,
@@ -387,7 +408,9 @@ function RateCell({
 
   const isPredicted = adjustType === 'future'
 
-  const rateLabel = `${type} rate ${formatTwoDecimals(rate)} ${currencyMinor} per kWh`
+  const carRate = showCarRate && type === 'import' && row.rate_split && typeof row.car_rate === 'number' ? row.car_rate : null
+
+  const rateLabel = `${type} rate ${formatTwoDecimals(rate)} ${currencyMinor} per kWh${carRate === null ? '' : `, car rate ${formatTwoDecimals(carRate)} ${currencyMinor} per kWh`}`
 
   const { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
     row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject: 'rate'
@@ -504,6 +527,14 @@ function RateCell({
                 {formatTwoDecimals(adjustedRate)}{currencyMinor} with loss
               </small>
             )}
+
+            {carRate !== null && (
+              <small className="plan-rate-car" title="Car rate (differs from the house rate above)">
+                {row.car_rate_color && <span className="plan-value-indicator" style={{ backgroundColor: row.car_rate_color }} aria-hidden="true" />}
+                <FontAwesomeIcon icon={faCar} aria-hidden="true" />
+                <span>{formatTwoDecimals(carRate)}{currencyMinor}</span>
+              </small>
+            )}
           </span>
 
           {override && (
@@ -570,6 +601,7 @@ function RateCell({
 
 type LoadCellProps = {
   row: PlanRow
+  scenarioTip: string
   timezone?: string
   overrides: PlanOverrides
   isPast: boolean
@@ -584,6 +616,7 @@ type LoadCellProps = {
 
 function LoadCell({
   row,
+  scenarioTip,
   timezone,
   overrides,
   isPast,
@@ -629,7 +662,7 @@ function LoadCell({
             {row.load_forecast > 0 && row.load_color && (
               <span className="plan-value-indicator" style={{ backgroundColor: row.load_color }} aria-hidden="true" />
             )}
-            <span>{row.load_forecast.toFixed(2)}</span>
+            <ScenarioValue tip={scenarioTip}><span>{row.load_forecast.toFixed(2)}</span></ScenarioValue>
           </span>
 
           {override && <span className="plan-rate-manual-dot" title="Manual load override" aria-hidden="true" />}
@@ -709,6 +742,11 @@ function TargetCell({
 
   const override = overrides.manual_soc.find((item) => item.minutes === row.slot_minute) ?? null
 
+  const maximum = overrides.manual_soc_max.find((item) => item.minutes === row.slot_minute) ?? null
+  const [maxValue, setMaxValue] = useState('')
+  // The box an error belongs to, as both save through the same hook
+  const [maxFailed, setMaxFailed] = useState(false)
+
   const plannedTarget = row.state_target?.trim() ? Number(row.state_target) : null
 
   /*
@@ -721,6 +759,7 @@ function TargetCell({
 
   async function setTarget(event: React.FormEvent) {
     event.preventDefault()
+    setMaxFailed(false)
 
     const target = parseNumberInput(value)
 
@@ -738,7 +777,32 @@ function TargetCell({
       return
     }
 
+    setMaxFailed(false)
     await sendOverride('Clear SOC', override.target)
+  }
+
+  async function setMaximum(event: React.FormEvent) {
+    event.preventDefault()
+    setMaxFailed(true)
+
+    const target = parseNumberInput(maxValue)
+
+    if (target === null || target < 0 || target > 100) {
+      setError('Enter a maximum between 0 and 100%.')
+
+      return
+    }
+
+    await sendOverride('Set SOC Max', target, 'maximum SOC')
+  }
+
+  async function clearMaximum() {
+    if (!maximum) {
+      return
+    }
+
+    setMaxFailed(true)
+    await sendOverride('Clear SOC Max', maximum.target, 'maximum SOC')
   }
 
   const action = getActionType(row.state)
@@ -757,12 +821,15 @@ function TargetCell({
       <div ref={controlRef} className="plan-target-control">
         <button
           type="button"
-          className={['plan-target-button', override ? 'is-manual' : ''].filter(Boolean).join(' ')}
+          className={['plan-target-button', override || maximum ? 'is-manual' : ''].filter(Boolean).join(' ')}
           tabIndex={batching ? -1 : undefined}
           // Without a target, the slot's predicted SOC is a useful starting point.
-          onClick={() => toggleEditor(displayedTarget ?? row.soc_percent)}
+          onClick={() => {
+            setMaxValue(String(maximum?.target ?? row.soc_percent))
+            toggleEditor(displayedTarget ?? row.soc_percent)
+          }}
           aria-disabled={isPast}
-          aria-label={`Target SOC ${displayedTarget !== null ? `${displayedTarget}%` : 'not set'}${override ? ', manually overridden' : ''}`}
+          aria-label={`Target SOC ${displayedTarget !== null ? `${displayedTarget}%` : 'not set'}${override ? ', manually overridden' : ''}${maximum ? `, maximum ${maximum.target}%` : ''}`}
         >
           <span>{displayedTarget !== null ? `${displayedTarget}%` : '—'}</span>
 
@@ -775,57 +842,107 @@ function TargetCell({
           {override && (
             <span className="plan-target-manual-dot" title="Manual SOC target" aria-hidden="true" />
           )}
+
+          {maximum && (
+            <small className="plan-target-maximum" title="Manual maximum SOC">max {maximum.target}%</small>
+          )}
         </button>
 
         {open && !isPast && (
-          <form className="plan-cell-popover" onSubmit={setTarget}>
+          <div className="plan-cell-popover">
             <div className="plan-cell-popover-title">
-              {formatTime(row.time, timezone)} target override
+              {formatTime(row.time, timezone)} SOC override
             </div>
 
-            <label>
-              <span>Target SOC</span>
+            <form onSubmit={setTarget}>
+              <label>
+                <span>Target SOC</span>
 
-              <div className="plan-target-input">
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="1"
-                  inputMode="numeric"
-                  value={value}
-                  onChange={(event) => setValue(event.target.value)}
-                  ref={inputRef}
-                  disabled={saving}
-                />
+                <div className="plan-rate-input">
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="1"
+                    inputMode="numeric"
+                    value={value}
+                    onChange={(event) => setValue(event.target.value)}
+                    ref={inputRef}
+                    disabled={saving}
+                  />
 
-                <span>%</span>
-              </div>
-            </label>
+                  <span>%</span>
+                </div>
+              </label>
 
-            <button type="submit" disabled={saving}>
-              {saving ? 'Saving…' : 'Set target'}
-            </button>
-
-            {override && (
-              <button
-                type="button"
-                className="plan-target-clear"
-                disabled={saving}
-                onClick={() => {
-                  void clearTarget()
-                }}
-              >
-                Use Predbat target
+              <button type="submit" disabled={saving}>
+                {saving ? 'Saving…' : 'Set target'}
               </button>
-            )}
 
-            {error && (
-              <div className="plan-target-error" role="alert">
-                {error}
-              </div>
-            )}
-          </form>
+              {override && (
+                <button
+                  type="button"
+                  className="plan-target-clear"
+                  disabled={saving}
+                  onClick={() => {
+                    void clearTarget()
+                  }}
+                >
+                  Use Predbat target
+                </button>
+              )}
+
+              {error && !maxFailed && (
+                <div className="plan-rate-error" role="alert">
+                  {error}
+                </div>
+              )}
+            </form>
+
+            <form onSubmit={setMaximum}>
+              <label>
+                <span>Maximum SOC</span>
+
+                <div className="plan-rate-input">
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="1"
+                    inputMode="numeric"
+                    value={maxValue}
+                    onChange={(event) => setMaxValue(event.target.value)}
+                    disabled={saving}
+                  />
+
+                  <span>%</span>
+                </div>
+              </label>
+
+              <button type="submit" disabled={saving}>
+                {saving ? 'Saving…' : 'Set maximum'}
+              </button>
+
+              {maximum && (
+                <button
+                  type="button"
+                  className="plan-target-clear"
+                  disabled={saving}
+                  onClick={() => {
+                    void clearMaximum()
+                  }}
+                >
+                  Remove maximum
+                </button>
+              )}
+
+              {error && maxFailed && (
+                <div className="plan-rate-error" role="alert">
+                  {error}
+                </div>
+              )}
+            </form>
+          </div>
         )}
       </div>
     </td>
@@ -1106,17 +1223,27 @@ export default function PlanTable({
   debugEnabled,
   readOnly = false,
   onOverrideSubmitted,
-  socBoundaries = DEFAULT_SOC_BOUNDARIES
+  socBoundaries = DEFAULT_SOC_BOUNDARIES,
+  debugSnapshots = []
 }: PlanTableProps) {
   const rows = plan.rows ?? []
-  const dailyCosts = (() => {
-    let offset = 0
-    return rows.map((row, index) => {
-      if (index > 0 && planDateKey(rows[index - 1].time, plan.timezone) !== planDateKey(row.time, plan.timezone)) offset = row.total_cost
-      return row.total_cost - offset
-    })
-  })()
+  // The row each day's cost counts from: its midnight, or none on the first day
+  const dayStarts: (PlanRow | null)[] = []
+  rows.forEach((row, index) => {
+    const newDay = index > 0 && planDateKey(rows[index - 1].time, plan.timezone) !== planDateKey(row.time, plan.timezone)
+    dayStarts.push(newDay ? row : dayStarts[index - 1] ?? null)
+  })
+  const totalCost = (index: number) => rows[index].total_cost - (plan.plan_daily_cost ? dayStarts[index]?.total_cost ?? 0 : 0)
+  const totalCostField = plan.scenario_fields?.indexOf('total_cost') ?? -1
+  // A scenario missing from the midnight row matched the expected plan there
+  const scenarioTotalCost = (index: number) => (value: number, scenario: string) => {
+    const start = plan.plan_daily_cost ? dayStarts[index] : null
+    return value - (start ? start.scenarios?.[scenario]?.[totalCostField] ?? start.total_cost : 0)
+  }
   const { major: currencyMajor, minor: currencyMinor } = resolveCurrencySymbols(plan.currency_symbols)
+
+  const formatCost = (value: number) => formatMajorCurrency(value, currencyMajor, plan.currency_code)
+  const formatCostChange = (value: number) => `${value > 0 ? '+' : ''}${formatCost(value)}`
 
   const showCar = plan.num_cars > 0
 
@@ -1128,9 +1255,11 @@ export default function PlanTable({
 
   // Billing columns appear on a History view only once the supplier's half-hourly bill is attached
   const showBilling = rows.some((row) => row.billed !== undefined)
-  const billingMoney = (value: number) => formatMajorCurrency(value, currencyMajor, plan.currency_code)
 
-  const columnCount = 10 + (showCar ? 1 : 0) + (showIBoost ? 1 : 0) + (debugEnabled ? 1 : 0) + (showExtraLoad ? 1 : 0) + (showBilling ? 2 : 0) + (showCarbon ? 2 : 0)
+  const rowSnapshots = rows.map((row) => debugSnapshotAt(debugSnapshots, row.time))
+  const showSnapshots = rowSnapshots.some(Boolean)
+
+  const columnCount = 10 + (showSnapshots ? 1 : 0) + (showCar ? 1 : 0) + (showIBoost ? 1 : 0) + (debugEnabled ? 1 : 0) + (showExtraLoad ? 1 : 0) + (showBilling ? 2 : 0) + (showCarbon ? 2 : 0)
 
   const [openOverrideTime, setOpenOverrideTime] = useState<string | null>(null)
 
@@ -1302,7 +1431,7 @@ export default function PlanTable({
   const scrollRef = useRef<HTMLDivElement>(null)
 
   // Columns in table order, so Compact can hide the rest; the totals row's first cell spans Time to Export
-  const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : [])]
+  const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : []), ...(showSnapshots ? ['snapshot'] : [])]
   const compactColumns = new Set(['time', 'action', 'import', 'export', 'soc', 'cost', 'billed', 'total'])
   const compactCss = compact
     ? columnKeys.flatMap((key, index) => compactColumns.has(key) ? [] : [
@@ -1688,6 +1817,16 @@ export default function PlanTable({
                   </th>
                 </>
               )}
+
+              {showSnapshots && (
+                <th>
+                  <ColumnHeading
+                    label="Debug"
+                    icon={faDownload}
+                    help="Download Predbat's saved state from this slot, to attach to a bug report. Only a limited number are kept."
+                  />
+                </th>
+              )}
             </tr>
           </thead>
 
@@ -1985,6 +2124,7 @@ export default function PlanTable({
                       row={row}
                       timezone={plan.timezone}
                       type="import"
+                      showCarRate={readOnly}
                       overrides={overrides}
                       isPast={isPast}
                       batching={batching}
@@ -2030,7 +2170,7 @@ export default function PlanTable({
                         row.pv_forecast > 0 ? 'is-generating' : ''
                       ].filter(Boolean).join(' ')}
                     >
-                      {row.pv_forecast.toFixed(2)}
+                      <ScenarioValue tip={scenarioText(plan, row, 'pv_forecast', row.pv_forecast, formatEnergy)}>{row.pv_forecast.toFixed(2)}</ScenarioValue>
                       {debugEnabled && (row.pv_forecast10 ?? 0) > 0 && (
                         <small className="plan-debug-value">
                           ({row.pv_forecast10?.toFixed(2)})
@@ -2040,6 +2180,7 @@ export default function PlanTable({
 
                     <LoadCell
                       row={row}
+                      scenarioTip={scenarioText(plan, row, 'load_forecast', row.load_forecast, formatEnergy)}
                       timezone={plan.timezone}
                       overrides={overrides}
                       isPast={isPast}
@@ -2161,7 +2302,7 @@ export default function PlanTable({
                           style={{ backgroundColor: getSocColour(row.soc_percent, socBoundaries) }}
                           aria-hidden="true"
                         />
-                        <span>{row.soc_percent}%</span>
+                        <ScenarioValue tip={scenarioText(plan, row, 'soc_percent', row.soc_percent, (value) => `${value}%`)}><span>{row.soc_percent}%</span></ScenarioValue>
                         {row.alert && <FontAwesomeIcon icon={faCloudBolt} title="Weather alert" aria-label="Weather alert" />}
                       </span>
                     </td>
@@ -2178,21 +2319,20 @@ export default function PlanTable({
                             aria-hidden="true"
                           />
                         )}
-                        <span>
-                          {row.cost_change > 0 ? '+' : ''}
-                          {formatMajorCurrency(row.cost_change, currencyMajor, plan.currency_code)}
-                        </span>
+                        <ScenarioValue tip={scenarioText(plan, row, 'cost_change', row.cost_change, formatCostChange)}><span>{formatCostChange(row.cost_change)}</span></ScenarioValue>
                       </span>
                     </td>
 
                     {showBilling && (
                       <>
-                        <BilledCell row={row} money={billingMoney} minor={currencyMinor} />
-                        <BillingDiffCell diff={row.billing_diff} money={billingMoney} />
+                        <BilledCell row={row} money={formatCost} minor={currencyMinor} />
+                        <BillingDiffCell diff={row.billing_diff} money={formatCost} />
                       </>
                     )}
 
-                    <td className="plan-number">{formatMajorCurrency(plan.plan_daily_cost ? dailyCosts[index] : row.total_cost, currencyMajor, plan.currency_code)}</td>
+                    <td className="plan-number">
+                      <ScenarioValue tip={scenarioText(plan, row, 'total_cost', totalCost(index), formatCost, scenarioTotalCost(index))}>{formatCost(totalCost(index))}</ScenarioValue>
+                    </td>
 
                     {showCarbon && (
                       <>
@@ -2229,6 +2369,16 @@ export default function PlanTable({
                         </td>
                       </>
                     )}
+
+                    {showSnapshots && (
+                      <td className="plan-number plan-snapshot">
+                        {rowSnapshots[index] && (
+                          <a href={`../debug_history_download?id=${encodeURIComponent(rowSnapshots[index].id)}`} aria-label={`Download the debug snapshot from ${formatTime(row.time, plan.timezone)}`}>
+                            <FontAwesomeIcon icon={faDownload} aria-hidden="true" /> Download
+                          </a>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 </Fragment>
               )
@@ -2263,6 +2413,7 @@ export default function PlanTable({
                     <td>{plan.totals.total_carbon?.toFixed(2) ?? '—'}</td>
                   </>
                 )}
+                {showSnapshots && <td></td>}
               </tr>
             </tfoot>
           )}
