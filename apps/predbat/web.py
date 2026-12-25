@@ -35,7 +35,6 @@ import urllib.parse
 import traceback
 import bisect
 import threading
-import time
 import io
 from io import StringIO
 import hashlib
@@ -810,7 +809,6 @@ class WebInterface(ComponentBase):
         self.web_password = str(web_password) if web_password not in (None, "") else ""
 
         self.weather_forecast_cache = None
-        self.web_started = time.monotonic()
 
         # Plugin registration system
         self.registered_endpoints = []
@@ -3109,19 +3107,7 @@ chart.render();
 
             detail = self.get_state_wrapper(status_entity, attribute="detail", default="")
 
-            debug = self.get_state_wrapper(status_entity, attribute="debug", default="")
-
             last_updated = self.get_state_wrapper(status_entity, attribute="last_updated", default=None)
-
-            try:
-                is_running = self.base.is_running()
-            except Exception as e:
-                self.log("Error checking if Predbat is running: {}".format(e))
-                is_running = False
-
-            # Nothing recorded since startup, so Home Assistant still holds the status from before the restart.
-            # Only for as long as is_running() accepts an old status, or a stuck first run would never show as unhealthy.
-            refreshing = self.base.current_status is None and not self.base.fatal_error and time.monotonic() - self.web_started < 15 * 60
 
             # Time Predbat was last started
             last_started = self.get_state_wrapper(self.prefix + ".last_started", default=None)
@@ -3154,9 +3140,6 @@ chart.render();
                 # Dashboard status
                 "status": status,
                 "detail": detail,
-                "debug": str(debug or ""),
-                "is_running": is_running,
-                "refreshing": refreshing,
                 "last_updated": last_updated,
                 "last_started": last_started,
                 "version": THIS_VERSION_DISPLAY,

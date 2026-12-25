@@ -476,15 +476,6 @@ On the modern interface's **Theme & UI** page, choose a **Default page** under *
 - The browser tab names the page that is open, such as **Plan | Predbat**.
 - Switches and selected buttons follow your system's colours when a high-contrast mode is on, such as Contrast themes in Windows.
 
-### See when something is wrong in the modern interface
-
-The Dashboard's status card shows Predbat's current status with its detail, such as the target, underneath. Hover over the status to see its debug text.
-
-- A red dot and **(unhealthy)** after the status mean Predbat isn't running normally, for example because a component has stopped or the status is over 15 minutes old. The Components page and the log show more.
-- After a restart, the last known status shows with a grey dot and **(refreshing)** until Predbat reports a new one, normally at the end of its first run. If that takes over 15 minutes, it shows **(unhealthy)** instead.
-- **Config** gives the number of errors found in `apps.yaml`. Select it to open the Config page, which lists them.
-- While `apps.yaml` has errors, a warning triangle also shows beside the battery level in the menu, or in the bar at the top on a phone, on every page. It opens the same list.
-
 ### See further ahead on the marginal costs chart
 
 The modern interface's marginal costs chart shows at least the next 12 hours. If you set [marginal_forecast_hours](apps-yaml.md#marginal_forecast_hours) higher in `apps.yaml`, the chart extends to the last time window in the forecast. The **24h**, **3d** and **7d** buttons change how much history it shows.

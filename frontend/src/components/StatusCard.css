@@ -84,13 +84,6 @@
   margin-top: 0.25rem;
 }
 
-.status-card-status-detail {
-  margin-top: 0.25rem;
-  font-size: 0.85rem;
-  color: var(--color-text-secondary);
-  overflow-wrap: anywhere;
-}
-
 .status-dot {
   width: 0.7rem;
   height: 0.7rem;
@@ -149,8 +142,7 @@
   color: var(--color-text-muted);
 }
 
-.status-card-detail strong,
-.status-card-detail a {
+.status-card-detail strong {
   font-size: 0.9rem;
   font-weight: 500;
 }
@@ -201,7 +193,7 @@
   color: var(--color-text-muted);
 }
 
-.status-card-detail .is-error {
+.status-card-detail strong.is-error {
   color: var(--color-danger);
 }
 

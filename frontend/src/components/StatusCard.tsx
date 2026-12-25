@@ -5,10 +5,6 @@ import './StatusCard.css'
 
 type StatusCardProps = {
   status: string
-  detail?: string
-  debug?: string
-  running?: boolean
-  refreshing?: boolean
   mode: string
   version: string
   latestVersion: string | null
@@ -17,7 +13,7 @@ type StatusCardProps = {
 
   lastUpdated: string | null
 
-  configErrors: number
+  configOk: boolean
 
   active: boolean
   readOnly: boolean
@@ -64,7 +60,7 @@ function getStatusHealth(status: string) {
   const normalized = status.trim().toLowerCase()
   if (['', 'unknown', 'unavailable', 'starting', 'pending'].includes(normalized)) return 'unknown'
 
-  if (normalized.includes('error')) {
+  if (normalized.includes('error') || normalized.includes('unhealthy')) {
     return 'error'
   }
 
@@ -77,17 +73,13 @@ function getStatusHealth(status: string) {
 
 function StatusCard({
   status,
-  detail,
-  debug,
-  running = true,
-  refreshing = false,
   mode,
   version,
   latestVersion,
   updateAvailable,
   updating,
   lastUpdated,
-  configErrors,
+  configOk,
   active,
   readOnly,
   statusNotify,
@@ -97,10 +89,7 @@ function StatusCard({
   onStatusNotifyChange,
   onUpdate
 }: StatusCardProps) {
-  const reportedHealth = refreshing ? 'unknown' : getStatusHealth(status)
-  // A warning, an error or a starting Predbat already says why it isn't running normally
-  const unhealthy = !running && reportedHealth === 'ok'
-  const statusHealth = unhealthy ? 'error' : reportedHealth
+  const statusHealth = getStatusHealth(status)
 
   return (
     <section className="status-card">
@@ -134,14 +123,8 @@ function StatusCard({
         <div className="status-card-status-row">
           <span className={`status-dot status-${statusHealth}`} />
 
-          <strong className="status-card-status" title={debug || undefined}>{status}{refreshing ? ' (refreshing)' : unhealthy && ' (unhealthy)'}</strong>
+          <strong className="status-card-status">{status}</strong>
         </div>
-
-        {(refreshing || detail) && (
-          <div className="status-card-status-detail">
-            {refreshing ? 'Predbat has restarted. The status updates when its first run finishes.' : detail}
-          </div>
-        )}
       </div>
 
       {/* Runtime/status information */}
@@ -171,9 +154,7 @@ function StatusCard({
         <div className="status-card-detail">
           <span>Config</span>
 
-          {configErrors > 0
-            ? <a className="is-error" href="./config" title="See the errors in apps.yaml">{configErrors} {configErrors === 1 ? 'error' : 'errors'}</a>
-            : <strong>OK</strong>}
+          <strong className={configOk ? undefined : 'is-error'}>{configOk ? 'OK' : 'Error'}</strong>
         </div>
 
         {/* Last update */}

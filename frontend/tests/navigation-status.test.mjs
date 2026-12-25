@@ -180,13 +180,3 @@ test('the open phone menu holds focus, and closing it hands the page and focus b
   link.props.onClick()
   assert.deepEqual(inert(), [false, false, false])
 })
-
-test('apps.yaml errors put a warning linked to the Config page in the menu and the phone bar', () => {
-  const warnings = configErrors => nodes(loaded.default({
-    collapsed: false, layout: 'side', onCollapsedChange() {}, planStatus: 'ready', batterySoc: null, chatEnabled: false, version: '', configErrors
-  })).filter(node => node.props?.className === 'navigation-config-warning')
-  assert.equal(warnings(0).length, 0)
-  assert.equal(warnings(undefined).length, 0)
-  assert.deepEqual(warnings(2).map(node => [node.props.href, node.props['aria-label']]), Array(2).fill(['./config', 'apps.yaml has 2 errors']))
-  assert.equal(warnings(1)[0].props['aria-label'], 'apps.yaml has 1 error')
-})
