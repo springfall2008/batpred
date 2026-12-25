@@ -386,7 +386,8 @@ in kW per 5 minute slots to the end of the best plan for charting
 with attributes of the average instantaneous house load power in kW in 5-minute slots to the end of the plan
 - predbat.pv_power_best - Gives the current PV power in kW, attributes contain the predicted PV power in kW per 5-minute slots to the end of the best plan for charting
 - predbat.pv_power_after_clipping_best - As predbat.pv_power_best, but the predicted PV power in the attributes has the solar that the plan expects to lose to the inverter or export limit taken off.
-It is the same as predbat.pv_power_best whenever nothing is clipped, including when the battery can take the solar above the limit
+The predicted PV power is the same as in predbat.pv_power_best whenever nothing is clipped, including when the battery can take the solar above the limit.
+The state is the current measured PV power, the same as predbat.pv_power_best, so use the attributes for the clipped forecast
 - predbat.soc_kw_best - Predicted final state of charge (in kWh) with attributes of the predicted SoC in 5-minute time slots to the end of the best plan, for charting
 - predbat.soc_kw_best_h1 - Single data point for the predicted state of charge in 1 hour (useful for calibration charts, predicted vs actual)
 - predbat.soc_kw_best_h8 - Single data point for the predicted state of charge in 8 hours (useful for calibration charts, predicted vs actual)
