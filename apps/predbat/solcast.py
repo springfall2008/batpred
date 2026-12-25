@@ -41,7 +41,7 @@ from const import (
     PV_CALIBRATION_LOAD_WAIT_MINUTES,
 )
 from pv_calibration import band_scaling, clean_pv_calibration_evidence, evidence_peak_kw, fit_pv_calibration, merge_pv_calibration_evidence, pv_calibration_scan_length, pv_day
-from utils import dp2, dp4, history_attribute_to_minute_data, minute_data, history_attribute, prune_today, str2time, strptime_aware
+from utils import dp2, dp4, history_attribute_to_minute_data, minute_data, history_attribute, parse_retry_after, prune_today, str2time, strptime_aware
 from predbat_metrics import record_api_call, metrics
 from component_base import ComponentBase
 from solar_model import convert_azimuth, gti_hourly_to_period_kwh, pvwatts_cell_temperature  # noqa: F401 - re-exported for tests/test_open_meteo.py parity checks
@@ -70,6 +70,17 @@ FORECAST_ENTITY_ARGS = ("pv_forecast_today", "pv_forecast_tomorrow", "pv_forecas
 # not loaded yet after a restart), SolarAPI.run() retries this often instead of waiting for the next
 # plan_interval_minutes boundary, so the plan is not built on zero PV for half an hour (#6855).
 PV_FORECAST_EMPTY_RETRY_MINUTES = 5
+
+# How long a Solcast URL is left alone after an HTTP 429, doubling for each refusal in a row up to the
+# maximum and starting again after a successful download (#4244). The first wait is one default plan
+# interval, so a brief outage is picked up as soon as before, and only a lasting one is polled less.
+SOLCAST_BACKOFF_MINUTES = 30
+SOLCAST_BACKOFF_MAX_MINUTES = 120
+# Taken off each wait: fetches run on plan interval boundaries, and a wait measured from the 429 (a few
+# seconds after its boundary) would otherwise end just after the boundary it is meant to end on.
+SOLCAST_BACKOFF_SLACK_MINUTES = 5
+# Ceiling on a Retry-After sent with the 429: Solcast's allowance is daily, so nothing longer makes sense
+SOLCAST_RETRY_AFTER_MAX_MINUTES = 24 * 60
 
 # Solcast's forecasts endpoint is always called with "hours": 168 (see download_solcast_data()) -
 # a fixed, genuinely-requested horizon, unlike forecast.solar/Open-Meteo below whose horizon is
@@ -159,6 +170,9 @@ class SolarAPI(ComponentBase):
         # its 7-day expiry, or was never saved), in first-seen order, so health_message() still names them.
         self.uncached_forecast_sources = []
         self.forecast_solar_rate_limit_until = None
+        # Solcast downloads refused with an HTTP 429, by solar_cache_key(): {"until": when to try again (UTC),
+        # "refusals": 429s in a row}. An entry goes once its download succeeds.
+        self.solcast_backoff = {}
         self.last_fetched_timestamp = None
         # When the most recent fetch read a configured pv_forecast_* HA sensor and got no forecast back,
         # the time of that read; None otherwise. Lets run() retry it after PV_FORECAST_EMPTY_RETRY_MINUTES (#6855).
@@ -262,6 +276,17 @@ class SolarAPI(ComponentBase):
             messages.append("{} forecast download failing with no cached copy to use".format(" and ".join(self.uncached_forecast_sources)))
         return "; ".join(messages) if messages else None
 
+    def start_solcast_backoff(self, url, hash_key, retry_after):
+        """Hold off a Solcast URL after an HTTP 429, for longer after each refusal in a row and never for less than its Retry-After header asks, up to a day (#4244)."""
+        refusals = self.solcast_backoff.get(hash_key, {}).get("refusals", 0) + 1
+        minutes = min(SOLCAST_BACKOFF_MINUTES * 2 ** min(refusals - 1, 10), SOLCAST_BACKOFF_MAX_MINUTES) - SOLCAST_BACKOFF_SLACK_MINUTES
+        retry_after_seconds = parse_retry_after(retry_after)
+        if retry_after_seconds is not None:
+            minutes = max(minutes, math.ceil(min(retry_after_seconds, SOLCAST_RETRY_AFTER_MAX_MINUTES * 60) / 60))
+        until = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+        self.solcast_backoff[hash_key] = {"until": until, "refusals": refusals}
+        self.log("Warn: SolarAPI: Solcast rate limited (429) {} time(s) in a row for {}, will not retry for {} minutes (until {})".format(refusals, url, minutes, until.strftime(TIME_FORMAT)))
+
     async def cache_get_url(self, url, params, max_age=8 * 60):
         # Check if this is a Solcast API call for metrics tracking
         is_solcast_api = "solcast.com" in url.lower() or "api.solcast" in url.lower()
@@ -300,6 +325,13 @@ class SolarAPI(ComponentBase):
                     stale_cached_at = datetime.now(timezone.utc) - timedelta(minutes=age_minutes)
         data = None
 
+        # Still backing off from a Solcast 429: use what a refused download would have, without asking again
+        backoff = self.solcast_backoff.get(hash_key)
+        if backoff and datetime.now(timezone.utc) < backoff["until"]:
+            self.log("SolarAPI: Solcast rate limit active, skipping fetch of {} until {}".format(url, backoff["until"].strftime(TIME_FORMAT)))
+            self.note_failed_forecast(forecast_source, stale_data, stale_cached_at)
+            return stale_data
+
         # Perform fetch
         self.log("SolarAPI: Fetching {}".format(url))
         try:
@@ -312,7 +344,11 @@ class SolarAPI(ComponentBase):
                         self.log("Warn: SolarAPI: Error downloading data from url {}, code {}".format(url, status_code))
                         if is_solcast_api:
                             self.solcast_failures_total += 1
-                            record_api_call("solcast", False, "server_error")
+                            if status_code == 429:
+                                self.start_solcast_backoff(url, hash_key, response.headers.get("Retry-After"))
+                                record_api_call("solcast", False, "rate_limit")
+                            else:
+                                record_api_call("solcast", False, "server_error")
                         if is_forecast_solar_api:
                             self.forecast_solar_failures_total += 1
                             if status_code == 429:
@@ -332,6 +368,7 @@ class SolarAPI(ComponentBase):
                         data = await response.json()
                         if is_solcast_api:
                             self.solcast_last_success_timestamp = datetime.now(timezone.utc)
+                            self.solcast_backoff.pop(hash_key, None)
                             record_api_call("solcast")
                         if is_forecast_solar_api:
                             self.forecast_solar_last_success_timestamp = datetime.now(timezone.utc)
