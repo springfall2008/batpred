@@ -666,8 +666,10 @@ class Compare:
         # Fetch rates
         try:
             existing_tariff = self.fetch_rates(tariff, rate_import_base, rate_export_base, io_adjusted_base, rate_import_match, rate_export_match)
-        except ValueError as e:
-            self.log("Warn fetching rates during comparison of tariff {}: {}".format(tariff, e))
+        except Exception as e:
+            # Whatever a badly configured rate raises, it must only cost this tariff its result: letting it out
+            # ended the whole comparison, so the tariffs after it kept (and could be named best on) old results
+            self.log("Warn: Error fetching rates during comparison of tariff {}: {}: {}".format(tariff, type(e).__name__, e))
             return {}
 
         # Reset totals
@@ -1008,8 +1010,12 @@ class Compare:
                         rate_import_match=rate_import_match,
                         rate_export_match=rate_export_match,
                     )
-                    if result_data is not None:
+                    if result_data:
                         results[tariff_id] = result_data
+                    elif result_data is not None:
+                        # The tariff failed. Storing the empty result published it as costing 0p, and keeping the
+                        # previous one would go on comparing an out of date cost with today's
+                        results.pop(tariff_id, None)
                 finally:
                     # Restore hardware settings after each tariff so overrides don't bleed into the next tariff;
                     # in a finally so a raised run_single() can't leave compare values applied to the live instance

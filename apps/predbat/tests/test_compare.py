@@ -186,6 +186,54 @@ def test_run_all_restores_state(my_predbat):
             my_predbat.args["compare_list"] = saved_compare_list
 
 
+def test_run_all_contains_failed_tariff(my_predbat):
+    """A tariff whose rates can't be fetched loses its own result, and the tariffs after it are still compared.
+
+    An unquoted time in compare_list raised AttributeError, which run_single() did not contain: every nightly
+    comparison ended there, and a later tariff stayed "best" on a result two months old. A failure that was
+    contained stored an empty result, which publish_data() then published as costing 0p.
+    """
+    saved_compare_list = my_predbat.args.get("compare_list")
+    saved_plan_valid = my_predbat.plan_valid
+    my_predbat.args["compare_list"] = [{"id": "bad", "name": "Bad"}, {"id": "good", "name": "Good"}]
+    comparison = Compare(my_predbat)
+    comparison.comparisons = {"bad": {"name": "Bad", "cost": 1.0, "metric": 1.0, "date": "2026-10-25 00:00:00"}, "good": {"name": "Good", "cost": 5.0, "metric": 5.0, "date": "2026-10-25 00:00:00"}}
+    published = {}
+
+    def fetch_rates(tariff, *args, **kwargs):
+        """Stand in for fetch_rates(), failing for one tariff the way an unexpected type in its rates does."""
+        if tariff["id"] == "bad":
+            raise AttributeError("'int' object has no attribute 'count'")
+        return False
+
+    comparison.fetch_rates = fetch_rates
+    comparison.fetch_config = lambda tariff: None
+    comparison.recompute_iboost = lambda: None
+    comparison.recompute_car_charging = lambda slots: None
+    comparison.run_scenario = lambda end_record: {"cost": 9.0, "metric": 9.0, "soc": 1.0, "date": "2026-12-25 00:00:00"}
+    comparison.save_yaml = lambda: None
+    comparison.dashboard_item = lambda entity_id, state, attributes: published.update({entity_id: state})
+    error = None
+    try:
+        comparison.run_all(fetch_sensor=False)
+    except Exception as exc:
+        error = exc
+    finally:
+        my_predbat.plan_valid = saved_plan_valid
+        if saved_compare_list is None:
+            my_predbat.args.pop("compare_list", None)
+        else:
+            my_predbat.args["compare_list"] = saved_compare_list
+
+    good = comparison.comparisons.get("good", {})
+    bad_entity = "{}.compare_tariff_bad".format(comparison.prefix)
+    if error is not None or "bad" in comparison.comparisons or good.get("cost") != 9.0 or not good.get("best") or bad_entity in published:
+        print("ERROR: a failed tariff should only lose its own result, got {!r} / {} / published {}".format(error, comparison.comparisons, published))
+        return 1
+    print("PASS: run_all() drops a failed tariff's result and still compares the rest")
+    return 0
+
+
 def test_plan_state_covered(my_predbat):
     """Every attribute calculate_plan() and the optimise passes it runs assign is restored by the comparison or
     rebuilt on every run.
@@ -418,6 +466,7 @@ def test_compare(my_predbat):
     failed += test_plan_state_covered(my_predbat)
     failed += test_run_all_keeps_pending_replan(my_predbat)
     failed += test_run_all_restores_when_config_restore_raises(my_predbat)
+    failed += test_run_all_contains_failed_tariff(my_predbat)
     failed += test_compare_rate_sources(my_predbat)
 
     # ------------------------------------------------------------------
@@ -1716,7 +1765,7 @@ def test_compare(my_predbat):
 
     cmp.fetch_rates = raising_fetch_rates
     result = cmp.run_single({"name": "T", "id": "t"}, {}, {}, 48 * 60, fetch_sensor=False)
-    if result != {} or not any("Warn fetching rates during comparison" in message for message in logged):
+    if result != {} or not any("Error fetching rates during comparison" in message for message in logged):
         t40_errors.append("a ValueError should be contained to an empty result, got {} / {}".format(result, logged))
     if t40_errors:
         for error in t40_errors:
