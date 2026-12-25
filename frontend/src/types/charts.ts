@@ -19,6 +19,8 @@ export type BatteryChartData = {
   ready: boolean
   generated_at: string
   soc_max: number
+  /** Each battery's own SoC in %, only sent with more than one inverter. */
+  inverters?: { id: number; data: TimestampSeries }[]
   series: BatteryChartSeries
 }
 

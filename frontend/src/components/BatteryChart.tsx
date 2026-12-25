@@ -138,6 +138,18 @@ const comparisonOptions: Array<LegendItem & { key: ComparisonKey }> = [
   }
 ]
 
+// Apart from the kWh lines' colours, so two batteries can be compared at a glance
+const inverterColours = ['#16a34a', '#db2777', '#0d9488', '#a16207', '#4f46e5', '#be123c']
+
+function inverterItem(id: number, index: number): LegendItem {
+  return {
+    key: `inverter-${id}`,
+    label: `Inverter ${id} SOC`,
+    description: `The measured state of charge of inverter ${id}'s own battery, as a percentage on the right-hand axis.`,
+    colour: inverterColours[index % inverterColours.length]
+  }
+}
+
 function LegendHelpItem({ item, square = false }: { item: LegendItem; square?: boolean }) {
   return (
     <span
@@ -171,6 +183,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [forecastHours, setForecastHours] = useStoredState<number>('predbat-chart-battery-range', 24, [12, 24, 48])
   const [comparisons, setComparisons] = useState<Set<ComparisonKey>>(new Set())
+  const [shownInverters, setShownInverters] = useState<Set<number>>(new Set())
   const themeRevision = useThemeRevision()
 
   const generatedAt = Date.parse(data.generated_at)
@@ -206,6 +219,13 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
     charge_limit_base: hasSeriesData(data.series.charge_limit_base, window, true),
     record: predictionEnd !== null && predictionEnd >= window.start && predictionEnd <= window.end
   }), [data.series, predictionEnd, window])
+
+  const inverters = useMemo(() => (data.inverters ?? []).map(({ id, data: soc }, index) => ({
+    id,
+    item: inverterItem(id, index),
+    points: pointsInWindow(toChartPoints(soc), window)
+  })), [data.inverters, window])
+  const drawnInverters = useMemo(() => inverters.filter(({ id }) => shownInverters.has(id)), [inverters, shownInverters])
 
   function unavailableReason(key: ComparisonKey): string {
     if (key === 'charge_limit_base') {
@@ -293,6 +313,19 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
       })
     })
 
+    drawnInverters.forEach(({ item, points }) => {
+      datasets.push({
+        label: item.label,
+        data: points,
+        borderColor: item.colour,
+        backgroundColor: item.colour,
+        borderWidth: 2,
+        pointRadius: 0,
+        cubicInterpolationMode: 'monotone',
+        yAxisID: 'yPercent'
+      })
+    })
+
     const configuration: ChartConfiguration<'line', ChartPoint[]> = {
       type: 'line',
       data: { datasets },
@@ -337,6 +370,14 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
                 return `${value} kWh`
               }
             }
+          },
+          yPercent: {
+            display: drawnInverters.length > 0,
+            position: 'right',
+            min: 0,
+            max: 100,
+            grid: { drawOnChartArea: false },
+            ticks: { color: textColour, callback: (value) => `${value}%` }
           }
         },
         plugins: {
@@ -356,6 +397,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
               },
               label(item) {
                 const value = Number(item.parsed.y)
+                if (item.dataset.yAxisID === 'yPercent') return `${item.dataset.label}: ${Math.round(value)}%`
                 const percentage = data.soc_max > 0 ? ` · ${Math.round((value / data.soc_max) * 100)}%` : ''
                 return `${item.dataset.label}: ${value.toFixed(2)} kWh${percentage}`
               },
@@ -371,7 +413,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
 
     const chart = new Chart(canvasRef.current, configuration)
     return () => chart.destroy()
-  }, [actualPoints, comparisonAvailability, comparisons, data, generatedAt, optimizedPoints, plan, predictionEnd, themeRevision, window])
+  }, [actualPoints, comparisonAvailability, comparisons, data, drawnInverters, generatedAt, optimizedPoints, plan, predictionEnd, themeRevision, window])
 
   function toggleComparison(key: ComparisonKey) {
     setComparisons((currentComparisons) => {
@@ -382,6 +424,14 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
         nextComparisons.add(key)
       }
       return nextComparisons
+    })
+  }
+
+  function toggleInverter(id: number) {
+    setShownInverters((current) => {
+      const next = new Set(current)
+      if (!next.delete(id)) next.add(id)
+      return next
     })
   }
 
@@ -436,6 +486,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
         {comparisonOptions
           .filter(({ key }) => comparisons.has(key) && comparisonAvailability[key])
           .map((item) => <LegendHelpItem item={item} key={item.key} />)}
+        {drawnInverters.map(({ item }) => <LegendHelpItem item={item} key={item.key} />)}
       </div>
 
       <div className="battery-chart-canvas">
@@ -465,6 +516,20 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
           ))}
         </div>
       </details>
+
+      {inverters.length > 0 && (
+        <details className="battery-chart-comparisons">
+          <summary>Show each inverter</summary>
+          <div>
+            {inverters.map(({ id, item }) => (
+              <label key={id} title={item.description}>
+                <input type="checkbox" checked={shownInverters.has(id)} onChange={() => toggleInverter(id)} />
+                <span>{item.label}</span>
+              </label>
+            ))}
+          </div>
+        </details>
+      )}
 
       <div className="battery-chart-band-key" aria-label="Plan action shading">
         <LegendHelpItem

@@ -148,7 +148,7 @@ The Charts view provides an easy way of viewing a number of pre-created Predbat 
 
 - **Battery** - Shows the historic Battery SoC for today and the predicted SoC for the plan duration under the Base/Base10/Best and Best10 scenarios (see [explanation of these terms](what-does-predbat-do.md#basic-terminology).
 The chart also shows where charging is planned under the Base and Best scenarios and forced Export under the Best scenario.
-If you have more than one inverter, the chart also has an **Actual Inverter N** line for each battery, which is hidden until you click its name in the legend.
+If you have more than one inverter, the chart also has an **Actual Inverter N** line for each battery, which is hidden until you click its name in the legend. In the modern interface, tick the inverters you want under **Show each inverter** below the chart.
 Each line shows that battery's SoC so far today as a percentage of its own capacity, on a separate 0-100% axis on the right, so one battery can be at 100% while the total is still short of full.
 There is no predicted SoC per battery, as Predbat plans all your batteries as one
 - **Power** - Shows actual power so far today and the Best plan's forecast power for the plan duration. The forecast lines cover battery charge and discharge, solar generation (PV), house load, car charging load, and grid import/export.

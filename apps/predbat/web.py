@@ -4418,6 +4418,8 @@ chart.render();
             "ready": bool(soc_kw_best),
             "generated_at": now_str,
             "soc_max": self.base.soc_max,
+            # Each battery's own SoC in %, only with more than one inverter; one without a usable sensor is left out
+            "inverters": [{"id": inv_id, "data": inv_soc} for inv_id, inv_soc in self.get_inverter_soc_history() if inv_soc],
             "series": {
                 "actual": actual,
                 "optimized": soc_kw_best,
@@ -4877,15 +4879,14 @@ chart.render();
             # of their own, off until picked in the legend
             inverter_colors = ["#2ca02c", "#ff7f0e", "#17becf", "#8c564b", "#e377c2", "#bcbd22", "#7f7f7f", "#393b79"]
             inverter_series_names = []
-            for inv_id, inv_soc in self.get_inverter_soc_history():
-                if not inv_soc:
-                    continue
+            for inverter in battery_data["inverters"]:
+                inv_id = inverter["id"]
                 name = "Actual Inverter {}".format(inv_id)
                 inverter_series_names.append(name)
                 series_data.append(
                     {
                         "name": name,
-                        "data": inv_soc,
+                        "data": inverter["data"],
                         "opacity": "1.0",
                         "stroke_width": "2",
                         "stroke_curve": "smooth",
