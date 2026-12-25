@@ -202,7 +202,7 @@ In the modern interface, open an entity in the list and choose **History and con
 - Numbers are drawn as a line. Text and on/off states are drawn as coloured bars, and hovering over one shows when the state started and ended and how long it lasted. Scroll or pinch to zoom in, and double-click to reset.
 - The table has a row for each half hour. A value that changed during the half hour is marked, with a second colour for one that changed and changed back. Open a row to see its 5-minute slots. Rows where nothing changed are hidden and counted.
 
-You can also change a switch, number or select there. The control only appears for Predbat's own settings and the entities of its active components, because Predbat ignores changes to anything else.
+You can also change a switch, number or select there. The control only appears for Predbat's own settings and the entities of its active components, because Predbat ignores changes to anything else. The classic page also shows a control for other entities, but changing one there has no effect.
 
 If a chart starts later than the range you chose, Home Assistant has no older history for that entity.
 

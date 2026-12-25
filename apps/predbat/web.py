@@ -2449,7 +2449,8 @@ class WebInterface(ComponentBase):
             if not math.isfinite(value):
                 raise ValueError("The value must be a number")
             if (control["min"] is not None and value < control["min"]) or (control["max"] is not None and value > control["max"]):
-                raise ValueError(f"The value must be from {control['min']} to {control['max']}")
+                limits = [f"{words} {control[name]:.10g}" for name, words in (("min", "at least"), ("max", "at most")) if control[name] is not None]
+                raise ValueError(f"The value must be {' and '.join(limits)}")
         else:
             value = str(value)
             if value not in control["options"]:
