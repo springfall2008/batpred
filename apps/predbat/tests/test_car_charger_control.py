@@ -1030,6 +1030,45 @@ def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
         assert my_predbat.octopus_surplus_refresh() is False
         assert my_predbat.octopus_surplus == kept_now
 
+        # A charger released (read only mode) is not driven, so its dispatches keep the dispatch rate
+        component.charger_control_released = "Read only mode"
+        assert skipped(component, raw, [kept]) == set()
+        component.charger_control_released = None
+        assert skipped(component, raw, [kept]) == set(range(14 * 60, 15 * 60))
+
+        # Only the cars the component drives are filtered, not every car up to its car count: one charger, two cars
+        second_dispatch = "binary_sensor.car_two_dispatch"
+        second_planned = "binary_sensor.car_two_planned"
+        one_charger = _octopus_component(FakeOctopus(), is_charger=True, control=True)
+        one_charger.base.num_cars = 2
+        one_charger.args["octopus_intelligent_slot"] = [DISPATCH, second_dispatch]
+        one_charger.args["octopus_intelligent_planned_slot"] = [PLANNED, second_planned]
+        one_charger.args["num_cars"] = 2
+        my_predbat.num_cars = 2
+        my_predbat.car_charging_now = [False, False]
+        my_predbat.components.components = {"fake": one_charger}
+        my_predbat.octopus_slots = [[kept], []]
+
+        def skipped_two(raw_car_0, raw_car_1):
+            """The skipped minutes with each car's own planned dispatches."""
+            my_predbat.octopus_slots_raw_planned = {0: raw_car_0, 1: raw_car_1}
+            return my_predbat.octopus_skipped_dispatch_minutes()
+
+        # A: the charger is car 0's, car 1 is on a charger Predbat does not drive, so its dispatches keep the dispatch rate
+        assert one_charger.charger_control_filters_dispatches(1) is True
+        assert skipped_two([], raw) == set()
+        assert skipped_two(raw, []) == set(range(14 * 60, 15 * 60))
+        # B: the charger has been told it is car 1's, while the component counts one car
+        one_charger.charger_control_discovery = True
+        one_charger.charger_control_car_count = lambda: 1
+        one_charger.cars = {"a": (1, 0)}
+        assert skipped_two([], raw) == set(range(14 * 60, 15 * 60))
+        assert skipped_two(raw, []) == set()
+        my_predbat.num_cars = 1
+        my_predbat.car_charging_now = [False]
+        my_predbat.octopus_slots = [[kept]]
+        my_predbat.components.components = {"fake": component}
+
         # Not filtered: control off, or no planned sensor
         component.charger_control_config = False
         assert skipped(component, raw, [kept]) == set()

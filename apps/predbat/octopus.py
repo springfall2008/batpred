@@ -5905,7 +5905,7 @@ class Octopus:
         part of the previous surplus still ahead is compared, so time passing alone isn't a change.
 
         When previous was computed in this same half hour (previous_period, its start minute) the current half hour is
-        compared as well: the dispatches the planned sensor drops are stripped from it while no car has drawn in it
+        compared as well: the dispatches the planned sensor drops are stripped from it while that car has not drawn in it
         (octopus_period_drawn()), so a draw seen later puts its dispatch rate back and the plan must follow.
         """
         period = (self.minutes_now // 30) * 30
@@ -5920,7 +5920,7 @@ class Octopus:
         The planned sensor leaves those dispatches out of octopus_slots, so nothing else puts the day rate back
         on the minutes the rate feed marked at the dispatch rate. No car draws in them, so Octopus bills them
         at the day rate (#4482). Rounded out to whole 30 minute rate periods, from the half hour after the
-        current one, or from the current one when no car has drawn in it (octopus_period_drawn()).
+        current one, or from the current one when that car has not drawn in it (octopus_period_drawn()).
         """
         if not self.octopus_intelligent_charging or not any(self.octopus_slots_raw_planned.values()):
             # With Predbat's Octopus Intelligent charging off it plans the car on the rates itself and its charger may run in a
@@ -5937,7 +5937,7 @@ class Octopus:
             car_n
             for component in (self.components.components.values() if self.components else [])
             if component and getattr(component, "charger_control_active", False) and component.charger_control_released is None
-            for car_n in range(min(self.num_cars, component.charger_control_car_count()))
+            for car_n in (assigned for assigned, _key, _handle in component.charger_control_assignments() if assigned is not None and assigned < self.num_cars)
             if component.charger_control_filters_dispatches(car_n)
         }
         for car_n in filtered_cars:
@@ -5994,7 +5994,7 @@ class Octopus:
 
         Rounded out to whole 30 minute rate periods, from the half hour after the current one (the car may have
         charged earlier in it, making the whole period cheap) and outside the fixed window. The dropped dispatches
-        start at the current half hour when no car has drawn in it.
+        start at the current half hour when that car has not drawn in it.
         """
         if self.dispatch_billing_window():
             # Under the window rule a dispatch is billed off-peak whether the car draws in it or not
@@ -6172,7 +6172,8 @@ class Octopus:
         nothing downstream sees the discount.
 
         A minute is set back to rate_max_base, and loses its io_adjusted marker, only when it is from now
-        onwards, outside the fixed 23:30-05:30 window (cheap by tariff, not by dispatch), covered by a
+        onwards (a surplus minute from the start of the current half hour, which is repriced whole as Octopus
+        bills it), outside the fixed 23:30-05:30 window (cheap by tariff, not by dispatch), covered by a
         cancelled car's dispatch and not covered by a dispatch of any car still trusted - the rates are
         shared by every car. The rest of a half hour a cancelled car was seen charging in is still trusted
         (see dynamic_load_car_strip_from()), whatever another cancelled car's dispatch covers.
