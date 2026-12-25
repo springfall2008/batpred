@@ -14,6 +14,19 @@ export type ControlConflictEvent = {
   now_reads?: unknown
 }
 
+/** A slot where the battery did not follow Predbat's command. Times are epoch seconds. */
+export type ControlFailureEvent = {
+  at: number
+  inverter: number
+  mode: string
+  slot_start: number
+  slot_end: number
+  // Either power can be missing from a record restored after a restart, and none is requested in a freeze mode
+  requested_w?: number | null
+  measured_w?: number | null
+  failed_minutes: number
+}
+
 export type DashboardMetrics = {
   up: MetricValues
   errors_total: MetricValues
@@ -53,4 +66,7 @@ export type DashboardMetrics = {
   control_conflicts_sustained_total: number
   control_conflicts_events: ControlConflictEvent[]
   control_conflicts_sustained_controls: string[]
+  control_failures_24h: number
+  control_failures_total: number
+  control_failures_events: ControlFailureEvent[]
 }
