@@ -492,9 +492,8 @@
   z-index: auto;
   align-self: center;
   justify-self: center;
-  /* Match the image and overlays' 5:4 coordinates while limiting both axes. */
-  width: min(100%, calc((100vh - 8rem) * 1.25));
-  width: min(100%, calc((100dvh - 8rem) * 1.25));
+  /* Match the image and overlays' 5:4 coordinates while limiting both axes. 7rem covers the page's title and padding. */
+  width: min(100%, calc((var(--page-height) - 7rem) * 1.25));
   min-width: 0;
   min-height: 0;
   flex: none;
