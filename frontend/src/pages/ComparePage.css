@@ -4,7 +4,7 @@
 .compare-page-header h1, .compare-page-header p, .compare-charts h2, .compare-charts p { margin: 0; }
 .compare-page-header h1 { color: var(--color-text); font-size: 1.5rem; }
 .compare-page-header p, .compare-charts p { margin-top: .2rem; color: var(--color-text-muted); font-size: .8rem; }
-.compare-page-header button { display: inline-flex; align-items: center; gap: .45rem; padding: .55rem .8rem; border: 0; border-radius: 8px; background: var(--color-current); color: white; font: inherit; font-size: .75rem; font-weight: 700; cursor: pointer; }
+.compare-page-header button { display: inline-flex; align-items: center; gap: .45rem; padding: .55rem .8rem; border: 0; border-radius: 8px; background: var(--color-current); color: var(--color-semantic-contrast); font: inherit; font-size: .75rem; font-weight: 700; cursor: pointer; }
 .compare-page-header button:disabled { opacity: .55; cursor: wait; }
 .compare-message { padding: 1rem; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface); color: var(--color-text-secondary); font-size: .82rem; }
 .compare-message.is-warning { border-color: var(--color-warning); }
@@ -36,7 +36,7 @@
 .compare-table-card tr.is-best { background: color-mix(in srgb, var(--color-success) 7%, transparent); }
 .compare-badges { display: flex; gap: .3rem; }
 .compare-badges b, .compare-badges i, .compare-plans summary span { padding: .18rem .38rem; border-radius: 999px; background: color-mix(in srgb, var(--color-success) 16%, transparent); color: var(--color-success-text); font-size: .75rem; font-style: normal; }
-.compare-badges i { background: color-mix(in srgb, var(--color-current) 14%, transparent); color: var(--color-current); }
+.compare-badges i { background: color-mix(in srgb, var(--color-current) 14%, transparent); color: var(--color-charge-text); }
 .compare-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 .compare-charts article { min-width: 0; padding: 1rem; }
 .compare-charts h2 { color: var(--color-text); font-size: .95rem; }

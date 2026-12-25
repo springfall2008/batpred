@@ -723,6 +723,66 @@ def _render_apps_page(my_predbat, args=None):
     return asyncio.run(web_interface.html_apps(None)).text
 
 
+def run_web_apps_api_tests(my_predbat):
+    """Unit tests for GET /api/apps, which gives the modern Apps page its settings."""
+    failed = 0
+    print("**** Running modern Apps page API tests ****")
+
+    web_interface = WebInterface.__new__(WebInterface)
+    web_interface.base = my_predbat
+    web_interface.log = my_predbat.log
+    web_interface.prefix = my_predbat.prefix
+    web_interface.args = YAML().load(APPS_YAML_FIXTURE)["pred_bat"]
+    web_interface.args.update({"soc_kw": ["sensor.api_test_soc"], "charge_rate": "sensor.api_test_gone", "device": "{api_test_missing}", "set_read_only": True})
+    my_predbat.set_state_wrapper("sensor.api_test_soc", "4.5", attributes={"unit_of_measurement": "kWh"})
+    saved = (my_predbat.unmatched_args, my_predbat.arg_errors, my_predbat.arg_warnings)
+    my_predbat.unmatched_args = {"mystery": {"api_key": "sk-unmatched-1234"}}
+    my_predbat.arg_errors = {"device": "is wrong"}
+    my_predbat.arg_warnings = {"forecast_solar": "is in plain text"}
+    try:
+        text = asyncio.run(web_interface.html_api_apps(None)).text
+    finally:
+        my_predbat.unmatched_args, my_predbat.arg_errors, my_predbat.arg_warnings = saved
+
+    for secret in ("sk-live-nested-credential-1234", "fs-live-credential-5678", "sk-unmatched-1234"):
+        if secret in text:
+            print("  ERROR: {} was sent to the page".format(secret))
+            failed += 1
+
+    data = json.loads(text)
+    nodes = {}
+
+    def collect(node):
+        """Index a node and everything in it by path."""
+        nodes[node["path"]] = node
+        for child in node.get("children", []):
+            collect(child)
+
+    for node in data["settings"] + data["unmatched"]:
+        collect(node)
+
+    for path, expected in {
+        "compare_list[1].id": {"key": "id", "type": "string", "value": "two"},
+        "battery_charge_low.normal": {"key": "normal", "type": "number", "value": 10},
+        "nested_matrix[1][0]": {"type": "number", "value": 3},
+        "chat.providers.openrouter.api_key": {"secret": True, "value": SECRET_MASK},
+        "forecast_solar[0].api_key": {"secret": True, "value": SECRET_MASK},
+        "mystery.api_key": {"secret": True, "value": SECRET_MASK},
+        "set_read_only": {"type": "boolean", "value": True},
+        "soc_kw[0]": {"entity_id": "sensor.api_test_soc", "state": "4.5", "unit": "kWh"},
+        "charge_rate": {"entity_id": "sensor.api_test_gone", "missing": True},
+        "device": {"missing": True},
+    }.items():
+        found = {key: nodes.get(path, {}).get(key) for key in expected}
+        if found != expected:
+            print("  ERROR: expected {} at {}, got {}".format(expected, path, nodes.get(path)))
+            failed += 1
+    if data["errors"] != {"device": "is wrong"} or data["plain_text_secrets"] != ["forecast_solar"]:
+        print("  ERROR: expected the errors and plain text secrets, got {} and {}".format(data["errors"], data["plain_text_secrets"]))
+        failed += 1
+    return failed
+
+
 def run_web_apps_filter_tests(my_predbat):
     """Unit tests for the apps.yaml page filter box (issue #5210)."""
     failed = 0

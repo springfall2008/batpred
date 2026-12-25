@@ -1,3 +1,4 @@
+import MarginalHeatmap from './MarginalHeatmap'
 import Popup from './Popup'
 import { useThemeRevision } from '../hooks/useThemeRevision'
 import { useEffect, useMemo, useRef } from 'react'
@@ -162,6 +163,8 @@ export default function MarginalCostsChart({ data, timezone }: { data: MarginalC
       <div className="battery-chart-canvas">
         <canvas ref={canvasRef} role="img" aria-label="Historical and forecast marginal energy costs" />
       </div>
+
+      <MarginalHeatmap data={data} />
     </section>
   )
 }

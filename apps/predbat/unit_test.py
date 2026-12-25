@@ -198,7 +198,7 @@ from tests.test_hainterface_websocket import run_hainterface_websocket_tests
 from tests.test_hainterface_owned_controls import run_hainterface_owned_controls_tests
 from tests.test_history_chunking import run_history_chunking_tests
 from tests.test_web_if import run_test_web_if
-from tests.test_web_apps_edit import run_web_apps_edit_tests, run_web_apps_filter_tests
+from tests.test_web_apps_edit import run_web_apps_api_tests, run_web_apps_edit_tests, run_web_apps_filter_tests
 from tests.test_web_lazy_pages import run_web_lazy_pages_tests
 from tests.test_web_curves_chart import run_web_curves_chart_tests
 from tests.test_web_chart_currency import test_rates_chart_series_names_use_currency_symbol, test_pv_chart_forecast_history_is_uncalibrated, test_currency_code
@@ -230,6 +230,7 @@ from tests.test_web_curve_data import run_web_curve_data_tests
 from tests.test_web_discovery import run_web_discovery_tests
 from tests.test_web_component_config import run_web_component_config_tests
 from tests.test_web_components_layout import run_web_components_layout_tests
+from tests.test_web_entity_history import run_web_entity_history_tests
 from tests.test_web_history_table import run_web_history_table_tests
 from tests.test_web_charts import run_web_charts_tests
 from tests.test_web_pv_calibration_chart import run_web_pv_calibration_chart_tests
@@ -238,6 +239,7 @@ from tests.test_web_entity_unit_resolution import run_web_entity_unit_resolution
 from tests.test_web_attributes_history import run_web_attributes_history_tests
 from tests.test_web_annual import (
     test_web_annual,
+    test_web_annual_api,
     test_web_annual_compare_page,
     test_web_annual_error_isolation,
     test_web_annual_fast_mode,
@@ -935,6 +937,7 @@ def main():
         ("plugin_pages_modern", run_plugin_pages_modern_tests, "Plugin pages in the modern web interface", False),
         ("web_apps_edit", run_web_apps_edit_tests, "Apps.yaml editor add/delete tests (issue #4714)", False),
         ("web_lazy_pages", run_web_lazy_pages_tests, "Lazily loaded annual/chat pages, ruamel, tarfile and PredHeat tests", False),
+        ("web_apps_api", run_web_apps_api_tests, "Modern Apps page settings API tests", False),
         ("web_apps_filter", run_web_apps_filter_tests, "Apps.yaml page filter box tests (issue #5210)", False),
         ("web_curves_chart", run_web_curves_chart_tests, "Curves chart page: curve sensor status, SoC and temperature curve charts", False),
         ("web_chart_currency", test_rates_chart_series_names_use_currency_symbol, "Rates chart series names follow currency_symbols tests", False),
@@ -975,6 +978,7 @@ def main():
         ("web_page_refresh", run_web_page_refresh_tests, "Classic page refresh waits for a visible, reachable page (issue #6713)", False),
         ("web_internals_css", run_web_internals_css_tests, "Internals Browser thread rows stay inside their box on narrow windows (issue #5967)", False),
         ("web_annual", test_web_annual, "Annual web tab prefill tests", False),
+        ("web_annual_api", test_web_annual_api, "Modern What If page API tests", False),
         ("web_annual_form", test_web_annual_form, "Annual web tab form tests", False),
         ("web_annual_fast_mode", test_web_annual_fast_mode, "Annual web tab fast mode tests", False),
         ("web_annual_routes", test_web_annual_routes, "Annual web tab route tests", False),
@@ -989,6 +993,7 @@ def main():
         ("web_annual_plan_route", test_web_annual_plan_route, "Annual web tab captured-plan route tests", False),
         ("web_annual_pages", test_web_annual_pages, "Annual web tab config/viewer/compare page split and nav tests", False),
         ("web_annual_compare_page", test_web_annual_compare_page, "Annual web tab compare page handler tests", False),
+        ("web_entity_history", run_web_entity_history_tests, "Entity history API tests, for the Modern UI's entity page", False),
         ("web_history_table", run_web_history_table_tests, "Web /entity history table bucketing tests", False),
         ("web_pv_calibration_chart", run_web_pv_calibration_chart_tests, "PV Calibration page: status table, slot and day evidence charts", False),
         ("web_charts", run_web_charts_tests, "Web chart rendering tests (percent/special-character units)", False),

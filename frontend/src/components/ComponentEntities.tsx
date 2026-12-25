@@ -58,7 +58,7 @@ export default function ComponentEntities({ componentName, eventFilter, onClose 
                   <tr key={entity.entity_id}>
                     <td>
                       <strong>{entity.friendly_name}</strong>
-                      <a href={`../entity?entity_id=${encodeURIComponent(entity.entity_id)}`}>{entity.entity_id}</a>
+                      <a href={`./entity?entity_id=${encodeURIComponent(entity.entity_id)}`}>{entity.entity_id}</a>
                     </td>
                     <td>{stateText(entity)}</td>
                   </tr>

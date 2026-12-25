@@ -18,7 +18,7 @@ function planTable({ rows, overrides = {}, readOnly = false, reply, now }) {
   let cleanups = []
   let effects = []
   let index = 0
-  const page = { rows, readOnly, openTip: false, focused: null, submitted: 0, clock: 1000 }
+  const page = { rows, readOnly, openTip: false, menu: null, focused: null, submitted: 0, clock: 1000 }
   const listeners = { keydown: keyListeners, pointerdown: pressListeners }
   const react = {
     ...require('react'),
@@ -39,7 +39,8 @@ function planTable({ rows, overrides = {}, readOnly = false, reply, now }) {
     ...(now && { Date: class extends Date { constructor(...args) { super(...(args.length ? args : [now])) } } }),
     window: {},
     document: {
-      querySelector: (selector) => selector.includes(':focus-visible') || page.openTip ? {} : null,
+      hasFocus: () => true,
+      querySelector: (selector) => selector === '.plan-action-menu' ? page.menu : selector.includes(':focus-visible') || page.openTip ? {} : null,
       addEventListener: (type, listener) => listeners[type]?.add(listener),
       removeEventListener: (type, listener) => listeners[type]?.delete(listener)
     },
@@ -85,12 +86,12 @@ function planTable({ rows, overrides = {}, readOnly = false, reply, now }) {
     error: () => text(table.find((node) => node.props?.role === 'alert')),
     pick: (row, shiftKey = false) => table.byClass('plan-row')[row].props.onClickCapture({ stopPropagation() {}, shiftKey }),
     openMenu: (row) => table.byClass('plan-action')[row].props.onClick({ detail: 1 }),
-    menuItem: (label) => table.find((node) => node.props?.role === 'menuitem' && text(node) === label)[0],
+    menuItem: (label) => search(table.byClass('plan-action-menu')[0], (node) => node.type === 'button' && text(node) === label)[0],
     start(row, label = 'Batch select') {
       table.openMenu(row)
       table.menuItem(label).props.onClick()
     },
-    button: (label) => table.find((node) => node.type === 'button' && text(node) === label && node.props.role !== 'menuitem').at(-1),
+    button: (label) => search(table.bar(), (node) => node.type === 'button' && text(node) === label)[0],
     press() {
       table.find(() => false)
       pressListeners.forEach((listener) => listener({}))
@@ -146,7 +147,6 @@ test('a batch cannot start while a save is running, as that save would end it', 
   assert.equal(table.menuItem('Batch select').props.disabled, true)
   assert.equal(table.menuItem('Select period').props.disabled, true)
   await new Promise((resolve) => setImmediate(resolve))
-  table.openMenu(2)
   assert.equal(table.menuItem('Batch select').props.disabled, false)
 })
 
@@ -301,4 +301,62 @@ test('a slot save that lands late neither ends a newer batch nor hides that anot
   finish[2]({ success: true })
   await settle()
   assert.match(table.status(), /^1 slot selected/)
+})
+
+test('closing a slot menu with Escape, a save or a failed save returns focus to its button', async () => {
+  const close = {
+    escape: (table) => table.escape(),
+    save: async (table) => { table.menuItem('Charge').props.onClick(); await new Promise((resolve) => setImmediate(resolve)) }
+  }
+  for (const [how, success] of [['escape', true], ['save', true], ['save', false]]) {
+    const table = planTable({ rows, reply: { success, message: 'No' } })
+    const focused = []
+    table.openMenu(1)
+    table.page.menu = { parentElement: { querySelector: (selector) => ({ focus: () => focused.push(selector) }) } }
+    await close[how](table)
+    assert.deepEqual(focused, ['button'], `${how}, success ${success}`)
+    assert.equal(table.byClass('plan-action-menu').length, success ? 0 : 1)
+    if (!success) assert.equal(table.byClass('plan-action-menu')[0].props.role, 'group')
+  }
+})
+
+test('a slot save that ends while another slot\'s menu is open leaves that menu and its focus alone', async () => {
+  for (const success of [true, false]) {
+    let finish
+    const focused = []
+    const menu = (slot) => ({ parentElement: { querySelector: () => ({ focus: () => focused.push(slot) }) } })
+    const table = planTable({ rows, reply: () => new Promise((resolve) => { finish = resolve }) })
+    table.openMenu(1)
+    const first = table.page.menu = menu(1)
+    table.menuItem('Charge').props.onClick()
+    table.openMenu(2)
+    // Closing a menu takes it off the page
+    first.parentElement = null
+    table.page.menu = menu(2)
+    finish({ success, message: 'No' })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(focused, [], `success ${success}`)
+    assert.equal(table.byClass('plan-action')[2].props['aria-expanded'], true)
+    // The error names its own slot, and stays out of the menu that is open now
+    const error = table.find((node) => node.props?.role === 'alert')
+    assert.equal(error.length, success ? 0 : 1)
+    if (!success) assert.match(error[0].props.className, /plan-save-error/)
+  }
+})
+
+test('the batch bar names the slot of a save from before the batch, but not for the batch\'s own save', async () => {
+  let finish
+  const table = planTable({ rows, reply: () => new Promise((resolve) => { finish = resolve }) })
+  const settle = () => new Promise((resolve) => setImmediate(resolve))
+  const alert = () => table.find((node) => node.props?.role === 'alert')[0].props.children
+  // A rate box is not blocked from starting a batch, so its save can fail once the bar is open
+  const rate = table.find((node) => node.type?.name === 'RateCell')[1].props
+  table.start(4)
+  rate.onSaveFailed('Unable to update rate: No')
+  assert.match(alert(), /^\d\d:\d\d: Unable to update rate: No$/)
+  table.pick(5)
+  await table.apply('Charge')
+  finish({ success: false, message: 'No' })
+  await settle()
+  assert.equal(alert(), 'Unable to update these slots: No')
 })
