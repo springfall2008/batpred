@@ -10,6 +10,7 @@ import MarginalCostsChart from '../components/MarginalCostsChart'
 import LoadMlChart from '../components/LoadMlChart'
 import PowerChart from '../components/PowerChart'
 import PredheatChart from '../components/PredheatChart'
+import PvCalibrationChart from '../components/PvCalibrationChart'
 import RatesChart from '../components/RatesChart'
 import SavingsChart from '../components/SavingsChart'
 import SolarChart from '../components/SolarChart'
@@ -27,7 +28,7 @@ type ChartsPageProps = {
   onLoadingChange?: (loading: boolean) => void
 }
 
-const chartNames = ['battery', 'power', 'cost', 'rates', 'inday', 'solar', 'savings', 'degradation', 'marginal', 'curves', 'carbon', 'loadml', 'predheat', 'predheat_cost', 'predheat_calibration'] as const
+const chartNames = ['battery', 'power', 'cost', 'rates', 'inday', 'solar', 'pv_calibration', 'savings', 'degradation', 'marginal', 'curves', 'carbon', 'loadml', 'predheat', 'predheat_cost', 'predheat_calibration'] as const
 type ChartName = typeof chartNames[number]
 
 const chartLabels: Record<ChartName, string> = {
@@ -37,6 +38,7 @@ const chartLabels: Record<ChartName, string> = {
   rates: 'Rates',
   inday: 'In-day',
   solar: 'Solar',
+  pv_calibration: 'PV calibration',
   savings: 'Savings',
   degradation: 'Degradation',
   marginal: 'Marginal costs',
@@ -160,6 +162,7 @@ export default function ChartsPage({ plan, loadMlEnabled, predheatEnabled, onLoa
       {data?.ready && data.chart === 'rates' && <RatesChart data={data} plan={plan} />}
       {data?.ready && data.chart === 'inday' && <InDayChart data={data} timezone={plan.timezone} />}
       {data?.ready && data.chart === 'solar' && <SolarChart data={data} timezone={plan.timezone} />}
+      {data?.ready && data.chart === 'pv_calibration' && <PvCalibrationChart data={data} />}
       {data?.ready && data.chart === 'savings' && <SavingsChart data={data} />}
       {data?.ready && data.chart === 'degradation' && <BatteryDegradationChart data={data} />}
       {data?.ready && data.chart === 'marginal' && <MarginalCostsChart data={data} timezone={plan.timezone} />}

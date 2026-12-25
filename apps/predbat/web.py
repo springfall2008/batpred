@@ -29,7 +29,6 @@ import re
 from datetime import datetime, timedelta, timezone
 import json
 import math
-from collections import Counter
 import html as html_module
 import urllib.parse
 import traceback
@@ -96,10 +95,6 @@ from const import (
     MANUAL_TIME_MAX_MINUTES,
     BATTERY_RATE_GRID_HALF_LIFE_DAYS,
     BATTERY_RATE_GRID_MAX,
-    PV_CALIBRATION_MIN_DAYS,
-    PV_CALIBRATION_HALF_LIFE_DAYS,
-    PV_CALIBRATION_HISTORY_DAYS,
-    PV_CALIBRATION_MIN_SLOT_POINTS,
     BATTERY_RATE_GRID_MIN_CELLS,
     BATTERY_RATE_GRID_MIN_DAYS,
     BATTERY_RATE_GRID_RUN_MINUTES,
@@ -125,6 +120,7 @@ from web_metrics_dashboard import get_metrics_dashboard_css, get_metrics_dashboa
 from predbat_metrics import metrics_handler, metrics_json_handler, metrics, PROMETHEUS_AVAILABLE
 from web_theme import WebTheme
 from web_house import WebHouse
+from web_pv_calibration_data import pv_calibration_chart_data
 from marginal import MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS
 
 
@@ -4851,6 +4847,8 @@ chart.render();
             from web_curve_data import curves_chart_data
 
             return web.json_response(curves_chart_data(self.base, self.prefix, self.now_utc))
+        if chart == "pv_calibration":
+            return web.json_response(pv_calibration_chart_data(self.base, self.prefix, self.local_tz, self.now_utc))
         if chart == "battery":
             return web.json_response(self.get_battery_chart_data())
         if chart == "power":
@@ -5589,101 +5587,22 @@ chart.render();
         """
         text = "<style>.pv-calibration-page p { white-space: normal; }</style>\n"
         text += "<div class='pv-calibration-page' style='max-width:960px;'>\n<br><h2>PV calibration</h2>\n"
-        components = getattr(self.base, "components", None)
-        solar = components.get_component("solar") if components else None
-        if solar is None:
-            text += "<p>Solar forecast component is not running, so there is no PV calibration to show.</p>\n</div>\n"
-            return text
-        # Always a solcast.SolarAPI, whose initialize() sets all of these; evidence and settings are None until it first runs
-        model = solar.pv_calibration_model
-        evidence = solar.pv_calibration_evidence or {}
-        settings = solar.pv_calibration_settings_used or {}
-        overridden = settings.get("overridden") or set()
-        switch_on = self.base.get_arg("metric_pv_calibration_enable", True)
-
-        def when(stamp):
-            """A datetime in local time as YYYY-MM-DD HH:MM, or blank."""
-            if not stamp:
-                return ""
-            return stamp.astimezone(self.local_tz).strftime("%Y-%m-%d %H:%M")
-
-        def setting(key, fmt):
-            """A setting formatted, marked when apps.yaml sets it."""
-            value = settings.get(key)
-            if value is None:
-                return ""
-            return fmt.format(value) + (" (apps.yaml)" if key in overridden else "")
-
-        # The daily scan, or the one just after local midnight that adds yesterday, whichever comes first
-        # (only while that midnight is still ahead: after a failed scan the last success can be days old, and the retry is next)
-        next_scan = solar.pv_calibration_next_scan
-        if next_scan and solar.pv_calibration_last_success:
-            last_local = solar.pv_calibration_last_success.astimezone(self.local_tz)
-            # localize() rather than replace() + normalize(): across a clock change normalize keeps the instant and lands on 23:00 or 01:00
-            next_midnight = self.local_tz.localize(datetime.combine(last_local.date() + timedelta(days=1), datetime.min.time()))
-            if next_midnight > self.now_utc:
-                next_scan = min(next_scan, next_midnight)
-
-        if not switch_on:
-            state, reason = "Off", "switch.{}_metric_pv_calibration_enable is off: the raw forecast is used".format(self.prefix)
-        elif model is None:
-            state, reason = "Waiting", "not enough evidence yet: calibration needs {} valid days".format(PV_CALIBRATION_MIN_DAYS)
-        else:
-            state, reason = "On", ""
-        days_used = (model or {}).get("days_used") or []
-        rows = [
-            ("Calibration", state),
-            ("Reason", reason),
-            ("Days stored", "{} ({} to {})".format(len(evidence), min(evidence), max(evidence)) if evidence else "0"),
-            ("Valid days used", "{} ({} down days skipped)".format(len(days_used), len((model or {}).get("down_days") or [])) if model else ""),
-            ("Day factor applied", "{:.2f}".format(model["total"]) if model else ""),
-            ("Day factor unshrunk", "{:.2f} (days typically within \u00b1{:.0f}% of it)".format(model["raw_total"], 100 * (math.exp(model["spread_day"]) - 1)) if model else ""),
-            ("Half-life", setting("half_life", "{} days")),
-            ("Shrink (day / half-hour)", "{} / {}".format(setting("shrink", "{:.2f}"), setting("shrink_slot", "{:.2f}")) if settings else ""),
-            ("Days kept / daily scan", "{} / {}".format(setting("history_days", "{}"), setting("scan_days", "{}")) if settings else ""),
-            ("Band (worst / best day)", "{:.2f} / {:.2f}".format(solar.pv_calibration_worst_scaling, solar.pv_calibration_best_scaling)),
-            (
-                "Last scan",
-                "{} - {}".format(when(solar.pv_calibration_last_scan), solar.pv_calibration_scan_status) if solar.pv_calibration_last_scan else solar.pv_calibration_scan_status,
-            ),
-            ("Next scan", when(next_scan)),
-        ]
-        ceiling = solar.pv_clipping_ceiling_kw()
-        if ceiling:
-            clipped = sum(record.get("clipped_minutes", 0) for record in evidence.values())
-            rows.append(("Clipping ceiling", "{:.2f} kW ({} minutes at the ceiling taken as the forecast)".format(ceiling, clipped)))
+        data = pv_calibration_chart_data(self.base, self.prefix, self.local_tz, self.now_utc)
         cell = "padding:6px 12px;border:1px solid #555;"
-        text += "<table style='border-collapse:collapse;margin-bottom:16px;font-size:0.95em;'>\n"
-        for label, value in rows:
-            style = cell + ("background:#00B050;color:#fff;" if label == "Calibration" and state == "On" else "")
-            text += "<tr><th style='{}text-align:left;'>{}</th><td style='{}'>{}</td></tr>\n".format(cell, label, style, html_module.escape(str(value)))
-        text += "</table>\n"
-        text += (
-            "<p>Predbat compares each half hour of your actual solar generation with the forecast your provider gave for it, over the last {} days, and calibrates the forecast "
-            "with a day factor and a half-hour shape. Recent days count for more (a day's weight halves every {} days). Each factor only moves as far as the evidence supports: "
-            "when the days scatter either side of the forecast with no consistent direction it stays close to 1, and a consistent difference is corrected. "
-            "The charts show every stored day as a dot - larger for more forecast energy, fainter for older days - against the factor worked out from them before (unshrunk) and after that limit (applied).</p>\n"
-        ).format(settings.get("history_days", PV_CALIBRATION_HISTORY_DAYS), settings.get("half_life", PV_CALIBRATION_HALF_LIFE_DAYS))
-        if model is None:
-            text += "<p>Not enough evidence to calibrate yet: the charts appear once there are {} valid days.</p>\n</div>\n".format(PV_CALIBRATION_MIN_DAYS)
+        if data["rows"]:
+            text += "<table style='border-collapse:collapse;margin-bottom:16px;font-size:0.95em;'>\n"
+            for label, value in data["rows"]:
+                style = cell + ("background:#00B050;color:#fff;" if label == "Calibration" and data["state"] == "On" else "")
+                text += "<tr><th style='{}text-align:left;'>{}</th><td style='{}'>{}</td></tr>\n".format(cell, label, style, html_module.escape(value))
+            text += "</table>\n<p>{}</p>\n".format(data["description"])
+        if data["message"]:
+            text += "<p>{}</p>\n</div>\n".format(data["message"])
             return text
 
-        slot_data = {
-            "points": [[point["minute"], round(point["ratio"], 4), round(point["forecast_kwh"], 4), round(point["weight"], 4)] for point in model["slot_points"]],
-            "raw_adj": {str(minute): round(value, 4) for minute, value in model["raw_adj"].items()},
-            "adj": {str(minute): round(value, 4) for minute, value in model["adj"].items()},
-            # Slots with their own evidence: elsewhere the factor is just the day factor, so the lines are not drawn there
-            "evidence_minutes": sorted(minute for minute, count in Counter(point["minute"] for point in model["slot_points"]).items() if count >= PV_CALIBRATION_MIN_SLOT_POINTS),
-        }
-        day_data = {
-            "points": [[point["day"], round(point["ratio"], 4) if point["ratio"] is not None else None, round(point["forecast_kwh"], 3), bool(point["down"])] for point in model["day_points"]],
-            "raw_total": round(model["raw_total"], 4),
-            "total": round(model["total"], 4),
-        }
         text += '<script src="{}"></script>\n'.format(PLOTLY_GL3D_URL)
         text += "<h3>Half-hour slots</h3>\n<div id='pv_calibration_slots' style='width:100%;height:420px;'></div>\n"
         text += "<h3>Days</h3>\n<div id='pv_calibration_days' style='width:100%;height:320px;'></div>\n"
-        text += "<script>\nvar pv_calibration_slot_data = {};\nvar pv_calibration_day_data = {};\n".format(json.dumps(slot_data), json.dumps(day_data))
+        text += "<script>\nvar pv_calibration_slot_data = {};\nvar pv_calibration_day_data = {};\n".format(json.dumps(data["slots"]), json.dumps(data["days"]))
         text += """(function() {
   var s = pv_calibration_slot_data, d = pv_calibration_day_data;
   if (typeof Plotly === 'undefined') { document.getElementById('pv_calibration_slots').innerText = 'The chart library could not be loaded.'; return; }
@@ -5715,25 +5634,13 @@ chart.render();
 })();
 </script>
 """
-        # Two-hour bands: mean forecast and actual kWh per valid day, the factors at the band's middle slot, and the number of points
-        used = set(days_used)
-        valid_days = max(len(used), 1)
         small = "padding:4px 8px;border:1px solid #555;"
         text += "<table style='border-collapse:collapse;margin:8px 0 20px 0;font-size:0.9em;'>\n<tr>"
         for heading in ("Time", "Forecast kWh", "Actual kWh", "Unshrunk", "Applied", "Points"):
             text += "<th style='{}'>{}</th>".format(small, heading)
         text += "</tr>\n"
-        slot_minutes = min((b - a for a, b in zip(sorted(model["adj"]), sorted(model["adj"])[1:])), default=30)
-        for band_start in range(0, 24 * 60, 120):
-            band = [point for point in model["slot_points"] if band_start <= point["minute"] < band_start + 120]
-            forecast = sum(point["forecast_kwh"] for point in band) / valid_days
-            actual = sum(point["actual_kwh"] for point in band) / valid_days
-            if forecast < 0.01 and actual < 0.01:
-                continue
-            middle = band_start + 60 - (60 % slot_minutes)
-            text += "<tr><td style='{0}'>{1:02d}:00-{2:02d}:00</td><td style='{0}'>{3:.2f}</td><td style='{0}'>{4:.2f}</td><td style='{0}'>{5:.2f}</td><td style='{0}'>{6:.2f}</td><td style='{0}'>{7}</td></tr>\n".format(
-                small, band_start // 60, (band_start + 120) // 60, forecast, actual, model["raw_adj"].get(middle, model["raw_total"]), model["adj"].get(middle, model["total"]), len(band)
-            )
+        for band in data["bands"]:
+            text += "<tr><td style='{0}'>{time}</td><td style='{0}'>{forecast_kwh:.2f}</td><td style='{0}'>{actual_kwh:.2f}</td><td style='{0}'>{unshrunk:.2f}</td><td style='{0}'>{applied:.2f}</td><td style='{0}'>{points}</td></tr>\n".format(small, **band)
         text += "</table>\n</div>\n"
         return text
 

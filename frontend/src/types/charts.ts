@@ -242,4 +242,29 @@ export type CurvesChartData = {
   }>
 }
 
-export type ChartData = BatteryChartData | PowerChartData | CostChartData | RatesChartData | InDayChartData | SolarChartData | SavingsChartData | BatteryDegradationChartData | MarginalCostsChartData | CarbonChartData | LoadMlChartData | PredheatChartData | CurvesChartData
+export type PvCalibrationChartData = {
+  chart: 'pv_calibration'
+  ready: boolean
+  state: 'On' | 'Off' | 'Waiting' | null
+  /** The status table: each label and its value, which may be blank. */
+  rows: [string, string][]
+  description: string
+  /** Why there is nothing to draw, when there is not. */
+  message: string | null
+  slots: {
+    /** Minute of the day, actual / forecast, forecast kWh and the day's weight. */
+    points: [number, number, number, number][]
+    raw_adj: Record<string, number>
+    adj: Record<string, number>
+    evidence_minutes: number[]
+  } | null
+  days: {
+    /** Day as YYYY-MM-DD, actual / forecast, forecast kWh and whether it was a down day. */
+    points: [string, number | null, number, boolean][]
+    raw_total: number
+    total: number
+  } | null
+  bands: { time: string; forecast_kwh: number; actual_kwh: number; unshrunk: number; applied: number; points: number }[] | null
+}
+
+export type ChartData = PvCalibrationChartData | BatteryChartData | PowerChartData | CostChartData | RatesChartData | InDayChartData | SolarChartData | SavingsChartData | BatteryDegradationChartData | MarginalCostsChartData | CarbonChartData | LoadMlChartData | PredheatChartData | CurvesChartData

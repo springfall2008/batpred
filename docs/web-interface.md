@@ -669,6 +669,8 @@ If your [export_limit](apps-yaml-inverter.md#export_limit) is below the battery'
 
 ### Chart controls
 
+The **PV calibration** tab shows whether [PV calibration](customisation.md#solar-pv-adjustment-options) is on, and if not why; the day factor applied; the settings in use; and when your history was last scanned and will be next. Once there are enough valid days it draws each stored day as a dot, for every half hour and for the whole day, against the factors worked out from them. Larger dots had more forecast energy, fainter dots are older and hollow dots are down days, which are not used. A ratio of 1 means the forecast was right; ratios above 3 are drawn at 3, and pointing at a dot gives the real one. The table below the charts gives the same comparison in two-hour bands.
+
 When [Predheat](predheat.md) is configured and its enable switch is on, the Charts page includes three more tabs. Temperatures are in the unit of your Predheat temperature sensors, and dashed lines are predictions:
 
 - **PredHeat** shows the indoor, outdoor, target and volume temperatures and the heating energy, with Predheat's predictions of each and its heating target. There is a gap in the heating target while the heating is due to be off. Choose a 12, 24 or 48-hour forecast.

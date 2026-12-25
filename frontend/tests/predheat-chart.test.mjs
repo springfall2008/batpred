@@ -11,7 +11,7 @@ const time = value => Date.parse(at(value))
 test('PredHeat tabs are shown only when enabled, including with an old saved selection', () => {
   const { default: ChartsPage } = loadTs(new URL('../src/pages/ChartsPage.tsx', import.meta.url), {
     mocks: Object.fromEntries([
-      ...['Battery', 'BatteryDegradation', 'Carbon', 'Cost', 'Curves', 'InDay', 'MarginalCosts', 'LoadMl', 'Power', 'Predheat', 'Rates', 'Savings', 'Solar'].map(name => [`/${name}Chart`, { default: () => null }]),
+      ...['Battery', 'BatteryDegradation', 'Carbon', 'Cost', 'Curves', 'InDay', 'MarginalCosts', 'LoadMl', 'Power', 'Predheat', 'PvCalibration', 'Rates', 'Savings', 'Solar'].map(name => [`/${name}Chart`, { default: () => null }]),
       ['/useStoredState', { useStoredState: () => ['predheat', () => {}] }]
     ])
   })
