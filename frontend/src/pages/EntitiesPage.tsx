@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
-import { faArrowUpRightFromSquare, faRotate } from '@fortawesome/free-solid-svg-icons'
+import { faRotate } from '@fortawesome/free-solid-svg-icons'
 
 import { filterEntities, formatEntityState, type EntityState, type EntitySummary } from '../utils/entities'
 import { useStoredState } from '../hooks/useStoredState'
@@ -90,7 +90,7 @@ export default function EntitiesPage() {
                       <dl>
                         {Object.entries(attributes).map(([name, attribute]) => <div key={name}><dt>{name}</dt><dd>{typeof attribute === 'object' ? JSON.stringify(attribute) : String(attribute)}</dd></div>)}
                       </dl>
-                      <a href={`../entity?entity_id=${encodeURIComponent(entity.id)}`}>History and controls <FontAwesomeIcon icon={faArrowUpRightFromSquare} /></a>
+                      <a href={`./entity?entity_id=${encodeURIComponent(entity.id)}`}>History and controls</a>
                     </div>
                   </details>
                 )
