@@ -66,6 +66,10 @@ _TELEMETRY_STALE_THRESHOLD = 120
 # write sends the command once.
 _COMMAND_ACK_WINDOW = 30
 
+# Rate ACKs do not update numeric entities. Leave room for the following status
+# frame even when the Hub answers at the end of the command window.
+_RATE_STATUS_GRACE = 5
+
 # Ids kept per tracked command, so an ack for an earlier send of the same value still
 # counts (matches the number of recent ids the hub remembers for replay protection)
 _COMMAND_ACK_IDS_KEPT = 16
@@ -3950,6 +3954,31 @@ class GatewayMQTT(ComponentBase):
                     self._last_ratings = {kept_key: kept for kept_key, kept in self._last_ratings.items() if kept_key != key}
         elif "_target_soc" in entity_id:
             await self._send_control(entity_id, "set_target_soc", target_soc=val, serial=serial)
+
+    def rate_readback_remaining(self, entity_id, name, power_w, waited):
+        """Seconds left for this rate write to appear in telemetry, measured from publication.
+
+        A degraded control may have just one ten-second poll. Honour the same ACK
+        window as _send_control without publishing again or treating an ACK as a
+        measurement. Only the current attempt can earn the extra status grace.
+        """
+        if not (getattr(self, "_ack_subscribed", False) and self._mqtt_connected and self._acks_seen):
+            return 0
+        serial = self._serial_from_entity_id(entity_id)
+        with self._command_lock:
+            entry = self._pending_commands.get(entity_id)
+            if not serial or not entry or entry["command"] != "set_" + name or entry["kwargs"] != {"serial": serial, "power_w": power_w}:
+                return 0
+            outcomes = [entry["outcomes"].get(ref) for ref in entry["attempt_ids"]]
+            if not outcomes or "refused" in outcomes:
+                return 0
+            # A resend after an unanswered window has already had its chance.
+            # Keep the short degraded timeout unless a reply has since arrived.
+            if entry["resent"] and "ok" not in outcomes:
+                return 0
+            window = _COMMAND_ACK_WINDOW + (_RATE_STATUS_GRACE if "ok" in outcomes else 0)
+            # Bound the poll even if a concurrent send replaces the tracked attempt.
+            return max(0, window - max(waited, self.monotonic() - entry["sent_at"]))
 
     def _rate_write_held(self, serial, power_w):
         """Whether a charge or discharge rate write must wait for the inverter's rating.
