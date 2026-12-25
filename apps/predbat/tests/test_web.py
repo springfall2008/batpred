@@ -28,6 +28,7 @@ import gzip
 import json
 import os
 import shutil
+import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -1863,15 +1864,16 @@ def test_web_api_handlers(my_predbat):
                 print(f"  ERROR: the status API should report is_running {expected} and the debug text, got {response.status} {running_payload}")
                 failed = True
 
-        # refreshing: only until this process records a status, and never once it has failed
-        saved_status, saved_fatal = web_iface.base.current_status, web_iface.base.fatal_error
-        for current_status, fatal_error, expected in ((None, False, True), ("Demand", False, False), (None, True, False)):
+        # refreshing: only until this process records a status, and never once it has failed or taken over 15 minutes
+        saved_status, saved_fatal, saved_started = web_iface.base.current_status, web_iface.base.fatal_error, web_iface.web_started
+        for current_status, fatal_error, minutes, expected in ((None, False, 0, True), (None, False, 14, True), (None, False, 16, False), ("Demand", False, 0, False), (None, True, 0, False)):
             web_iface.base.current_status, web_iface.base.fatal_error = current_status, fatal_error
+            web_iface.web_started = time.monotonic() - minutes * 60
             refreshing = json.loads(asyncio.run(web_iface.html_api_get_status(_FakeRequest())).text).get("refreshing")
             if refreshing is not expected:
-                print(f"  ERROR: the status API should report refreshing {expected} for status {current_status} and fatal_error {fatal_error}, got {refreshing}")
+                print(f"  ERROR: the status API should report refreshing {expected} for status {current_status} and fatal_error {fatal_error} after {minutes} minutes, got {refreshing}")
                 failed = True
-        web_iface.base.current_status, web_iface.base.fatal_error = saved_status, saved_fatal
+        web_iface.base.current_status, web_iface.base.fatal_error, web_iface.web_started = saved_status, saved_fatal, saved_started
 
         from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
 

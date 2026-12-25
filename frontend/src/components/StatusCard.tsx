@@ -64,7 +64,7 @@ function getStatusHealth(status: string) {
   const normalized = status.trim().toLowerCase()
   if (['', 'unknown', 'unavailable', 'starting', 'pending'].includes(normalized)) return 'unknown'
 
-  if (normalized.includes('error') || normalized.includes('unhealthy')) {
+  if (normalized.includes('error')) {
     return 'error'
   }
 
