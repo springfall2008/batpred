@@ -952,7 +952,7 @@ class LoadPredictor:
 
         return patterns
 
-    def _create_dataset(self, load_minutes, now_utc, pv_minutes=None, temp_minutes=None, import_rates=None, export_rates=None, time_decay_days=7, validation_holdout_hours=24):
+    def _create_dataset(self, load_minutes, now_utc, pv_minutes=None, temp_minutes=None, import_rates=None, export_rates=None, time_decay_days=7, validation_holdout_hours=48):
         """
         Create training dataset from load_minutes dict at CHUNK_MINUTES resolution.
 
@@ -1078,7 +1078,7 @@ class LoadPredictor:
 
         return X_train, y_train, train_weights, X_val, y_val
 
-    def _ar_rollout_diagnostic(self, load_minutes, now_utc, pv_minutes=None, temp_minutes=None, import_rates=None, export_rates=None, validation_holdout_hours=24):
+    def _ar_rollout_diagnostic(self, load_minutes, now_utc, pv_minutes=None, temp_minutes=None, import_rates=None, export_rates=None, validation_holdout_hours=48):
         """
         Run an autoregressive rollout over the validation holdout period.
 
@@ -1474,7 +1474,7 @@ class LoadPredictor:
         epochs=100,
         time_decay_days=7,
         patience=5,
-        validation_holdout_hours=24,
+        validation_holdout_hours=48,
         norm_ema_alpha=0.1,
         lr_decay="cosine",
         ema_smoothing_alpha=0.3,
@@ -1782,7 +1782,7 @@ class LoadPredictor:
         epochs=100,
         time_decay_days=30,
         patience=5,
-        validation_holdout_hours=24,
+        validation_holdout_hours=48,
         norm_ema_alpha=0.1,
         curriculum_window_days=7,
         curriculum_step_days=7,
