@@ -206,6 +206,13 @@
   align-items: flex-start;
 }
 
+.plan-rate-values .plan-rate-car {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--color-car);
+}
+
 .plan-soc {
   font-weight: 700;
   color: var(--color-text);
@@ -862,6 +869,17 @@ body:has(.plan-batch-bar) :is(.plan-calculating-overlay.is-non-blocking, .api-er
   box-shadow: 0 10px 30px color-mix(in srgb, var(--color-text) 20%, transparent);
 }
 
+.plan-cell-popover form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.plan-cell-popover form + form {
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--color-border);
+}
+
 .plan-cell-popover label {
   display: flex;
   flex-direction: column;
@@ -967,6 +985,22 @@ body:has(.plan-batch-bar) :is(.plan-calculating-overlay.is-non-blocking, .api-er
   background: currentColor;
 }
 
+.plan-table .plan-scenario-tooltip {
+  white-space: pre-line;
+}
+
+.plan-snapshot a {
+  color: var(--color-current);
+  white-space: nowrap;
+}
+
+.plan-target-maximum {
+  color: var(--color-text-muted);
+  font-size: 0.7rem;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
 .plan-car-value {
   display: inline-flex;
   align-items: center;
@@ -997,6 +1031,11 @@ body:has(.plan-batch-bar) :is(.plan-calculating-overlay.is-non-blocking, .api-er
  */
 @media (hover: none) {
   .plan-action-tooltip {
+    display: none;
+  }
+
+  /* A tap on the load value opens its editor, so don't open the scenario tip over it too. */
+  .plan-load-button .plan-scenario-tooltip {
     display: none;
   }
 }
@@ -1074,6 +1113,7 @@ body:has(.plan-batch-bar) :is(.plan-calculating-overlay.is-non-blocking, .api-er
     width: auto;
     max-width: none;
     max-height: calc(100vh - var(--plan-mobile-keyboard-offset, 0px));
+    overflow-y: auto;
     padding: 0.8rem;
     padding-bottom: max(0.8rem, env(safe-area-inset-bottom));
     border-radius: 1rem 1rem 0 0;

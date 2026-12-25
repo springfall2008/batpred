@@ -131,16 +131,17 @@ const overrides = {
   manual_import_rates: [],
   manual_export_rates: [],
   manual_load_adjust: [],
-  manual_soc: []
+  manual_soc: [],
+  manual_soc_max: []
 }
 
-function renderPlanTable(debugEnabled, selectedPlan = plan, globals = {}) {
+function renderPlanTable(debugEnabled, selectedPlan = plan, globals = {}, selectedOverrides = overrides) {
   const PlanTable = loadPlanTable(globals).default
 
   return renderToStaticMarkup(
     React.createElement(PlanTable, {
       plan: selectedPlan,
-      overrides,
+      overrides: selectedOverrides,
       debugEnabled,
       onOverrideSubmitted() {}
     })
@@ -462,10 +463,11 @@ test('plan override boxes treat a blank value as missing, not 0', () => {
   assert.doesNotMatch(source, /Number\(value\)/)
 })
 
-for (const [cell, action, expected, blankMessage] of [
-  ['RateCell', 'Set Import', '12.5', 'Enter a valid rate.'],
-  ['LoadCell', 'Set Load', '0.7', 'Enter a valid load forecast.'],
-  ['TargetCell', 'Set SOC', '55', 'Enter a target between 0 and 100%.']
+for (const [cell, action, expected, blankMessage, subject, box = 0] of [
+  ['RateCell', 'Set Import', '12.5', 'Enter a valid rate.', 'rate'],
+  ['LoadCell', 'Set Load', '0.7', 'Enter a valid load forecast.', 'load forecast'],
+  ['TargetCell', 'Set SOC', '55', 'Enter a target between 0 and 100%.', 'target SOC'],
+  ['TargetCell', 'Set SOC Max', '80', 'Enter a maximum between 0 and 100%.', 'maximum SOC', 1]
 ]) {
   test(`the ${action} box rejects a blank, shows a failed save and sends the value typed`, async () => {
     const react = { ...React, ...fakeHooks().react }
@@ -486,7 +488,7 @@ for (const [cell, action, expected, blankMessage] of [
       hooks.begin()
       const tree = Cell({ ...props, open, onToggle: () => { open = !open }, onClose: () => { open = false } })
       hooks.flush()
-      return type => nodes(tree).find(node => node.type === type)
+      return type => nodes(tree).filter(node => node.type === type)[type === 'button' ? 0 : box]
     }
     const submit = async value => {
       render()('input').props.onChange({ target: { value } })
@@ -497,7 +499,7 @@ for (const [cell, action, expected, blankMessage] of [
     assert.equal(posts.length, 0)
     assert.ok(text(render()('form')).includes(blankMessage))
     await submit(expected)
-    assert.match(text(render()('form')), /Unable to update .*: HTTP 500/)
+    assert.ok(text(render()('form')).includes(`Unable to update ${subject}: HTTP 500`))
     assert.equal(submitted, 0)
     ok = true
     await submit(expected)
@@ -506,6 +508,99 @@ for (const [cell, action, expected, blankMessage] of [
     assert.equal(submitted, 1)
   })
 }
+
+test('the target cell shows a maximum SOC override and clears it without touching the minimum', async () => {
+  const limited = { ...overrides, manual_soc_max: [{ minutes: 720, target: 80 }] }
+  const cellOf = html => html.match(/<td class="[^"]*plan-target.*?<\/td>/)[0]
+  const shown = cellOf(renderPlanTable(false, plan, {}, limited))
+  assert.match(shown, /aria-label="Target SOC 60%, maximum 80%"/)
+  assert.match(shown, /max 80%/)
+  assert.doesNotMatch(cellOf(renderPlanTable(false, plan)), /max/)
+
+  const react = { ...React, ...fakeHooks().react }
+  const posts = []
+  const { default: PlanTable } = loadTs(new URL('../src/components/PlanTable.tsx', import.meta.url), {
+    mocks: { react, 'react-dom': { flushSync: run => run() } },
+    FormData, document: { addEventListener() {}, removeEventListener() {} },
+    fetch: async (url, { body }) => { posts.push([body.get('action'), body.get('rate')]); return { ok: true, json: async () => ({ success: true }) } }
+  })
+  const { type: Cell, props } = nodes(PlanTable({ plan, overrides: limited, debugEnabled: false, onOverrideSubmitted() {} })).find(node => node.type?.name === 'TargetCell')
+  Object.assign(react, fakeHooks().react)
+  const tree = Cell({ ...props, open: true })
+  assert.match(text(tree), /SOC override/)
+  const clears = nodes(tree).filter(node => node.type === 'button' && /^(Use Predbat target|Remove maximum)$/.test(text(node)))
+  assert.deepEqual(clears.map(text), ['Remove maximum'])
+  await clears[0].props.onClick()
+  assert.deepEqual(posts, [['Clear SOC Max', '80']])
+})
+
+test('plan cells explain what each scenario gives, and stay quiet where the scenarios agree', () => {
+  const scenarioPlan = {
+    ...plan, scenario_fields: ['soc_percent', 'pv_forecast', 'load_forecast', 'cost_change', 'total_cost'], scenario_names: { 10: 'Pessimistic', 90: 'Optimistic' },
+    rows: [{ ...row, scenarios: { 90: [75, 2.4, 0.5, -0.05, 1.1], 10: [48, 0.8, 0.5, 0.2, 1.5] } }]
+  }
+  const tips = html => [...html.matchAll(/class="popup plan-scenario-tooltip"[^>]*>([^<]*)</g)].map(match => match[1].split('\n'))
+  assert.deepEqual(tips(renderPlanTable(false, scenarioPlan)), [
+    ['Expected 1.20 kWh', 'Pessimistic 0.80 kWh', 'Optimistic 2.40 kWh'],
+    // The load is the same in every scenario, so it has no tip
+    ['Expected 60%', 'Pessimistic 48%', 'Optimistic 75%'],
+    ['Expected +€0.12', 'Pessimistic +€0.20', 'Optimistic -€0.05'],
+    ['Expected €1.23', 'Pessimistic €1.50', 'Optimistic €1.10']
+  ])
+  // Field order comes from the plan, and a scenario the plan does not name is still shown
+  const reordered = { ...scenarioPlan, scenario_fields: ['load_forecast'], scenario_names: undefined, rows: [{ ...row, scenarios: { 10: [0.9] } }] }
+  assert.deepEqual(tips(renderPlanTable(false, reordered)), [['Expected 0.50 kWh', 'PV10 0.90 kWh']])
+  assert.deepEqual(tips(renderPlanTable(false)), [])
+})
+
+test('scenario totals restart each day when the plan shows daily costs', () => {
+  const day = (time, total_cost, scenarios) => ({ ...row, time, total_cost, scenarios })
+  const daily = {
+    ...plan, timezone: 'UTC', plan_daily_cost: true, scenario_fields: ['total_cost'], scenario_names: { 10: 'Pessimistic' },
+    rows: [day('2099-01-01T23:30:00Z', 1, { 10: [2] }), day('2099-01-02T00:00:00Z', 1.5, { 10: [3] }), day('2099-01-02T00:30:00Z', 1.75, { 10: [4] })]
+  }
+  const tips = [...renderPlanTable(false, daily).matchAll(/plan-scenario-tooltip"[^>]*>([^<]*)</g)].map(match => match[1])
+  assert.deepEqual(tips, ['Expected €1.00\nPessimistic €2.00', 'Expected €0.25\nPessimistic €1.00'])
+
+  // A scenario left out of the midnight row matched the expected plan there, so its day starts from the same total
+  const same = { ...daily, rows: [daily.rows[0], day('2099-01-02T00:00:00Z', 1.5), daily.rows[2]] }
+  assert.match(renderPlanTable(false, same), /Expected €0\.25\nPessimistic €2\.50</)
+})
+
+test('history shows the car rate beside the house rate where they differ', () => {
+  const PlanTable = loadPlanTable().default
+  const split = { ...row, rate_split: true, car_rate: 28, car_rate_color: '#F18261' }
+  const render = (rows, readOnly) => renderToStaticMarkup(React.createElement(PlanTable, { plan: { ...plan, rows }, overrides, debugEnabled: false, readOnly, onOverrideSubmitted() {} }))
+  const cells = html => [...html.matchAll(/<td class="[^"]*plan-rate-cell.*?<\/td>/g)].map(match => match[0])
+
+  const [importCell, exportCell] = cells(render([split], true))
+  assert.match(importCell, /aria-label="import rate 10\.00 c per kWh, car rate 28\.00 c per kWh"/)
+  assert.match(importCell, /plan-rate-car.*background-color:#F18261.*data-icon="car".*28\.00c/)
+  assert.doesNotMatch(exportCell, /plan-rate-car|car rate/)
+
+  // The same rate for both, or the live plan, where the cell is an editor for the house rate
+  assert.doesNotMatch(render([{ ...split, rate_split: false }], true), /plan-rate-car/)
+  assert.doesNotMatch(render([split], false), /plan-rate-car/)
+})
+
+test('history links each slot to the debug snapshot taken at its start', () => {
+  const PlanTable = loadPlanTable().default
+  const rows = [{ ...row, time: '2026-12-24T02:00:00+0000' }, { ...row, time: '2026-12-24T02:30:00+0000' }]
+  const render = debugSnapshots => renderToStaticMarkup(React.createElement(PlanTable, { plan: { ...plan, rows, timezone: 'Europe/London' }, overrides, debugEnabled: false, readOnly: true, onOverrideSubmitted() {}, debugSnapshots }))
+  const html = render([{ id: 'a b&c', timestamp: '2026-12-24T02:30:00.400000+00:00' }, { id: 'between', timestamp: '2026-12-24T02:10:00+00:00' }, { id: 'broken', timestamp: '' }])
+  assert.deepEqual([...html.matchAll(/href="([^"]*)"/g)].map(match => match[1]), ['../debug_history_download?id=a%20b%26c'])
+  assert.match(html, /aria-label="Download the debug snapshot from 02:30"/)
+
+  // Every row keeps the same number of cells, and the column goes when no slot has a snapshot
+  const cells = markup => ({
+    head: markup.match(/<thead>.*<\/thead>/)[0].match(/<th>/g).length,
+    body: [...markup.matchAll(/<tr class="plan-row.*?<\/tr>/g)].map(match => match[0].match(/<td/g).length),
+    foot: markup.match(/<tfoot>.*<\/tfoot>/)[0].match(/<td/g).length + 3
+  })
+  assert.deepEqual(cells(html), { head: 11, body: [11, 11], foot: 11 })
+  assert.deepEqual(cells(render([])), { head: 10, body: [10, 10], foot: 10 })
+  assert.doesNotMatch(render([{ id: 'between', timestamp: '2026-12-24T02:10:00+00:00' }]), /debug_history_download/)
+})
 
 test('export rates are coloured like the import rates', () => {
   const html = renderPlanTable(false, { ...plan, rows: [{ ...row, rate_color_export: '#48deff' }] })
