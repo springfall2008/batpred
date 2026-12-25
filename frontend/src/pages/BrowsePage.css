@@ -1,7 +1,7 @@
 .app-content > main:has(> .browse-page) {
   display: flex;
   max-width: none;
-  min-height: 100dvh;
+  min-height: var(--page-height);
   margin-block: 0;
   padding: 1.5rem clamp(0.75rem, 2vw, 2rem);
 }
@@ -40,7 +40,10 @@
 }
 
 .browse-file-manager {
+  /* Fill the space under the header instead of guessing its height. */
+  flex: 1 1 0;
   min-height: 32rem;
+  margin: 0;
   border-color: var(--color-border);
   background: var(--color-surface);
   color: var(--color-text);
@@ -89,14 +92,18 @@
   white-space: pre-wrap;
 }
 
+.browse-file-notice {
+  height: auto;
+  font: inherit;
+}
+
+.browse-file-notice a {
+  color: #93c5fd;
+}
+
 @media (max-width: 680px) {
   .app-content > main:has(> .browse-page) {
-    min-height: calc(100dvh - 52px);
     padding: 1rem 0.75rem;
-  }
-
-  .browse-file-manager {
-    height: calc(100dvh - 7rem) !important;
   }
 
   .browse-file-manager .files.list .files-header {

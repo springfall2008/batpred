@@ -30,16 +30,16 @@ function constrain({ left, width, container, viewport = { offsetLeft: 0, width: 
   const context = { requestAnimationFrame: (callback) => callback(), window: { visualViewport: viewport, innerWidth: 1000 } }
   vm.createContext(context)
   vm.runInContext(ts.transpileModule(functionSource, { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText, context)
-  context.constrainFloatingElement(element, '--plan-action-tooltip-shift')
+  context.constrainFloatingElement(element, '--plan-action-menu-shift')
   return { left: left + shift, right: left + shift + Math.min(width, maxWidth), maxWidth }
 }
 
-test('tooltip stays within left and right viewport edges', () => {
+test('action menu stays within left and right viewport edges', () => {
   assert.equal(constrain({ left: -120, width: 400 }).left, 8)
   assert.equal(constrain({ left: 800, width: 400 }).right, 992)
   assert.equal(constrain({ left: 300, width: 400 }).left, 300)
 })
-test('tooltip respects table clipping edges and wraps oversized content', () => {
+test('action menu respects table clipping edges and wraps oversized content', () => {
   const container = { left: 38, right: 850 }
   assert.equal(constrain({ left: -120, width: 700, container }).left, 46)
   assert.equal(constrain({ left: 700, width: 400, container }).right, 842)

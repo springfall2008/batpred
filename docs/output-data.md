@@ -303,7 +303,7 @@ Predbat outputs the values it read from your inverters as totals, this gives the
 - predbat.pv_power - The current power of your PV system in kW
 - predbat.grid_power - The current grid power flow in kW, positive when exporting and negative when importing
 - predbat.solar_surplus_power - The power in kW a flexible load (a car charger, an immersion heater or anything else you can divert to) could take right now without importing or draining the battery, capped at your current PV generation. Attributes give the **grid_power**, **battery_power**, **pv_power** and **car_charging_power** it was calculated from, plus **car_charging_power_configured** and **car_charging_power_included** - see [charging from solar surplus](car-charging-solar.md#charging-from-solar-surplus)
-- predbat.car_charging_power - The current power drawn by your car charger in kW. Only published when **car_charging_power** is set in `apps.yaml`, or wired up automatically by a supported charger integration (Ohme, myenergi Zappi, GivEnergy EV charger, AlphaESS or the Predbat gateway) - see [car charging](car-charging.md#configure-appsyaml-for-your-car-charging)
+- predbat.car_charging_power - The current power drawn by your car charger in kW. Only published when **car_charging_power** is set in `apps.yaml`, or wired up automatically by a supported charger integration (Ohme, myenergi Zappi, Wallbox, Hypervolt, GivEnergy EV charger, AlphaESS or the Predbat gateway) - see [car charging](car-charging.md#configure-appsyaml-for-your-car-charging)
 
 ## Baseline data
 
@@ -385,6 +385,9 @@ in kW per 5 minute slots to the end of the best plan for charting
 - predbat.load_power_best - Gives the current house load power in kW, attributes contain the predicted house load over time.
 with attributes of the average instantaneous house load power in kW in 5-minute slots to the end of the plan
 - predbat.pv_power_best - Gives the current PV power in kW, attributes contain the predicted PV power in kW per 5-minute slots to the end of the best plan for charting
+- predbat.pv_power_after_clipping_best - As predbat.pv_power_best, but the predicted PV power in the attributes has the solar that the plan expects to lose to the inverter or export limit taken off.
+The predicted PV power is the same as in predbat.pv_power_best whenever nothing is clipped, including when the battery can take the solar above the limit.
+The state is the current measured PV power, the same as predbat.pv_power_best, so use the attributes for the clipped forecast
 - predbat.soc_kw_best - Predicted final state of charge (in kWh) with attributes of the predicted SoC in 5-minute time slots to the end of the best plan, for charting
 - predbat.soc_kw_best_h1 - Single data point for the predicted state of charge in 1 hour (useful for calibration charts, predicted vs actual)
 - predbat.soc_kw_best_h8 - Single data point for the predicted state of charge in 8 hours (useful for calibration charts, predicted vs actual)
@@ -417,9 +420,20 @@ After midnight when insufficient data is available, this blends yesterday's fina
     - **0-3 hours**: Uses 100% of yesterday's adjustment factor
     - **3-24 hours**: Blend of yesterday's adjustment factor with today's
 
+  The percentage is the factor for now. For later slots today, the part that came from yesterday fades out on the same weights, so a slot this evening keeps less of yesterday's adjustment than a slot in the next hour.
+
   Additional attributes available:
     - `yesterday_adjustment`: Yesterday's final in-day adjustment factor as a percentage
     - `yesterday_weight`: The current blend weight applied to yesterday's factor as a percentage (100% until 3am, when it drops to 87.5% and then decreases steadily to 0% at midnight)
+- predbat.load_heating_adjustment - the % factor that today's predicted load is moved by for the outside temperature, see [electric heating](customisation.md#electric-heating). 100% is no change. The attributes are:
+    - **setting** - your **select.predbat_heat_pump** setting
+    - **status** - one of `off`, `not used with this load source`, `history window too short`, `no temperature data` (followed by `, needs temperature_enable: true` when the temperature forecast is switched off), `learning`, `no heating detected`, `heating detected` or `on`
+    - **applied** - whether the load forecast is changed. With the setting on `auto` this is False in this release, and the values show what would have been done
+    - **share** - how strongly your load follows the temperature: 0 is not at all, around 0.8 is a typical heat pump home
+    - **probability** - how likely it is, in %, that your home is heated by electricity
+    - **days_learnt** - how many past days this was learnt from
+    - **extra_today** and **extra_tomorrow** - the kWh added to (or, if negative, taken off) each day's forecast
+    - **error_without** and **error_with** - how far each day's forecast was out on average, in kWh, over up to the last 14 days, without and with the change
 
 ## Clipping exposure data
 
@@ -456,17 +470,18 @@ Note that if you have configured [battery scaling](apps-yaml-advanced.md#battery
 
 ## Battery status
 
-The following sensors are set based on what Predbat is currently controlling the battery to do:
+These sensors show how Predbat is controlling the battery and whether an export slot is active in the plan.
 
 - binary_sensor.predbat_charging - Set to 'on' while Predbat is running a charge slot, or 'off' otherwise.
 It stays on for the whole slot, whether the battery is being charged (from solar, or if that is insufficient, from grid import) or held at a level (`Freeze charging` or `Hold charging`).
 To tell whether the battery is actually being charged right now, test the `run_state` attribute of `predbat.status` instead (see above), e.g. `(state_attr('predbat.status', 'run_state') or '').startswith('Charging')`
-- binary_sensor.predbat_exporting - Set to 'on' when Predbat is force discharging the battery for export income, 'off' otherwise.
-- binary_sensor.predbat_force_export_slot - Set to 'on' when the plan has a force export slot running now, 'off' otherwise.
-Unlike binary_sensor.predbat_exporting this comes from the plan rather than from what is being commanded, so it stays on for the whole slot,
-includes freeze export slots, and still reports when Predbat is in read-only mode - see [charging from solar surplus](car-charging-solar.md#charging-from-solar-surplus)
+- binary_sensor.predbat_exporting - Set to 'on' when Predbat is executing an export, including Freeze Export.
+It is 'off' in read-only mode and during `Hold exporting`.
+- binary_sensor.predbat_force_export_slot - With export control enabled, this is 'on' for the whole planned export slot, including Freeze Export.
+It follows the plan, so it can stay 'on' in read-only mode or during `Hold exporting`.
 
-These are useful for automations if for example, you want to turn off car charging when the battery is being exported.
+Neither export sensor confirms that the battery is discharging.
+The [solar EV charging example](car-charging-solar.md#example-alert-for-hypervolt-super-eco) uses a separate battery discharge sensor.
 
 ## Export trigger
 
@@ -796,7 +811,7 @@ Nothing is checked in read-only mode, while an inverter is calibrating, after th
 - **predbat.control_failures_total** - the lifetime count of failed slots, suitable for Home Assistant long-term statistics.
 
 Common causes are an inverter app or schedule overriding Predbat's mode, a battery management system limiting the charge or discharge rate, a command that never reached the inverter, or a cloud integration that reports battery power several minutes late.
-The same data is shown in the Control Failures section of the [Metrics view](web-interface.md#metrics-view).
+The same data is shown in the Control Failures section of the [Metrics view](web-interface.md#metrics-view), and under **Control failures** on the modern interface's Dashboard.
 
 ## Inverter balancing data
 

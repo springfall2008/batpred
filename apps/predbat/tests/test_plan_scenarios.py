@@ -24,6 +24,7 @@ from const import PV_SCENARIO_PV10, PV_SCENARIO_PV90
 from output import PLAN_SCENARIO_FIELDS, PLAN_SCENARIO_NAMES
 from tests.test_plan_why_reason import _flat_soc, _setup_baseline
 from web_helper import get_plan_renderer_js
+from web_money import MONEY_JS
 
 SCENARIO_ATTRIBUTES = ("predict_soc_best10", "predict_metric_best10", "predict_soc_best90", "predict_metric_best90", "pv_forecast_minute90_step", "load_minutes_step90", "pv_forecast_minute10_step", "load_minutes_step10", "pv_metric10_weight")
 
@@ -51,7 +52,7 @@ def _run_scenario_title(jsonData, row, field, expected):
     renderer_js = get_plan_renderer_js()
     start = renderer_js.index("function scenarioTitle(")
     end = renderer_js.index("function renderLoadCell(", start)
-    script = renderer_js[start:end] + "\nprocess.stdout.write(scenarioTitle({}, {}, {}, {}));\n".format(json.dumps(jsonData), json.dumps(row), json.dumps(field), json.dumps(expected))
+    script = MONEY_JS + renderer_js[start:end] + "\nprocess.stdout.write(scenarioTitle({}, {}, {}, {}));\n".format(json.dumps(jsonData), json.dumps(row), json.dumps(field), json.dumps(expected))
     result = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
     if result.returncode != 0:
         return "NODE ERROR: " + result.stderr
@@ -189,8 +190,8 @@ def run_test_plan_scenarios(my_predbat):
             ("soc_percent", 50, ' title="Expected 50%&#10;{} 40%&#10;{} 60%"'.format(PLAN_SCENARIO_NAMES["10"], PLAN_SCENARIO_NAMES["90"])),
             ("load_forecast", 0.3, ' title="Expected 0.30 kWh&#10;{} 0.50 kWh&#10;{} 0.25 kWh"'.format(PLAN_SCENARIO_NAMES["10"], PLAN_SCENARIO_NAMES["90"])),
             ("cost_change", 0.05, ' title="Expected +5 p&#10;{} +20 p&#10;{} -12 p"'.format(PLAN_SCENARIO_NAMES["10"], PLAN_SCENARIO_NAMES["90"])),
-            # The web UI's Total column writes the sign after the currency symbol, and the tooltip matches it
-            ("total_cost", 1.0, ' title="Expected £1.00&#10;{} £-2.25&#10;{} £1.50"'.format(PLAN_SCENARIO_NAMES["10"], PLAN_SCENARIO_NAMES["90"])),
+            # The web UI's Total column writes the sign before the currency symbol (shared pbMoney), and the tooltip matches it
+            ("total_cost", 1.0, ' title="Expected £1.00&#10;{} -£2.25&#10;{} £1.50"'.format(PLAN_SCENARIO_NAMES["10"], PLAN_SCENARIO_NAMES["90"])),
             # Every scenario has the same PV as the cell: no tooltip, although other values differ
             ("pv_forecast", 0.1, None),
         ]

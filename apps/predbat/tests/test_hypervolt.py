@@ -21,7 +21,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.test_infra import run_async
 from car_charger_control import ChargerControlDeferred
-from mock_base import MockBase
+from mock_base import CoordinatorHarness, MockBase
 
 from hypervolt import (
     HYPERVOLT_API_URL,
@@ -1220,10 +1220,16 @@ class _StubTransport:
 
 
 def _make_component(chargers=None, **overrides):
-    """Build a HypervoltAPI against MockBase with a stub transport and a captured log."""
+    """Build a HypervoltAPI against MockBase, with a real discovery Coordinator, a stub transport and a captured log."""
     args = {"username": "user@example.com", "password": "secret", "automatic": True, "hypervolt_control": False}
     args.update(overrides)
-    component = HypervoltAPI(MockBase(), **args)
+    base = MockBase()
+    # A car plan newer than any car number discovery gives, as control waits for one
+    base.car_plan_published = base.now_utc + datetime.timedelta(minutes=1)
+    harness = CoordinatorHarness(base)
+    component = HypervoltAPI(base, **args)
+    component.component_name = "hypervolt"
+    harness.register("hypervolt", component)
     component.transport = _StubTransport(chargers)
     component.first_wait_seconds = 0
     component.log_messages = []
@@ -1655,6 +1661,7 @@ class _Components:
     def __init__(self, storage):
         """Hold the storage stand-in to serve."""
         self.storage = storage
+        self.coordinator = None
 
     def get_component(self, name):
         """Return the storage stand-in, and nothing else."""
@@ -2528,6 +2535,93 @@ def test_discovery_round_trip():
     print("  ✓ Discovery report round-trips through the Coordinator and Redactor")
 
 
+def _control_ids_reported(component):
+    """Is the id control asks about for every listed charger one in the component's own report."""
+    reported = [charger["device_id"] for charger in component.build_discovery()["chargers"]]
+    return [component.charger_control_device_id(charger_id, None) for charger_id in component.car_order] == reported
+
+
+def test_unread_charger_keeps_its_number():
+    """A charger with no record yet is reported all the same, so the charger after it is car 1 before and after."""
+    first, second = sorted([V3_ID, OTHER_ID], key=int)
+    component = _make_component([HypervoltCharger(second, api_version=3, last_message=time.time())])
+    component.transport.listed = [first, second]
+    assert run_async(component.run(0, True)) is True
+    chargers = component.build_discovery()["chargers"]
+    assert [charger["device_id"] for charger in chargers] == ["hypervolt:{}".format(first), "hypervolt:{}".format(second)], chargers
+    assert chargers[0]["info"] == {"vendor": "Hypervolt"} and chargers[0]["hardware_ids"] == {"serial": first}, chargers[0]
+    assert [charger["connection"] for charger in chargers] == ["cloud", "cloud"], chargers
+    assert set(chargers[0]["entities"]) == {"car_charging_planned", "car_charging_plugged", "car_charging_energy", "car_charging_power"}
+    assert component.discovery_charger_car("hypervolt:{}".format(second))[0] == 1
+    assert _control_ids_reported(component)
+
+    component.transport.chargers[first] = HypervoltCharger(first, api_version=3, last_message=time.time())
+    assert run_async(component.run(60, False)) is True
+    assert component.discovery_charger_car("hypervolt:{}".format(first))[0] == 0
+    assert component.discovery_charger_car("hypervolt:{}".format(second))[0] == 1
+    assert _control_ids_reported(component)
+    print("  ✓ An unread charger keeps its car number")
+
+
+def test_report_filed_before_control():
+    """Every control tick finds its chargers told their car: on the first tick, after a lost report and after a restart."""
+    component = _make_component(_two_chargers(), hypervolt_control=True)
+    seen = []
+
+    def watch(target):
+        """Record what control would be told as each tick starts."""
+
+        async def tick(now):
+            """Stand in for control_tick()."""
+            seen.append((target.charger_control_discovery, [target.charger_control_told(charger_id, None) is not None for charger_id in target.car_order]))
+
+        target.control_tick = tick
+
+    watch(component)
+    assert run_async(component.run(0, True)) is True
+    # A report that failed to file is made good before control asks about it
+    del component.base.components.coordinator.reports["hypervolt"]
+    component._discovery_report = None
+    assert run_async(component.run(60, False)) is True
+    assert seen == [(True, [True, True])] * 2, seen
+
+    restarted = HypervoltAPI(component.base, username="user@example.com", password="secret", hypervolt_control=True)
+    restarted.component_name = "hypervolt"
+    restarted.transport = component.transport
+    restarted.first_wait_seconds = 0
+    watch(restarted)
+    seen.clear()
+    assert run_async(restarted.run(0, True)) is True
+    assert seen == [(True, [True, True])], seen
+    print("  ✓ The report is filed before control runs")
+
+
+def test_automatic_off_reports_but_writes_nothing():
+    """With hypervolt_automatic off the chargers are still reported, but not opted in."""
+    component = _make_component(automatic=False)
+    run_async(component.run(0, True))
+    coordinator = component.base.components.coordinator
+    assert coordinator.reports["hypervolt"]["automatic"] is False and len(coordinator.reports["hypervolt"]["chargers"]) == 1
+    assert "hypervolt" not in coordinator.chargers and component.charger_control_discovery is False
+    assert not [key for key in component.base.args if key.startswith("car_") or key == "num_cars"], component.base.args
+    print("  ✓ Automatic configuration off reports but writes nothing")
+
+
+def test_no_coordinator_warns_once():
+    """With no discovery coordinator nothing is written and one warning is logged, however often the chargers change."""
+    component = _make_component()
+    component.base.components = None
+    run_async(component.run(0, True))
+    component.transport.chargers[OTHER_ID] = HypervoltCharger(OTHER_ID, last_message=time.time())
+    component.transport.listed.append(OTHER_ID)
+    run_async(component.run(CHARGER_LIST_SECONDS, False))
+    warning = "Warn: hypervolt: automatic configuration needs the discovery coordinator, which is not available - no charger is configured"
+    assert component.log_messages.count(warning) == 1, component.log_messages
+    assert component.charger_control_discovery is False
+    assert not [key for key in component.base.args if key.startswith("car_") or key == "num_cars"], component.base.args
+    print("  ✓ No coordinator: one warning, nothing written")
+
+
 def test_hypervolt(my_predbat=None):
     """Run every Hypervolt test."""
     print("=" * 70)
@@ -2602,6 +2696,10 @@ def test_hypervolt(my_predbat=None):
     test_automatic_config_disabled()
     test_automatic_config_runs_once_per_order()
     test_automatic_config_api_2_info()
+    test_unread_charger_keeps_its_number()
+    test_report_filed_before_control()
+    test_automatic_off_reports_but_writes_nothing()
+    test_no_coordinator_warns_once()
     test_control_needs_automatic()
     test_control_starts_inside_window()
     test_control_stops_outside_window()

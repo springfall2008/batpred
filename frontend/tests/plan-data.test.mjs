@@ -1,18 +1,12 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { test } from 'node:test'
 
-import ts from 'typescript'
+import { runTs } from './load-ts.mjs'
 
 const source = fs.readFileSync(new URL('../src/utils/planData.ts', import.meta.url), 'utf8')
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-}).outputText
-const module = { exports: {} }
-vm.runInNewContext(compiled, { module, exports: module.exports })
 
-const { resolvePlanData } = module.exports
+const { planDataQuery, resolvePlanData } = runTs(source, { URLSearchParams })
 
 test('an unchanged response keeps the last complete plan', () => {
   const cached = { unchanged: false, plan: { num_cars: 1 }, overrides_hash: 'old' }
@@ -26,4 +20,18 @@ test('an unchanged response is rejected when no complete plan has loaded', () =>
 test('a full response replaces the cached plan', () => {
   const response = { unchanged: false, plan: { num_cars: 2 }, overrides_hash: 'new' }
   assert.equal(resolvePlanData(response, null), response)
+})
+
+test('the first poll asks for the full plan', () => {
+  assert.equal(planDataQuery(null), '')
+})
+
+test('later polls send the hash of the plan they already have', () => {
+  assert.equal(planDataQuery({ unchanged: false, plan: {}, yesterday: null, baseline: null, overrides_hash: 'abc' }), '?overrides_hash=abc')
+})
+
+test('the dashboard plan poll sends the conditional-fetch query', () => {
+  // Without this the poll silently goes back to downloading the full plan every 30 s.
+  const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  assert.match(app, /fetchJson<PlanDataResponse>\('plan', '\.\.\/api\/plan_data' \+ planDataQuery\(planDataRef\.current\)\)/)
 })

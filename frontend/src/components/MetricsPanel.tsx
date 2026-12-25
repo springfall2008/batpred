@@ -3,7 +3,9 @@ import { useEffect, useState } from 'react'
 import type { DashboardMetrics } from '../types/metrics'
 import { formatMajorCurrency } from '../utils/currency'
 import MetricsCharts from './MetricsCharts'
-import { formatMetricAge, metricVersion, sumMetricValues } from '../utils/metrics'
+import { costTone, formatMetricAge, metricVersion, savingTone, sumMetricValues } from '../utils/metrics'
+import { formatPlanTime } from '../utils/planTime'
+import { pollWhileVisible } from '../utils/polling'
 
 import './MetricsPanel.css'
 
@@ -20,6 +22,10 @@ function formatUptime(value: string | null, currentTime: Date | null) {
   return `${mins}m`
 }
 
+function formatWatts(value: number | null | undefined) {
+  return typeof value === 'number' ? `${value.toFixed(0)} W` : '—'
+}
+
 function MetricCard({ label, value, detail, tone }: { label: string; value: string; detail?: string; tone?: 'good' | 'warning' | 'bad' }) {
   return (
     <div className="metrics-card">
@@ -31,7 +37,7 @@ function MetricCard({ label, value, detail, tone }: { label: string; value: stri
 }
 
 /** Display operational metrics that complement the main dashboard cards. */
-export default function MetricsPanel({ lastStarted, now, socBoundaries }: { lastStarted: string | null; now: number; socBoundaries: { low: number; medium: number } }) {
+export default function MetricsPanel({ lastStarted, now, socBoundaries, timezone }: { lastStarted: string | null; now: number; socBoundaries: { low: number; medium: number }; timezone?: string }) {
   const [metrics, setMetrics] = useState<DashboardMetrics | null>(null)
   const [error, setError] = useState(false)
 
@@ -53,10 +59,10 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries }: { last
     }
 
     refresh()
-    const timer = window.setInterval(refresh, 30_000)
+    const stopPolling = pollWhileVisible(refresh, 30_000)
     return () => {
       active = false
-      window.clearInterval(timer)
+      stopPolling()
     }
   }, [])
 
@@ -67,6 +73,8 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries }: { last
   const errors = sumMetricValues(metrics.errors_total)
   const services = Object.entries(metrics.api_services).sort(([first], [second]) => first.localeCompare(second))
   const conflicts = [...metrics.control_conflicts_events].reverse()
+  const failures = [...metrics.control_failures_events].reverse()
+  const slotTime = (seconds: number) => formatPlanTime(seconds * 1000, timezone, { hour: '2-digit', minute: '2-digit' })
   const quotaPercent = metrics.solcast_api_limit > 0 ? Math.min(100, metrics.solcast_api_used / metrics.solcast_api_limit * 100) : 0
   const metricsReady = metrics.last_update_timestamp > 0
   if (!metricsReady) {
@@ -116,10 +124,10 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries }: { last
       <div className="metrics-section">
         <h3>Cost and savings</h3>
         <div className="metrics-grid metrics-grid-compact">
-          <MetricCard label="Cost today" value={formatMajorCurrency(metrics.cost_today / 100, metrics.currency_symbol, metrics.currency_code)} />
-          <MetricCard label="Solar and battery saving" value={formatMajorCurrency(metrics.savings_today_pvbat / 100, metrics.currency_symbol, metrics.currency_code)} tone="good" />
-          <MetricCard label="Predbat saving" value={formatMajorCurrency(metrics.savings_today_predbat / 100, metrics.currency_symbol, metrics.currency_code)} tone="good" />
-          <MetricCard label="Yesterday's actual cost" value={formatMajorCurrency(metrics.savings_today_actual / 100, metrics.currency_symbol, metrics.currency_code)} />
+          <MetricCard label="Cost today" value={formatMajorCurrency(metrics.cost_today / 100, metrics.currency_symbol, metrics.currency_code)} tone={costTone(metrics.cost_today)} />
+          <MetricCard label="Solar and battery saving yesterday" value={formatMajorCurrency(metrics.savings_today_pvbat / 100, metrics.currency_symbol, metrics.currency_code)} tone={savingTone(metrics.savings_today_pvbat)} />
+          <MetricCard label="Predbat saving yesterday" value={formatMajorCurrency(metrics.savings_today_predbat_adjusted / 100, metrics.currency_symbol, metrics.currency_code)} tone={savingTone(metrics.savings_today_predbat_adjusted)} />
+          <MetricCard label="Actual cost yesterday" value={formatMajorCurrency(metrics.savings_today_actual / 100, metrics.currency_symbol, metrics.currency_code)} tone={costTone(metrics.savings_today_actual)} />
         </div>
       </div>
 
@@ -169,6 +177,27 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries }: { last
               <tbody>
                 {conflicts.map((event, index) => (
                   <tr key={`${event.at}-${event.entity_id}-${index}`}><td>{formatMetricAge(event.at)}</td><td>{event.control ?? '—'}</td><td>{event.entity_id ?? '—'}</td><td>{event.we_set == null ? '—' : String(event.we_set)}</td><td>{event.now_reads == null ? '—' : String(event.now_reads)}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div className="metrics-section">
+        <h3>Control failures</h3>
+        <p className="metrics-section-note">Slots where the battery did not follow Predbat's command.</p>
+        <div className="metrics-grid metrics-conflict-summary">
+          <MetricCard label="Failed slots · 24h" value={metrics.control_failures_24h.toFixed(0)} tone={metrics.control_failures_24h ? 'warning' : 'good'} />
+          <MetricCard label="Failed slots · total" value={metrics.control_failures_total.toFixed(0)} />
+        </div>
+        {failures.length > 0 && (
+          <div className="metrics-table-wrap metrics-conflict-table">
+            <table>
+              <thead><tr><th>When</th><th>Inverter</th><th>Mode</th><th>Slot</th><th>Requested</th><th>Measured</th><th>Failed minutes</th></tr></thead>
+              <tbody>
+                {failures.map((event) => (
+                  <tr key={`${event.inverter}-${event.mode}-${event.slot_start}`}><td>{formatMetricAge(event.at)}</td><td>{event.inverter}</td><td>{event.mode}</td><td>{`${slotTime(event.slot_start)}–${slotTime(event.slot_end)}`}</td><td>{formatWatts(event.requested_w)}</td><td>{formatWatts(event.measured_w)}</td><td>{event.failed_minutes.toFixed(1)}</td></tr>
                 ))}
               </tbody>
             </table>
