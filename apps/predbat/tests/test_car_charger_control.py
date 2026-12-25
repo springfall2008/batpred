@@ -137,6 +137,10 @@ class FakeComponent(CarChargerControl):
         """A dispatch list under either spelling, as Fetch.car_dispatch_list reads it from the cache."""
         return Fetch.car_dispatch_list(self, entity_id, attribute)
 
+    def car_planned_slot_entity(self, car_n, slot):
+        """The planned sensor rule, as Fetch.car_planned_slot_entity decides it."""
+        return Fetch.car_planned_slot_entity(self, car_n, slot)
+
     def charger_control_chargers(self):
         """Chargers in car order."""
         return [(charger.key, charger) for charger in self.chargers]
@@ -830,6 +834,7 @@ def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
             "octopus_slots_held",
             "car_charging_now",
             "octopus_intelligent_consider_full",
+            "car_charging_slots",
             "dispatch_billing_window",
             "io_adjusted",
             "octopus_surplus",
@@ -866,6 +871,15 @@ def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
 
         # In the future: the dropped dispatch is stripped, the kept one is not
         assert skipped(component, raw, [kept]) == set(range(14 * 60, 15 * 60))
+
+        # With octopus_intelligent_consider_full on, the dropped dispatch still reaches the result, only through the skipped minutes:
+        # the kept dispatch is one the car's own slot uses, so only the dropped one is in it
+        my_predbat.octopus_intelligent_consider_full = True
+        my_predbat.car_charging_slots = [[{"start": 12 * 60, "end": 13 * 60, "kwh": 5.0, "octopus": True}]]
+        surplus = skipped(component, raw, [kept])
+        assert set(range(14 * 60, 15 * 60)) <= surplus, surplus
+        assert surplus.isdisjoint(range(12 * 60, 13 * 60)), surplus
+        my_predbat.octopus_intelligent_consider_full = False
 
         # The current half hour with no draw is stripped too, and with a draw it keeps the dispatch rate
         assert skipped(component, raw, [kept], minutes_now=14 * 60 + 10) == set(range(14 * 60, 15 * 60))
@@ -905,6 +919,61 @@ def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
     finally:
         for name, value in saved.items():
             setattr(my_predbat, name, value)
+
+
+class _RuleBase(FakeBase):
+    """A base whose planned sensor rule is the fetcher's own, as PredBat's is."""
+
+    car_planned_slot_entity = Fetch.car_planned_slot_entity
+
+    def __init__(self, args):
+        """Share the component's args."""
+        super().__init__()
+        self.args = args
+
+    def get_arg(self, name, default=None, **kwargs):
+        """Config args, as ComponentBase.get_arg."""
+        return self.args.get(name, default)
+
+
+class _SharedRuleComponent(FakeComponent):
+    """A charger component reaching the planned sensor rule through ComponentBase, as the real ones do."""
+
+    car_planned_slot_entity = ComponentBase.car_planned_slot_entity
+
+
+def test_planned_sensor_rule_is_the_car_plans():
+    """The charger and the car's plan pick the planned sensor through one rule, the fetcher's, so a change to it
+    cannot leave the charger on a different dispatch list from the plan's."""
+    component = _SharedRuleComponent([FakeCharger("a")])
+    component.base = _RuleBase(component.args)
+    cases = [
+        ({}, None),
+        ({"octopus_intelligent_planned_slot": PLANNED}, PLANNED),
+        ({"octopus_intelligent_planned_slot": [PLANNED]}, PLANNED),
+        ({"octopus_intelligent_planned_slot": []}, None),
+        ({"octopus_intelligent_planned_slot": [None]}, None),
+        ({"octopus_intelligent_planned_slot": ["re:binary_sensor.nothing_.*"]}, None),
+        ({"octopus_intelligent_planned_slot": [DISPATCH]}, None),
+        ({"octopus_intelligent_planned_slot": [PLANNED], "octopus_intelligent_slot_action_config": {"device_id": "x"}}, None),
+    ]
+    for args, expected in cases:
+        component.args.clear()
+        component.args.update(args)
+        assert component.car_planned_slot_entity(0, DISPATCH) == expected, (args, expected)
+        assert Fetch.car_planned_slot_entity(component, 0, DISPATCH) == expected, (args, expected)
+        # Car 1 has no entry in any of these
+        assert component.car_planned_slot_entity(1, DISPATCH) is None, args
+
+    # The charger asks the base, so a change to the rule there is the charger's change too
+    component.args.clear()
+    component.args["octopus_intelligent_slot"] = [DISPATCH]
+    component.args["octopus_intelligent_planned_slot"] = [PLANNED]
+    component.sensors[DISPATCH] = {"state": "off", "planned_dispatches": []}
+    component.sensors["sensor.from_the_base"] = {"state": "off", "planned_dispatches": [{"start": "2026-06-01T00:00:00+00:00", "end": "2026-06-01T01:00:00+00:00"}]}
+    assert component.charger_control_dispatch_active(0, _now()) is False
+    component.base.car_planned_slot_entity = lambda car_n, slot: "sensor.from_the_base"
+    assert component.charger_control_dispatch_active(0, _now()) is True
 
 
 def test_is_charger_that_has_lost_its_value_is_not_a_no():
@@ -2557,6 +2626,7 @@ def run_car_charger_control_tests(my_predbat=None):
     test_octopus_charger_filtered_through_a_planned_sensor()
     if my_predbat:
         test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat)
+    test_planned_sensor_rule_is_the_car_plans()
     test_is_charger_that_has_lost_its_value_is_not_a_no()
     test_guest_switch_toggle()
     test_octopus_rule_explicit_true_never_overrides_a_charge_point()
