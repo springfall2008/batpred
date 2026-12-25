@@ -469,6 +469,32 @@ def test_find_battery_size_history_tracked_before_midnight(my_predbat):
             print("ERROR: the plan cycle's read should be answered from the cache, but read {}".format(ha.reads))
             failed = True
 
+        # Tracking follows find_battery_size's own sensor choice for every configuration it supports
+        saved_args = dict(my_predbat.args)
+        saved_wrapper = my_predbat.get_history_wrapper
+        configs = [
+            {"soc_percent": ["sensor.a"], "battery_power": ["sensor.b"]},
+            {"soc_kw": ["sensor.c"], "battery_power": ["sensor.b"]},
+            {"soc_percent": ["sensor.a"], "soc_kw": ["sensor.c"], "battery_size_power": ["sensor.d"], "battery_power": ["sensor.b"]},
+        ]
+        try:
+            for config in configs:
+                my_predbat.args = dict(saved_args)
+                for key in ["soc_percent", "soc_kw", "battery_size_power", "battery_power"]:
+                    my_predbat.args.pop(key, None)
+                my_predbat.args.update(config)
+                read = []
+                my_predbat.get_history_wrapper = lambda entity_id, **kwargs: read.append(entity_id)
+                inv.find_battery_size()
+                ha, ha_history = build()
+                inv.track_battery_size_history()
+                if not read or sorted(set(read)) != sorted(ha_history.history_entities):
+                    print("ERROR: tracked {} but find_battery_size reads {} for {}".format(sorted(ha_history.history_entities), sorted(set(read)), config))
+                    failed = True
+        finally:
+            my_predbat.args = saved_args
+            my_predbat.get_history_wrapper = saved_wrapper
+
         # The daily size check tracks them first
         tracked = []
         inv.track_battery_size_history = lambda: tracked.append(True)
