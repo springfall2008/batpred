@@ -628,6 +628,9 @@ and will not accept charge again until SoC has fallen a few percent (for example
 [#2513](https://github.com/springfall2008/batpred/issues/2513). Set it to the size of that gap in percent, e.g. 3 if charging resumes below 97%.
 Once an inverter's SoC reaches 100% Predbat treats its charge rate as zero, in both the plan and live control, until that inverter's SoC has dropped to 100% minus this
 value. The plan therefore stops counting on charge the inverter will not deliver, and live control stops commanding it. The state is tracked per inverter and kept across a restart.
+Live control acts on each inverter separately, but the plan models one combined battery, so with several inverters the plan is fleet-wide:
+while any one inverter is held at full, the plan treats the whole battery as unable to charge until that inverter has dropped below the band.
+This is conservative, as Predbat will never command charge that an inverter will not accept.
 Charging a battery up through the band does not trigger it, only reaching 100% does.
 Use this when the inverter really refuses charge current near full. If instead the battery just charges more slowly near the top, a
 [charge curve](apps-yaml-advanced.md#battery-chargedischarge-curves) (**battery_charge_power_curve**) describes that better, and capping **best_soc_max** below 100% is a
