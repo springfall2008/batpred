@@ -34,6 +34,7 @@ from const import PREDICT_STEP, EXPORT_MODE_FREEZE, CHARGE_STATE_PRECEDENCE, EXP
 from utils import export_mode_of, dp2
 from output import yesterday_slot_is_exporting, split_status_warning, more_active_slot_status
 from tests.test_infra import reset_rates, reset_inverter
+from tests.test_octopus_dispatch_hold import _dispatch
 
 UTC = pytz.UTC
 
@@ -647,6 +648,71 @@ def _test_car_slot_subtraction(my_predbat, failed):
     my_predbat.car_charging_limit = [100.0, 100.0, 100.0, 100.0]
     _restore_methods(my_predbat, original_run_pred)
     my_predbat.savings_last_updated = None
+    return failed
+
+
+def _test_car_outside_clamp_savings(my_predbat, failed):
+    """Run both real savings predictions. The charger is metered separately from the house."""
+    print("calculate_yesterday: independently metered EV charging in both comparisons")
+
+    def replay(with_meter, pv):
+        pb = copy.copy(my_predbat)
+        pb.args = dict(my_predbat.args, octopus_intelligent_slot=None)
+        pb.rate_import = {}
+        pb.rate_export = {}
+        pb.car_charging_slots = [[]]
+        now = _setup_base(pb)
+        _apply_mocks(pb, now, soc_value=0)
+        del pb.run_prediction  # Use the real prediction on this copy, including the grid balance.
+        pb.soc_max = pb.soc_kw = pb.reserve = 0
+        pb.num_cars = 1
+        pb.car_energy_reported_load = False
+        # The dispatch just before yesterday used the allowance for the following morning.
+        pb.args["octopus_slot_max"] = 1
+        pb.args["octopus_slot_low_rate"] = True
+        pb.octopus_slots = [[_dispatch(pb, -1470, -1440), _dispatch(pb, -1440, -1410)]]
+        pb.car_charging_soc = [0.5]
+        pb.car_charging_limit = [0.5]  # Both sessions together exceed the current charge limit
+        pb.car_charging_loss = 0.9
+        pb.rate_import = {m: 20 if m < -720 else 10 for m in range(-1440, 0)}
+        pb.rate_import_no_io = pb.rate_import.copy()
+        pb.rate_export = dict.fromkeys(pb.rate_import, 5)
+        pb.rate_max_base = 30
+        # Half a kWh in each of yesterday's first and last steps. Exclude the session just after midnight today.
+        pb.car_charging_energy = {}
+        if with_meter:
+            total = 0
+            for m in range(-1440, pb.minutes_now + 1):
+                pb.car_charging_energy[pb.minutes_now - m] = total
+                if m < -1435 or -5 <= m < 5:
+                    total += 0.1
+        pb.step_data_history = lambda item, *a, **kw: {m: pv if item is pb.pv_today and m in (0, 1435) else 0 for m in range(0, 1440, PREDICT_STEP)}
+        pb.calculate_yesterday()
+        return pb.savings_today_predbat, pb.savings_today_pvbat
+
+    # The first step pays 30p/kWh over cap. Surplus used by the car costs the lost 5p/kWh export.
+    for pv, expected in [(0, 20), (0.25, 12.5), (0.75, 5)]:
+        before = replay(False, pv)
+        after = replay(True, pv)
+        delta = [dp2(a - b) for a, b in zip(after, before)]
+        if delta != [expected, 20]:
+            print("ERROR: outside-clamp EV cost with {} kWh PV, expected [{}, 20] pence, got {}".format(pv, expected, delta))
+            failed = True
+
+    # A missing opening reading is not a charge. An in-clamp meter must never be added separately.
+    pb = copy.copy(my_predbat)
+    pb.num_cars = 1
+    pb.octopus_slots = []
+    pb.car_energy_reported_load = False
+    pb.car_charging_energy = {pb.minutes_now + 1: 500.0, pb.minutes_now: 500.0}
+    if pb.yesterday_car_outside_clamp(1440) != {}:
+        print("ERROR: opening charger reading counted as energy")
+        failed = True
+    pb.car_energy_reported_load = True
+    pb.car_charging_energy[pb.minutes_now] += 0.1
+    if pb.yesterday_car_outside_clamp(1440) is not None:
+        print("ERROR: charger included in house load would be counted twice")
+        failed = True
     return failed
 
 
@@ -2763,6 +2829,7 @@ def test_calculate_yesterday(my_predbat):
     failed = _test_forecast_minutes_widened_before_step_data(my_predbat, failed)
     failed = _test_car_slot_subtraction(my_predbat, failed)
     failed = _test_car_slot_from_energy_sensor(my_predbat, failed)
+    failed = _test_car_outside_clamp_savings(my_predbat, failed)
     failed = _test_early_exit_respects_day_rollover(my_predbat, failed)
     failed = _test_midnight_replan_rebuilds(my_predbat, failed)
     failed = _test_reconstruct_car_slots(my_predbat, failed)
