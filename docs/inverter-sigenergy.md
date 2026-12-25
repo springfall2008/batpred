@@ -90,7 +90,23 @@ Add the following automations to `automations.yaml` (or configure via the UI):
         - switch.sigen_plant_remote_ems_controlled_by_home_assistant
       from: "off"
       to: "on"
-  conditions: []
+    # Re-check every 5 minutes, in case a write never reached the plant (see the note below)
+    - trigger: time_pattern
+      minutes: /5
+      id: recheck
+  conditions:
+    # The re-check only acts when the plant isn't in the mode Predbat asked for, so it normally writes nothing.
+    # This mapping must match the one in the select_option action below.
+    - condition: template
+      value_template: >-
+        {% set mode = states('input_select.predbat_requested_mode') %}
+        {% set want = "Command Charging (PV First)" if mode == "Charging"
+           else "Command Discharging (PV First)" if mode == "Discharging"
+           else "Maximum Self Consumption" %}
+        {% set actual = states('select.sigen_plant_remote_ems_control_mode') %}
+        {{ trigger.id != 'recheck'
+           or (is_state('switch.sigen_plant_remote_ems_controlled_by_home_assistant', 'on')
+               and actual not in ['unknown', 'unavailable', want]) }}
   actions:
     # After a restart, give the Sigenergy integration time to load before writing to it
     - wait_template: >-
@@ -227,11 +243,24 @@ Add the following automations to `automations.yaml` (or configure via the UI):
     entity_id: switch.sigen_plant_remote_ems_controlled_by_home_assistant
     from: "off"
     to: "on"
+  # Re-check every 5 minutes, in case a write never reached the plant (see the note below)
+  - trigger: time_pattern
+    minutes: /5
+    id: recheck
   conditions:
   # Skip quietly, rather than fail with a template error, while the input number is briefly
   # unavailable. A real 0 W rate (Predbat holding the battery) is re-applied like any other
   - condition: template
     value_template: "{{ states('input_number.charge_rate') | is_number }}"
+  # The re-check only acts when the plant's limit differs from the request, so it normally writes nothing
+  - condition: template
+    value_template: >-
+      {% set want = [(states('input_number.charge_rate') | float(0) / 1000) | round(2),
+                     states('sensor.sigen_plant_ess_rated_charging_power') | float(99)] | min %}
+      {% set actual = states('number.sigen_plant_ess_max_charging_limit') %}
+      {{ trigger.id != 'recheck'
+         or (is_state('switch.sigen_plant_remote_ems_controlled_by_home_assistant', 'on')
+             and actual | is_number and (actual | float(0) - want) | abs > 0.05) }}
   actions:
   # After a restart, give the Sigenergy integration time to load; give up rather than write to an unavailable entity
   - wait_template: "{{ states('number.sigen_plant_ess_max_charging_limit') not in ['unknown', 'unavailable'] }}"
@@ -260,9 +289,22 @@ Add the following automations to `automations.yaml` (or configure via the UI):
     entity_id: switch.sigen_plant_remote_ems_controlled_by_home_assistant
     from: "off"
     to: "on"
+  # Re-check every 5 minutes, in case a write never reached the plant (see the note below)
+  - trigger: time_pattern
+    minutes: /5
+    id: recheck
   conditions:
   - condition: template
     value_template: "{{ states('input_number.discharge_rate') | is_number }}"
+  # The re-check only acts when the plant's limit differs from the request, so it normally writes nothing
+  - condition: template
+    value_template: >-
+      {% set want = [(states('input_number.discharge_rate') | float(0) / 1000) | round(2),
+                     states('sensor.sigen_plant_ess_rated_discharging_power') | float(99)] | min %}
+      {% set actual = states('number.sigen_plant_ess_max_discharging_limit') %}
+      {{ trigger.id != 'recheck'
+         or (is_state('switch.sigen_plant_remote_ems_controlled_by_home_assistant', 'on')
+             and actual | is_number and (actual | float(0) - want) | abs > 0.05) }}
   actions:
   - wait_template: "{{ states('number.sigen_plant_ess_max_discharging_limit') not in ['unknown', 'unavailable'] }}"
     timeout: "00:05:00"
@@ -281,6 +323,31 @@ which match the plant-level limits being written (the template's `battery_rate_m
 (e.g. sensor.sigen_inverter_ess_rated_charge_power); earlier versions of this page mixed the two spellings, giving entity names that don't exist.
 Make sure both are enabled: if one is missing or disabled the automation runs without a cap. If you don't have sensor.sigen_plant_daily_load_consumption,
 look for sensor.sigen_plant_daily_consumed_energy (the name earlier versions of this page used) and use that in `apps.yaml` instead.
+
+*Note:* Each automation re-checks the plant every 5 minutes and writes again only if it doesn't match what Predbat asked for. Predbat can't see whether the plant took a command: it only sees the helper it wrote, and once that holds
+the right value nothing triggers the automation again. Without the re-check, one lost write lasts until Predbat next wants something different. That has happened after a Modbus error (see [batpred#6314](https://github.com/springfall2008/batpred/issues/6314)),
+and when Predbat restarted during a charge and set the helper to "Demand" and then back to "Charging" 0.1 seconds later: the plant stayed in "Maximum Self Consumption" for the rest of the cheap rate.
+Predbat does notice when the battery isn't following the plan, and counts it in **predbat.control_failures**. To be told about it, add this automation:
+
+```yaml
+- id: predbat_control_failure_notify
+  alias: "Predbat Control Failure"
+  description: "Notify when Predbat finds that the battery isn't doing what it asked"
+  triggers:
+    - trigger: state
+      entity_id: predbat.control_failures
+  conditions:
+    - condition: template
+      value_template: >-
+        {{ trigger.from_state is not none and trigger.to_state is not none
+           and trigger.from_state.state | is_number and trigger.to_state.state | is_number
+           and trigger.to_state.state | int > trigger.from_state.state | int }}
+  actions:
+    - action: persistent_notification.create # or your own notify service
+      data:
+        title: Predbat control failure
+        message: "The battery is not doing what Predbat asked, see predbat.control_failures"
+```
 
 *Note:* If you rename **input_number.charge_rate** / **input_number.discharge_rate**, change them in `apps.yaml` **and** in the triggers and templates of the rate automations.
 If the two disagree the automations never fire, and nothing reports it: the plant simply stays at whatever limit it last had, so Predbat's rate changes (including setting a rate of 0 to hold the battery) never reach the inverter.
