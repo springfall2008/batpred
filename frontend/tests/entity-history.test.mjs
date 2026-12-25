@@ -89,6 +89,8 @@ test('the page asks for the entity in its address and shows its state, chart and
   assert.deepEqual(page.requests.map(request => request.address), [`../api/entity_history?${query}`])
   assert.deepEqual(page.addresses, [`?${query}`])
   assert.match(text(page.render()), /Loading history/)
+  // With no name yet, the ID is the heading and isn't repeated below it
+  assert.equal(text(page.render()).match(/sensor\.soc/g).length, 1)
 
   const tree = await page.respond(0, DATA)
   const shown = text(tree)

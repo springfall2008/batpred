@@ -57,6 +57,7 @@ export default function EntityHistoryPage() {
   const select = (next: EntitySelection[]) => setChoice((current) => ({ ...current, selections: next }))
   const chosen = [...new Set(selections.map(({ entity_id }) => entity_id))]
   const single = chosen.length === 1 ? chosen[0] : null
+  const name = single && data?.entities.find(({ entity_id }) => entity_id === single)?.name
   const hasHistory = Boolean(data && (data.charts.length || data.rows.length))
 
   return (
@@ -64,8 +65,8 @@ export default function EntityHistoryPage() {
       <header className="entity-history-header">
         <div>
           <a href="./entity"><FontAwesomeIcon icon={faArrowLeft} /> Entities</a>
-          <h1>{single ? data?.entities.find(({ entity_id }) => entity_id === single)?.name ?? single : `${chosen.length} entities`}</h1>
-          {single && <code>{single}</code>}
+          <h1>{single ? name ?? single : `${chosen.length} entities`}</h1>
+          {name && name !== single && <code>{single}</code>}
         </div>
         <div className="entity-history-actions">
           <label>History <select value={days} onChange={(event) => { const next = Number(event.target.value); setChoice((current) => ({ ...current, days: next })) }}>

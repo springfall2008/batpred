@@ -202,7 +202,7 @@ In the modern interface, open an entity in the list and choose **History and con
 - Numbers are drawn as a line. Text and on/off states are drawn as coloured bars, and hovering over one shows when the state started and ended and how long it lasted. Scroll or pinch to zoom in, and double-click to reset.
 - The table has a row for each half hour. A value that changed during the half hour is marked, with a second colour for one that changed and changed back. Open a row to see its 5-minute slots. Rows where nothing changed are hidden and counted.
 
-Choose **Add entity** to show more entities on the same page. Those with the same unit share a chart, and the table has a column for each. Open **Attributes** under an entity to show its attributes as well as, or instead of, its state. The page address keeps your choice, so you can bookmark it.
+Choose **Add entity** to show more entities on the same page. Those with the same unit share a chart, and the table has a column for each. Open **Attributes** under an entity to show its attributes as well as, or instead of, its state. While more than one entity is shown, each has a button to remove it. The page address keeps your choice, so you can bookmark it.
 
 **Download CSV** saves the table's half-hour rows, without the hidden ones.
 
