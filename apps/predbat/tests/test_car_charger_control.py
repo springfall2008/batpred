@@ -847,6 +847,7 @@ def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
             "io_adjusted",
             "octopus_surplus",
             "octopus_surplus_period",
+            "octopus_surplus_skipped",
             "rate_max_base",
         )
     }
@@ -1004,10 +1005,12 @@ def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
         # A draw seen later in the half hour puts the current half hour's dispatch rate back, which is a change to replan on
         # when the previous cycle was in the same half hour, and not when it was in the one before
         my_predbat.octopus_surplus = kept_now
-        assert my_predbat.octopus_surplus_changed(stripped_now, 14 * 60) is True
-        assert my_predbat.octopus_surplus_changed(stripped_now, 13 * 60 + 30) is False
+        my_predbat.octopus_surplus_skipped = kept_now
+        assert my_predbat.octopus_surplus_changed(stripped_now, 14 * 60, stripped_now) is True
+        assert my_predbat.octopus_surplus_changed(stripped_now, 13 * 60 + 30, stripped_now) is True, "the half hour before is compared from the current half hour"
+        assert my_predbat.octopus_surplus_changed(stripped_now, 13 * 60, stripped_now) is False, "two half hours back is not"
         assert my_predbat.octopus_surplus_changed(stripped_now) is False
-        assert my_predbat.octopus_surplus_changed(kept_now, 14 * 60) is False
+        assert my_predbat.octopus_surplus_changed(kept_now, 14 * 60, kept_now) is False
 
         # Through the cycle's own refresh: a draw seen after the first cycle of the half hour is a change once, then holds
         my_predbat.octopus_drawn_seen = {}
@@ -1029,6 +1032,25 @@ def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
         my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
         assert my_predbat.octopus_surplus_refresh() is False
         assert my_predbat.octopus_surplus == kept_now
+
+        # Stripped at 13:55 from the half hour about to start, then Octopus starts the charger at 14:00 and the draw is seen: the comparison
+        # from 14:30 sees no change, the skipped minutes from 14:00 do
+        my_predbat.octopus_drawn_seen = {}
+        my_predbat.octopus_surplus = set()
+        my_predbat.octopus_surplus_skipped = set()
+        my_predbat.octopus_surplus_period = None
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
+        my_predbat.minutes_now = 13 * 60 + 55
+        my_predbat.octopus_surplus_refresh()
+        assert my_predbat.octopus_surplus == stripped_now
+        my_predbat.minutes_now = 14 * 60 + 1
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: True
+        assert my_predbat.octopus_surplus_refresh() is True
+        assert my_predbat.octopus_surplus == kept_now
+        my_predbat.minutes_now = 14 * 60 + 6
+        assert my_predbat.octopus_surplus_refresh() is False
+        my_predbat.octopus_drawn_seen = {}
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
 
         # A charger released (read only mode) is not driven, so its dispatches keep the dispatch rate
         component.charger_control_released = "Read only mode"

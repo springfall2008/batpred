@@ -732,7 +732,7 @@ class CarChargerControl:
         """Is an Octopus Intelligent dispatch running for this car right now?
 
         Only reached for a charger Predbat drives: Octopus drives the car, or the charger and the
-        user has Predbat filter it. The plan carries the dispatches too, but is only republished
+        user has Predbat filter it, or Predbat cannot tell, with control: true. The plan carries the dispatches too, but is only republished
         every 5 minutes and leaves out a dispatch Octopus has not given any energy yet - following
         the dispatch sensor as well stops the charger holding the car off for the first minutes of
         a new dispatch. With octopus_intelligent_charging off Predbat follows only its own plan.
