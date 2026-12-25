@@ -37,6 +37,8 @@ export default function AnnualPage() {
   const [ended, setEnded] = useState<{ state: string, error: string | null } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [setupError, setSetupError] = useState('')
+  const [runsError, setRunsError] = useState('')
   const [notice, setNotice] = useState('')
   const [confirmReset, setConfirmReset] = useState(false)
   const pollNowRef = useRef(() => {})
@@ -61,9 +63,9 @@ export default function AnnualPage() {
       const loaded = await response.json() as AnnualSetup
       setSetup(loaded)
       setForm(annualForm(loaded))
-      setError('')
+      setSetupError('')
     } catch (reason) {
-      setError(`Unable to load the settings: ${message(reason)}`)
+      setSetupError(`Unable to load the settings: ${message(reason)}`)
     }
   }, [])
 
@@ -72,8 +74,9 @@ export default function AnnualPage() {
       const response = await fetch('../api/annual_runs', { cache: 'no-store' })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       setRuns((await response.json() as { runs: AnnualRun[] }).runs)
+      setRunsError('')
     } catch (reason) {
-      setError(`Unable to load the stored runs: ${message(reason)}`)
+      setRunsError(`Unable to load the stored runs: ${message(reason)}`)
     }
   }, [])
 
@@ -174,7 +177,9 @@ export default function AnnualPage() {
         {ended.state === 'complete' ? <>Run complete. {view.tab !== 'results' && <button type="button" className="annual-link" onClick={() => show('results')}>View the results</button>}</>
           : ended.state === 'failed' ? `The run failed${ended.error ? `: ${ended.error}` : '.'}` : 'The run was cancelled.'}
       </p>}
-      {error && <p className="annual-notice is-error" role="alert">{error} {!form && <button type="button" className="annual-button" onClick={loadSetup}>Retry</button>}</p>}
+      {error && <p className="annual-notice is-error" role="alert">{error}</p>}
+      {setupError && <p className="annual-notice is-error" role="alert">{setupError} <button type="button" className="annual-button" onClick={loadSetup}>Retry</button></p>}
+      {runsError && <p className="annual-notice is-error" role="alert">{runsError} <button type="button" className="annual-button" onClick={loadRuns}>Retry</button></p>}
       {notice && <p className="annual-notice" role="status">{notice}</p>}
 
       {view.tab === 'configure' && (form && setup ? <>
@@ -184,9 +189,9 @@ export default function AnnualPage() {
           <button type="button" className="annual-button" disabled={busy} onClick={() => setConfirmReset(true)}>Reset to defaults</button>
         </div>
         <AnnualForm setup={setup} form={form} onChange={setForm} />
-      </> : !error && <p className="annual-card">Loading settings…</p>)}
-      {view.tab === 'results' && (runs ? <AnnualResults key={selected} runs={runs} run={selected} onSelect={(id) => show('results', id)} /> : !error && <p className="annual-card">Loading results…</p>)}
-      {view.tab === 'compare' && (runs ? <AnnualCompare runs={runs} selected={selected} onSelect={(id) => show('results', id)} onDelete={remove} /> : !error && <p className="annual-card">Loading runs…</p>)}
+      </> : !setupError && <p className="annual-card">Loading settings…</p>)}
+      {view.tab === 'results' && (runs ? <AnnualResults key={selected} runs={runs} run={selected} onSelect={(id) => show('results', id)} /> : !runsError && <p className="annual-card">Loading results…</p>)}
+      {view.tab === 'compare' && (runs ? <AnnualCompare runs={runs} selected={selected} onSelect={(id) => show('results', id)} onDelete={remove} /> : !runsError && <p className="annual-card">Loading runs…</p>)}
 
       {confirmReset && <ConfirmDialog title="Reset to defaults" confirmLabel="Reset" onConfirm={reset} onClose={() => setConfirmReset(false)}><p>Go back to your Predbat settings and the standard defaults? Anything you have changed here will be lost.</p></ConfirmDialog>}
     </section>

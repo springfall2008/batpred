@@ -4,14 +4,14 @@ import { CUSTOM_TARIFF, describeCost, solarArray, solarSummary, totalKwp, type A
 
 type FormProps = { setup: AnnualSetup, form: Form, onChange: (form: Form) => void }
 
-const COST_FIELDS: Array<[string, string, string]> = [
-  ['battery_install_gbp', 'Battery install cost', '£'],
-  ['battery_per_kwh_gbp', 'Battery cost per kWh', '£'],
-  ['pv_minimum_gbp', 'Minimum solar install cost', '£'],
-  ['pv_rate_small_gbp_per_kwp', 'Solar cost per kWp, small system (about 2 kWp)', '£'],
-  ['pv_rate_medium_gbp_per_kwp', 'Solar cost per kWp, medium system (about 7 kWp)', '£'],
-  ['pv_rate_large_gbp_per_kwp', 'Solar cost per kWp, large system (about 30 kWp)', '£'],
-  ['predbat_annual_gbp', 'Predbat cost per year', '£']
+const COST_FIELDS: Array<[string, string]> = [
+  ['battery_install_gbp', 'Battery install cost'],
+  ['battery_per_kwh_gbp', 'Battery cost per kWh'],
+  ['pv_minimum_gbp', 'Minimum solar install cost'],
+  ['pv_rate_small_gbp_per_kwp', 'Solar cost per kWp, small system (about 2 kWp)'],
+  ['pv_rate_medium_gbp_per_kwp', 'Solar cost per kWp, medium system (about 7 kWp)'],
+  ['pv_rate_large_gbp_per_kwp', 'Solar cost per kWp, large system (about 30 kWp)'],
+  ['predbat_annual_gbp', 'Predbat cost per year']
 ]
 
 type FieldProps = { label: string, value: string, onChange: (value: string) => void, unit?: string, numeric?: boolean, type?: string, placeholder?: string, help?: string }
@@ -166,7 +166,7 @@ export default function AnnualForm({ setup, form, onChange }: FormProps) {
             {check('debug', 'Save plans for debugging')}
             <p className="annual-note">Keeps the plan for each sampled day so you can look at it with the results. This makes the saved run much larger.</p>
           </div>
-          <div>{COST_FIELDS.map(([name, label, unit]) => <Field key={name} label={label} unit={unit} value={fields[`cost_${name}`] ?? ''} onChange={set(`cost_${name}`)} />)}</div>
+          <div>{COST_FIELDS.map(([name, label]) => <Field key={name} label={label} unit="£" value={fields[`cost_${name}`] ?? ''} onChange={set(`cost_${name}`)} />)}</div>
         </div>
       </details>
     </div>

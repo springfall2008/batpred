@@ -218,7 +218,7 @@ export type AnnualRun = {
 }
 
 /** Months with a usable result; the others are left out of totals and charts. */
-export const isIncluded = (month: AnnualMonth) => month.status !== 'unavailable' && ['ok', 'degraded', 'interpolated'].includes(month.status)
+export const isIncluded = (month: AnnualMonth) => ['ok', 'degraded', 'interpolated'].includes(month.status)
 
 export const monthName = (month: number) => new Date(Date.UTC(2024, month - 1)).toLocaleDateString(undefined, { month: 'short', timeZone: 'UTC' })
 

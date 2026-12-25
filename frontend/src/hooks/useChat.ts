@@ -42,6 +42,8 @@ export function useChat(onReconnect: () => void) {
   const sourceRef = useRef<EventSource | null>(null)
   const cursorRef = useRef(0)
   const timerRef = useRef(0)
+  /** Counts replies starting and ending, so a list asked for before one can't undo it. */
+  const turnsRef = useRef(0)
   const onReconnectRef = useRef(onReconnect)
   useEffect(() => { onReconnectRef.current = onReconnect }, [onReconnect])
 
@@ -57,11 +59,12 @@ export function useChat(onReconnect: () => void) {
   }, [])
 
   const refresh = useCallback(async () => {
+    const turns = turnsRef.current
     try {
       const list = await chatRequest<{ conversations: ChatConversation[], active: ChatActive | null }>('conversations')
       setConversations(list.conversations)
       setRunning(true)
-      showActive(list.active)
+      if (turns === turnsRef.current) showActive(list.active)
     } catch (reason) {
       if (reason instanceof ChatRequestError && reason.notRunning) setRunning(false)
     }
@@ -114,8 +117,8 @@ export function useChat(onReconnect: () => void) {
       setConversations((current) => current.map((entry) => entry.id === id ? { ...entry, title } : entry))
       setBusy((current) => current?.conversation === id ? { ...current, title } : current)
     })
-    on('busy', (data) => showActive(data as ChatActive))
-    on('idle', () => { showActive(null); void refresh(); setEntries((current) => applyChatEvent(current, 'done', {})) })
+    on('busy', (data) => { turnsRef.current += 1; showActive(data as ChatActive) })
+    on('idle', () => { turnsRef.current += 1; showActive(null); void refresh(); setEntries((current) => applyChatEvent(current, 'done', {})) })
     on('reload', () => void loadRef.current(id))
     source.addEventListener('error', (event) => {
       // One name for two things: a turn that failed, which carries data, and a lost connection, which doesn't
@@ -202,6 +205,7 @@ export function useChat(onReconnect: () => void) {
       setEntries((current) => [...current, { kind: 'user', text, pending: true }])
       try {
         await chatRequest('send', { conversation: id, message: text })
+        turnsRef.current += 1
         void refresh()
         return true
       } catch (reason) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { fakeHooks, loadTs, nodes, settle } from './load-ts.mjs'
+import { fakeHooks, loadTs, nodes, settle, text } from './load-ts.mjs'
 
 const load = (path, globals) => loadTs(new URL(`../src/${path}`, import.meta.url), { URL, URLSearchParams, Error, Promise, JSON, ...globals })
 const reply = (body, status = 200) => ({ ok: status < 400, status, json: async () => body })
@@ -77,6 +77,19 @@ test('Chat: a message refused while another reply runs is taken back, and says w
   assert.equal(chat.answer, render().answer, 'a new function each render would draw every message again')
 })
 
+test('Chat: a list of chats asked for before a reply began does not hide that reply', async () => {
+  let answerLate, late = false
+  const { render, streams } = chatHook({ conversations: () => late ? new Promise(resolve => { answerLate = () => resolve(conversations()) }) : conversations(), history: () => history('one', 0) }, 'one')
+  render()
+  await settle()
+  late = true
+  const refreshed = render().refresh()
+  streams[0].emit('busy', { conversation_id: 'one', turn_id: 't' })
+  answerLate()
+  await refreshed
+  assert.equal(render().busy?.turn, 't')
+})
+
 test('Chat settings: a provider can be added, and never takes the key of a removed one', async () => {
   const saves = []
   let hooks = fakeHooks()
@@ -109,13 +122,32 @@ test('Chat settings: a provider can be added, and never takes the key of a remov
   assert.deepEqual({ name, api_key, original_name }, { name: 'openrouter', api_key: '', original_name: '' })
 })
 
-test('What If: the tabs keep the run being looked at', () => {
+/** The What If page, asking `answer` for each address it fetches. */
+function whatIf(search, answer) {
   const hooks = fakeHooks()
   const { default: AnnualPage } = load('pages/AnnualPage.tsx', {
-    window: { location: { search: '?tab=results&run=older' }, addEventListener() {}, setTimeout() {}, clearTimeout() {} },
-    fetch: () => new Promise(() => {}),
+    window: { location: { search }, addEventListener() {}, setTimeout() {}, clearTimeout() {} },
+    fetch: async url => answer(url),
     mocks: { react: hooks.react, '/AnnualForm': {}, '/AnnualResults': {}, '/AnnualCompare': {} }
   })
-  hooks.begin()
-  assert.deepEqual(nodes(AnnualPage()).filter(node => node.type === 'a').map(node => node.props.href), ['?tab=configure&run=older', '?tab=results&run=older', '?tab=compare&run=older'])
+  return () => { hooks.begin(); const tree = AnnualPage(); hooks.flush(); return tree }
+}
+
+test('What If: the tabs keep the run being looked at', () => {
+  const render = whatIf('?tab=results&run=older', () => new Promise(() => {}))
+  assert.deepEqual(nodes(render()).filter(node => node.type === 'a').map(node => node.props.href), ['?tab=configure&run=older', '?tab=results&run=older', '?tab=compare&run=older'])
+})
+
+test('What If: runs that fail to load can be asked for again, even once the settings have loaded', async () => {
+  let broken = true
+  const setup = { config: {}, octopus: {}, selected: {}, default_costs: {} }
+  const render = whatIf('?tab=compare', url => url.endsWith('annual_runs') ? broken ? reply({}, 500) : reply({ runs: [] }) : reply(url.endsWith('annual') ? setup : { state: 'idle' }))
+  render()
+  await settle()
+  assert.match(text(render()), /Unable to load the stored runs: HTTP 500 Retry/)
+  assert.doesNotMatch(text(render()), /Loading runs/)
+  broken = false
+  nodes(render()).find(node => node.type === 'button' && text(node) === 'Retry').props.onClick()
+  await settle()
+  assert.doesNotMatch(text(render()), /Unable to load|Loading runs/)
 })

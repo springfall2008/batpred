@@ -4924,6 +4924,19 @@ def test_provider_save_reports_file_errors_and_honours_a_cleared_key(my_predbat)
             print("ERROR: a provider taking a renamed one's name mixed the two up: {} {} {}".format(status, body, sorted(saved)))
             failed = True
 
+        # Renaming both at once, one to the other's old name, keeps both whichever comes first.
+        first = dict(renamed, name="openrouter", original_name="hosted")
+        second = dict(added, name="local", original_name="openrouter", api_key=None)
+        for posted in ([first, second], [second, first]):
+            web_chat.APPS_YAML_PATH = _apps_yaml_fixture(APPS_YAML_WITH_PROVIDERS)
+            _save_providers(inline_page, [renamed, added])
+            status, body = _save_providers(inline_page, posted)
+            with open(web_chat.APPS_YAML_PATH) as handle:
+                saved = YAML().load(handle)["pred_bat"]["chat"]["providers"]
+            if status != 200 or sorted(saved) != ["local", "openrouter"] or saved["openrouter"].get("api_key") != "sk-or-secret-value" or saved["local"]["url"] != added["url"]:
+                print("ERROR: renaming a provider to another's old name lost one: {} {} {}".format(status, body, sorted(saved)))
+                failed = True
+
         # A file with no chat block grows one.
         web_chat.APPS_YAML_PATH = _apps_yaml_fixture("pred_bat:\n  battery_size: 9.5\n")
         status, body = _save_providers(inline_page, [good])
