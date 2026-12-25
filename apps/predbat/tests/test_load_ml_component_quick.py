@@ -416,9 +416,14 @@ def _test_database_iboost_mismatch():
         {"load": [0.1, 0.2], "pv": [1.0], "temp": [10.0], "import_rate": [25.0], "export_rate": [5.0]},
     )
     assert component.iboost_subtract_active() is False
+    component.initial_training_done = True
+    component.model_valid = True
+    component.last_train_time = component.now_utc
     _run_async(component.load_database_history())
     assert component.load_data is None
     assert any("iBoost subtraction mismatch" in message for message in base.log_messages)
+    # The model learnt from the discarded rows, so it goes with them
+    assert component.model_valid is False and component.initial_training_done is False and component.last_train_time is None
 
 
 def _reload_database(name, before, after, old_file=False):
@@ -432,7 +437,8 @@ def _reload_database(name, before, after, old_file=False):
         with np.load(component.database_filepath, allow_pickle=False) as data:
             arrays = {key: data[key] for key in data.files}
         metadata = json.loads(str(arrays["metadata_json"]))
-        del metadata["load_excluded"], metadata["load_car_subtracted"]
+        for key in ("load_excluded", "load_car_subtracted", "load_iboost_subtracted"):
+            metadata.pop(key, None)
         arrays["metadata_json"] = np.array(json.dumps(metadata))
         np.savez_compressed(component.database_filepath, **arrays)
     reloaded = LoadMLComponent(_make_base(config_root=directory, load_today=["sensor.load_today"], **after), load_ml_enable=True, load_ml_database_days=1)
@@ -446,6 +452,8 @@ def _test_database_exclude_mismatch():
     """The saved history and model go when a load starts or stops being excluded: old rows would still hold, or lack, its energy."""
     pump, car = "sensor.heat_pump_energy", "sensor.car_energy"
     excluded = {"load_exclude_energy": {"heat_pump": pump}}
+    iboost = {"iboost_energy_today": "sensor.immersion"}
+    iboost_excluded = {"load_exclude_energy": {"hot_water": "sensor.immersion"}}
     cases = [
         ("nothing changed", excluded, excluded, False, True),
         ("a load is excluded", {}, excluded, False, False),
@@ -454,6 +462,10 @@ def _test_database_exclude_mismatch():
         ("only the name changes", excluded, {"load_exclude_energy": {"ashp": pump}}, False, True),
         ("a load moves from car_charging_energy", {"car_charging_energy": [car, pump]}, {"car_charging_energy": [car], **excluded}, False, True),
         ("the car energy was not being subtracted", {"car_charging_energy": [car, pump], "car_charging_hold": False}, excluded, False, False),
+        ("the iBoost sensor is no longer excluded as well", {**iboost, **iboost_excluded}, iboost, False, True),
+        ("the iBoost sensor is excluded as well", {"iboost_energy_today": ["sensor.immersion"]}, {**iboost, **iboost_excluded}, False, True),
+        ("a load is excluded while iBoost is subtracted", iboost, {**iboost, **excluded}, False, False),
+        ("the iBoost energy is not being subtracted", {**iboost, "iboost_energy_subtract": False}, {**iboost, **iboost_excluded, "iboost_energy_subtract": False}, False, False),
         ("a file from before this was recorded", {}, excluded, True, True),
     ]
     for name, before, after, old_file, keep in cases:
