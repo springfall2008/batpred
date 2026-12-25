@@ -72,7 +72,7 @@ Note these are a snapshot view of what is happening right now on your inverter a
 
 Beneath that is the plan textual description panel which gives a brief summary of current battery level, forthcoming import rates, solar generation, planned charging, discharging and export activity.
 
-At the bottom of the view is the Predbat Entities panel which details all the other Predbat output entities, their current state and attributes. Any entity name can be clicked to swap to the [Entities view](#entities-view) for that entity.
+In the classic interface, at the bottom of the view is the Predbat Entities panel which details all the other Predbat output entities, their current state and attributes. Any entity name can be clicked to swap to the [Entities view](#entities-view) for that entity.
 
 ### Metrics View
 
@@ -399,7 +399,7 @@ The Config view provides a way to see and change all of Predbat's configuration 
 
 Any entities that are coloured pale red simply denote entities where you have changed the value from Predbat's default value - it does not indicate that the entity value is in error, its just that its different from the default value.
 
-Any entity name can be clicked to swap to the [Entities view](#entities-view) for that entity.
+Any entity name can be clicked to swap to the [Entities view](#entities-view) for that entity. In the modern interface, click the entity ID under the setting's name.
 
 ![image](images/web-interface-config-view.png)
 
