@@ -1610,6 +1610,23 @@ def test_web_config_save_handlers(my_predbat):
             print("  ERROR: a list passthrough save should keep the list")
             failed = True
 
+        # Each value is saved with its own type, not as quoted text
+        typed = {"temperature_enable": False, "temperature_latitude": "51.5", "mcp_port": "8199", "web_username": "someone", "days_previous": [1, 7]}
+        status, payload = _save_component_config(web_iface, {"component_name": "task6", "changes": typed})
+        saved = _load_scratch_apps_yaml()["pred_bat"]
+        if status != 200 or [saved.get(key) for key in typed] != [False, 51.5, 8199, "someone", [1, 7]] or saved["temperature_enable"] is not False:
+            print(f"  ERROR: each value should be saved with its own type, got {status} {payload} {dict(saved)}")
+            failed = True
+        status, payload = _save_component_config(web_iface, {"component_name": "task6", "changes": {"days_previous": "2, 14"}})
+        if status != 200 or _load_scratch_apps_yaml()["pred_bat"]["days_previous"] != [2, 14]:
+            print("  ERROR: a comma separated integer list should be saved as a list of integers")
+            failed = True
+        for bad in ({"days_previous": ["x"]}, {"chat": "just text"}):
+            status, payload = _save_component_config(web_iface, {"component_name": "task6", "changes": bad})
+            if status != 400 or payload.get("success") is not False:
+                print(f"  ERROR: {bad} should 400, got {status} {payload}")
+                failed = True
+
         # An invalid integer is refused, and the previous file survives
         status, payload = _save_component_config(web_iface, {"component_name": "task6", "changes": {"db_days": "abc"}})
         if status != 400 or payload.get("success") is not False:

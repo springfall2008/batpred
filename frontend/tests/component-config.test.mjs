@@ -79,3 +79,18 @@ test('clearing a set value deletes it; clearing an unset one does nothing', () =
   assert.deepEqual({ ...result.changes }, {})
   assert.deepEqual([...result.deletions], ['a', 'c', 'd'])
 })
+
+test('edits an integer list one number at a time and saves numbers', () => {
+  const days = arg('days_previous', 'integer_list', [1, 7])
+  const state = initialFieldState(days)
+  assert.deepEqual([...state.items], ['1', '7'])
+  assert.deepEqual({ ...buildConfigSave([days], { days_previous: state }).changes }, {})
+  assert.equal(validateFieldValue('integer_list', 'x'), 'Must be a valid integer')
+  const result = buildConfigSave([days], { days_previous: { ...state, items: ['1', '14', ''] } })
+  assert.equal(JSON.stringify(result.changes), '{"days_previous":[1,14]}')
+})
+
+test('reads the same words as on that Predbat does', () => {
+  for (const value of ['on', 'True', 'yes', 'enable']) assert.equal(initialFieldState(arg('mcp_enable', 'boolean', value)).checked, true)
+  for (const value of ['off', 'False', 'no', false]) assert.equal(initialFieldState(arg('mcp_enable', 'boolean', value)).checked, false)
+})

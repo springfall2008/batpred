@@ -7,7 +7,7 @@ export type ComponentConfigArg = {
   secret: boolean
   current_value: unknown
   default: unknown
-  type: 'text' | 'boolean' | 'integer' | 'float' | 'string_list' | 'dict'
+  type: 'text' | 'boolean' | 'integer' | 'float' | 'string_list' | 'integer_list' | 'dict'
 }
 
 /** What the editor holds for one setting: whether it is in apps.yaml, and its value in the form the input edits. */
@@ -30,9 +30,15 @@ function isSet(value: unknown) {
   return value !== null && value !== undefined && value !== ''
 }
 
-/** Whether a boolean setting's stored value reads as on. */
+/** Whether a boolean setting's stored value reads as on, with the same words as get_arg_bool() in Predbat. */
 function isOn(value: unknown) {
-  return value === true || value === 'true'
+  if (typeof value === 'string') return ['on', 'true', 'yes', 'enabled', 'enable', 'connected'].includes(value.toLowerCase())
+  return Boolean(value)
+}
+
+/** Whether a setting holds a list, edited as one input per entry. */
+export function isListType(type: ComponentConfigArg['type']) {
+  return type === 'string_list' || type === 'integer_list'
 }
 
 /** The text a dict setting is edited as: pretty JSON, which the save endpoint reads back as JSON or YAML. */
@@ -41,7 +47,7 @@ function dictText(value: unknown) {
   return isSet(value) ? String(value) : ''
 }
 
-/** The stored list a string_list setting starts from. */
+/** The stored list a list setting starts from. */
 function listItems(value: unknown) {
   if (Array.isArray(value)) return value.map(String)
   return isSet(value) ? [String(value)] : []
@@ -51,7 +57,7 @@ function listItems(value: unknown) {
 export function initialFieldState(arg: ComponentConfigArg): ConfigFieldState {
   const value = arg.current_value
   if (arg.type === 'boolean') return { present: value !== null && value !== undefined, text: '', checked: isOn(value), items: [] }
-  if (arg.type === 'string_list') {
+  if (isListType(arg.type)) {
     const items = listItems(value)
     return { present: true, text: '', checked: false, items: items.length ? items : [''] }
   }
@@ -63,7 +69,7 @@ export function initialFieldState(arg: ComponentConfigArg): ConfigFieldState {
 export function validateFieldValue(type: ComponentConfigArg['type'], value: string) {
   const text = value.trim()
   if (!text) return ''
-  if (type === 'integer' && !/^-?\d+$/.test(text)) return 'Must be a valid integer'
+  if ((type === 'integer' || type === 'integer_list') && !/^-?\d+$/.test(text)) return 'Must be a valid integer'
   if (type === 'float' && (text === '' || !isFinite(Number(text)))) return 'Must be a valid number'
   return ''
 }
@@ -94,11 +100,11 @@ export function buildConfigSave(args: ComponentConfigArg[], states: Record<strin
       const wasSet = value !== null && value !== undefined
       if (!state.present) remove(arg, wasSet)
       else if (!wasSet || state.checked !== isOn(value)) changes[arg.config_key] = state.checked
-    } else if (arg.type === 'string_list') {
+    } else if (isListType(arg.type)) {
       const items = state.items.map((item) => item.trim()).filter(Boolean)
       const before = listItems(value)
       if (!items.length) remove(arg, before.length > 0)
-      else if (JSON.stringify(items) !== JSON.stringify(before)) changes[arg.config_key] = items
+      else if (JSON.stringify(items) !== JSON.stringify(before)) changes[arg.config_key] = arg.type === 'integer_list' ? items.map(Number) : items
     } else if (arg.type === 'dict') {
       const wasSet = value !== null && value !== undefined
       const text = state.present ? state.text.trim() : ''

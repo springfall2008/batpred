@@ -17,7 +17,8 @@
   font-weight: 700;
 }
 
-.config-label span { overflow-wrap: anywhere; }
+.config-label span,
+.config-label em { min-width: 0; overflow-wrap: anywhere; }
 
 .config-label em {
   color: var(--color-text-muted);
