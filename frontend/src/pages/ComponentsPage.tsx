@@ -6,6 +6,7 @@ import { faCircleInfo, faPen, faRotate, faServer } from '@fortawesome/free-solid
 import ComponentDiscovery from '../components/ComponentDiscovery'
 import ComponentEditor from '../components/ComponentEditor'
 import ComponentEntities from '../components/ComponentEntities'
+import Popup from '../components/Popup'
 import { pollWhileVisible } from '../utils/polling'
 import { withSessionStorage } from '../utils/uiNavigation'
 
@@ -154,9 +155,17 @@ export default function ComponentsPage() {
                       <FontAwesomeIcon icon={faRotate} /> {restarting === component.id ? 'Restarting…' : 'Restart'}
                     </button>
                   )}
-                  <button type="button" aria-label={`Edit ${component.name}`} title="Edit component configuration" onClick={() => setEditing(component)}>
-                    <FontAwesomeIcon icon={faPen} /> Edit
-                  </button>
+                  {component.settings.length > 0 ? (
+                    <button type="button" aria-label={`Edit ${component.name}`} title="Edit component configuration" onClick={() => setEditing(component)}>
+                      <FontAwesomeIcon icon={faPen} /> Edit
+                    </button>
+                  ) : (
+                    // aria-disabled, not disabled, so that hover, focus and a tap still open the popup
+                    <button type="button" aria-label={`Edit ${component.name}`} aria-disabled="true" aria-describedby={`nothing-to-edit-${component.id}`}>
+                      <FontAwesomeIcon icon={faPen} /> Edit
+                      <Popup id={`nothing-to-edit-${component.id}`}>There is nothing to edit for this component.</Popup>
+                    </button>
+                  )}
                   {component.discovery !== null && (
                     <button type="button" className="is-icon" aria-label={`Discovery info for ${component.name}`} title="Show what this component discovered" onClick={() => setDiscovering(component)}>
                       <FontAwesomeIcon icon={faCircleInfo} />

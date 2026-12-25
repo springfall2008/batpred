@@ -181,6 +181,13 @@
   cursor: wait;
 }
 
+.component-actions button[aria-disabled='true'] {
+  border-color: var(--color-border);
+  color: var(--color-text);
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .component-meta {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
