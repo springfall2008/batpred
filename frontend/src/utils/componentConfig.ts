@@ -58,7 +58,8 @@ function listItems(value: unknown) {
 /** The editor's starting state for one setting, from its current value. */
 export function initialFieldState(arg: ComponentConfigArg): ConfigFieldState {
   const value = arg.current_value
-  if (arg.type === 'boolean') return { present: value !== null && value !== undefined, text: '', checked: isOn(value), items: [] }
+  // Not set yet: the toggle starts at the default, so adding it changes nothing until it is switched
+  if (arg.type === 'boolean') return { present: value !== null && value !== undefined, text: '', checked: isOn(value ?? arg.default), items: [] }
   if (isListType(arg.type)) {
     const items = listItems(value)
     return { present: true, text: '', checked: false, items: items.length ? items : [''] }

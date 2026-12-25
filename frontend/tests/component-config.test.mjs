@@ -94,3 +94,9 @@ test('reads the same words as on that Predbat does', () => {
   for (const value of ['on', 'True', 'yes', 'enable']) assert.equal(initialFieldState(arg('mcp_enable', 'boolean', value)).checked, true)
   for (const value of ['off', 'False', 'no', false]) assert.equal(initialFieldState(arg('mcp_enable', 'boolean', value)).checked, false)
 })
+
+test('an on/off setting that is not set starts at its default', () => {
+  assert.equal(initialFieldState(arg('solax_enable_controls', 'boolean', null, { default: true })).checked, true)
+  assert.equal(initialFieldState(arg('solax_enable_controls', 'boolean', false, { default: true })).checked, false)
+  assert.equal(initialFieldState(arg('solax_automatic', 'boolean', null, { default: false })).checked, false)
+})

@@ -3368,7 +3368,7 @@ APPS_SCHEMA = {
     "solis_access_token": {"type": "string", "empty": False, "description": "Saved Solis Cloud access token. Predbat normally creates and refreshes this automatically."},
     "solis_token_expires_at": {"type": "string", "empty": False, "description": "Expiry time of the saved Solis Cloud access token. Predbat maintains this value automatically."},
     "solis_token_hash": {"type": "string", "empty": False, "description": "Hash used to detect whether the stored Solis Cloud token changed. Predbat maintains this value automatically."},
-    "myenergi_auth_method": {"type": "string", "allowed": ["direct", "oauth"], "empty": False, "description": "Authentication method currently used for myenergi. This is normally managed automatically after sign-in."},
+    "myenergi_auth_method": {"type": "string", "allowed": ["direct", "oauth"], "ignore_case": True, "empty": False, "description": "Authentication method currently used for myenergi. This is normally managed automatically after sign-in."},
     "myenergi_hub_serial": {"type": "string", "empty": False, "description": "myenergi hub serial number associated with the configured account."},
     "myenergi_api_key": {"type": "string", "empty": False, "description": "myenergi API key used to authenticate Predbat's requests."},
     "myenergi_key": {"type": "string", "empty": False, "description": "myenergi API credential or access key."},

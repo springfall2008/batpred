@@ -141,6 +141,11 @@ def test_component_config_types(my_predbat):
             print(f"  ERROR: expected {key} to offer {choices and list(choices)}, got {options}")
             failed = True
 
+    _, data = _component_config(my_predbat, "alert_feed")
+    if data["args"][0]["default"] is not None:
+        print(f"  ERROR: a dictionary default should not be sent, got {data['args'][0]['default']}")
+        failed = True
+
     # Every registry default of a dropdown is one of its choices
     for info in COMPONENT_LIST.values():
         for arg_info in info["args"].values():

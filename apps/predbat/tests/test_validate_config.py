@@ -76,6 +76,14 @@ def test_validate_config(my_predbat):
     print("  [string] plain hostname passes")
     _run(my_predbat, {"gateway_mqtt_host": "mqtt.predbat.com"}, expect_clean=["gateway_mqtt_host"])
 
+    print("  [blank] a setting with no value counts as not set")
+    blanks = {"kraken_mpan": None, "temperature_latitude": None, "gateway_inverter_serial": None, "gateway_live_display_binding": None, "solax_region": "", "fox_auth_method": ""}
+    _run(my_predbat, blanks, expect_clean=list(blanks))
+
+    print("  [allowed] a value that is not one of the choices fails, and case only matters where the setting reads it")
+    _run(my_predbat, {"solax_region": "uk", "fox_auth_method": "OAuth", "myenergi_auth_method": "cloud"}, expect_errors=["solax_region", "fox_auth_method", "myenergi_auth_method"])
+    _run(my_predbat, {"solax_region": "us", "myenergi_auth_method": "OAuth"}, expect_clean=["solax_region", "myenergi_auth_method"])
+
     print("  [string] bare hostname without dots passes")
     _run(my_predbat, {"gateway_mqtt_host": "localhost"}, expect_clean=["gateway_mqtt_host"])
 

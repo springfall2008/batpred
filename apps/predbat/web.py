@@ -7944,9 +7944,10 @@ document.addEventListener('DOMContentLoaded', function() {
                 is_required_or = config_key in required_or or arg_name in required_or
 
                 # A credential's registry default can itself be a credential (ha_key defaults to the
-                # add-on's SUPERVISOR_TOKEN), and both editors print the default, so withhold it
+                # add-on's SUPERVISOR_TOKEN), and both editors print the default, so withhold it.
+                # A dictionary (alerts) has no readable form in one line, so it is not sent either.
                 secret = bool(arg_info.get("secret"))
-                if secret:
+                if secret or isinstance(default, dict):
                     default = None
 
                 result_args.append(
