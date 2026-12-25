@@ -392,6 +392,252 @@ def truncate_utf8(text, max_bytes):
     return str(text).encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
 
 
+def _ev_timestamp(value):
+    """Read an absolute supplier time without guessing the local time zone."""
+    stamp = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if stamp.tzinfo is None:
+        raise ValueError("Missing timezone")
+    return stamp.timestamp()
+
+
+class PriceBoost:
+    """Temporary Octopus vehicle Boost for an already open, single-phase Hub session."""
+
+    def __init__(self):
+        """Track one active Boost and the last pre-boundary meter reading."""
+        self.previous = None
+        self.window = None
+        self.owner = None
+        self.loaded = False
+        self.key = None
+        self.user_stopped = False
+        self.blocked_until = 0
+
+    def allowance(self, now, spans, sample, ev, limit):
+        """Use a sample at or just before the boundary. Never grant a fresh budget mid-hour."""
+        stamp, imported, grid = sample
+        previous = self.previous
+        self.previous = sample
+        for span in spans:
+            start, end = _ev_timestamp(span["start"]), _ev_timestamp(span["end"])
+            if not start <= now < end:
+                continue
+            if end - start != 3600:
+                return 0
+            if not self.window or self.window[0] != start:
+                baseline = sample if stamp <= start else previous
+                if not baseline or not start - 90 <= baseline[0] <= start:
+                    return 0
+                self.window = start, baseline[1]
+            if previous and (stamp < previous[0] or stamp - previous[0] > 100 or imported < previous[1]):
+                self.window = start, None
+            initial = self.window[1]
+            if initial is None or imported < initial:
+                return 0
+            # Reserve 500 Wh for meter granularity and command latency. Project the
+            # rest of the house (including battery charging) to the end of this hour.
+            watts = (15500 - (imported - initial)) * 3600 / (end - stamp)
+            other = max(0, grid - max(0, ev.power_w))
+            return min(limit, math.floor((watts - other) / max(253, ev.voltage_v)))
+        return limit
+
+    @staticmethod
+    def meter(hub, now):
+        """Read gross import in Wh and net import power in W once per grid meter."""
+        status = hub._last_status
+        if not status or not 0 <= now - status.timestamp <= 30:
+            return None
+        units = {inv.serial: inv for inv in status.inverters}
+        meters = [units.get(serial) for serial in hub._inverter_slot_serials]
+        if not meters or not all(inv and inv.connected and inv.HasField("grid") for inv in meters):
+            return None
+        if hub.gateway_shared_ct:
+            meters = meters[:1]
+        if hub.gateway_integrate_power:
+            state = hub._integrated_energy
+            if not state or state["time"] != status.timestamp:
+                return None
+            imported = state["import_wh"]
+        else:
+            if not all(inv.HasField("energy") for inv in meters):
+                return None
+            imported = sum(inv.energy.grid_import_today_wh for inv in meters)
+        return status.timestamp, imported, -sum(inv.grid.power_w for inv in meters)
+
+    @staticmethod
+    def cheap(api, now, threshold, spans):
+        """Check a booked credit or the explicit import tariff at one instant."""
+        if any(_ev_timestamp(s["start"]) <= now < _ev_timestamp(s["end"]) for s in spans):
+            return threshold >= 0
+        # The optimizer also includes smart dispatch discounts and forecast
+        # repetitions. Neither establishes the price of an Octopus Boost.
+        rates = api.tariffs["import"].get("data") or []
+        matches = [r["value_inc_vat"] for r in rates if r.get("valid_from") and _ev_timestamp(r["valid_from"]) <= now and (not r.get("valid_to") or now < _ev_timestamp(r["valid_to"]))]
+        return bool(matches) and all(type(rate) in (float, int) and math.isfinite(rate) and rate <= threshold for rate in matches)
+
+    def plan(self, hub, api, now, threshold):
+        """Return the eligible vehicle, charger and maximum amps, or no permission."""
+        if type(threshold) not in (int, float) or not -100 <= threshold <= 100 or hub.gateway_evc_control or not hub._mqtt_connected:
+            return None
+        if not api or not api.is_intelligent_go_tariff(api.tariffs["import"]["tariffCode"]) or len(api.intelligent_devices) != 1:
+            return None
+        device, info = next(iter(api.intelligent_devices.items()))
+        if info.get("is_charger") is not False or info.get("status") != "LIVE" or info.get("suspended") is not False:
+            return None
+        cp = hub._ev_control_cp_id
+        ev = hub._ev_charger_status(cp) if cp else None
+        sample = self.meter(hub, now)
+        if not sample or not ev or len(hub._last_ev_status.ev_chargers) != 1 or not 0 <= now - hub._last_ev_status.timestamp <= 30:
+            return None
+        spans = api.billing_credit_events()
+        limit = self.owner["original"] if self.owner else ev.current_limit_a
+        amps = self.allowance(now, spans, sample, ev, min(limit, ev.max_current_a, 32))
+        if not self.cheap(api, now, threshold, spans):
+            self.user_stopped = False
+            return None
+        if self.user_stopped:
+            return None
+        if not ev.session_active or ev.status not in ("SuspendedEV", "Charging") or amps < 6 or not 6 <= limit <= 32:
+            return None
+        if self.owner:
+            if (device, cp) != (self.owner["device"], self.owner["cp"]) or ev.session_secs < self.owner["session"]:
+                return None
+        elif ev.power_w > 0 or ev.status != "SuspendedEV" or now < self.blocked_until:
+            return None
+        # Allow a full poll plus supplier latency to hand control back before a price rise.
+        if not self.cheap(api, now + 90, threshold, spans):
+            return None
+        for slot in info.get("planned_dispatches", []):
+            if slot.get("source") not in ("BOOST", "bump-charge") and _ev_timestamp(slot["start"]) <= now + 90 and now < _ev_timestamp(slot["end"]):
+                return None
+        return device, ev, int(amps)
+
+    @staticmethod
+    async def supplier(api, device, action):
+        """Submit one supplier command on the Octopus component loop."""
+        mutation = "mutation { updateBoostCharge(input: {deviceId: %s, action: %s}) { id } }" % (json.dumps(device), action)
+        data = await api.on_component_loop(api.async_graphql_query(mutation, "price-boost-" + action.lower(), returns_data=False), timeout=15, what="Price Boost request")
+        return bool(data and (data.get("updateBoostCharge") or {}).get("id"))
+
+    @staticmethod
+    async def state(api, device):
+        """Read live SmartFlex status before taking or releasing control."""
+        query = "query { devices(accountNumber: %s, deviceId: %s) { id status { currentState isSuspended } } }" % (json.dumps(api.account_id), json.dumps(device))
+        data = await api.on_component_loop(api.async_graphql_query(query, "price-boost-state"), timeout=12, what="Price Boost state")
+        for row in (data or {}).get("devices") or []:
+            if row["id"] == device and row["status"].get("isSuspended") is False:
+                return row["status"]["currentState"]
+        return None
+
+    async def release(self, hub, api, storage):
+        """End our Boost and restore a limit only while it still matches our command."""
+        owned = self.owner
+        if not owned or not api or not storage or hub._ev_control_read_only():
+            return
+        if owned["boost"]:
+            state = await self.state(api, owned["device"])
+            if not state:
+                hub.log("Warn: Cannot confirm that Price Boost has ended, check Octopus")
+                return
+            if hub._ev_control_read_only():
+                return
+            if state == "BOOSTING":
+                if not await self.supplier(api, owned["device"], "CANCEL"):
+                    hub.log("Warn: Price Boost cancellation unconfirmed, check Octopus")
+                    return
+            elif hub.wall_time() - owned["started"] < 120:
+                return
+            owned["boost"] = False
+            await storage.save(GATEWAY_STORAGE_MODULE, self.key, owned, format="json")
+        if owned["amps"] != owned["original"]:
+            ev = hub._ev_charger_status(owned["cp"])
+            if not ev:
+                return
+            if ev.session_active and ev.session_secs >= owned["session"] and ev.current_limit_a == owned["amps"]:
+                if ev.power_w > 0:
+                    return  # do not raise a running car's limit while cancellation propagates
+                await hub._send_ev_command(owned["cp"], {"action": "SetChargingProfile", "current_a": owned["original"]})
+                return
+        if await storage.save(GATEWAY_STORAGE_MODULE, self.key, {}, format="json"):
+            self.owner = None
+            self.blocked_until = hub.wall_time() + 120
+            hub.log("Info: Price Boost handed back to Octopus")
+
+    async def tick(self, hub, api, storage, threshold):
+        """Reconcile the temporary exception against fresh telemetry and persisted ownership."""
+        if not storage or hub._ev_control_read_only() or hub.gateway_display_only:
+            return
+        if not self.loaded:
+            self.key = "price_boost_" + hub.gateway_device_id
+            self.owner = await storage.load(GATEWAY_STORAGE_MODULE, self.key) or None
+            self.loaded = True
+            if self.owner:
+                self.owner["ending"] = True
+        now = hub.wall_time()
+        plan = None
+        try:
+            if not self.owner or not self.owner["ending"]:
+                plan = self.plan(hub, api, now, threshold)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            hub.log("Warn: Price Boost skipped due to incomplete supplier or Hub data")
+        if not plan:
+            if self.owner:
+                self.owner["ending"] = True
+                await self.release(hub, api, storage)
+            return
+        device, ev, amps = plan
+        if not self.owner or not self.owner["boost"]:
+            if ev.power_w > 0 or ev.status != "SuspendedEV" or await self.state(api, device) != "SMART_CONTROL_CAPABLE":
+                if self.owner:
+                    self.owner["ending"] = True
+                    await self.release(hub, api, storage)
+                return
+            if hub._ev_control_read_only() or hub.wall_time() - now > 15:
+                return
+        if not self.owner:
+            self.owner = dict(cp=ev.charge_point_id, device=device, session=ev.session_secs, started=now, original=ev.current_limit_a, amps=ev.current_limit_a, boost=False, ending=False)
+        owned = self.owner
+        if owned["boost"] and now - owned["started"] > 120:
+            state = await self.state(api, device)
+            if state != "BOOSTING":
+                # Respect a cancellation through Octopus until this cheap period ends.
+                if state:
+                    self.user_stopped = True
+                    owned["boost"] = False
+                owned["ending"] = True
+                await self.release(hub, api, storage)
+                return
+        if hub._ev_control_read_only():
+            return
+        if ev.current_limit_a != owned["amps"]:
+            # An external limit change or a refused profile. Never raise it blindly.
+            owned["ending"] = True
+            await self.release(hub, api, storage)
+            return
+        # A confirmed lower limit is already sufficient to start. Reassess increases once drawing.
+        if amps < owned["amps"] or (owned["boost"] and amps > owned["amps"]):
+            owned["amps"] = amps
+            owned["ending"] = True
+            if await storage.save(GATEWAY_STORAGE_MODULE, self.key, owned, format="json") and await hub._send_ev_command(owned["cp"], {"action": "SetChargingProfile", "current_a": amps}):
+                owned["ending"] = False
+            else:
+                await self.release(hub, api, storage)
+            return  # require feedback before asking the vehicle to draw
+        if not owned["boost"]:
+            owned["boost"] = True
+            owned["started"] = now
+            if not await storage.save(GATEWAY_STORAGE_MODULE, self.key, owned, format="json"):
+                owned["boost"] = False
+                owned["ending"] = True
+                return
+            owned["ending"] = True
+            if await self.supplier(api, device, "BOOST"):
+                owned["ending"] = False
+                hub.log("Info: Price Boost requested from Octopus")
+            else:
+                hub.log("Warn: Price Boost unconfirmed, checking before returning control to Octopus")
+
+
 class GatewayMQTT(ComponentBase):
     """ESP32 Gateway MQTT component for PredBat.
 
@@ -1066,6 +1312,27 @@ class GatewayMQTT(ComponentBase):
         self.refresh_discovery()
         return result
 
+    @writes
+    async def _price_boost_tick(self, stopping=False):
+        """Run the independent price exception without interrupting inverter management."""
+        components = getattr(self.base, "components", None)
+        if not components or self.gateway_display_only:
+            return
+        try:
+            if not hasattr(self, "_price_boost"):
+                self._price_boost = PriceBoost()
+            if stopping and not self._price_boost.owner:
+                return
+            threshold = None if stopping else self.get_arg("gateway_price_boost_pence", None, indirect=False)
+            mode = getattr(self.base, "predbat_mode", None)
+            if not self._auto_configured or not self._gateway_online or mode not in PREDBAT_MODE_OPTIONS or mode == PREDBAT_MODE_OPTIONS[PREDBAT_MODE_MONITOR]:
+                threshold = None
+            if threshold is None and self._price_boost.loaded and not self._price_boost.owner:
+                return
+            await self._price_boost.tick(self, components.get_component("octopus"), components.get_component("storage"), threshold)
+        except Exception as error:
+            self.log(f"Warn: Price Boost cannot reconcile, check Octopus ({type(error).__name__})")
+
     async def _run_cycle(self, seconds, first):
         """Component run loop — called every 60 seconds by ComponentBase.start().
 
@@ -1147,6 +1414,7 @@ class GatewayMQTT(ComponentBase):
                 await self.publish_plan(plan_entries, tz)
 
             self._write_ev_charge_rate()
+            await self._price_boost_tick()
 
             # EVC minute-level control: refresh windows from HA plan, then start/stop if needed
             if self.gateway_evc_control and self._auto_configured:
@@ -4464,6 +4732,7 @@ class GatewayMQTT(ComponentBase):
 
     async def final(self):
         """Cleanup: cancel listener task, disconnect."""
+        await self._price_boost_tick(stopping=True)
         # Cancel the MQTT listener task
         if self._mqtt_task and not self._mqtt_task.done():
             self._mqtt_task.cancel()

@@ -338,6 +338,24 @@ If the log gives that one charger two car numbers, one as `gateway` and one as `
 
 `car_charging_now` is wired to the charger's charging sensor, which is on while the car is drawing power (OCPP status `Charging`), so Predbat holds the house battery for the car while it charges. A car that stays connected once it is full or paused (`SuspendedEV`) does not hold the battery. It never adds a charging slot, so it cannot hold a session open against the window boundaries `gateway_evc_control` enforces.
 
+### Price-triggered Boost for Intelligent Octopus Go
+
+Use this option if Octopus controls the vehicle directly and you have one single-phase Hub charger. You need the Octopus API integration, an open charging session with the vehicle waiting, and a Hub that reports the current limit and whole-home grid import. Clear any recurring charger schedule first. Predbat can change the charger's current profile.
+
+To request a temporary Octopus Boost when import costs **4p/kWh or less**, add these settings under your existing Predbat entry in `apps.yaml`:
+
+```yaml
+  gateway_evc_automatic: true
+  gateway_evc_control: false
+  gateway_price_boost_pence: 4
+```
+
+Omit `gateway_price_boost_pence` to disable this feature. Zero includes free and negative prices. A smart dispatch discount alone does not qualify. Predbat checks the supplier tariff each minute and requests cancellation ahead of the end of the cheap period. It leaves existing smart dispatches and manual Boost sessions alone when deciding whether to start.
+
+Each joined Weekend Happy Hour counts as 0p/kWh. Predbat uses cumulative home import and current demand to adjust the car's current, targeting 15.5 kWh of total import within each 16 kWh allowance. It skips a capped hour if it missed the opening meter reading. This target cannot guarantee the billed amount. Household demand, meter differences and delays can cause extra charges.
+
+If connectivity drops, Predbat stops running or you switch to read-only mode during a Boost, check the vehicle and Octopus app. You may need to cancel the Boost manually and check the charger current limit.
+
 ## Predbat starting and stopping your charger
 
 Predbat can start and stop a GivEnergy EV charger, an Ohme charger, a myenergi Zappi, a Wallbox or a Hypervolt itself, following its own car charging plan. Each charger follows its own car. Ohme, GivEnergy Gateway, GivEnergy Cloud, Hypervolt, myenergi and Wallbox chargers are all added together, however many of each you have (one from the Ohme and one from the GivEnergy Gateway), numbered the Ohme first, then the GivEnergy Gateway's, GivEnergy Cloud, Hypervolt, myenergi and Wallbox, and the log says which car each charger is. AlphaESS and Sigenergy chargers are not cars to Predbat, as neither says whether a car is plugged in: only their energy is added, after the cars'. A car from Octopus Intelligent or Kraken takes the first number, so with two chargers it may be matched to the wrong one.
