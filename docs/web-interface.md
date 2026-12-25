@@ -148,13 +148,14 @@ The Charts view provides an easy way of viewing a number of pre-created Predbat 
 
 - **Battery** - Shows the historic Battery SoC for today and the predicted SoC for the plan duration under the Base/Base10/Best and Best10 scenarios (see [explanation of these terms](what-does-predbat-do.md#basic-terminology).
 The chart also shows where charging is planned under the Base and Best scenarios and forced Export under the Best scenario.
-If you have more than one inverter, the chart also has an **Actual Inverter N** line for each battery, which is hidden until you click its name in the legend.
+If you have more than one inverter, the chart also has an **Actual Inverter N** line for each battery, which is hidden until you click its name in the legend. In the modern interface, tick the inverters you want under **Show each inverter** below the chart.
 Each line shows that battery's SoC so far today as a percentage of its own capacity, on a separate 0-100% axis on the right, so one battery can be at 100% while the total is still short of full.
 There is no predicted SoC per battery, as Predbat plans all your batteries as one
 - **Power** - Shows actual power so far today and the Best plan's forecast power for the plan duration. The forecast lines cover battery charge and discharge, solar generation (PV), house load, car charging load, and grid import/export.
 The actual lines (battery, PV, grid and load, from midnight to now) come from the history of `predbat.battery_power`, `predbat.pv_power`, `predbat.grid_power` and `predbat.load_power`, and share the colour of the forecast line they lead into.
 Battery is positive when discharging and grid is positive when importing, on both the actual and the forecast lines.
-In the classic interface, if the plan expects to lose solar to your inverter or export limit, a **pv forecast after clipping** line is added, showing the solar that is left. The gap between it and the **pv forecast** line is the clipped solar.
+In the modern interface the time before now is shaded, and the peaks above the chart are for the forecast only.
+If the plan expects to lose solar to your inverter or export limit, a **pv forecast after clipping** line (**Solar after clipping** in the modern interface) is added, showing the solar that is left. The gap between it and the **pv forecast** line is the clipped solar.
 The two are the same while the battery can take the solar above the limit, and the line is left out if nothing is clipped (see [Systems that clip](customisation.md#systems-that-clip))
 An actual line only appears if Home Assistant's recorder keeps that sensor's history: if you use a `recorder:` filter that excludes the `predbat` domain, include all four sensors again as shown in the [recorder example in the FAQ](faq.md#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log)
 - **Cost** - Shows the historic import, export and net total cost incurred for today and the predicted cost for the plan duration under the Base/Base10/Best and Best10 scenarios
@@ -475,6 +476,8 @@ On the modern interface's **Theme & UI** page, choose a **Default page** under *
 
 The modern interface's marginal costs chart shows at least the next 12 hours. If you set [marginal_forecast_hours](apps-yaml.md#marginal_forecast_hours) higher in `apps.yaml`, the chart extends to the last time window in the forecast. The **24h**, **3d** and **7d** buttons change how much history it shows.
 
+Below the chart is a table of the forecast windows, which shows at a glance when extra energy will be cheapest. It has the marginal cost of using an extra 1, 2, 4 and 8 kWh in the hour from each time, and the grid import and export rates then. Every cell is coloured on one scale, from green (lowest) to red (highest).
+
 ### Restart Predbat and use the Debug panel
 
 To restart Predbat, open the **System** menu and select **Restart Predbat**. Predbat asks you to confirm before it restarts.
@@ -488,6 +491,13 @@ The panel has no debug switch: `switch.predbat_debug_enable` is a developer tool
 The Plan page's debug columns follow **HTML Plan Debug** (`switch.predbat_plan_debug`, an expert mode setting), as the classic plan does (see [Predbat Plan debug mode](predbat-plan-card.md#debug-mode-for-predbat-plan)).
 
 The **Status Notify** switch on the Dashboard status card is `switch.predbat_set_status_notify`. It turns on and off the notifications Predbat sends when it changes state, such as Charging or Exporting.
+
+### Check that Predbat is running normally
+
+The status card at the top of the modern Dashboard shows Predbat's current state and its detail, such as the target SoC. Hover over them for any extra information Predbat recorded with the status.
+
+- **(unhealthy)** after the status means Predbat isn't running normally, for example because a component has stopped or no run has finished for 15 minutes. Check **Components** and the **Log** for the cause. After a restart it isn't shown until the first run finishes, or for 15 minutes.
+- **Config** shows how many errors Predbat found in `apps.yaml`. Select it to open **Apps**, which lists them. While there are any, a warning triangle linking to **Apps** also shows in the menu on every page, and in the bar at the top of the screen on phones.
 
 ### Compare tariffs in the modern interface
 
@@ -662,7 +672,13 @@ If your [export_limit](apps-yaml-inverter.md#export_limit) is below the battery'
 
 ### Chart controls
 
-When PredHeat is configured and its enable switch is on, the Charts page includes a **PredHeat** tab. It shows indoor and outdoor temperature history alongside predicted temperatures, the thermostat target and PredHeat's heating target. Choose a 12, 24 or 48-hour forecast; dashed lines identify predictions.
+The **PV calibration** tab shows whether [PV calibration](customisation.md#solar-pv-adjustment-options) is on, and if not why; the day factor applied; the settings in use; and when your history was last scanned and will be next. Once there are enough valid days it draws each stored day as a dot, for every half hour and for the whole day, against the factors worked out from them. Larger dots had more forecast energy, fainter dots are older and hollow dots are down days, which are not used. A ratio of 1 means the forecast was right; ratios above 3 are drawn at 3, and pointing at a dot gives the real one. The table below the charts gives the same comparison in two-hour bands.
+
+When [Predheat](predheat.md) is configured and its enable switch is on, the Charts page includes three more tabs. Temperatures are in the unit of your Predheat temperature sensors, and dashed lines are predictions:
+
+- **PredHeat** shows the indoor, outdoor, target and volume temperatures and the heating energy, with Predheat's predictions of each and its heating target. There is a gap in the heating target while the heating is due to be off. Choose a 12, 24 or 48-hour forecast.
+- **PredHeat cost** shows the heating cost so far today and the predicted cost, in the same units as your energy rates.
+- **PredHeat calibration** shows how well Predheat predicts. It draws the predictions made 1, 2 and 8 hours ahead at the time they were for, against what then happened, since midnight yesterday. Choose **Temperature** or **Energy**; energy has no 2-hour line.
 
 All modern Chart.js charts can be explored directly: use the mouse wheel or a pinch gesture to zoom horizontally, drag to pan, and double-click a chart to restore its original range.
 
