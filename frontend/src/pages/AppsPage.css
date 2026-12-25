@@ -71,5 +71,5 @@
   color: var(--color-text);
   cursor: pointer;
 }
-.apps-page-actions button:first-of-type { background: var(--color-primary, #2563eb); color: white; }
+.apps-page-actions button:first-of-type { background: var(--color-primary, #2563eb); color: var(--color-semantic-contrast); }
 .apps-page-actions button:disabled { opacity: .45; cursor: default; }

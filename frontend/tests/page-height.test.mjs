@@ -29,3 +29,8 @@ test('the page height follows each navigation layout', () => {
   assert.match(navigation, /:root \{\n {4}--mobile-app-header-height: 52px;/)
   assert.match(navigation, /:root \{\n {6}--mobile-app-header-height: 44px;/)
 })
+
+test('the Overview house, built-in or custom, leaves room for the navigation, title and padding', () => {
+  assert.match(css('pages/OverviewPage.css'), /\.overview-scene \{[^}]*width: min\(100%, calc\(\(var\(--page-height\) - 7rem\) \* 1\.25\)\);/)
+  assert.ok(css('pages/OverviewPage.tsx').includes('calc((var(--page-height) - 7rem) * ${imageRatio})'), 'custom image')
+})

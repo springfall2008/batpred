@@ -14,15 +14,15 @@ body > h1 { display: none; }
 body a { color: var(--color-charge); }
 .annual-nav { flex-wrap: wrap; gap: .35rem; padding: 0 0 .8rem; border-color: var(--color-border); }
 .annual-nav-tab, .annual-nav-arrow { padding: .5rem .75rem; border-radius: 6px; color: var(--color-text-muted); }
-.annual-nav-tab.annual-nav-current { background: var(--color-charge); color: white; text-decoration: none; }
+.annual-nav-tab.annual-nav-current { background: var(--color-charge); color: var(--color-semantic-contrast); text-decoration: none; }
 .annual-nav-tab:hover:not(.annual-nav-current), .annual-nav-arrow:hover:not(.annual-nav-disabled) { background: var(--color-surface); }
 .annual-actions { display: flex; flex-wrap: wrap; gap: .5rem; padding: 0; }
 .annual-actions button, body button { margin: 0; padding: .55rem .8rem; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-surface); color: var(--color-text); font: inherit; cursor: pointer; }
-.annual-actions #annual-run-button { border-color: var(--color-charge); background: var(--color-charge); color: white; }
+.annual-actions #annual-run-button { border-color: var(--color-charge); background: var(--color-charge); color: var(--color-semantic-contrast); }
 body.dark-mode button { background: var(--color-surface) !important; color: var(--color-text) !important; }
-body.dark-mode .annual-actions #annual-run-button { background: var(--color-charge) !important; color: white !important; }
+body.dark-mode .annual-actions #annual-run-button { background: var(--color-charge) !important; color: var(--color-semantic-contrast) !important; }
 .annual-nav a:visited { color: var(--color-text-muted); }
-.annual-nav a.annual-nav-current:visited { color: white; }
+.annual-nav a.annual-nav-current:visited { color: var(--color-semantic-contrast); }
 body button:disabled { opacity: .5; cursor: not-allowed; }
 .annual-form-wrap fieldset, .annual-form-wrap > details, .annual-results, .annual-compare-scroll {
   box-sizing: border-box; min-width: 0; margin: 0 0 1rem; padding: 1rem; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface);
