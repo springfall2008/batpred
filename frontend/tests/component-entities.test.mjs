@@ -44,7 +44,7 @@ test('the dialog asks for the entities matching the component filter and lists e
   assert.match(text(page.render()), /Loading/)
 
   const tree = await page.respond({ entities: ENTITIES })
-  assert.deepEqual(links(tree).map(link => [link.props.href, text(link)]), ENTITIES.map(({ entity_id }) => [`../entity?entity_id=${entity_id}`, entity_id]))
+  assert.deepEqual(links(tree).map(link => [link.props.href, text(link)]), ENTITIES.map(({ entity_id }) => [`./entity?entity_id=${entity_id}`, entity_id]))
   const shown = text(tree)
   assert.match(shown, /Charger power/)
   assert.match(shown, /7200 W/)

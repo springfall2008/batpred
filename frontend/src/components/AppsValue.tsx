@@ -25,7 +25,7 @@ function CurrentValue({ node }: { node: AppsNode }) {
   return (
     <span className="apps-current">
       {node.entity_id
-        ? <a href={`../entity?entity_id=${encodeURIComponent(node.entity_id)}`}>{nodeText(node)}</a>
+        ? <a href={`./entity?entity_id=${encodeURIComponent(node.entity_id)}`}>{nodeText(node)}</a>
         : <span>{nodeText(node) || '(empty)'}</span>}
       {node.resolved !== undefined && node.resolved !== node.value && <small>Resolves to {node.resolved}</small>}
       {node.state !== undefined && <small>Now {node.state} {node.unit}</small>}

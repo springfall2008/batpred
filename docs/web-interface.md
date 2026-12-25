@@ -72,7 +72,7 @@ Note these are a snapshot view of what is happening right now on your inverter a
 
 Beneath that is the plan textual description panel which gives a brief summary of current battery level, forthcoming import rates, solar generation, planned charging, discharging and export activity.
 
-At the bottom of the view is the Predbat Entities panel which details all the other Predbat output entities, their current state and attributes. Any entity name can be clicked to swap to the [Entities view](#entities-view) for that entity.
+In the classic interface, at the bottom of the view is the Predbat Entities panel which details all the other Predbat output entities, their current state and attributes. Any entity name can be clicked to swap to the [Entities view](#entities-view) for that entity.
 
 ### Metrics View
 
@@ -196,6 +196,19 @@ The example below shows Predbat import and export rates charted for the last 7 d
 
 ![image](images/web-interface-entities-view.png)
 ![image](images/web-interface-entities-chart.png)
+
+In the modern interface, open an entity in the list and choose **History and controls** to see its current state, a chart and a table of past values. Choose from 1 to 90 days of history at the top of the page.
+
+- Numbers are drawn as a line. Text and on/off states are drawn as coloured bars, and hovering over one shows when the state started and ended and how long it lasted. Scroll or pinch to zoom in, and double-click to reset.
+- The table has a row for each half hour. A value that changed during the half hour is marked, with a second colour for one that changed and changed back. Open a row to see its 5-minute slots. Rows where nothing changed are hidden and counted.
+
+Choose **Add entity** to show more entities on the same page. Those with the same unit share a chart, and the table has a column for each. Open **Attributes** under an entity to show its attributes as well as, or instead of, its state. While more than one entity is shown, each has a button to remove it. The page address keeps your choice, so you can bookmark it.
+
+**Download CSV** saves the table's half-hour rows, without the hidden ones.
+
+You can also change a switch, number or select there. The control only appears for Predbat's own settings and the entities of its active components, because Predbat ignores changes to anything else. The classic page also shows a control for other entities, but changing one there has no effect.
+
+If a chart starts later than the range you chose, Home Assistant has no older history for that entity.
 
 ### Compare View
 
@@ -396,7 +409,7 @@ The Config view provides a way to see and change all of Predbat's configuration 
 
 Any entities that are coloured pale red simply denote entities where you have changed the value from Predbat's default value - it does not indicate that the entity value is in error, its just that its different from the default value.
 
-Any entity name can be clicked to swap to the [Entities view](#entities-view) for that entity.
+Any entity name can be clicked to swap to the [Entities view](#entities-view) for that entity. In the modern interface, click the entity ID under the setting's name.
 
 ![image](images/web-interface-config-view.png)
 
