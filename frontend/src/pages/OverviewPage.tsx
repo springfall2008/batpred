@@ -666,7 +666,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
 
         </div>
 
-        <figure className="overview-scene" style={customImage ? { aspectRatio: imageRatio, width: `min(100%, calc((100dvh - 8rem) * ${imageRatio}))` } : undefined}>
+        <figure className="overview-scene" style={customImage ? { aspectRatio: imageRatio, width: `min(100%, calc((var(--page-height) - 7rem) * ${imageRatio}))` } : undefined}>
           {location && skyBody && skyBody.elevation >= 0 && <SkyBody body={skyBody} latitude={location.latitude} moon={isNight && skyBodies ? { ...skyBodies.moon, ...skyBody } : undefined} />}
           {season === 'two-moons' && <span className="overview-red-moon" aria-hidden="true" />}
           {fireworks && <Fireworks />}
