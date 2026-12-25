@@ -198,6 +198,26 @@ def run_power_chart_actual_tests(my_predbat):
             print(f"  ERROR: Power chart should not plot iboost_best (cumulative kWh, not kW), got series {iboost_series}")
             failed += 1
 
+        # The clipped line only appears when it differs from the forecast (#4112), and goes in just ahead of it so
+        # the forecast is drawn on top
+        print("Test: get_chart('Power') adds the PV after clipping line only when the plan clips")
+        for clipped_kw, expected in [(2.0, False), (1.4, True)]:
+            my_predbat.dashboard_values[prefix + ".pv_power_after_clipping_best"] = {"attributes": {"results": {plan_stamp: clipped_kw}}}
+            captured.clear()
+            web.get_chart("Power")
+            names = list(captured)
+            if ("pv forecast after clipping" in names) != expected:
+                print(f"  ERROR: with a 2.0kW forecast and {clipped_kw}kW after clipping, clipped line drawn should be {expected}, got series {names}")
+                failed += 1
+            elif expected:
+                clipped = captured["pv forecast after clipping"]
+                if clipped["data"] != {plan_stamp: 1.4} or clipped["color"] == captured["pv forecast"]["color"]:
+                    print(f"  ERROR: clipped line should plot pv_power_after_clipping_best in its own colour, got {clipped}")
+                    failed += 1
+                if names.index("pv forecast after clipping") + 1 != names.index("pv forecast"):
+                    print(f"  ERROR: clipped line should be just ahead of the pv forecast, got {names}")
+                    failed += 1
+
         # No history at all (a fresh install, or the recorder excludes the sensors): the plan lines still draw
         print("Test: get_chart('Power') still draws the plan when no actual history is recorded")
         web.get_history_wrapper = lambda entity_id, *a, **kw: None
@@ -315,6 +335,7 @@ def run_web_charts_tests(my_predbat):
         my_predbat.dashboard_values = {
             my_predbat.prefix + ".battery_power_best": {"attributes": {"results": {forecast_stamp: -2.5}}},
             my_predbat.prefix + ".pv_power_best": {"attributes": {"results": {forecast_stamp: 3.2}}},
+            my_predbat.prefix + ".pv_power_after_clipping_best": {"attributes": {"results": {forecast_stamp: 2.9}}},
             # The prediction engine stores import as positive; the modern chart
             # API normalises it to Predbat's live negative-import convention.
             my_predbat.prefix + ".grid_power_best": {"attributes": {"results": {forecast_stamp: 0.4}}},
@@ -332,6 +353,9 @@ def run_web_charts_tests(my_predbat):
             failed += 1
         if power_data["series"]["grid"].get(forecast_stamp) != -0.4:
             print(f"  ERROR: grid import was not normalised to negative power: {power_data}")
+            failed += 1
+        if power_data["series"]["solar"].get(forecast_stamp) != 3.2 or power_data["series"].get("solar_after_clipping", {}).get(forecast_stamp) != 2.9:
+            print(f"  ERROR: PV forecast before and after clipping missing from chart JSON: {power_data}")
             failed += 1
         if power_data["series"]["iboost_energy"].get(forecast_stamp) != 0.25:
             print(f"  ERROR: iBoost energy forecast missing from chart JSON: {power_data}")
