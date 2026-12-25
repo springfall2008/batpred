@@ -303,7 +303,7 @@ Predbat outputs the values it read from your inverters as totals, this gives the
 - predbat.pv_power - The current power of your PV system in kW
 - predbat.grid_power - The current grid power flow in kW, positive when exporting and negative when importing
 - predbat.solar_surplus_power - The power in kW a flexible load (a car charger, an immersion heater or anything else you can divert to) could take right now without importing or draining the battery, capped at your current PV generation. Attributes give the **grid_power**, **battery_power**, **pv_power** and **car_charging_power** it was calculated from, plus **car_charging_power_configured** and **car_charging_power_included** - see [charging from solar surplus](car-charging-solar.md#charging-from-solar-surplus)
-- predbat.car_charging_power - The current power drawn by your car charger in kW. Only published when **car_charging_power** is set in `apps.yaml`, or wired up automatically by a supported charger integration (Ohme, myenergi Zappi, GivEnergy EV charger, AlphaESS or the Predbat gateway) - see [car charging](car-charging.md#configure-appsyaml-for-your-car-charging)
+- predbat.car_charging_power - The current power drawn by your car charger in kW. Only published when **car_charging_power** is set in `apps.yaml`, or wired up automatically by a supported charger integration (Ohme, myenergi Zappi, Wallbox, Hypervolt, GivEnergy EV charger, AlphaESS or the Predbat gateway) - see [car charging](car-charging.md#configure-appsyaml-for-your-car-charging)
 
 ## Baseline data
 
@@ -417,9 +417,20 @@ After midnight when insufficient data is available, this blends yesterday's fina
     - **0-3 hours**: Uses 100% of yesterday's adjustment factor
     - **3-24 hours**: Blend of yesterday's adjustment factor with today's
 
+  The percentage is the factor for now. For later slots today, the part that came from yesterday fades out on the same weights, so a slot this evening keeps less of yesterday's adjustment than a slot in the next hour.
+
   Additional attributes available:
     - `yesterday_adjustment`: Yesterday's final in-day adjustment factor as a percentage
     - `yesterday_weight`: The current blend weight applied to yesterday's factor as a percentage (100% until 3am, when it drops to 87.5% and then decreases steadily to 0% at midnight)
+- predbat.load_heating_adjustment - the % factor that today's predicted load is moved by for the outside temperature, see [electric heating](customisation.md#electric-heating). 100% is no change. The attributes are:
+    - **setting** - your **select.predbat_heat_pump** setting
+    - **status** - one of `off`, `not used with this load source`, `history window too short`, `no temperature data` (followed by `, needs temperature_enable: true` when the temperature forecast is switched off), `learning`, `no heating detected`, `heating detected` or `on`
+    - **applied** - whether the load forecast is changed. With the setting on `auto` this is False in this release, and the values show what would have been done
+    - **share** - how strongly your load follows the temperature: 0 is not at all, around 0.8 is a typical heat pump home
+    - **probability** - how likely it is, in %, that your home is heated by electricity
+    - **days_learnt** - how many past days this was learnt from
+    - **extra_today** and **extra_tomorrow** - the kWh added to (or, if negative, taken off) each day's forecast
+    - **error_without** and **error_with** - how far each day's forecast was out on average, in kWh, over up to the last 14 days, without and with the change
 
 ## Clipping exposure data
 
@@ -797,7 +808,7 @@ Nothing is checked in read-only mode, while an inverter is calibrating, after th
 - **predbat.control_failures_total** - the lifetime count of failed slots, suitable for Home Assistant long-term statistics.
 
 Common causes are an inverter app or schedule overriding Predbat's mode, a battery management system limiting the charge or discharge rate, a command that never reached the inverter, or a cloud integration that reports battery power several minutes late.
-The same data is shown in the Control Failures section of the [Metrics view](web-interface.md#metrics-view).
+The same data is shown in the Control Failures section of the [Metrics view](web-interface.md#metrics-view), and under **Control failures** on the modern interface's Dashboard.
 
 ## Inverter balancing data
 

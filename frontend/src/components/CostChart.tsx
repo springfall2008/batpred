@@ -10,11 +10,11 @@ import {
   PointElement,
   Tooltip,
   type ChartConfiguration,
-  type ChartDataset,
-  type Plugin
+  type ChartDataset
 } from 'chart.js'
 
 import type { CostChartData, CostChartSeries } from '../types/charts'
+import { chartPlanOverlay } from '../utils/chartPlanOverlay'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import type { Plan } from '../types/plan'
 import { useStoredState } from '../hooks/useStoredState'
@@ -100,75 +100,6 @@ function CostLegend({ item, square = false }: { item: CostLegendItem; square?: b
       <span>{item.label}</span>
     </span>
   )
-}
-
-function makeCostOverlayPlugin(
-  plan: Plan,
-  start: number,
-  end: number,
-  now: number,
-  nowColour: string,
-  zeroColour: string
-): Plugin<'line'> {
-  return {
-    id: 'predbat-cost-overlays',
-    beforeDatasetsDraw(chart) {
-      const { ctx, chartArea, scales } = chart
-      const nowPixel = Math.min(Math.max(scales.x.getPixelForValue(now), chartArea.left), chartArea.right)
-
-      ctx.save()
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.07)'
-      ctx.fillRect(chartArea.left, chartArea.top, nowPixel - chartArea.left, chartArea.bottom - chartArea.top)
-
-      plan.rows.forEach((row, index) => {
-        const rowStart = Date.parse(row.time)
-        const nextStart = plan.rows[index + 1] ? Date.parse(plan.rows[index + 1].time) : rowStart + 30 * 60 * 1000
-        const bandStart = Math.max(rowStart, start)
-        const bandEnd = Math.min(nextStart, end)
-        const state = row.state.toLowerCase()
-
-        if (bandEnd <= bandStart || (!state.includes('chrg') && !state.includes('charge') && !state.includes('exp'))) {
-          return
-        }
-
-        ctx.fillStyle = state.includes('exp') ? 'rgba(124, 58, 237, 0.08)' : 'rgba(37, 99, 235, 0.08)'
-        const left = scales.x.getPixelForValue(bandStart)
-        const right = scales.x.getPixelForValue(bandEnd)
-        ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top)
-      })
-      ctx.restore()
-    },
-    afterDatasetsDraw(chart) {
-      const { ctx, chartArea, scales } = chart
-      const zero = scales.y.getPixelForValue(0)
-      const nowPixel = scales.x.getPixelForValue(now)
-
-      if (zero >= chartArea.top && zero <= chartArea.bottom) {
-        ctx.save()
-        ctx.strokeStyle = zeroColour
-        ctx.lineWidth = 1.5
-        ctx.beginPath()
-        ctx.moveTo(chartArea.left, zero)
-        ctx.lineTo(chartArea.right, zero)
-        ctx.stroke()
-        ctx.restore()
-      }
-
-      ctx.save()
-      ctx.strokeStyle = nowColour
-      ctx.lineWidth = 1.5
-      ctx.setLineDash([5, 4])
-      ctx.beginPath()
-      ctx.moveTo(nowPixel, chartArea.top)
-      ctx.lineTo(nowPixel, chartArea.bottom)
-      ctx.stroke()
-      ctx.setLineDash([])
-      ctx.fillStyle = nowColour
-      ctx.font = '600 11px sans-serif'
-      ctx.fillText('Now', nowPixel + 5, chartArea.top + 13)
-      ctx.restore()
-    }
-  }
 }
 
 /** Render Predbat's cumulative actual and forecast energy costs. */
@@ -258,7 +189,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
     const configuration: ChartConfiguration<'line', ChartPoint[]> = {
       type: 'line',
       data: { datasets },
-      plugins: [makeCostOverlayPlugin(plan, window.start, window.end, generatedAt, nowColour, textColour)],
+      plugins: chartPlanOverlay(plan, { ...window, now: generatedAt, nowColour, zeroColour: textColour }),
       options: {
         animation: false,
         responsive: true,
