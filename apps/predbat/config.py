@@ -2480,7 +2480,9 @@ INVERTER_DEF = {
         "support_feedin_first": True,
         "support_discharge_freeze": True,
         # discharge_freeze_service (Feed-in First) only stops charging: the battery still covers the house above the
-        # reserve, as in Demand, so Freeze Export during Demand can send it on every Demand cycle (GH#3964)
+        # reserve, as in Demand, so Freeze Export during Demand can send it on every Demand cycle (GH#3964).
+        # FoxCloud below deliberately does not set this: fox.py's freeze_export_requested() already turns the zero
+        # charge rate of a Demand freeze into a Feedin schedule, so it needs no service call.
         "demand_freeze_via_service": True,
         "has_idle_time": False,
         "can_span_midnight": True,

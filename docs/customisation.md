@@ -743,6 +743,9 @@ NB: Setting this switch to On has no affect on Predbat's planned Charging and Ex
 On most inverters the switch stops charging by setting the charge rate to zero (or pausing charging). On inverter types whose definition sets
 [demand_freeze_via_service](inverter-custom.md#demand_freeze_via_service), currently FoxESS, Predbat also sends the inverter's Freeze Export call
 (`discharge_freeze_service`, "Feed-in First" on FoxESS), because a zero charge rate alone does not stop solar charging the battery there.
+This call needs the [Predbat mode](#predbat-mode) to be **Control charge & discharge**: in **Control charge** Predbat does not control export, so it only sets the charge rate to zero and
+solar can still charge the battery on FoxESS.
+
 When the Freeze Export override is active, [Predbat status](what-does-predbat-do.md#predbat-status) will have '[Freeze exporting]' appended to the status.
 
 ## Cloud coverage and load variance

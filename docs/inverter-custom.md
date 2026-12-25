@@ -297,9 +297,13 @@ to `false` disables it regardless.
 ### demand_freeze_via_service
 
 When True, [Freeze Export during Demand](customisation.md#freeze-export-during-demand) sends the inverter's
-Freeze Export call (`discharge_freeze_service`) on every Demand cycle, rather than only setting the charge
+Freeze Export call (`discharge_freeze_service`) in Demand, rather than only setting the charge
 rate to zero. Only set it True when that call stops charging and changes nothing else: the battery must
 still cover the house load and the reserve must still hold, as it does in Demand.
+
+The call is only sent when the [Predbat mode](customisation.md#predbat-mode) is Control charge & discharge,
+**support_discharge_freeze** is True, the battery is below 100% and no car or iBoost hold is active.
+Otherwise Predbat acts as it does when this option is False.
 
 Optional and defaults to False. FoxESS sets it, because its Freeze Export selects "Feed-in First" and
 Self Use with a zero charge rate does not stop solar charging the battery. Some inverters' Freeze Export does

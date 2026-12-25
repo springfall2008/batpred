@@ -6185,6 +6185,22 @@ def run_execute_tests(my_predbat):
     if failed:
         return failed
 
+    # Control charge mode (no export window): Predbat does not control export, so even a type that opts in gets no freeze
+    # service, and the idle charge stop still goes out
+    failed |= run_execute_test(
+        my_predbat,
+        "freeze_export_demand_control_charge_no_service",
+        set_charge_window=True,
+        soc_kw=5,
+        demand_freeze_via_service=True,
+        assert_status="Demand [Freeze exporting]",
+        assert_charge_rate=1000,
+        assert_pause_charge=True,
+        assert_discharge_rate=1000,
+    )
+    if failed:
+        return failed
+
     # Monitor mode (no windows): Predbat is not driving the inverter mode, so no freeze service is sent
     failed |= run_execute_test(
         my_predbat,
