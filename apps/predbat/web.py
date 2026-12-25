@@ -1119,6 +1119,7 @@ class WebInterface(ComponentBase):
         app.router.add_get("/apps", self.html_apps)
         app.router.add_post("/apps", self.html_apps_post)
         app.router.add_get("/apps_value", self.html_apps_value)
+        app.router.add_post("/apps_display", self.html_apps_display)
         app.router.add_get("/charts", self.html_charts_legacy)
         app.router.add_get("/config", self.html_config)
         app.router.add_get("/entity", self.html_entity)
@@ -5704,6 +5705,26 @@ chart.render();
         if not self.is_editable_value(value) or isinstance(value, list):
             return web.json_response({"success": False, "message": f"{path} is not a single value that can be edited here - edit apps.yaml directly"})
         return web.json_response({"success": True, "value": str(value)})
+
+    async def html_apps_display(self, request):
+        """
+        Return the HTML the /apps page would show for an edited but not yet saved value.
+
+        The browser asks for this instead of drawing the value itself, so an edited cell gets the
+        same entity link, state and "not found" styling from render_type() as a freshly loaded one.
+        """
+        postdata = await request.post()
+        value = str(postdata.get("value", ""))
+        # A list item is rendered under the name of the setting holding the list, as html_apps() does
+        names = [segment for segment in parse_yaml_path(str(postdata.get("path", ""))) if not segment.startswith("[")]
+        if not names:
+            return web.json_response({"success": False, "message": "No path given"})
+        try:
+            text = self.render_type(names[-1], value)
+        except (ValueError, LookupError, AttributeError, TypeError):
+            # Free text can hold a brace or a second "$" that render_type() cannot resolve
+            text = html_module.escape(value)
+        return web.json_response({"success": True, "html": text})
 
     def resolve_value_raw(self, arg, value):
         if isinstance(value, str) and "{" in value:

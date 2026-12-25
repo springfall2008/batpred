@@ -365,6 +365,9 @@ Alongside the edit button, each entry of a list and each setting within it can b
 the YAML - **Add item** against `compare_list` asks for the new tariff as one `setting: value` per line, starting from a template of the required `name` and `id`.
 Deletions and additions are only pending until you hit save, so they can be undone first with the **Undo**, **Remove** and **Discard Changes** buttons.
 
+A value that is a Home Assistant entity links to its [Entities view](#entities-view), and still does after you edit it. If you follow a link, or the page refreshes itself, while you have unsaved changes, your browser asks before leaving the page.
+Choosing another page in Home Assistant's own sidebar gives no warning, so save first.
+
 Predbat validates your `apps.yaml` every time it runs and if there are any configuration issues it displays a count of those errors and highlights the items in error in red:
 
 ![image](images/web-interface-apps-yaml-validation-error.png)

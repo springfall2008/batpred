@@ -84,7 +84,7 @@ def test_web_auth_middleware(my_predbat):
         "/debug_apps_live",
     ]
     open_gets = ["/", "/dash", "/dash_content", "/metrics_dashboard", "/plan", "/charts", "/entity", "/compare", "/log", "/api/log", "/api/state", "/api/ping", "/api/status", "/api/entities", "/metrics", "/images/bat_logo.svg"]
-    protected_posts = ["/apps", "/config", "/dash", "/entity", "/compare", "/plan_override", "/rate_override", "/restart", "/inverter_refresh", "/api/state", "/api/service", "/api/kraken_key", "/some_plugin_post"]
+    protected_posts = ["/apps", "/apps_display", "/config", "/dash", "/entity", "/compare", "/plan_override", "/rate_override", "/restart", "/inverter_refresh", "/api/state", "/api/service", "/api/kraken_key", "/some_plugin_post"]
 
     # No credentials configured: nothing changes
     plain = WebInterface(my_predbat, web_port=5057)
