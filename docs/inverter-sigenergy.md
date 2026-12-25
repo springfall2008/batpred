@@ -103,17 +103,21 @@ Add the following automations to `automations.yaml` (or configure via the UI):
       {{ "Command Charging (PV First)" if is_state('input_select.predbat_requested_mode', "Charging")
          else "Command Discharging (PV First)" if is_state('input_select.predbat_requested_mode', "Discharging")
          else "Maximum Self Consumption" }}
-    # True when a cut-off write was lost. Up to 5% is allowed as the plant may not accept a cut-off of 0.
-    # Freeze Charging can only be checked for a cut-off that was never pinned: the pin itself is below SoC,
-    # by any amount once solar has charged the battery further.
+    # True when Freeze Charging's discharge cut-off (its "pin") never reached the plant: it is still 0, or hasn't
+    # changed since Freeze Charging was requested. The second test is for plants that hold a minimum such as 3%.
+    pin_lost: >-
+      {% set request = states.input_select.predbat_requested_mode %}
+      {% set discharge = states.number.sigen_plant_ess_discharge_cut_off_state_of_charge %}
+      {{ request is not none and discharge is not none and request.state == "Freeze Charging" and discharge.state | is_number
+         and states('sensor.sigen_plant_battery_state_of_charge') | float(0) > 0.5
+         and (discharge.state | float(0) <= 0.25 or discharge.last_changed < request.last_changed) }}
+    # True when any cut-off write was lost. Outside Freeze Charging, up to 5% is allowed as the plant may not accept a cut-off of 0.
     cut_off_wrong: >-
       {% set mode = states('input_select.predbat_requested_mode') %}
       {% set charge = states('number.sigen_plant_ess_charge_cut_off_state_of_charge') %}
       {% set discharge = states('number.sigen_plant_ess_discharge_cut_off_state_of_charge') %}
-      {% set soc = states('sensor.sigen_plant_battery_state_of_charge') | float(0) %}
       {{ (charge | is_number and (charge | float(0) - (0 if mode == "Freeze Discharging" else 100)) | abs > 5)
-         or (discharge | is_number and ((soc > 10 and discharge | float(0) <= 5) if mode == "Freeze Charging"
-                                        else discharge | float(0) > 5)) }}
+         or (pin_lost if mode == "Freeze Charging" else discharge | is_number and discharge | float(0) > 5) }}
   conditions:
     # The re-check only acts when the plant's mode or cut-offs aren't what Predbat asked for, so it normally writes nothing
     - condition: template
@@ -121,6 +125,7 @@ Add the following automations to `automations.yaml` (or configure via the UI):
         {{ trigger.id != 'recheck'
            or (is_state('switch.sigen_plant_remote_ems_controlled_by_home_assistant', 'on')
                and not is_state('switch.predbat_set_read_only', 'on') and 'Read-Only' not in states('predbat.status')
+               and states('select.predbat_mode') not in ['Monitor', 'Control SOC only']
                and (states('select.sigen_plant_remote_ems_control_mode') not in ['unknown', 'unavailable', mode_option]
                     or cut_off_wrong)) }}
   actions:
@@ -175,10 +180,10 @@ Add the following automations to `automations.yaml` (or configure via the UI):
               data_template:
                 # If SoC can't be read this falls back to 0 (no discharge block) - never to a high
                 # value, which would trigger the forced-import bug described above
-                # A re-check keeps a cut-off that is already pinned (above 5%), so the target never chases SoC down
+                # A re-check keeps a pin that reached the plant, so the target never chases SoC
                 value: >-
-                  {% set pinned = states('number.sigen_plant_ess_discharge_cut_off_state_of_charge') | float(0) %}
-                  {{ pinned if trigger.id == 'recheck' and pinned > 5
+                  {% set pinned = states('number.sigen_plant_ess_discharge_cut_off_state_of_charge') %}
+                  {{ pinned if trigger.id == 'recheck' and not pin_lost and pinned | is_number
                      else [(states('sensor.sigen_plant_battery_state_of_charge') | float(0)) - 0.25, 0] | max }}
         # grid_import_limitation is deliberately not set to 0 in either freeze mode - see the note
         # after these automations.
@@ -273,6 +278,7 @@ Add the following automations to `automations.yaml` (or configure via the UI):
       {{ trigger.id != 'recheck'
          or (is_state('switch.sigen_plant_remote_ems_controlled_by_home_assistant', 'on')
              and not is_state('switch.predbat_set_read_only', 'on') and 'Read-Only' not in states('predbat.status')
+             and states('select.predbat_mode') not in ['Monitor', 'Control SOC only']
              and actual | is_number and (actual | float(0) - want) | abs > 0.05) }}
   actions:
   # After a restart, give the Sigenergy integration time to load; give up rather than write to an unavailable entity
@@ -318,6 +324,7 @@ Add the following automations to `automations.yaml` (or configure via the UI):
       {{ trigger.id != 'recheck'
          or (is_state('switch.sigen_plant_remote_ems_controlled_by_home_assistant', 'on')
              and not is_state('switch.predbat_set_read_only', 'on') and 'Read-Only' not in states('predbat.status')
+             and states('select.predbat_mode') not in ['Monitor', 'Control SOC only']
              and actual | is_number and (actual | float(0) - want) | abs > 0.05) }}
   actions:
   - wait_template: "{{ states('number.sigen_plant_ess_max_discharging_limit') not in ['unknown', 'unavailable'] }}"
@@ -341,7 +348,8 @@ look for sensor.sigen_plant_daily_consumed_energy (the name earlier versions of 
 *Note:* Each automation re-checks the plant every 5 minutes and writes again only if it doesn't match what Predbat asked for. Predbat can't see whether the plant took a command: it only sees the helper it wrote, and once that holds
 the right value nothing triggers the automation again. Without the re-check, one lost write lasts until Predbat next wants something different. That has happened after a Modbus error (see [batpred#6314](https://github.com/springfall2008/batpred/issues/6314)),
 and when Predbat restarted during a charge and set the helper to "Demand" and then back to "Charging" 0.1 seconds later: the plant stayed in "Maximum Self Consumption" for the rest of the cheap rate.
-The re-check stands down while Predbat is read-only, so that it doesn't undo changes you make by hand, or take control back from Axle during an event with **axle_control** on. Change "predbat" in those entity names if you use a different prefix.
+The re-check stands down while Predbat is read-only, so that it doesn't undo changes you make by hand, or take control back from Axle during an event with **axle_control** on.
+It also stands down when **select.predbat_mode** is *Monitor* or *Control SOC only*, as Predbat doesn't control the charge and export windows then and the helpers keep their old values. Change "predbat" in those entity names if you use a different prefix.
 The mode automation re-checks the control mode and both cut-offs. If you raise a cut-off by hand, turn on read-only first or the re-check will put it back. It doesn't re-check **number.sigen_plant_grid_import_limitation**, which some plants don't report a value for.
 Predbat does notice when the battery isn't following the plan, and counts it in **predbat.control_failures_total**. To be told about it, add this automation
 (on a new install the first failure creates that entity, so notifications start from the second):
