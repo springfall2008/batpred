@@ -664,7 +664,8 @@ class WebChat:
             del providers[name]
 
         for entry in cleaned:
-            existing = keys_by_name.get(entry["original_name"])
+            # Taken once: a new provider can reuse the name of one being renamed
+            existing = keys_by_name.pop(entry["original_name"], None)
             target = existing if isinstance(existing, dict) else {}
             target["type"] = entry["type"]
             target["url"] = entry["url"]

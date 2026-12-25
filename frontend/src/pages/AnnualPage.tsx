@@ -23,6 +23,8 @@ function readView() {
   return { tab: (tab in TABS ? tab : 'configure') as Tab, run: query.get('run') ?? '' }
 }
 
+const address = (tab: Tab, run: string) => `?${new URLSearchParams({ tab, ...(run && { run }) })}`
+
 const message = (reason: unknown) => reason instanceof Error ? reason.message : 'Predbat could not be reached'
 
 /** Estimate a year's costs and payback for different solar, battery and tariff choices. */
@@ -42,8 +44,7 @@ export default function AnnualPage() {
 
   /** Show a tab. It has its own address, so Back and bookmarks work. */
   const show = useCallback((tab: Tab, run = '') => {
-    const query = new URLSearchParams({ tab, ...(run && { run }) })
-    window.history.pushState(null, '', `?${query}`)
+    window.history.pushState(null, '', address(tab, run))
     setView({ tab, run })
   }, [])
 
@@ -143,7 +144,7 @@ export default function AnnualPage() {
     pollNowRef.current()
   })
   const reset = () => post({ action: 'reset' }, (defaults) => { setSetup(defaults); setForm(annualForm(defaults)); setNotice('Settings reset to your Predbat setup.') })
-  const remove = (id: string) => post({ action: 'delete', run: id }, () => { setNotice('Run deleted.'); void loadRuns() })
+  const remove = (id: string) => post({ action: 'delete', run: id }, () => { setNotice('Run deleted.'); if (id === view.run) show('compare'); void loadRuns() })
   async function cancel() {
     try {
       await fetch('../annual_cancel', { method: 'POST' })
@@ -161,7 +162,7 @@ export default function AnnualPage() {
     <section className="annual-page">
       <header className="annual-header">
         <div><h1>What If</h1><p>See what a year would cost with different solar, battery and tariff choices. Nothing here changes how Predbat runs your home.</p></div>
-        <nav aria-label="What If pages">{(Object.keys(TABS) as Tab[]).map((tab) => <a key={tab} href={`?tab=${tab}`} aria-current={view.tab === tab ? 'page' : undefined} onClick={(event) => { if (event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); show(tab) }}>{TABS[tab]}</a>)}</nav>
+        <nav aria-label="What If pages">{(Object.keys(TABS) as Tab[]).map((tab) => <a key={tab} href={address(tab, view.run)} aria-current={view.tab === tab ? 'page' : undefined} onClick={(event) => { if (event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); show(tab, view.run) }}>{TABS[tab]}</a>)}</nav>
       </header>
 
       {running && <div className="annual-card annual-progress">

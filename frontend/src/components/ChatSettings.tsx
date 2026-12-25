@@ -39,7 +39,7 @@ function ProviderForm({ provider, adding, others, types, onDone, onClose }: Prov
     setModelNote('Asking for the list…')
     try {
       // null asks with the saved key, which this page never holds
-      const found = await chatRequest<{ models: ChatModel[], error?: string | null }>('providers/models', { type: draft.type, url: draft.url.trim(), api_key: key || draft.api_key, name: adding ? '' : draft.original_name })
+      const found = await chatRequest<{ models: ChatModel[], error?: string | null }>('providers/models', { type: draft.type, url: draft.url.trim(), api_key: key || draft.api_key, name: draft.original_name })
       setModels(found.models)
       setModelNote(found.error ? `${found.error} You can still type a model’s id.` : `Found ${found.models.length} models that can use tools. Start typing to search them.`)
     } catch (reason) {
@@ -55,7 +55,7 @@ function ProviderForm({ provider, adding, others, types, onDone, onClose }: Prov
     const problem = providerProblem(done, others)
     setError(problem)
     if (problem) return
-    onDone(adding ? { ...done, original_name: done.name } : done)
+    onDone(done)
     onClose()
   }
 
@@ -127,7 +127,8 @@ export default function ChatSettings({ settings, onSaved, onClose }: ChatSetting
   function add() {
     const [first] = settings.types
     if (!first) return
-    setEditing({ index: providers.length, provider: { name: uniqueProviderName(first.type, providers), type: first.type, url: first.url, model: first.model, has_key: false, needs_key: first.needs_key, api_key: null, original_name: '' } })
+    // A blank key means none; null would keep the key of a removed provider with the same name
+    setEditing({ index: providers.length, provider: { name: uniqueProviderName(first.type, providers), type: first.type, url: first.url, model: first.model, has_key: false, needs_key: first.needs_key, api_key: '', original_name: '' } })
   }
 
   async function save() {
@@ -176,7 +177,7 @@ export default function ChatSettings({ settings, onSaved, onClose }: ChatSetting
         </section>
         <Permissions />
       </div>
-      {editing && <ProviderForm provider={editing.provider} adding={editing.index === providers.length} others={providers.filter((_, index) => index !== editing.index)} types={settings.types} onDone={(provider) => setProviders(providers.with(editing.index, provider))} onClose={() => setEditing(null)} />}
+      {editing && <ProviderForm provider={editing.provider} adding={editing.index === providers.length} others={providers.filter((_, index) => index !== editing.index)} types={settings.types} onDone={(provider) => setProviders(providers.toSpliced(editing.index, 1, provider))} onClose={() => setEditing(null)} />}
       {leaving && <ConfirmDialog title="Discard changes" confirmLabel="Discard" onConfirm={onClose} onClose={() => setLeaving(false)}><p>Close without saving your changes?</p></ConfirmDialog>}
     </Modal>
   )

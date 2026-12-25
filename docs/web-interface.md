@@ -230,7 +230,8 @@ anyone who can reach it can use the chat and read every saved conversation.
 #### Finding your way around
 
 In the modern interface your chats are listed down the left, with the **New chat** button above them and buttons to rename and delete each one.
-On a phone, press **Chats** to show the list. **Settings** is at the top right. The rest of this section describes the classic page; everything below it applies to both.
+On a phone, press **Chats** to show the list. **Settings** is at the top right.
+You can type your next message while a reply is being written, and send it once the reply is finished. The rest of this section describes the classic page; everything below it applies to both.
 
 Across the top of the page are a **Settings** button, a **New chat** button, and the title of the
 conversation you are reading. Click the title to drop down the list of your saved conversations,

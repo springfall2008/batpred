@@ -227,11 +227,13 @@ export function useChat(onReconnect: () => void) {
     }
   }, [])
 
+  // Kept the same between renders, so finished messages aren't drawn again
+  const answer = useCallback((id: string, approve: boolean) => act('confirm', { call_id: id, conversation, approve }, 'Unable to send your answer'), [act, conversation])
+
   return {
     conversation, conversations, entries, busy, retry, usage, model, systemContext, running, error,
-    open, create, send, refresh,
+    open, create, send, refresh, answer,
     stop: () => act('cancel', { turn_id: busy?.turn }, 'Unable to stop the reply'),
-    answer: (id: string, approve: boolean) => act('confirm', { call_id: id, conversation, approve }, 'Unable to send your answer'),
     rename: async (id: string, title: string) => { await act('rename', { id, title }, 'Unable to rename the chat'); await refresh() },
     remove: async (id: string) => { if (await act('delete', { id }, 'Unable to delete the chat')) { forget(id); await refresh() } },
     /** Predbat keeps the model with a conversation, so choosing one starts a conversation if need be. */

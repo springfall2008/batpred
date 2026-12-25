@@ -15,6 +15,7 @@ import './ChatPage.css'
 
 const PRIVACY_KEY = 'predbatChatPrivacyDismissed'
 const NOTICE_MS = 25_000
+const MINUTE_MS = 60_000
 
 type ModelList = { models: ChatModel[], default_model?: string | null, selected_model?: string | null, catalogue_available: boolean, catalogue_error?: string | null }
 type Dialog = { kind: 'settings' | 'model' } | { kind: 'rename' | 'delete', chat: ChatConversation }
@@ -42,7 +43,7 @@ export default function ChatPage() {
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [listOpen, setListOpen] = useState(false)
-  const [listedAt, setListedAt] = useState(() => Date.now())
+  const [now, setNow] = useState(() => Date.now())
   const [privacy, setPrivacy] = useState(() => { try { return localStorage.getItem(PRIVACY_KEY) !== '1' } catch { return true } })
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
@@ -64,6 +65,11 @@ export default function ChatPage() {
   const locked = chat.busy !== null || sending
 
   useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), MINUTE_MS)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  useEffect(() => {
     if (!notice) return
     const timer = window.setTimeout(() => setNotice(''), NOTICE_MS)
     return () => window.clearTimeout(timer)
@@ -79,10 +85,10 @@ export default function ChatPage() {
     if (!text || locked) return
     setDraft('')
     setSending(true)
-    // What was typed comes back if Predbat didn't take it
-    if (!await chat.send(text)) setDraft(text)
-    setSending(false)
     inputRef.current?.focus()
+    // The message comes back if Predbat didn't take it, before anything typed since
+    if (!await chat.send(text)) setDraft((typed) => typed ? `${text}\n${typed}` : text)
+    setSending(false)
   }
 
   async function chooseModel(id: string) {
@@ -121,7 +127,7 @@ export default function ChatPage() {
           <li key={entry.id} className={entry.id === chat.conversation ? 'is-current' : ''}>
             <button type="button" aria-current={entry.id === chat.conversation || undefined} onClick={() => openChat(entry.id)}>
               <strong>{title(entry)}</strong>
-              <small>{relativeTime(entry.updated, listedAt)} · {formatChatCost(entry.cost)}{entry.pending_confirm && <b className="chat-badge">needs approval</b>}</small>
+              <small>{relativeTime(entry.updated, now)} · {formatChatCost(entry.cost)}{entry.pending_confirm && <b className="chat-badge">needs approval</b>}</small>
             </button>
             <button type="button" className="chat-icon" aria-label={`Rename ${title(entry)}`} onClick={() => setDialog({ kind: 'rename', chat: entry })}><FontAwesomeIcon icon={faPen} /></button>
             <button type="button" className="chat-icon" aria-label={`Delete ${title(entry)}`} onClick={() => setDialog({ kind: 'delete', chat: entry })}><FontAwesomeIcon icon={faTrash} /></button>
@@ -132,7 +138,7 @@ export default function ChatPage() {
 
       <div className="chat-main">
         <header>
-          <button type="button" className="chat-button chat-list-toggle" aria-expanded={listOpen} aria-controls="chat-list" onClick={() => { setListOpen(!listOpen); setListedAt(Date.now()); void chat.refresh() }}><FontAwesomeIcon icon={faBars} /> Chats</button>
+          <button type="button" className="chat-button chat-list-toggle" aria-expanded={listOpen} aria-controls="chat-list" onClick={() => { setListOpen(!listOpen); void chat.refresh() }}><FontAwesomeIcon icon={faBars} /> Chats</button>
           <h1>{title(current)}</h1>
           <button type="button" className="chat-button" disabled={!settings} onClick={() => setDialog({ kind: 'settings' })}><FontAwesomeIcon icon={faGear} /> Settings</button>
         </header>
@@ -146,7 +152,7 @@ export default function ChatPage() {
         <ChatTranscript key={chat.conversation} entries={chat.entries} busy={here ? chat.busy : null} retry={chat.retry} onAnswer={chat.answer} />
 
         <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); void send() }}>
-          <textarea ref={inputRef} rows={2} aria-label="Message" placeholder={chat.busy ? 'Wait for the reply to finish…' : 'Ask Predbat…'} title="Enter sends. Shift and Enter starts a new line." value={draft} disabled={locked} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
+          <textarea ref={inputRef} rows={2} aria-label="Message" placeholder={chat.busy ? 'Wait for the reply to finish…' : 'Ask Predbat…'} title="Enter sends. Shift and Enter starts a new line." value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
             // Enter also picks a word in an input method, which must not send
             if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
             event.preventDefault()
