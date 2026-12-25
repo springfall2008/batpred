@@ -962,8 +962,27 @@ class Inverter(BatteryCurve):
                 self.create_missing_arg(entity_name, "00:00:00")
                 self.base.args[entity_name][self.id] = configured if configured else self.create_entity(entity_name, "00:00:00")
 
+    def track_battery_size_history(self):
+        """
+        Have HAHistory read the sensors find_battery_size() reads, from its own thread.
+
+        find_battery_size() runs once a day, on the first plan cycle after midnight UTC. After a restart
+        nothing else has read these sensors, so that cycle read max_days_previous days of them from Home Assistant
+        and waited: minutes for a battery power sensor with a reading every few seconds. Tracking them
+        from the first cycle has HAHistory fill its cache in the background, so the read at midnight finds it.
+        """
+        ha_history = self.base.components.get_component("ha_history") if self.base.components else None
+        if not ha_history:
+            return
+        soc_sensor = self.base.get_arg("soc_percent", indirect=False, index=self.id) or self.base.get_arg("soc_kw", indirect=False, index=self.id)
+        power_sensor = self.base.get_arg("battery_size_power", indirect=False, index=self.id) or self.base.get_arg("battery_power", indirect=False, index=self.id)
+        if soc_sensor and power_sensor:
+            ha_history.add_entity(soc_sensor, self.base.max_days_previous)
+            ha_history.add_entity(power_sensor, self.base.max_days_previous)
+
     def battery_size_tracking(self):
         # Battery size determination: fused auto-scaling + find_battery_size logic
+        self.track_battery_size_history()
         # If soc_max is unset, automatically enable battery_scaling_auto
         if self.id > 0:
             soc_max_sensor_name = "sensor.{}_soc_max_calculated_{}".format(self.base.prefix, self.id)
