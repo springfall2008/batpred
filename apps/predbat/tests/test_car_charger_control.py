@@ -836,6 +836,8 @@ def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
             "octopus_slots_held_charged",
             "octopus_drawn_seen",
             "octopus_car_charging_reading",
+            "dynamic_load_car_sensors",
+            "car_charging_now_reading",
             "now_utc_real",
             "octopus_slots_planned",
             "car_charging_now",
@@ -892,6 +894,7 @@ def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
         # The current half hour with no draw is stripped too, and with a draw it keeps the dispatch rate
         assert skipped(component, raw, [kept], minutes_now=14 * 60 + 10) == set(range(14 * 60, 15 * 60))
         assert skipped(component, raw, [kept], minutes_now=14 * 60 + 10, drew=True) == set(range(14 * 60 + 30, 15 * 60))
+        my_predbat.octopus_drawn_seen = {}
         my_predbat.octopus_slots_held = {0: {my_predbat.midnight_utc + datetime.timedelta(hours=14): "smart-charge"}}
         assert skipped(component, raw, [kept], minutes_now=14 * 60 + 10) == set(range(14 * 60 + 30, 15 * 60))
         my_predbat.octopus_slots_held = {}
@@ -904,7 +907,7 @@ def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
         kept_now = set(range(14 * 60 + 30, 15 * 60))
         my_predbat.octopus_slots_held_charged = {}
         my_predbat.octopus_drawn_seen = {}
-        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True: None
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
         assert skipped(component, raw, [kept], minutes_now=14 * 60 + 10) == stripped_now
         my_predbat.octopus_slots_held_charged = {0: {my_predbat.midnight_utc + datetime.timedelta(hours=14)}}
         assert skipped(component, raw, [kept], minutes_now=14 * 60 + 10) == kept_now
@@ -912,41 +915,69 @@ def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
         assert skipped(component, raw, [kept], minutes_now=14 * 60 + 10) == kept_now, "the sighting stays once the evidence is gone"
         my_predbat.octopus_drawn_seen = {}
         assert skipped(component, raw, [kept], minutes_now=14 * 60 + 10) == stripped_now
-        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True: True
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: True
         assert skipped(component, raw, [kept], minutes_now=14 * 60 + 10) == kept_now
-        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True: None
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
         assert skipped(component, raw, [kept], minutes_now=14 * 60 + 20) == kept_now, "seen charging earlier in the half hour"
         assert skipped(component, [dispatch(15, 16)], [], minutes_now=15 * 60 + 10) == set(range(15 * 60, 16 * 60)), "a sighting in the half hour before does not carry over"
         my_predbat.octopus_drawn_seen = {}
 
-        # The 15 second poll sees a draw in a dispatch the planned sensor dropped, which no held half hour records
-        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True: True
+        # The cycle's held update sees a draw in a dispatch the planned sensor dropped, which no held half hour records
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: True
         my_predbat.octopus_slots_planned = {}
         my_predbat.minutes_now = 14 * 60 + 10
         my_predbat.octopus_held_update()
         assert my_predbat.octopus_drawn_seen == {0: my_predbat.midnight_utc + datetime.timedelta(hours=14)}, my_predbat.octopus_drawn_seen
-        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True: None
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
         assert skipped(component, raw, [kept], minutes_now=14 * 60 + 25) == kept_now
         my_predbat.octopus_drawn_seen = {}
 
         # A car that has only just stopped at the boundary of a held dispatch still reads as charging for a few seconds: not a draw in the new half hour
-        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True: True
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: True
         my_predbat.octopus_slots_held = {0: {my_predbat.midnight_utc + datetime.timedelta(hours=13, minutes=30): "smart-charge"}}
         my_predbat.now_utc_real = my_predbat.midnight_utc + datetime.timedelta(hours=14, seconds=5)
         assert skipped(component, raw, [kept], minutes_now=14 * 60) == stripped_now
-        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True: None
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
         my_predbat.octopus_slots_held = {}
         my_predbat.octopus_drawn_seen = {}
-        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True: True
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: True
         my_predbat.octopus_slots_held = {0: {my_predbat.midnight_utc + datetime.timedelta(hours=13, minutes=30): "smart-charge"}}
         my_predbat.octopus_slots_planned = {}
         my_predbat.octopus_held_save = lambda: None
         my_predbat.octopus_held_update(my_predbat.now_utc_real)
         del my_predbat.octopus_held_save
         assert my_predbat.octopus_drawn_seen == {}, my_predbat.octopus_drawn_seen
-        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True: None
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
         my_predbat.octopus_slots_held = {}
         my_predbat.octopus_drawn_seen = {}
+
+        # Two cars: car 1 charging on its own plan in car 0's dropped dispatch is not car 0 drawing, by either path that records a draw.
+        # The any-car reading still says charging, as the dispatch's car may be on the other charger
+        my_predbat.octopus_car_charging_reading = saved["octopus_car_charging_reading"]
+        my_predbat.dynamic_load_car_sensors = {0: "sensor.car0", 1: "sensor.car1"}
+        my_predbat.car_charging_now_reading = lambda car_n: car_n == 1
+        my_predbat.num_cars = 2
+        my_predbat.car_charging_now = [False, True]
+        my_predbat.octopus_slots = [[kept], []]
+        my_predbat.octopus_slots_raw_planned = {0: raw}
+        my_predbat.octopus_slots_planned = {}
+        my_predbat.minutes_now = 14 * 60 + 10
+        assert my_predbat.octopus_car_charging_reading(0, 14 * 60) is True
+        assert my_predbat.octopus_car_charging_reading(0, 14 * 60, any_car=False) is False
+        assert my_predbat.octopus_surplus_minutes() == stripped_now
+        my_predbat.octopus_held_update()
+        assert my_predbat.octopus_drawn_seen.get(0) is None, my_predbat.octopus_drawn_seen
+        assert my_predbat.octopus_surplus_minutes() == stripped_now
+        my_predbat.car_charging_now_reading = lambda car_n: True
+        assert my_predbat.octopus_surplus_minutes() == kept_now, "car 0 drawing itself keeps the dispatch rate"
+        my_predbat.octopus_drawn_seen = {}
+        my_predbat.car_charging_now = [True, True]
+        assert my_predbat.octopus_surplus_minutes() == kept_now
+        my_predbat.octopus_drawn_seen = {}
+        my_predbat.num_cars = 1
+        my_predbat.dynamic_load_car_sensors = saved["dynamic_load_car_sensors"]
+        my_predbat.car_charging_now_reading = saved["car_charging_now_reading"]
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
 
         # The fixed 23:30-05:30 window stays cheap by tariff
         assert skipped(component, [dispatch(23, 24)], []) == set(range(23 * 60, 23 * 60 + 30))
@@ -982,7 +1013,7 @@ def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
         my_predbat.octopus_drawn_seen = {}
         my_predbat.octopus_surplus = set()
         my_predbat.octopus_surplus_period = None
-        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True: None
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
         my_predbat.components.components = {"fake": component}
         my_predbat.octopus_slots = [[kept]]
         my_predbat.octopus_slots_raw_planned = {0: raw}
@@ -991,11 +1022,11 @@ def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
         my_predbat.octopus_surplus_refresh()
         assert my_predbat.octopus_surplus == stripped_now
         my_predbat.minutes_now = 14 * 60 + 10
-        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True: True
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: True
         assert my_predbat.octopus_surplus_refresh() is True
         assert my_predbat.octopus_surplus == kept_now
         my_predbat.minutes_now = 14 * 60 + 15
-        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True: None
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
         assert my_predbat.octopus_surplus_refresh() is False
         assert my_predbat.octopus_surplus == kept_now
 

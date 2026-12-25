@@ -5455,7 +5455,8 @@ class Octopus:
         Remember the half hour a planned Octopus Intelligent dispatch is running in, per car, so it keeps the
         dispatch rate once it has passed (see octopus_held_dispatches()).
 
-        Called once per cycle after dynamic_load_car_check(), so that a half hour in which the car was seen
+        Records octopus_drawn_seen[car] too, the half hour the car's own reading saw it drawing in, which
+        octopus_period_drawn() judges a dropped dispatch on. Called once per cycle after dynamic_load_car_check(), so that a half hour in which the car was seen
         in its dispatch but not charging is not kept - unless it charged earlier in the same half hour,
         which Octopus bills off-peak whole (see dynamic_load_car_strip_from()). Under the window rule the car
         is never cancelled (see dynamic_load_car_active()), so every half hour of a running dispatch is kept.
@@ -5503,9 +5504,10 @@ class Octopus:
                 source, end_minutes = running
                 held_until[period_start] = self.midnight_utc + timedelta(minutes=end_minutes)
             charging = self.octopus_car_charging_reading(car_n, period_minute, load=now is None) is True
-            if charging and not self.octopus_dispatch_tail(held, period_minute, minute_exact):
+            if not self.octopus_dispatch_tail(held, period_minute, minute_exact) and self.octopus_car_charging_reading(car_n, period_minute, load=now is None, any_car=False) is True:
                 # Whether or not a dispatch is listed for it: Octopus bills a dispatch half hour off-peak whole once the car has drawn in it,
-                # and one the planned sensor dropped is judged on this (octopus_period_drawn()). Not in the tail of the half hour before,
+                # and one the planned sensor dropped is judged on this (octopus_period_drawn()), on the car's own reading: another car's draw
+                # is not this car's. Not in the tail of the half hour before,
                 # where the sensor still shows the car that has stopped at the boundary as charging
                 self.octopus_drawn_seen[car_n] = period_start
             if (running is not None or period_start in held) and charging:
@@ -5583,19 +5585,21 @@ class Octopus:
             return False
         return self.octopus_car_charging_reading(car_n, period_minute, load=not poll) is False
 
-    def octopus_car_charging_reading(self, car_n, period_minute, load=True):
+    def octopus_car_charging_reading(self, car_n, period_minute, load=True, any_car=True):
         """
         Whether car_n is charging now in the half hour from period_minute: True (charging, or may be), False
         (not charging) or None (no evidence), from the evidence the dispatch check uses (see
         dynamic_load_car_evidence()):
-        - any car's car_charging_now sensor reading charging is charging;
+        - with any_car, any car's car_charging_now sensor reading charging is charging, as the car Octopus
+          drives may be on the other car's charger. Pass any_car False to judge only car_n's own evidence, as a
+          draw recorded for car_n's dropped dispatch must be (octopus_drawn_seen);
         - otherwise the car's own car_charging_now sensor, read live;
         - without one, for a car inside the CT clamp, the load over the last PREDICT_STEP minutes once that
           window lies inside the half hour (see dynamic_load_car_load_low()) - load that is not low may be the car.
           Only with load True: the 15 second poll passes False, as the window is the last cycle's and judging it
           again only repeats the sensor reads and the log.
         """
-        if self.dynamic_load_any_car_charging_now():
+        if any_car and self.dynamic_load_any_car_charging_now():
             return True
         if car_n in self.dynamic_load_car_sensors:
             return self.car_charging_now_reading(car_n)
@@ -5954,9 +5958,11 @@ class Octopus:
         """
         Whether car_n has drawn power in the current half hour, which Octopus then bills off-peak whole, even
         if it has stopped since: it is held as a running dispatch or was seen charging while held
-        (octopus_held_update()), the car is charging now (octopus_car_charging_reading(), which also reads the CT
-        clamp load) outside the tail of the half hour before (octopus_dispatch_tail()), or it was seen charging earlier in the half hour. A draw seen here is remembered for the rest
-        of the half hour in octopus_drawn_seen, as octopus_held_update() does on every 15 second poll.
+        (octopus_held_update()), the car itself is charging now (octopus_car_charging_reading() on its own reading, which
+        also reads the CT clamp load) outside the tail of the half hour before (octopus_dispatch_tail()), or it was seen
+        charging earlier in the half hour. Another car's draw does not count. A draw seen here is remembered for the rest
+        of the half hour in octopus_drawn_seen, as the 15 second poll's octopus_held_update() also does while
+        octopus_intelligent_dynamic is on, so a cycle that finds a draw the poll did not see records it too.
         """
         period_minute = (self.minutes_now // 30) * 30
         period_start = self.midnight_utc + timedelta(minutes=period_minute)
@@ -5964,7 +5970,7 @@ class Octopus:
         if (
             period_start in held
             or period_start in self.octopus_slots_held_charged.get(car_n, set())
-            or (not self.octopus_dispatch_tail(held, period_minute) and ((car_n < len(self.car_charging_now) and self.car_charging_now[car_n]) or self.octopus_car_charging_reading(car_n, period_minute) is True))
+            or (not self.octopus_dispatch_tail(held, period_minute) and ((car_n < len(self.car_charging_now) and self.car_charging_now[car_n]) or self.octopus_car_charging_reading(car_n, period_minute, any_car=False) is True))
         ):
             self.octopus_drawn_seen[car_n] = period_start
         return self.octopus_drawn_seen.get(car_n) == period_start
