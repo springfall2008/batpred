@@ -6557,6 +6557,7 @@ class Plan:
             predict_state = pred.predict_state
             predict_battery_cycle = pred.predict_battery_cycle
             predict_pv_power = pred.predict_pv_power
+            predict_pv_power_after_clipping = pred.predict_pv_power_after_clipping
             predict_grid_power = pred.predict_grid_power
             predict_load_power = pred.predict_load_power
             final_export_kwh = pred.final_export_kwh
@@ -6916,6 +6917,19 @@ class Plan:
                         "unit_of_measurement": "kW",
                         "device_class": "power",
                         "icon": "mdi:battery",
+                    },
+                )
+                self.dashboard_item(
+                    self.prefix + ".pv_power_after_clipping_best",
+                    state=dp3(self.pv_power / 1000.0),
+                    attributes={
+                        "results": self.filtered_times(predict_pv_power_after_clipping),
+                        "today": self.filtered_today(predict_pv_power_after_clipping),
+                        "friendly_name": "Predicted PV Power After Clipping Best",
+                        "state_class": "measurement",
+                        "unit_of_measurement": "kW",
+                        "device_class": "power",
+                        "icon": "mdi:solar-power",
                     },
                 )
                 self.dashboard_item(

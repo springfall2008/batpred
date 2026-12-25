@@ -32,6 +32,10 @@
     linear-gradient(145deg, #18212a 0%, #2b3641 48%, #111820 100%);
 }
 
+.overview-page.is-night.has-two-moons {
+  background: linear-gradient(180deg, #7a3862 0%, #574466 30%, #45445e 58%, #2a2836 100%);
+}
+
 :root[data-preset='retro'][data-theme='dark'] .overview-page {
   background: transparent;
 }
@@ -488,9 +492,8 @@
   z-index: auto;
   align-self: center;
   justify-self: center;
-  /* Match the image and overlays' 5:4 coordinates while limiting both axes. */
-  width: min(100%, calc((100vh - 8rem) * 1.25));
-  width: min(100%, calc((100dvh - 8rem) * 1.25));
+  /* Match the image and overlays' 5:4 coordinates while limiting both axes. 7rem covers the page's title and padding. */
+  width: min(100%, calc((var(--page-height) - 7rem) * 1.25));
   min-width: 0;
   min-height: 0;
   flex: none;
@@ -505,6 +508,26 @@
   width: 100%;
   height: auto;
   filter: drop-shadow(0 24px 20px rgb(28 39 49 / 24%));
+}
+
+/* Drawn at the built-in art's size, so it lines up with every scene */
+.overview-scene > .overview-halloween {
+  position: absolute;
+  inset: 0;
+  filter: none;
+  pointer-events: none;
+}
+
+/* High on the left, clear of the lines from the cards; the house comes after it, so stays in front */
+.overview-red-moon {
+  position: absolute;
+  top: 2%;
+  left: 11%;
+  width: 6%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #f5122b;
+  pointer-events: none;
 }
 
 /* On the bonnet of the built-in art's car */

@@ -893,6 +893,7 @@ The [cloud model](#cloud-coverage-and-load-variance) raises and lowers each 5-mi
 days when the half-hour forecast fits underneath it. Turning **switch.predbat_metric_cloud_enable** (_expert mode_) off makes the plan expect less clipping; it does not make the inverter clip less.
 
 With **switch.predbat_plan_debug** on, the **Clip kWh** column of the [plan](predbat-plan-card.md) shows the clipping Predbat expects in each slot of the expected scenario, after the battery has taken what it can.
+The Power chart in the [web interface](web-interface.md#charts-view) shows the same clipping as a **pv forecast after clipping** line (**Solar after clipping** in the modern interface), with no debug setting needed.
 
 **predbat.clip_exposure** (see [Clipping exposure data](output-data.md#clipping-exposure-data)) shows the clipping before the plan acts on it: how much solar between now and midnight
 is over the limit in the pessimistic, expected and optimistic forecasts, how much of that the battery could save if it had room, and how much is lost whatever the battery does.

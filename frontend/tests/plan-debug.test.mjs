@@ -490,7 +490,7 @@ for (const [cell, action, expected, blankMessage, subject, box = 0] of [
     let ok = false, open = false, submitted = 0
     const { default: PlanTable } = loadTs(new URL('../src/components/PlanTable.tsx', import.meta.url), {
       mocks: { react, 'react-dom': { flushSync: run => run() } },
-      FormData, document: { addEventListener() {}, removeEventListener() {} },
+      FormData, document: { hasFocus: () => true, addEventListener() {}, removeEventListener() {} },
       fetch: async (url, { body }) => { posts.push([url, body.get('action'), body.get('rate')]); return { ok, status: ok ? 200 : 500, json: async () => ({ success: ok }) } }
     })
     const table = PlanTable({ plan, overrides, debugEnabled: false, onOverrideSubmitted: () => { submitted++ } })
@@ -515,6 +515,9 @@ for (const [cell, action, expected, blankMessage, subject, box = 0] of [
     assert.ok(text(render()('form')).includes(blankMessage))
     await submit(expected)
     assert.ok(text(render()('form')).includes(`Unable to update ${subject}: HTTP 500`))
+    const alert = nodes(render()('form')).find(node => node.props?.role === 'alert')
+    assert.ok(alert.props.id)
+    assert.equal(render()('input').props['aria-describedby'], alert.props.id)
     assert.equal(submitted, 0)
     ok = true
     await submit(expected)
@@ -651,7 +654,9 @@ test('a past slot is described by its explanation instead of being disabled', ()
   assert.ok(pastButton, 'past slot button is described by its tooltip')
   assert.doesNotMatch(pastButton[0], /aria-haspopup|aria-expanded/)
   assert.match(html, new RegExp(`id="${pastButton[1]}"[^>]*popover="manual" role="tooltip" class="popup plan-action-tooltip"[^>]*>[^<]*Error: Inverter offline`))
-  assert.match(html, /aria-haspopup="menu"/)
+  // A later slot's box is a group of ordinary buttons, so it must not promise a menu's arrow keys
+  assert.doesNotMatch(html, /aria-haspopup/)
+  assert.match(html, /class="plan-action [^>]*aria-expanded="false"/)
   assert.doesNotMatch(html, /aria-disabled="true"[^>]*plan-action|plan-action[^>]*aria-disabled="true"/)
 })
 

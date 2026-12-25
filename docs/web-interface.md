@@ -72,7 +72,7 @@ Note these are a snapshot view of what is happening right now on your inverter a
 
 Beneath that is the plan textual description panel which gives a brief summary of current battery level, forthcoming import rates, solar generation, planned charging, discharging and export activity.
 
-At the bottom of the view is the Predbat Entities panel which details all the other Predbat output entities, their current state and attributes. Any entity name can be clicked to swap to the [Entities view](#entities-view) for that entity.
+In the classic interface, at the bottom of the view is the Predbat Entities panel which details all the other Predbat output entities, their current state and attributes. Any entity name can be clicked to swap to the [Entities view](#entities-view) for that entity.
 
 ### Metrics View
 
@@ -148,12 +148,15 @@ The Charts view provides an easy way of viewing a number of pre-created Predbat 
 
 - **Battery** - Shows the historic Battery SoC for today and the predicted SoC for the plan duration under the Base/Base10/Best and Best10 scenarios (see [explanation of these terms](what-does-predbat-do.md#basic-terminology).
 The chart also shows where charging is planned under the Base and Best scenarios and forced Export under the Best scenario.
-If you have more than one inverter, the chart also has an **Actual Inverter N** line for each battery, which is hidden until you click its name in the legend.
+If you have more than one inverter, the chart also has an **Actual Inverter N** line for each battery, which is hidden until you click its name in the legend. In the modern interface, tick the inverters you want under **Show each inverter** below the chart.
 Each line shows that battery's SoC so far today as a percentage of its own capacity, on a separate 0-100% axis on the right, so one battery can be at 100% while the total is still short of full.
 There is no predicted SoC per battery, as Predbat plans all your batteries as one
 - **Power** - Shows actual power so far today and the Best plan's forecast power for the plan duration. The forecast lines cover battery charge and discharge, solar generation (PV), house load, car charging load, and grid import/export.
 The actual lines (battery, PV, grid and load, from midnight to now) come from the history of `predbat.battery_power`, `predbat.pv_power`, `predbat.grid_power` and `predbat.load_power`, and share the colour of the forecast line they lead into.
 Battery is positive when discharging and grid is positive when importing, on both the actual and the forecast lines.
+In the modern interface the time before now is shaded, and the peaks above the chart are for the forecast only.
+If the plan expects to lose solar to your inverter or export limit, a **pv forecast after clipping** line (**Solar after clipping** in the modern interface) is added, showing the solar that is left. The gap between it and the **pv forecast** line is the clipped solar.
+The two are the same while the battery can take the solar above the limit, and the line is left out if nothing is clipped (see [Systems that clip](customisation.md#systems-that-clip))
 An actual line only appears if Home Assistant's recorder keeps that sensor's history: if you use a `recorder:` filter that excludes the `predbat` domain, include all four sensors again as shown in the [recorder example in the FAQ](faq.md#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log)
 - **Cost** - Shows the historic import, export and net total cost incurred for today and the predicted cost for the plan duration under the Base/Base10/Best and Best10 scenarios
 - **Rates** - Shows historic and future import and export rates along with historic hourly and today pence per kWh so you can see where you have earned or spent the most on electricity during today
@@ -194,6 +197,19 @@ The example below shows Predbat import and export rates charted for the last 7 d
 ![image](images/web-interface-entities-view.png)
 ![image](images/web-interface-entities-chart.png)
 
+In the modern interface, open an entity in the list and choose **History and controls** to see its current state, a chart and a table of past values. Choose from 1 to 90 days of history at the top of the page.
+
+- Numbers are drawn as a line. Text and on/off states are drawn as coloured bars, and hovering over one shows when the state started and ended and how long it lasted. Scroll or pinch to zoom in, and double-click to reset.
+- The table has a row for each half hour. A value that changed during the half hour is marked, with a second colour for one that changed and changed back. Open a row to see its 5-minute slots. Rows where nothing changed are hidden and counted.
+
+Choose **Add entity** to show more entities on the same page. Those with the same unit share a chart, and the table has a column for each. Open **Attributes** under an entity to show its attributes as well as, or instead of, its state. While more than one entity is shown, each has a button to remove it. The page address keeps your choice, so you can bookmark it.
+
+**Download CSV** saves the table's half-hour rows, without the hidden ones.
+
+You can also change a switch, number or select there. The control only appears for Predbat's own settings and the entities of its active components, because Predbat ignores changes to anything else. The classic page also shows a control for other entities, but changing one there has no effect.
+
+If a chart starts later than the range you chose, Home Assistant has no older history for that entity.
+
 ### Compare View
 
 The Compare View provides access to Predbat's [Compare Energy Tariff feature](compare.md) which enables you compare what Predbat predicts it would cost you (or you'd gain from export) on different energy tariffs with your predicted load and solar generation.
@@ -204,6 +220,8 @@ The Compare View provides access to Predbat's [Compare Energy Tariff feature](co
 
 The WhatIf view runs Predbat's [What If annual prediction](annual-prediction.md#using-the-whatif-tab), which estimates a year of electricity costs with and without solar, a battery and Predbat's planning, so you can see what each would save.
 It does not change anything in your running Predbat. If you have set a [web login](apps-yaml.md#web-interface), WhatIf asks for it. See [the What If annual prediction page](annual-prediction.md) for how to fill in the form and read the results.
+
+In the modern interface, **Configure**, **Results** and **Compare** are three tabs of one page, so what you have typed into the form is still there after you look at a result.
 
 ### Chat View
 
@@ -224,6 +242,10 @@ in particular, unless you set `web_username` and `web_password` (see
 anyone who can reach it can use the chat and read every saved conversation.
 
 #### Finding your way around
+
+In the modern interface your chats are listed down the left, with the **New chat** button above them and buttons to rename and delete each one.
+On a phone, press **Chats** to show the list. **Settings** is at the top right.
+You can type your next message while a reply is being written, and send it once the reply is finished. The rest of this section describes the classic page; everything below it applies to both.
 
 Across the top of the page are a **Settings** button, a **New chat** button, and the title of the
 conversation you are reading. Click the title to drop down the list of your saved conversations,
@@ -305,7 +327,7 @@ not restart, because every provider is already in the file and which one answers
 preference. Your choice is remembered across restarts. The model list is refetched when you
 switch, since the models on offer belong to the endpoint rather than to Predbat.
 
-A model search box beside it lets you choose a different model for that one
+In the modern interface, press the button showing the model's name to search the models. In the classic interface, a model search box beside it lets you choose a different model for that one
 conversation. Each result shows its price and context window - the price is US dollars per
 million tokens, input then output, so `$2/$10  1000k` means $2 per million tokens in, $10 per
 million out, with a one-million-token context. Models that cost nothing show `free`, and
@@ -369,7 +391,10 @@ Each save first copies the current file to `apps.yaml.backup`.
 Alongside the edit button, each entry of a list and each setting within it can be removed with the **Delete** button, and new ones created with the
 **Add item** and **Add setting** buttons at the end of each group. This is how you add, change or remove a [tariff to compare](compare.md) without hand-editing
 the YAML - **Add item** against `compare_list` asks for the new tariff as one `setting: value` per line, starting from a template of the required `name` and `id`.
-Deletions and additions are only pending until you hit save, so they can be undone first with the **Undo**, **Remove** and **Discard Changes** buttons.
+Deletions and additions are only pending until you hit save, so they can be undone first with the **Undo**, **Remove** and **Discard Changes** buttons (**Discard** in the modern interface).
+
+A value that is a Home Assistant entity links to its [Entities view](#entities-view), and still does after you edit it. If you follow a link, or the page refreshes itself, while you have unsaved changes, your browser asks before leaving the page.
+Choosing another page in Home Assistant's own sidebar gives no warning, so save first.
 
 Predbat validates your `apps.yaml` every time it runs and if there are any configuration issues it displays a count of those errors and highlights the items in error in red:
 
@@ -377,13 +402,17 @@ Predbat validates your `apps.yaml` every time it runs and if there are any confi
 
 Further details of the `apps.yaml` error can be found in the [Predbat Log](#log-view).
 
+In the modern interface the settings are grouped as they are on the [Config View](#config-view), with your [tariffs to compare](compare.md) in a section of their own.
+The filter finds a setting by its name, description or value. Each value that names a Home Assistant entity shows its current state, and editing one offers your entities as you type.
+Passwords and API keys show as **Hidden** until you press **Edit**. Any settings Predbat does not recognise are listed at the end, which helps to spot a misspelt name.
+
 #### Config View
 
 The Config view provides a way to see and change all of Predbat's configuration entities in Home Assistant.  For each entity is displayed the name, entity type, the current entity value and Predbat's default value for that entity.
 
 Any entities that are coloured pale red simply denote entities where you have changed the value from Predbat's default value - it does not indicate that the entity value is in error, its just that its different from the default value.
 
-Any entity name can be clicked to swap to the [Entities view](#entities-view) for that entity.
+Any entity name can be clicked to swap to the [Entities view](#entities-view) for that entity. In the modern interface, click the entity ID under the setting's name.
 
 ![image](images/web-interface-config-view.png)
 
@@ -469,9 +498,18 @@ Open **Theme & UI** from the modern interface's menu to change how it looks. **A
 
 On the modern interface's **Theme & UI** page, choose a **Default page** under **Interface preferences**. Select **Last opened page** to return to the most recent page in this browser, or select a specific page to always start there. **Last opened page** skips **Theme & UI**, **Chat** and plugin pages, but you can still pick **Theme & UI** as your default page. The new choice takes effect the next time you open the interface, not on the current page. The preference is saved automatically in your browser, so different browsers or devices can use different pages. It survives Predbat upgrades, but clearing browser storage resets it to Dashboard. A direct page link always opens the linked page.
 
+### Keyboard, screen reader and high-contrast use
+
+- On a phone or narrow window, the menu keeps the keyboard inside it while it is open. Press Escape, or choose the close button, to return to the button that opened it.
+- On the Plan page, Tab moves through the choices in a slot's action, rate, load or target box. Escape closes the box and returns to the button that opened it.
+- The browser tab names the page that is open, such as **Plan | Predbat**.
+- Switches and selected buttons follow your system's colours when a high-contrast mode is on, such as Contrast themes in Windows.
+
 ### See further ahead on the marginal costs chart
 
 The modern interface's marginal costs chart shows at least the next 12 hours. If you set [marginal_forecast_hours](apps-yaml.md#marginal_forecast_hours) higher in `apps.yaml`, the chart extends to the last time window in the forecast. The **24h**, **3d** and **7d** buttons change how much history it shows.
+
+Below the chart is a table of the forecast windows, which shows at a glance when extra energy will be cheapest. It has the marginal cost of using an extra 1, 2, 4 and 8 kWh in the hour from each time, and the grid import and export rates then. Every cell is coloured on one scale, from green (lowest) to red (highest).
 
 ### Restart Predbat and use the Debug panel
 
@@ -486,6 +524,13 @@ The panel has no debug switch: `switch.predbat_debug_enable` is a developer tool
 The Plan page's debug columns follow **HTML Plan Debug** (`switch.predbat_plan_debug`, an expert mode setting), as the classic plan does (see [Predbat Plan debug mode](predbat-plan-card.md#debug-mode-for-predbat-plan)).
 
 The **Status Notify** switch on the Dashboard status card is `switch.predbat_set_status_notify`. It turns on and off the notifications Predbat sends when it changes state, such as Charging or Exporting.
+
+### Check that Predbat is running normally
+
+The status card at the top of the modern Dashboard shows Predbat's current state and its detail, such as the target SoC. Hover over them for any extra information Predbat recorded with the status.
+
+- **(unhealthy)** after the status means Predbat isn't running normally, for example because a component has stopped or no run has finished for 15 minutes. Check **Components** and the **Log** for the cause. After a restart it isn't shown until the first run finishes, or for 15 minutes.
+- **Config** shows how many errors Predbat found in `apps.yaml`. Select it to open **Apps**, which lists them. While there are any, a warning triangle linking to **Apps** also shows in the menu on every page, and in the bar at the top of the screen on phones.
 
 ### Compare tariffs in the modern interface
 
@@ -504,9 +549,11 @@ If you have a heat pump, turn on **Subtract heat pump** to exclude its power fro
 
 ### Configure the Overview page
 
-![image](images/web-interface-overview-view.webp)
+![Overview page showing live energy cards around the house](images/web-interface-overview-view.webp)
 
-Overview reads the standard grid, solar, home and battery data from your existing Predbat configuration. You don't need to duplicate those entities. The electric vehicle (EV) and air-source heat pump (ASHP) cards accept extra, optional entities.
+_This screenshot predates the terminology update; the current card title is **Heat pump**._
+
+Overview reads the standard grid, solar, home and battery data from your existing Predbat configuration. You don't need to duplicate those entities. The electric vehicle (EV) and heat-pump cards accept extra, optional entities.
 
 With carbon enabled, the Grid card shows the current carbon intensity and the carbon of today's imports. If no carbon forecast has arrived (for example while the Carbon Intensity API is down), it hides those figures and shows **Carbon data unavailable** in orange under the grid power instead.
 
@@ -561,11 +608,11 @@ pred_bat:
 
 The other car-specific lists must follow the same order as the names. See [multiple electric cars](car-charging.md#multiple-electric-cars) for the planning settings.
 
-To add an ASHP to overview, enable the card explicitly and provide a daily energy entity if one is available:
+To add an air-source or ground-source heat pump to Overview, enable the card explicitly and provide a daily energy entity if one is available. The existing `ashp_*` setting names are retained for compatibility and work with either type of heat pump:
 
 ```yaml
 pred_bat:
-  # Show the ASHP card without a PredHeat configuration.
+  # Show the heat-pump card without a PredHeat configuration.
   ashp_enable: true
 
   # Optional current electrical power draw and operating mode.
@@ -597,7 +644,7 @@ ashp_status should point to an entity that returns `off` / `hot_water` / `heatin
 
 ```
 
-When PredHeat is configured in `pump` mode, Overview enables the ASHP card automatically. It reuses PredHeat's daily heating energy and indoor temperature from `predheat.internal_temperature`; no duplicate Overview setting is needed. PredHeat also publishes the calculated indoor temperature as `sensor.predheat_internal_temp` by default. Without PredHeat, set the top-level `internal_temperature` shown above and `ashp_enable: true` to show the ASHP card.
+When PredHeat is configured in `pump` mode, Overview enables the heat-pump card automatically. It reuses PredHeat's daily heating energy and indoor temperature from `predheat.internal_temperature`; no duplicate Overview setting is needed. PredHeat also publishes the calculated indoor temperature as `sensor.predheat_internal_temp` by default. Without PredHeat, set the top-level `internal_temperature` shown above and `ashp_enable: true` to show the heat-pump card.
 
 Overview uses `predheat.weather` when PredHeat is configured. Otherwise it uses the top-level `weather` setting shown above. For compatibility with earlier test releases it will still try `weather.forecast_home` when neither is set. If the selected entity does not exist, Overview hides the weather reading and weather effects.
 
@@ -611,7 +658,7 @@ Select the settings button at the bottom right of Overview, which opens the **Ov
 - **Detailed weather forecast** (off by default): turns the solar card into a **Solar & Weather** card. It shows the outdoor temperature beside the solar power, the current conditions with today's high and low, and the weather for the next 12 hours in two-hour steps, with the chance of rain where it is 20% or more.
 - **Daily forecast** (on by default, needs the detailed forecast): adds today and the next three days, with each day's high and low.
 - **Only display car when plugged in** (off by default, listed when Predbat has a car): shows the house without the car while every car is unplugged. The EV card and the charger on the wall stay. Predbat uses each car's `car_charging_plugged` sensor, which most of its charger integrations set for you, and otherwise its `car_charging_status` text, such as `unplugged`, `disconnected` or `available`. A car that is charging always counts as plugged in, and the car stays on show when its state isn't known. `car_charging_planned` is not used, as many chargers turn it off when a charge finishes. If you have uploaded an image with the car but not the matching one without it, your image stays.
-- **Decorations** (on by default): decorates the house for the season. From 1 to 31 December each year it gets fairy lights, a wreath and a lit tree. A custom house image is never decorated, as its roof and windows may be somewhere else.
+- **Decorations** (on by default): decorates the house for the season. From 27 to 31 October each year it gets pumpkins (lit at night), headstones, a cobweb, bats and a witch at the window. On 5 November, Bonfire Night, a bonfire burns on the lawn after dark. Fireworks go off behind the house on the nights of 31 October, 5 November and 31 December, until 1am. From 1 to 31 December each year it gets fairy lights, a wreath and a lit tree. On 4 May each year a second, solid red moon hangs over the house all day, and after dark the night sky turns dusky pink and purple (the Retro theme shows the moon but keeps its plain background). A custom house image is never decorated, as its roof and windows may be somewhere else.
 
 For both forecast settings, the forecast comes from Home Assistant's `weather.get_forecasts` action on the weather entity Overview uses. Predbat fetches it at most once every 15 minutes. If the weather integration doesn't provide hourly or daily forecasts, that row is left out.
 
@@ -643,7 +690,9 @@ On the modern Config page a number is saved when you leave its box. If the box i
 
 ### Plan Timeline
 
-The modern Plan page shows a timeline of Predbat's planned actions (charge, export, demand and so on) above the plan table. Select an action to see its details: the target and predicted SoC, the import and export rates, its duration, and the solar generation forecast for that period.
+The modern Plan page shows a timeline of Predbat's planned actions (charge, export, demand and so on) above the plan table. Select an action to see its details: the target and predicted SoC, the import and export rates, its duration, and the solar generation forecast for that period. Every other row of the table is lightly shaded, so a slot is easier to follow across the columns.
+
+If an override can't be saved after you have closed its menu or box, the reason appears at the bottom of the page with the slot's time. Click anywhere to dismiss it.
 
 For an export, freeze export or held export action, the details also show what the export is worth:
 
@@ -660,7 +709,13 @@ If your [export_limit](apps-yaml-inverter.md#export_limit) is below the battery'
 
 ### Chart controls
 
-When PredHeat is configured and its enable switch is on, the Charts page includes a **PredHeat** tab. It shows indoor and outdoor temperature history alongside predicted temperatures, the thermostat target and PredHeat's heating target. Choose a 12, 24 or 48-hour forecast; dashed lines identify predictions.
+The **PV calibration** tab shows whether [PV calibration](customisation.md#solar-pv-adjustment-options) is on, and if not why; the day factor applied; the settings in use; and when your history was last scanned and will be next. Once there are enough valid days it draws each stored day as a dot, for every half hour and for the whole day, against the factors worked out from them. Larger dots had more forecast energy, fainter dots are older and hollow dots are down days, which are not used. A ratio of 1 means the forecast was right; ratios above 3 are drawn at 3, and pointing at a dot gives the real one. The table below the charts gives the same comparison in two-hour bands.
+
+When [Predheat](predheat.md) is configured and its enable switch is on, the Charts page includes three more tabs. Temperatures are in the unit of your Predheat temperature sensors, and dashed lines are predictions:
+
+- **PredHeat** shows the indoor, outdoor, target and volume temperatures and the heating energy, with Predheat's predictions of each and its heating target. There is a gap in the heating target while the heating is due to be off. Choose a 12, 24 or 48-hour forecast.
+- **PredHeat cost** shows the heating cost so far today and the predicted cost, in the same units as your energy rates.
+- **PredHeat calibration** shows how well Predheat predicts. It draws the predictions made 1, 2 and 8 hours ahead at the time they were for, against what then happened, since midnight yesterday. Choose **Temperature** or **Energy**; energy has no 2-hour line.
 
 All modern Chart.js charts can be explored directly: use the mouse wheel or a pinch gesture to zoom horizontally, drag to pan, and double-click a chart to restore its original range.
 
