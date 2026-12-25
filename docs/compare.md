@@ -18,7 +18,7 @@ Smart tariffs like Octopus Intelligent Go can give you extra cheap car slots, an
 
 Solar Generation and House Load are by their nature forecast predictions and whilst Predbat tries to allow for the unknown variability in those predictions, the actual generation and house load will vary and so Predbat's plan for that day will in all likelihood be different.
 
-Standing charge is by design not included in the comparison amd nor is there a mechanism to include the standing charge for each tariff in the [comparison configuration](#configuring-the-tariffs-to-compare). In most cases standing charges are usually quite similar across tariffs and will make little difference to the comparison anyway.
+Standing charges are not included in the comparison by default, as they are usually quite similar across tariffs and make little difference. If they vary a lot between the tariffs you are comparing, you can [include them](#including-standing-charges).
 
 When changing tariffs, you should use your judgment, the Predbat Compare data is only a helpful guide.
 
@@ -130,6 +130,45 @@ If you do not set an import or export rate for a particular tariff then your exi
       rates_import_octopus_url: 'https://api.oegb-kraken.energy/v1/products/INTELLI-FLUX-IMPORT-23-07-14/electricity-tariffs/E-1R-INTELLI-FLUX-IMPORT-23-07-14-{dno_region}/standard-unit-rates/'
       rates_export_octopus_url: 'https://api.oegb-kraken.energy/v1/products/INTELLI-FLUX-IMPORT-23-07-14/electricity-tariffs/E-1R-INTELLI-FLUX-IMPORT-23-07-14-{dno_region}/standard-unit-rates/'
 ```
+
+## Including standing charges
+
+To include standing charges in the comparison, set **compare_standing_charge** to `True` in `apps.yaml` (the default is `False`),
+and give each tariff whose standing charge differs from yours its own **metric_standing_charge**:
+
+```yaml
+  compare_standing_charge: True
+  compare_list:
+    - id: 'current'
+      name: 'Current Tariff'
+    - id: 'low_standing'
+      name: 'Low standing charge, higher rate'
+      metric_standing_charge: 0.25
+      rates_import:
+        - rate: 29.5
+    - id: 'free_midday'
+      name: 'Free midday import, high standing charge'
+      metric_standing_charge: 1.10
+      rates_import:
+        - rate: 0
+          start: "11:00:00"
+          end: "14:00:00"
+        - rate: 32.0
+          start: "14:00:00"
+          end: "11:00:00"
+```
+
+- The standing charge is per day in the major currency unit (pounds, euros, etc), so `0.25` is 25p. This is the same as the main `metric_standing_charge` setting, but not the same as the rates, which are in pence.
+- It can also be the name of a sensor that holds the standing charge.
+- A tariff without its own `metric_standing_charge` uses your current standing charge, from the main `metric_standing_charge` setting. Predbat does not look up the standing charge for an Octopus rates URL, so enter it yourself.
+- A `metric_standing_charge` in a tariff has no effect unless `compare_standing_charge` is `True`.
+
+One day's standing charge is added to the True cost, Cost and Cost 10% of each tariff, so it counts towards which tariff is marked as the best.
+It does not change the plan made for a tariff, and the cost shown in the plans lower down the Compare page does not include it.
+The amount added is in the `standing_charge` attribute of the [comparison sensor](#comparison-sensors), in pence.
+
+The 'Actual' line on the Compare chart always includes your standing charge, so this option also puts the tariffs on the same basis as that line.
+Results already on the charts are not recalculated, so expect a step on the day you turn it on.
 
 ## Running a comparison
 

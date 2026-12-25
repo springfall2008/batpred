@@ -573,6 +573,41 @@ class Compare:
             except (ValueError, TypeError):
                 self.log("Warn: Compare tariff {} override_inverter_limit_kw value '{}' is not numeric, skipping".format(tariff.get("id", ""), tariff["override_inverter_limit_kw"]))
 
+    def tariff_standing_charge(self, tariff):
+        """
+        The daily standing charge in pence to include in this tariff's result, or None when compare_standing_charge is off.
+
+        A tariff's own metric_standing_charge takes the same values as the apps.yaml item of that name: a figure in
+        pounds (major currency unit) per day, or a sensor holding one. Without a usable one, the live standing charge is used.
+        """
+        my_predbat = self.pb
+        if not my_predbat.get_arg("compare_standing_charge", False):
+            return None
+
+        value = tariff.get("metric_standing_charge", None)
+        if value is not None:
+            # Read as a number first: a quoted figure ('0.50') has a dot in it, which resolve_arg() would take for an entity id
+            for resolve in (lambda: value, lambda: my_predbat.resolve_arg("metric_standing_charge", value)):
+                try:
+                    standing_charge = float(resolve())
+                except (ValueError, TypeError):
+                    continue
+                if math.isfinite(standing_charge):
+                    return standing_charge * 100.0
+            self.log("Warn: Compare tariff {} metric_standing_charge value '{}' is not numeric, using your current standing charge".format(tariff.get("id", ""), value))
+        return my_predbat.metric_standing_charge
+
+    def add_standing_charge(self, result_data, standing_charge):
+        """
+        Add one day's standing charge in pence to a scenario's result, as the comparison covers 24 hours.
+
+        Done on the result rather than inside the prediction, so that the PV10 cost and the metric get it too. The metric is
+        a weighted average of the costs with weights that sum to 1, so it moves by exactly the same amount.
+        """
+        for item in ("cost", "cost10", "metric", "metric_real"):
+            result_data[item] = dp2(result_data[item] + standing_charge)
+        result_data["standing_charge"] = dp2(standing_charge)
+
     def run_scenario(self, end_record):
         my_predbat = self.pb
 
@@ -695,6 +730,10 @@ class Compare:
 
         self.log("Running scenario for tariff: {}".format(name))
         result_data = self.run_scenario(end_record)
+        standing_charge = self.tariff_standing_charge(tariff)
+        if standing_charge is not None:
+            self.add_standing_charge(result_data, standing_charge)
+            self.log("Compare, tariff {} includes a standing charge of {}{} per day".format(tariff_id, result_data["standing_charge"], self.currency_symbols[1]))
         result_data["existing_tariff"] = existing_tariff
         result_data["name"] = name
         self.log("Scenario complete for tariff: {}, cost {}{}, metric {}{}".format(name, result_data["cost"], self.currency_symbols[1], result_data["metric"], self.currency_symbols[1]))
