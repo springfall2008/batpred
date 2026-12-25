@@ -14,6 +14,7 @@ Follows the FakeRequest pattern of test_web_debug_history_routes.py.
 """
 
 import asyncio
+import copy
 import html
 import json
 import os
@@ -23,6 +24,7 @@ import subprocess
 import tempfile
 from unittest.mock import patch
 
+import yaml as pyyaml
 from ruamel.yaml import YAML
 
 from web import WebInterface
@@ -844,6 +846,35 @@ def run_web_apps_edit_tests(my_predbat):
                 print("  ERROR: the edited quote-bearing credential was not written intact, got: {}".format(result))
                 failed += 1
 
+        print("Test: a corrected value is saved as the kind its setting takes, and read back the same")
+        for before, path, new_value, change_type, expected in (
+            ({"days_previous": ["7 days", 14]}, "days_previous[0]", "7", "string", [7, 14]),
+            ({"days_previous": ["7 days", 14]}, "days_previous[0]", "{my_days}", "string", ["{my_days}", 14]),
+            ({"soc_max": ["sensor.gone"]}, "soc_max[0]", "9.5", "entity", [9.5]),
+            ({"soc_max": "sensor.gone"}, "soc_max", "9.5", "entity", 9.5),
+            ({"solcast_sites": [2211]}, "solcast_sites[0]", "0123", "numerical", ["0123"]),
+            ({"web_password": "old"}, "web_password", "1234", "string", "1234"),
+            ({"car_charging_planned_response": ["maybe"]}, "car_charging_planned_response[0]", "yes", "string", ["yes"]),
+            ({"battery_charge_power_curve": {99: "fast", 98: 0.5}}, "battery_charge_power_curve.99", None, "delete", {98: 0.5}),
+            ({"battery_temperature_charge_curve": {-10: "cold", 5: 0.5}}, "battery_temperature_charge_curve.-10", "0.2", "string", {-10: 0.2, 5: 0.5}),
+        ):
+            web_interface = _reset_fixture(my_predbat)
+            name = re.split(r"[.\[]", path)[0]
+            web_interface.args = copy.deepcopy(before)
+            with open("apps.yaml", "w") as f:
+                pyyaml.safe_dump({"pred_bat": before}, f)
+            my_predbat.arg_errors = {name: "is wrong", "other": "is wrong too"}
+            result = _post_changes(web_interface, {path: {"newValue": new_value, "type": change_type, "isNested": path != name, "path": path}})
+            with open("apps.yaml") as f:
+                saved = pyyaml.safe_load(f)["pred_bat"][name]
+            if not result.get("success") or repr(saved) != repr(expected) or web_interface.args[name] != expected:
+                print("  ERROR: {} set to {} should be saved as {!r}, got {!r}: {}".format(path, new_value, expected, saved, result))
+                failed += 1
+            if my_predbat.arg_errors != {"other": "is wrong too"}:
+                print("  ERROR: saving {} should drop its old error only, got {}".format(path, my_predbat.arg_errors))
+                failed += 1
+            my_predbat.arg_errors = {}
+
         print("Test: a digit-only credential saved as a revealed row keeps its leading zeros")
         web_interface = _reset_fixture(my_predbat)
         path = "forecast_solar[0].api_key"
@@ -986,6 +1017,66 @@ def run_web_apps_api_tests(my_predbat):
             failed += 1
     if data["errors"] != {"device": "is wrong"} or data["plain_text_secrets"] != ["forecast_solar"]:
         print("  ERROR: expected the errors and plain text secrets, got {} and {}".format(data["errors"], data["plain_text_secrets"]))
+        failed += 1
+
+    # A template that names a credential, at the top level or nested, shows the mask on both pages (#6999)
+    secret_args = {
+        "octopus_api_key": "sk-template-1234",
+        "chat": {"api_key": "sk-template-5678"},
+        "plain": "word",
+        "my_note": "uses {octopus_api_key}",
+        "my_list": ["{chat[api_key]} here"],
+        "my_sensor": "sensor.{octopus_api_key}_soc",
+        "my_number": "{octopus_api_key:>20}",
+        "my_plain": "a {plain}",
+        "my_key_name": "octopus_api_key",
+        "my_join": "+[{my_key_name}]",
+        "import_today": ["sensor.{octopus_api_key}_soc"],
+    }
+    secret_args["teslemetry_site_id"] = ["site-one", "site-two", "site-three", "site-four"]
+    secret_args["soc_max"] = "sensor.{teslemetry_site_id[3]}_max"
+    secret_args["pv_today"] = [None, "sensor.api_test_soc"]
+    saved_args, saved_errors = my_predbat.args, my_predbat.arg_errors
+    my_predbat.args = web_interface.args = secret_args
+    my_predbat.set_state_wrapper("sensor.sk-template-1234_soc", "7.5")
+    try:
+        # The entity in import_today does not exist, so its message quotes the credential in its name
+        secret_args["import_today"] = ["sensor.{octopus_api_key}_gone"]
+        my_predbat.validate_config()
+        errors = dict(my_predbat.arg_errors)
+        text = asyncio.run(web_interface.html_api_apps(None)).text
+        # The script above the table lists every entity Home Assistant has, by its real name
+        page = _render_apps_page(my_predbat, secret_args).split('id="messageContainer"')[-1]
+        config = asyncio.run(web_interface.html_api_config(None)).text
+    finally:
+        my_predbat.args, my_predbat.arg_errors = saved_args, saved_errors
+    for name, body in {"/api/apps": text, "/apps": page, "/api/config": config, "arg_errors": str(errors)}.items():
+        if "sk-template" in body or "site-four" in body:
+            print("  ERROR: {} shows a credential another setting refers to".format(name))
+            failed += 1
+    message = "Invalid value None in element sensor.<octopus_api_key>_gone"
+    if errors.get("import_today") != message or 'title="{}"'.format(html.escape(message)) not in page:
+        print("  ERROR: an error should name the credential it quotes, got {}".format(errors))
+        failed += 1
+    settings = {node["key"]: node for node in json.loads(text)["settings"]}
+    for key, resolved in {"my_note": "uses xxx", "my_sensor": "sensor.xxx_soc", "my_plain": "a word"}.items():
+        if settings[key].get("resolved") != resolved or "missing" in settings[key]:
+            print("  ERROR: expected {} to resolve to '{}', got {}".format(key, resolved, settings[key]))
+            failed += 1
+    expected = {"entity_id": "sensor.xxx_soc", "hidden": True, "state": "7.5"}
+    if {key: settings["my_sensor"].get(key) for key in expected} != expected or "sensor.xxx_soc = 7.5" not in page:
+        print("  ERROR: an entity named by a credential should show its state and not its name, got {}".format(settings["my_sensor"]))
+        failed += 1
+    if settings["soc_max"].get("resolved") != "sensor.{teslemetry_site_id[3]}_max" or not settings["soc_max"].get("entity_id"):
+        print("  ERROR: a template naming an item of a credential should show as it is, got {}".format(settings["soc_max"]))
+        failed += 1
+    if settings["pv_today"]["children"][0] != {"path": "pv_today[0]", "type": "string", "value": ""}:
+        print("  ERROR: a blank list item should be editable, got {}".format(settings["pv_today"]))
+        failed += 1
+    # The classic editor starts from this attribute, so it must hold the template and not the mask
+    originals = _attribute_values(page, r'data-original-value="([^"]*)"') | _attribute_values(page, r"data-nested-original='([^']*)'")
+    if not {"uses {octopus_api_key}", "{chat[api_key]} here", "a word"} <= originals or ">uses xxx<" not in page:
+        print("  ERROR: the classic page should show the mask and edit the template, got {}".format(originals))
         failed += 1
     return failed
 

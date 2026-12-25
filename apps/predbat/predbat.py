@@ -115,6 +115,7 @@ from utils import (
     secret_reference_yaml_loader,
     is_entity_id,
     mask_secret_args,
+    redact_log_line,
     malloc_trim,
     limit_malloc_arenas,
     MALLOC_ARENA_LIMIT,
@@ -2508,6 +2509,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                     self.log("Warn: Validation of apps.yaml found configuration item '{}' is not of type '{}' value was {}".format(name, expected_type, value))
                     self.arg_errors[name] = "Invalid type, expected {}".format(expected_type)
                     errors += 1
+        # A message quotes the value it is about, which can hold a credential another setting is named by.
+        # Redacted here as the web pages, metrics, debug file and AI tools all show it
+        self.arg_errors = {name: redact_log_line(message, self._log_secret_pattern()) for name, message in self.arg_errors.items()}
+
         if errors:
             self.log("Error: Validation of apps.yaml found {} configuration errors".format(errors))
         else:

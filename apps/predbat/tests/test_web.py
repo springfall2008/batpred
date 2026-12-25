@@ -516,39 +516,30 @@ def test_editable_secret_and_raw_value_helpers(my_predbat):
         print("ERROR: is_secret_key should agree with the row flagging above")
         failed = True
 
-    # resolve_value_raw(): a string holding braces is resolved through the base, lists and dicts
-    # recurse, everything else passes through untouched.
-    calls = []
-
-    def resolving_resolve_arg(arg, value, indirect=False, quiet=False, extra_args=None):
-        calls.append((arg, value, indirect, quiet))
-        return "RESOLVED<{}>".format(value)
-
-    w.args = {}
-    w.base = SimpleNamespace(resolve_arg=resolving_resolve_arg)
-    if w.resolve_value_raw("task6_arg", "abc{def}") != "RESOLVED<abc{def}>":
-        print("ERROR: a braced string should be resolved")
-        failed = True
-    if calls and calls[-1][2] is not False:
-        print("ERROR: resolve_arg should be called with indirect=False")
-        failed = True
-    if w.resolve_value_raw("task6_arg", "plain") != "plain":
-        print("ERROR: an unbraced string should pass through")
-        failed = True
-    if w.resolve_value_raw("task6_arg", ["{0}", 5, None]) != ["RESOLVED<{0}>", 5, None]:
-        print("ERROR: list items should resolve recursively")
-        failed = True
-    if w.resolve_value_raw("task6_arg", {"k": "{0}"}) != {"k": "RESOLVED<{0}>"}:
-        print("ERROR: dict values should resolve recursively")
-        failed = True
-    if w.resolve_value_raw("task6_arg", 5) != 5 or w.resolve_value_raw("task6_arg", None) is not None:
-        print("ERROR: non-string scalars should pass through")
-        failed = True
-    # A resolver that declines (None) leaves the original string in place.
-    w.base = SimpleNamespace(resolve_arg=lambda arg, value, indirect=False, quiet=False, extra_args=None: None)
-    if w.resolve_value_raw("task6_arg", "abc{def}") != "abc{def}":
-        print("ERROR: a declining resolver should leave the value alone")
-        failed = True
+    # resolve_value_raw(): a string holding braces is filled in from the args, lists and dicts
+    # recurse, everything else passes through untouched - as does a string that can't be filled in,
+    # and one that names a credential.
+    w.base = SimpleNamespace(args={"name": "abc", "outer": "{name}", "task6_api_key": "sk-task6", "task6_brace": "a}b"})
+    for value, expected in (
+        ("x {name}", "x abc"),
+        ("{outer}", "abc"),
+        ("plain", "plain"),
+        (["{name}", 5, None], ["abc", 5, None]),
+        ({"k": "{name}"}, {"k": "abc"}),
+        (5, 5),
+        (None, None),
+        ("{task6_missing}", "{task6_missing}"),
+        ("{0}", "{0}"),
+        ("abc{def", "abc{def"),
+        ("{task6_api_key}", "{task6_api_key}"),
+        ("{name.foo}", "{name.foo}"),
+        ("{name[foo]}", "{name[foo]}"),
+        ("{task6_brace}", "a}b"),
+    ):
+        found = w.resolve_value_raw("task6_arg", value)
+        if found != expected:
+            print("ERROR: resolve_value_raw({!r}) should be {!r}, got {!r}".format(value, expected, found))
+            failed = True
 
     if not failed:
         print("✓ Test passed: the editable/secret/raw-value helpers behave")
@@ -2154,14 +2145,14 @@ def test_web_page_handlers(my_predbat):
         if './entity?entity_id=sensor.task6_thing"' not in text:
             print(f"  ERROR: a second $ in an entity value should not break the page: {text[:200]}")
             failed = True
-        saved_resolve = web_iface.base.resolve_arg
-        for resolved, expected in (("sensor.task6_thing", "./entity?entity_id=sensor.task6_thing"), ([1, 2], "<table>"), (7, "7")):
-            web_iface.base.resolve_arg = lambda *args, resolved=resolved, **kwargs: resolved
+        saved_args = web_iface.base.args
+        for held, expected in (("sensor.task6_thing", "./entity?entity_id=sensor.task6_thing"), ([1, 2], "[1, 2]"), (7, "7")):
+            web_iface.base.args = {"task6": held}
             text = web_iface.render_type("task6_braced", "{task6}", "")
             if expected not in text:
-                print(f"  ERROR: a template that resolves to {resolved} should render as that value: {text[:200]}")
+                print(f"  ERROR: a template that names a setting holding {held} should render that value: {text[:200]}")
                 failed = True
-        web_iface.base.resolve_arg = saved_resolve
+        web_iface.base.args = saved_args
         web_iface.get_state_wrapper = saved_gsw
 
         # html_debug_apps: the masked download, the fail-closed guard on malformed YAML, and masked=0

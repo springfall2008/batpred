@@ -95,7 +95,8 @@ export default function ChatTranscript({ entries, busy, retry, onAnswer }: ChatT
   return (
     <div className="chat-transcript" ref={ref} role="log" aria-label="Conversation" aria-busy={busy !== null} tabIndex={0} onScroll={({ currentTarget: box }) => { followRef.current = box.scrollHeight - box.scrollTop - box.clientHeight < 60 }}>
       {!entries.length && !busy && <p className="chat-empty">Ask about your plan, your battery, your rates or your settings.</p>}
-      {entries.map((entry, index) => <Entry key={index} entry={entry} active={busy !== null} onAnswer={onAnswer} />)}
+      {/* An approval keeps whether it was answered, so another card must never take its place */}
+      {entries.map((entry, index) => <Entry key={entry.kind === 'approval' ? entry.id : index} entry={entry} active={busy !== null} onAnswer={onAnswer} />)}
       {thinking && <Thinking startedAt={busy.startedAt} retry={retry} />}
     </div>
   )

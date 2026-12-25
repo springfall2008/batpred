@@ -24,7 +24,7 @@ function CurrentValue({ node }: { node: AppsNode }) {
   if (node.secret) return <span className="apps-secret">Hidden</span>
   return (
     <span className="apps-current">
-      {node.entity_id
+      {node.entity_id && !node.hidden
         ? <a href={`./entity?entity_id=${encodeURIComponent(node.entity_id)}`}>{nodeText(node)}</a>
         : <span>{nodeText(node) || '(empty)'}</span>}
       {node.resolved !== undefined && node.resolved !== node.value && <small>Resolves to {node.resolved}</small>}
