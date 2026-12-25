@@ -66,7 +66,7 @@ input_number:
     mode: box
     unit_of_measurement: W
 
-  # The discharge cut-off set for Freeze Charging, so a re-check can tell whether it reached the plant
+  # The discharge cut-off last set for Freeze Charging, so a re-check can tell whether it reached the plant
   predbat_freeze_cut_off:
     name: Predbat freeze cut-off
     min: 0
@@ -112,24 +112,17 @@ Add the following automations to `automations.yaml` (or configure via the UI):
       {{ "Command Charging (PV First)" if is_state('input_select.predbat_requested_mode', "Charging")
          else "Command Discharging (PV First)" if is_state('input_select.predbat_requested_mode', "Discharging")
          else "Maximum Self Consumption" }}
-    # True when Freeze Charging's discharge cut-off (its "pin") never reached the plant, so the plant's value isn't the
-    # one saved in input_number.predbat_freeze_cut_off. Without that helper (or while it is 0) it is judged by whether the plant's value is
-    # still 0, or hasn't changed since Freeze Charging was requested, which misses a lost write if the plant drops out.
-    pin_lost: >-
-      {% set request = states.input_select.predbat_requested_mode %}
-      {% set discharge = states.number.sigen_plant_ess_discharge_cut_off_state_of_charge %}
-      {{ request is not none and discharge is not none and request.state == "Freeze Charging" and discharge.state | is_number
-         and states('sensor.sigen_plant_battery_state_of_charge') | float(0) > 0.5
-         and ((discharge.state | float(0) - states('input_number.predbat_freeze_cut_off') | float(0)) | abs > 0.5
-              if states('input_number.predbat_freeze_cut_off') | float(0) > 0
-              else discharge.state | float(0) <= 0.25 or discharge.last_changed < request.last_changed) }}
-    # True when any cut-off write was lost. Outside Freeze Charging, up to 5% is allowed as the plant may not accept a cut-off of 0.
+    # True when a cut-off write was lost. Up to 5% is allowed as the plant may not accept a cut-off of 0.
+    # Freeze Charging compares the discharge cut-off with the one saved when it was set.
     cut_off_wrong: >-
       {% set mode = states('input_select.predbat_requested_mode') %}
       {% set charge = states('number.sigen_plant_ess_charge_cut_off_state_of_charge') %}
       {% set discharge = states('number.sigen_plant_ess_discharge_cut_off_state_of_charge') %}
+      {% set saved = states('input_number.predbat_freeze_cut_off') | float(0) %}
+      {% set lowest = saved - 0.5 if mode == "Freeze Charging" else 0 %}
+      {% set highest = [saved + 0.5, 5] | max if mode == "Freeze Charging" and saved > 0 else 100 if mode == "Freeze Charging" else 5 %}
       {{ (charge | is_number and (charge | float(0) - (0 if mode == "Freeze Discharging" else 100)) | abs > 5)
-         or (pin_lost if mode == "Freeze Charging" else discharge | is_number and discharge | float(0) > 5) }}
+         or (discharge | is_number and not lowest <= discharge | float(0) <= highest) }}
   conditions:
     # The re-check only acts when the plant's mode or cut-offs aren't what Predbat asked for, so it normally writes nothing
     - condition: template
@@ -138,6 +131,7 @@ Add the following automations to `automations.yaml` (or configure via the UI):
            or (is_state('switch.sigen_plant_remote_ems_controlled_by_home_assistant', 'on')
                and not is_state('switch.predbat_set_read_only', 'on') and 'Read-Only' not in states('predbat.status')
                and states('select.predbat_mode') not in ['Monitor', 'Control SOC only']
+               and states('sensor.sigen_plant_battery_state_of_charge') | is_number
                and (states('select.sigen_plant_remote_ems_control_mode') not in ['unknown', 'unavailable', mode_option]
                     or cut_off_wrong)) }}
   actions:
@@ -165,7 +159,7 @@ Add the following automations to `automations.yaml` (or configure via the UI):
         #  power above the house load, the excess solar will be used to charge the battery
         # In Sigenergy, this is effectively "self consumption" mode with discharging prohibited
         #
-        # discharge_cut_off_state_of_charge is pinned once here (a re-check keeps a pin that is already set), to current SoC minus a small
+        # discharge_cut_off_state_of_charge is pinned once here (a re-check keeps a pin that is holding), to current SoC minus a small
         # margin, not a hardcoded value and not continuously re-pinned. Sigenergy has confirmed a
         # firmware bug: if this is set above current SoC, the inverter actively imports from grid
         # to reach it - even if grid_import_limitation is set to 0 - so the target must never sit
@@ -186,27 +180,27 @@ Add the following automations to `automations.yaml` (or configure via the UI):
                 entity_id: number.sigen_plant_ess_charge_cut_off_state_of_charge
               data:
                 value: 100
-            # Remember the cut-off, so a re-check can tell whether it reached the plant
-            - if: "{{ trigger.id != 'recheck' and states('input_number.predbat_freeze_cut_off') not in ['unknown', 'unavailable'] }}"
-              then:
-                - action: input_number.set_value
-                  target:
-                    entity_id: input_number.predbat_freeze_cut_off
-                  data:
-                    value: "{{ [(states('sensor.sigen_plant_battery_state_of_charge') | float(0)) - 0.25, 0] | max }}"
+            - variables:
+                # A re-check keeps the saved cut-off, so the target never chases SoC down. But if the write was lost the
+                # battery may have dropped below it since, and re-sending it would trigger the forced-import bug described
+                # above, so then take a new one. The 0.5 is for sensor noise around a cut-off that did reach the plant.
+                # If SoC can't be read this falls back to 0 (no discharge block) - never to a high value.
+                freeze_cut_off: >-
+                  {% set soc = states('sensor.sigen_plant_battery_state_of_charge') | float(0) %}
+                  {% set saved = states('input_number.predbat_freeze_cut_off') | float(0) %}
+                  {% set plant = states('number.sigen_plant_ess_discharge_cut_off_state_of_charge') | float(0) %}
+                  {% set noise = 0.5 if (plant - saved) | abs <= 0.5 else 0 %}
+                  {{ saved if trigger.id == 'recheck' and 0 < saved <= soc + noise else [soc - 0.25, 0] | max }}
+            - action: input_number.set_value
+              target:
+                entity_id: input_number.predbat_freeze_cut_off
+              data:
+                value: "{{ freeze_cut_off }}"
             - action: number.set_value
               target:
                 entity_id: number.sigen_plant_ess_discharge_cut_off_state_of_charge
-              data_template:
-                # If SoC can't be read this falls back to 0 (no discharge block) - never to a high
-                # value, which would trigger the forced-import bug described above
-                # A re-check keeps a pin that reached the plant, so the target never chases SoC
-                value: >-
-                  {% set pinned = states('number.sigen_plant_ess_discharge_cut_off_state_of_charge') %}
-                  {% set saved = states('input_number.predbat_freeze_cut_off') %}
-                  {{ saved if saved | float(0) > 0
-                     else pinned if trigger.id == 'recheck' and not pin_lost and pinned | is_number
-                     else [(states('sensor.sigen_plant_battery_state_of_charge') | float(0)) - 0.25, 0] | max }}
+              data:
+                value: "{{ freeze_cut_off }}"
         # grid_import_limitation is deliberately not set to 0 in either freeze mode - see the note
         # after these automations.
         # Freeze Discharging
@@ -291,17 +285,20 @@ Add the following automations to `automations.yaml` (or configure via the UI):
   # unavailable. A real 0 W rate (Predbat holding the battery) is re-applied like any other
   - condition: template
     value_template: "{{ states('input_number.charge_rate') | is_number }}"
-  # The re-check only acts when the plant's limit differs from the request, so it normally writes nothing
+  # The re-check only acts when the plant's limit differs from the request by more than it can round to, so it
+  # normally writes nothing. Without the rated power the plant's own cap would look like a lost write, so it waits
   - condition: template
     value_template: >-
       {% set want = [(states('input_number.charge_rate') | float(0) / 1000) | round(2),
                      states('sensor.sigen_plant_ess_rated_charging_power') | float(99)] | min %}
       {% set actual = states('number.sigen_plant_ess_max_charging_limit') %}
+      {% set step = state_attr('number.sigen_plant_ess_max_charging_limit', 'step') | float(0) %}
       {{ trigger.id != 'recheck'
          or (is_state('switch.sigen_plant_remote_ems_controlled_by_home_assistant', 'on')
              and not is_state('switch.predbat_set_read_only', 'on') and 'Read-Only' not in states('predbat.status')
              and states('select.predbat_mode') not in ['Monitor', 'Control SOC only']
-             and actual | is_number and (actual | float(0) - want) | abs > 0.05) }}
+             and states('sensor.sigen_plant_ess_rated_charging_power') | is_number
+             and actual | is_number and (actual | float(0) - want) | abs > [0.05, step] | max) }}
   actions:
   # After a restart, give the Sigenergy integration time to load; give up rather than write to an unavailable entity
   - wait_template: "{{ states('number.sigen_plant_ess_max_charging_limit') not in ['unknown', 'unavailable'] }}"
@@ -337,17 +334,20 @@ Add the following automations to `automations.yaml` (or configure via the UI):
   conditions:
   - condition: template
     value_template: "{{ states('input_number.discharge_rate') | is_number }}"
-  # The re-check only acts when the plant's limit differs from the request, so it normally writes nothing
+  # The re-check only acts when the plant's limit differs from the request by more than it can round to, so it
+  # normally writes nothing. Without the rated power the plant's own cap would look like a lost write, so it waits
   - condition: template
     value_template: >-
       {% set want = [(states('input_number.discharge_rate') | float(0) / 1000) | round(2),
                      states('sensor.sigen_plant_ess_rated_discharging_power') | float(99)] | min %}
       {% set actual = states('number.sigen_plant_ess_max_discharging_limit') %}
+      {% set step = state_attr('number.sigen_plant_ess_max_discharging_limit', 'step') | float(0) %}
       {{ trigger.id != 'recheck'
          or (is_state('switch.sigen_plant_remote_ems_controlled_by_home_assistant', 'on')
              and not is_state('switch.predbat_set_read_only', 'on') and 'Read-Only' not in states('predbat.status')
              and states('select.predbat_mode') not in ['Monitor', 'Control SOC only']
-             and actual | is_number and (actual | float(0) - want) | abs > 0.05) }}
+             and states('sensor.sigen_plant_ess_rated_discharging_power') | is_number
+             and actual | is_number and (actual | float(0) - want) | abs > [0.05, step] | max) }}
   actions:
   - wait_template: "{{ states('number.sigen_plant_ess_max_discharging_limit') not in ['unknown', 'unavailable'] }}"
     timeout: "00:05:00"
@@ -372,7 +372,7 @@ the right value nothing triggers the automation again. Without the re-check, one
 and when Predbat restarted during a charge and set the helper to "Demand" and then back to "Charging" 0.1 seconds later: the plant stayed in "Maximum Self Consumption" for the rest of the cheap rate.
 The re-check stands down while Predbat is read-only, so that it doesn't undo changes you make by hand, or take control back from Axle during an event with **axle_control** on.
 It also stands down when **select.predbat_mode** is *Monitor* or *Control SOC only*, as Predbat doesn't control the charge and export windows then and the helpers keep their old values. Change "predbat" in those entity names if you use a different prefix.
-The mode automation re-checks the control mode and both cut-offs. If you raise a cut-off by hand, turn on read-only first or the re-check will put it back. It doesn't re-check **number.sigen_plant_grid_import_limitation**, which some plants don't report a value for.
+The mode automation re-checks the control mode and both cut-offs, and needs **input_number.predbat_freeze_cut_off** to know what the Freeze Charging cut-off should be. If you raise a cut-off by hand, turn on read-only first or the re-check will put it back. It doesn't re-check **number.sigen_plant_grid_import_limitation**, which some plants don't report a value for.
 Predbat does notice when the battery isn't following the plan, and counts it in **predbat.control_failures_total**. To be told about it, add this automation
 (on a new install the first failure creates that entity, so notifications start from the second):
 
@@ -414,7 +414,7 @@ If you are updating from the older automation, set **number.sigen_plant_grid_imp
 
 *Important:* Sigenergy have confirmed this is a known firmware bug on their side (not a Predbat or integration issue): even if **grid_import_limitation** is set to 0kW, the inverter will still import from the grid to charge the battery if the current SoC is below **discharge_cut_off_state_of_charge**. In practice this has been observed importing several kW, not just a trickle, when the gap between SoC and the cut-off is large - continuing unattended until the target is reached. **grid_import_limitation** is therefore not a reliable backstop against this: the fix is keeping **discharge_cut_off_state_of_charge** pinned so it's never above current SoC, as the automation above does.
 
-The pin is set once, when Freeze Charging starts, rather than continuously updated as SoC changes - and this matters, not just as a simplification. "Frozen" means holding a fixed point; if the target itself kept moving to track live SoC, any downward drift (from real losses or otherwise) would just relocate the target to wherever the battery ended up, with nothing ever correcting it back. A fixed target is what makes the correction mechanism (the same import behaviour that caused the original bug) actually useful: it holds the line against any real deficit, including the inverter's own standby losses, not just customer load. The small margin (0.25 percentage points) below the pinned value exists to cover possible imprecision in that one reading - not ongoing noise tolerance, since the pin is fixed rather than re-sampled, so only the single initial reading matters. (The pin is also re-taken if the automation re-runs during Freeze Charging - after a Home Assistant restart, or when Remote EMS is switched back on - which is a rare, one-off reset rather than continuous tracking.) It still matters because the underlying mechanism only ever corrects one way: a reading that's a hair low at the moment of pinning would cost a real, if tiny, import to "correct" a gap that was never really there, while a reading that's a hair high costs nothing - so even a one-off imprecise read isn't self-cancelling without some margin.
+The pin is set once, when Freeze Charging starts, rather than continuously updated as SoC changes - and this matters, not just as a simplification. "Frozen" means holding a fixed point; if the target itself kept moving to track live SoC, any downward drift (from real losses or otherwise) would just relocate the target to wherever the battery ended up, with nothing ever correcting it back. A fixed target is what makes the correction mechanism (the same import behaviour that caused the original bug) actually useful: it holds the line against any real deficit, including the inverter's own standby losses, not just customer load. The small margin (0.25 percentage points) below the pinned value exists to cover possible imprecision in that one reading - not ongoing noise tolerance, since the pin is fixed rather than re-sampled, so only the single initial reading matters. (The pin is also re-taken if the automation re-runs during Freeze Charging - after a Home Assistant restart, when Remote EMS is switched back on, or when a re-check finds the battery already below a cut-off that was lost - which is a rare, one-off reset rather than continuous tracking.) It still matters because the underlying mechanism only ever corrects one way: a reading that's a hair low at the moment of pinning would cost a real, if tiny, import to "correct" a gap that was never really there, while a reading that's a hair high costs nothing - so even a one-off imprecise read isn't self-cancelling without some margin.
 
 The margin is clamped at 0 (`[value, 0] | max`) rather than allowed to go negative. This isn't just tidiness: `discharge_cut_off_state_of_charge` is an unsigned 16-bit Modbus register on the wire, and the integration's own write encoding has no guard against a negative value - it would silently wrap around into a huge, nonsensical raw value rather than being rejected. At very low SoC (below the margin) an unclamped template could produce exactly that.
 
