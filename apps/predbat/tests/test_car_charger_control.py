@@ -133,6 +133,10 @@ class FakeComponent(CarChargerControl):
             return self.cancelled.get(entity_id, default)
         return self.sensors.get(entity_id, {}).get(attribute or "state", default)
 
+    def car_dispatch_list(self, entity_id, attribute):
+        """A dispatch list under either spelling, as Fetch.car_dispatch_list reads it from the cache."""
+        return Fetch.car_dispatch_list(self, entity_id, attribute)
+
     def charger_control_chargers(self):
         """Chargers in car order."""
         return [(charger.key, charger) for charger in self.chargers]
@@ -746,6 +750,32 @@ def test_planned_slot_sensor_replaces_the_slot_sensor_plan():
     # The car plan does not read the planned sensor while an action config supplies the slots, so neither does the charger
     component.args["octopus_intelligent_planned_slot"] = [PLANNED]
     component.args["octopus_intelligent_slot_action_config"] = {"device_id": "x"}
+    assert component.charger_control_dispatch_active(0, _now()) is True
+
+
+def test_planned_slot_sensor_camel_case_attributes_are_read():
+    """A planned sensor publishing plannedDispatches / completedDispatches is read as the fetcher reads it, so removing the
+    state fallback does not leave its dispatches unseen and the charger held off while Octopus runs a dispatch."""
+    component = _octopus_component(control=True)
+    running = [{"start": "2026-06-01T00:00:00+00:00", "end": "2026-06-01T01:00:00+00:00"}]
+    component.args["octopus_intelligent_planned_slot"] = [PLANNED]
+    component.sensors[DISPATCH].update({"state": "off", "planned_dispatches": []})
+
+    # plannedDispatches alone
+    component.sensors[PLANNED] = {"state": "off", "plannedDispatches": running}
+    assert component.charger_control_dispatch_active(0, _now()) is True
+
+    # completedDispatches alone
+    component.sensors[PLANNED] = {"state": "off", "completedDispatches": running}
+    assert component.charger_control_dispatch_active(0, _now()) is True
+
+    # An explicit empty snake_case list wins over the other spelling, as it does for the car's plan
+    component.sensors[PLANNED] = {"state": "off", "planned_dispatches": [], "plannedDispatches": running}
+    assert component.charger_control_dispatch_active(0, _now()) is False
+
+    # Smart Control off keeps the planned sensor's camelCase dispatches as the charger's own schedule, as it does the snake_case list
+    component.base.smart_control_off[0] = True
+    component.sensors[PLANNED] = {"state": "off", "plannedDispatches": [dict(running[0], source="smart-charge")]}
     assert component.charger_control_dispatch_active(0, _now()) is True
 
 
@@ -2511,6 +2541,7 @@ def run_car_charger_control_tests(my_predbat=None):
     test_smart_control_off_ignores_planned_dispatches()
     test_planned_slot_sensor_replaces_the_slot_sensor_plan()
     test_smart_control_off_keeps_the_planned_slot_sensor_plan()
+    test_planned_slot_sensor_camel_case_attributes_are_read()
     test_octopus_charger_filtered_through_a_planned_sensor()
     if my_predbat:
         test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat)

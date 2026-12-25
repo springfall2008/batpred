@@ -2803,14 +2803,20 @@ class Fetch:
             car_postfix = "" if car_n == 0 else "_" + str(car_n)
             self.expose_config("car_charging_manual_soc_kwh" + car_postfix, dp3(self.car_charging_soc[car_n]))
 
+    def car_dispatch_list(self, entity_id, attribute):
+        """Read a dispatch list (planned_dispatches, completed_dispatches) under either spelling, snake_case or camelCase, from the HA cache.
+        An explicit empty list takes precedence over the other spelling."""
+        value = self.get_state_wrapper(entity_id=entity_id, attribute=attribute)
+        if not isinstance(value, list):
+            first, *rest = attribute.split("_")
+            value = self.get_state_wrapper(entity_id=entity_id, attribute=first + "".join(word.capitalize() for word in rest))
+        return value if isinstance(value, list) else None
+
     def car_dispatch_plan(self, entity_id):
         """Read either spelling from the HA cache. An explicit empty list takes precedence over the other spelling."""
         if self.get_state_wrapper(entity_id=entity_id) in ("unavailable", "unknown"):
             return None
-        planned = self.get_state_wrapper(entity_id=entity_id, attribute="planned_dispatches")
-        if not isinstance(planned, list):
-            planned = self.get_state_wrapper(entity_id=entity_id, attribute="plannedDispatches")
-        return planned if isinstance(planned, list) else None
+        return self.car_dispatch_list(entity_id, "planned_dispatches")
 
     def fetch_sensor_data_cars(self, save=True):
         """

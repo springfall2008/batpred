@@ -190,6 +190,11 @@ class MockBase:
         """Return False - a standalone run has no Octopus Smart Control switch to read, so it is never off."""
         return False
 
+    def car_dispatch_list(self, entity_id, attribute):
+        """Return the attribute when it is a list, else None - a standalone run has no camelCase spelling to fall back on."""
+        value = self.get_state_wrapper(entity_id, attribute=attribute)
+        return value if isinstance(value, list) else None
+
     def call_notify(self, message):
         """Print a notification message."""
         print(f"NOTIFY: {message}")

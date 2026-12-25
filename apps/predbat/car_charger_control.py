@@ -749,8 +749,8 @@ class CarChargerControl:
             reads.append((planned_slot, "completed_dispatches"))
         dispatches = []
         for entity_id, attribute in reads:
-            value = self.get_state_wrapper(entity_id, attribute=attribute)
-            if isinstance(value, list):
+            value = self.car_dispatch_list(entity_id, attribute)
+            if value is not None:
                 if smart_control_off and attribute == "planned_dispatches":
                     value = self.base.smart_control_off_slots(value, bool(planned_slot))
                 dispatches.extend(value)
