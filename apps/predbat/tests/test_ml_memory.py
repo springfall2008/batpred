@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 
 import numpy as np
 
-from load_predictor import LoadPredictor, TOTAL_FEATURES
+from load_predictor import LOOKBACK_STEPS, LoadPredictor, TOTAL_FEATURES
 
 
 def _predictor_with_stats(samples=64, seed=7):
@@ -198,19 +198,50 @@ def test_create_dataset_output_is_stable(my_predbat=None):
     # summation this may need re-recording, but it must not move for a refactor.
     # X_train assembles rows on demand; materialise it explicitly for the checksum
     checksum = float(np.sum(np.asarray(X_train).astype(np.float64)))
-    expected_checksum = 12977609.094096
+    expected_checksum = 9490246.489804
     if abs(checksum - expected_checksum) > abs(expected_checksum) * 1e-9:
         print("ERROR: feature matrix changed - checksum {:.6f}, expected {:.6f}".format(checksum, expected_checksum))
         failed += 1
     else:
         print("✓ feature matrix checksum unchanged ({:.6f})".format(checksum))
 
-    if X_train.shape[0] != 1151:
-        print("ERROR: sample count changed: {} rows, expected 1151".format(X_train.shape[0]))
+    # 5 days less the 24 h lookback and the 24 h holdout
+    if X_train.shape[0] != 863:
+        print("ERROR: sample count changed: {} rows, expected 863".format(X_train.shape[0]))
         failed += 1
     else:
-        print("✓ sample count unchanged (1151)")
+        print("✓ sample count unchanged (863)")
 
+    return failed
+
+
+def test_create_dataset_holds_out_the_validation_hours(my_predbat=None):
+    """No validation target is trained on, and no training lookback reaches into the validation hours (GH#6929)"""
+    print("\n=== Testing _create_dataset() holds the validation hours out of training ===")
+    failed = 0
+
+    # Each step's load is its own chunk index, so a target or lookback value says which chunk it came from
+    load = {minute: minute / 5.0 for minute in range(0, 6 * 24 * 60, 5)}
+    now = datetime(2026, 8, 17, 12, 0, 0, tzinfo=timezone.utc)
+    predictor = LoadPredictor(log_func=lambda message: None)
+    for hours in (24, 48):
+        first_training_chunk = hours * 12
+        X_train, y_train, _, X_val, y_val = predictor._create_dataset(load, now, validation_holdout_hours=hours)
+        if sorted(y_val[:, 0]) != list(range(first_training_chunk)):
+            print("ERROR: {} h holdout: validation targets are not the most recent {} chunks".format(hours, first_training_chunk))
+            failed += 1
+        overlap = len(set(y_train[:, 0]) & set(y_val[:, 0]))
+        if overlap:
+            print("ERROR: {} h holdout: {} of {} validation targets are also trained on".format(hours, overlap, len(y_val)))
+            failed += 1
+        elif y_train.min() != first_training_chunk or y_train.max() != len(load) - LOOKBACK_STEPS - 2:
+            print("ERROR: {} h holdout: training targets span chunks {} to {}, expected {} to {}".format(hours, y_train.min(), y_train.max(), first_training_chunk, len(load) - LOOKBACK_STEPS - 2))
+            failed += 1
+        if np.asarray(X_train)[:, :LOOKBACK_STEPS].min() < first_training_chunk:
+            print("ERROR: {} h holdout: a training lookback includes a validation hour".format(hours))
+            failed += 1
+    if not failed:
+        print("✓ 24 h and 48 h holdouts share no chunk with the training targets or their lookbacks")
     return failed
 
 
@@ -370,6 +401,7 @@ def run_ml_memory_tests(my_predbat=None):
     failed += test_normalize_features_reuses_the_input_buffer(my_predbat)
     failed += test_normalisation_stays_float32(my_predbat)
     failed += test_create_dataset_output_is_stable(my_predbat)
+    failed += test_create_dataset_holds_out_the_validation_hours(my_predbat)
     failed += test_fitted_statistics_are_accurate_on_large_datasets(my_predbat)
     failed += test_create_dataset_skips_gaps_in_the_history(my_predbat)
     failed += test_windowed_features_indexes_like_an_array(my_predbat)

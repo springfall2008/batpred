@@ -960,8 +960,9 @@ class LoadPredictor:
         Each sample uses LOOKBACK_STEPS chunks (24 h) of history to predict
         the next single chunk. Time features represent the TARGET chunk time.
 
-        Training uses all available data; validation uses the most recent
-        validation_holdout_hours as a subset to check model fit.
+        Validation uses the most recent validation_holdout_hours, and training everything older,
+        so no validation target is ever trained on. A training sample's lookback only reaches
+        further back in time, so it never sees the validation hours either.
 
         Args:
             load_minutes: Dict of {minute: kwh_per_5min} going backwards in time (pre-converted by load_ml_component)
@@ -1005,10 +1006,10 @@ class LoadPredictor:
             self.log("Warn: Insufficient data for ML training, need {} chunks ({} min), have {} chunks ({} min)".format(min_required_chunks, min_required_chunks * CHUNK_MINUTES, max_chunk_idx, max_chunk_idx * CHUNK_MINUTES))
             return None, None, None, None, None
 
-        self.log("ML Predictor: Creating dataset with {} hours of training data, {} hours validation".format(max_chunk_idx * CHUNK_MINUTES // 60, validation_holdout_hours))
-
         # Validation window: most recent chunks (chunk_idx 0 … validation_end_chunk-1)
         validation_end_chunk = validation_holdout_hours * 60 // CHUNK_MINUTES
+
+        self.log("ML Predictor: Creating dataset with {} hours of training data, {} hours validation".format((max_chunk_idx - validation_end_chunk) * CHUNK_MINUTES // 60, validation_holdout_hours))
 
         # Build dense per-chunk channels and let sliding windows supply the feature rows.
         # Materialising the matrix stores every reading about LOOKBACK_STEPS times over; the
@@ -1042,7 +1043,8 @@ class LoadPredictor:
         candidates = np.arange(0, max(max_chunk_idx - LOOKBACK_STEPS, 0), dtype=np.int64)
         if len(candidates):
             window_full = (counts[candidates + LOOKBACK_STEPS + 1] - counts[candidates + 1]) == LOOKBACK_STEPS
-            train_targets = candidates[window_full & present[candidates]]
+            # Hold the validation window out, as the daily-pattern baseline in _ar_rollout_diagnostic does (GH#6929)
+            train_targets = candidates[window_full & present[candidates] & (candidates >= validation_end_chunk)]
         else:
             train_targets = candidates
 
@@ -1484,8 +1486,8 @@ class LoadPredictor:
         """
         Train or fine-tune the model.
 
-        Training uses all available data (most recent to as far back as data goes).
-        Validation uses the most recent validation_holdout_hours (subset of training data) to check model fit.
+        Validation uses the most recent validation_holdout_hours, which training leaves out: the reported
+        error, early stopping and the rollout diagnostic all score hours the weights have not been fitted to.
 
         Args:
             load_minutes: Dict of {minute: cumulative_kwh}
@@ -1494,7 +1496,7 @@ class LoadPredictor:
             temp_minutes: Dict of {minute: temperature_celsius} Temperature (backwards for history, negative for future)
             import_rates: Dict of {minute: rate_per_kwh} Import rates (backwards for history, negative for future)
             export_rates: Dict of {minute: rate_per_kwh} Export rates (backwards for history, negative for future)
-            is_initial: If True, initial training; else fine-tuning the existing weights. Both use the full dataset
+            is_initial: If True, initial training; else fine-tuning the existing weights. Both use the full history
             epochs: Number of training epochs
             time_decay_days: Time constant for sample weighting
             patience: Early stopping patience
