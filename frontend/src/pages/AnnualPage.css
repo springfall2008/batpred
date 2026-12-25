@@ -6,7 +6,7 @@
 .annual-header p { margin-top: 0.2rem; color: var(--color-text-muted); font-size: 0.8rem; }
 .annual-header nav { display: flex; gap: 0.25rem; padding: 0.25rem; border: 1px solid var(--color-border); border-radius: 9px; background: var(--color-surface); }
 .annual-header nav a { display: grid; place-items: center; min-height: 2rem; padding: 0.3rem 0.9rem; border-radius: 6px; color: var(--color-text-secondary); font-weight: 700; text-decoration: none; }
-.annual-header nav a[aria-current] { background: var(--color-current); color: var(--color-on-current); }
+.annual-header nav a[aria-current] { background: var(--color-current); color: var(--color-semantic-contrast); }
 
 .annual-card { min-width: 0; margin: 0; padding: 1rem; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface); }
 .annual-card h2 { margin: 0 0 0.7rem; color: var(--color-text); font-size: 1rem; }
@@ -18,7 +18,7 @@
 
 .annual-button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.1rem; padding: 0.4rem 0.8rem; border: 1px solid var(--color-field-border); border-radius: 7px; background: var(--color-surface); color: var(--color-text); font-size: 0.8rem; font-weight: 700; text-decoration: none; cursor: pointer; }
 .annual-button:hover { border-color: var(--color-current); }
-.annual-button.is-primary { border-color: var(--color-current); background: var(--color-current); color: var(--color-on-current); }
+.annual-button.is-primary { border-color: var(--color-current); background: var(--color-current); color: var(--color-semantic-contrast); }
 .annual-button:disabled { opacity: 0.5; cursor: not-allowed; }
 .annual-link { padding: 0; border: 0; background: none; color: var(--color-current); font: inherit; font-weight: 700; text-align: left; text-decoration: underline; cursor: pointer; }
 .annual-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }

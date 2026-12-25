@@ -495,6 +495,13 @@ Open **Theme & UI** from the modern interface's menu to change how it looks. **A
 
 On the modern interface's **Theme & UI** page, choose a **Default page** under **Interface preferences**. Select **Last opened page** to return to the most recent page in this browser, or select a specific page to always start there. **Last opened page** skips **Theme & UI**, **Chat** and plugin pages, but you can still pick **Theme & UI** as your default page. The new choice takes effect the next time you open the interface, not on the current page. The preference is saved automatically in your browser, so different browsers or devices can use different pages. It survives Predbat upgrades, but clearing browser storage resets it to Dashboard. A direct page link always opens the linked page.
 
+### Keyboard, screen reader and high-contrast use
+
+- On a phone or narrow window, the menu keeps the keyboard inside it while it is open. Press Escape, or choose the close button, to return to the button that opened it.
+- On the Plan page, Tab moves through the choices in a slot's action, rate, load or target box. Escape closes the box and returns to the button that opened it.
+- The browser tab names the page that is open, such as **Plan | Predbat**.
+- Switches and selected buttons follow your system's colours when a high-contrast mode is on, such as Contrast themes in Windows.
+
 ### See further ahead on the marginal costs chart
 
 The modern interface's marginal costs chart shows at least the next 12 hours. If you set [marginal_forecast_hours](apps-yaml.md#marginal_forecast_hours) higher in `apps.yaml`, the chart extends to the last time window in the forecast. The **24h**, **3d** and **7d** buttons change how much history it shows.
@@ -646,7 +653,7 @@ Select the settings button at the bottom right of Overview, which opens the **Ov
 - **Detailed weather forecast** (off by default): turns the solar card into a **Solar & Weather** card. It shows the outdoor temperature beside the solar power, the current conditions with today's high and low, and the weather for the next 12 hours in two-hour steps, with the chance of rain where it is 20% or more.
 - **Daily forecast** (on by default, needs the detailed forecast): adds today and the next three days, with each day's high and low.
 - **Only display car when plugged in** (off by default, listed when Predbat has a car): shows the house without the car while every car is unplugged. The EV card and the charger on the wall stay. Predbat uses each car's `car_charging_plugged` sensor, which most of its charger integrations set for you, and otherwise its `car_charging_status` text, such as `unplugged`, `disconnected` or `available`. A car that is charging always counts as plugged in, and the car stays on show when its state isn't known. `car_charging_planned` is not used, as many chargers turn it off when a charge finishes. If you have uploaded an image with the car but not the matching one without it, your image stays.
-- **Decorations** (on by default): decorates the house for the season. From 1 to 31 December each year it gets fairy lights, a wreath and a lit tree. A custom house image is never decorated, as its roof and windows may be somewhere else.
+- **Decorations** (on by default): decorates the house for the season. From 27 to 31 October each year it gets pumpkins (lit at night), headstones, a cobweb, bats and a witch at the window. On 5 November, Bonfire Night, a bonfire burns on the lawn after dark. Fireworks go off behind the house on the nights of 31 October, 5 November and 31 December, until 1am. From 1 to 31 December each year it gets fairy lights, a wreath and a lit tree. On 4 May each year a second, solid red moon hangs over the house all day, and after dark the night sky turns dusky pink and purple (the Retro theme shows the moon but keeps its plain background). A custom house image is never decorated, as its roof and windows may be somewhere else.
 
 For both forecast settings, the forecast comes from Home Assistant's `weather.get_forecasts` action on the weather entity Overview uses. Predbat fetches it at most once every 15 minutes. If the weather integration doesn't provide hourly or daily forecasts, that row is left out.
 
@@ -678,7 +685,9 @@ On the modern Config page a number is saved when you leave its box. If the box i
 
 ### Plan Timeline
 
-The modern Plan page shows a timeline of Predbat's planned actions (charge, export, demand and so on) above the plan table. Select an action to see its details: the target and predicted SoC, the import and export rates, its duration, and the solar generation forecast for that period.
+The modern Plan page shows a timeline of Predbat's planned actions (charge, export, demand and so on) above the plan table. Select an action to see its details: the target and predicted SoC, the import and export rates, its duration, and the solar generation forecast for that period. Every other row of the table is lightly shaded, so a slot is easier to follow across the columns.
+
+If an override can't be saved after you have closed its menu or box, the reason appears at the bottom of the page with the slot's time. Click anywhere to dismiss it.
 
 For an export, freeze export or held export action, the details also show what the export is worth:
 

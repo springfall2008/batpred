@@ -7,7 +7,7 @@
 
 .chat-button { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; min-height: 2.1rem; padding: 0.35rem 0.75rem; border: 1px solid var(--color-field-border); border-radius: 7px; background: var(--color-surface); color: var(--color-text); font-size: 0.8rem; font-weight: 700; white-space: nowrap; cursor: pointer; }
 .chat-button:hover { border-color: var(--color-current); }
-.chat-button.is-primary { border-color: var(--color-current); background: var(--color-current); color: var(--color-on-current); }
+.chat-button.is-primary { border-color: var(--color-current); background: var(--color-current); color: var(--color-semantic-contrast); }
 .chat-button:disabled { opacity: 0.5; cursor: not-allowed; }
 .chat-badge { display: inline-block; margin-left: 0.4rem; padding: 0.05rem 0.4rem; border-radius: 999px; background: color-mix(in srgb, var(--color-warning) 16%, transparent); color: var(--color-warning-text); font-size: 0.7rem; }
 
@@ -35,7 +35,7 @@
 .chat-transcript > * { flex: 0 0 auto; }
 .chat-empty { margin: auto; color: var(--color-text-muted); text-align: center; }
 .chat-entry { max-width: min(48rem, 92%); padding: 0.65rem 0.9rem; border-radius: 12px; overflow-wrap: anywhere; }
-.chat-user { align-self: flex-end; border-bottom-right-radius: 4px; background: var(--color-current); color: var(--color-on-current); white-space: pre-wrap; }
+.chat-user { align-self: flex-end; border-bottom-right-radius: 4px; background: var(--color-current); color: var(--color-semantic-contrast); white-space: pre-wrap; }
 .chat-assistant, .chat-thinking { align-self: flex-start; border-bottom-left-radius: 4px; background: var(--color-bg); color: var(--color-text); }
 .chat-thinking { color: var(--color-text-muted); }
 .chat-thinking i { display: inline-block; width: 0.45rem; height: 0.45rem; margin-left: 0.3rem; border-radius: 50%; background: var(--color-current); animation: chat-pulse 1.2s ease-in-out infinite; }
