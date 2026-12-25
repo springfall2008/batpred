@@ -78,12 +78,12 @@
 }
 
 .component-summary > div {
-  display: grid;
-  grid-template-columns: auto auto;
+  /* Not a grid: in Safari the label overlapped a two-digit count */
+  display: flex;
   align-items: baseline;
+  justify-content: center;
   gap: 0.35rem;
   flex: 0 0 auto;
-  width: max-content;
   min-width: 5.5rem;
   padding: 0.45rem 0.65rem;
   border-radius: 7px;
