@@ -56,6 +56,7 @@ class _FakePredbat:
 
     def __init__(self):
         """Initialise stub with representative hardware defaults."""
+        self.currency_scale = 1.0
         self.soc_kw = 5.0
         self.soc_max = 10.0
         self.battery_rate_max_charge = 3.0 * 1000 / MINUTE_WATT
