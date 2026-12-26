@@ -19,7 +19,7 @@ and calculation options.
 """
 
 from predbat import THIS_VERSION
-from const import OPTIONS_TIME, PREDBAT_MODE_OPTIONS, PREDBAT_MODE_CONTROL_CHARGEDISCHARGE
+from const import OPTIONS_TIME, PREDBAT_MODE_OPTIONS, PREDBAT_MODE_CONTROL_CHARGEDISCHARGE, LOSS_SETTING_MAX
 
 # Predbat update options
 PREDBAT_UPDATE_OPTIONS = [f"{THIS_VERSION} Loading..."]
@@ -213,7 +213,7 @@ CONFIG_ITEMS = [
         "description": "Models the fraction of energy lost while charging the battery.",
         "type": "input_number",
         "min": 0,
-        "max": 1.0,
+        "max": LOSS_SETTING_MAX,
         "step": 0.01,
         "unit": "*",
         "icon": "mdi:call-split",
@@ -225,7 +225,7 @@ CONFIG_ITEMS = [
         "description": "Models the fraction of stored energy lost while discharging the battery.",
         "type": "input_number",
         "min": 0,
-        "max": 1.0,
+        "max": LOSS_SETTING_MAX,
         "step": 0.01,
         "unit": "*",
         "icon": "mdi:call-split",
@@ -237,7 +237,7 @@ CONFIG_ITEMS = [
         "description": "Models energy lost through inverter AC/DC conversion.",
         "type": "input_number",
         "min": 0,
-        "max": 1.0,
+        "max": LOSS_SETTING_MAX,
         "step": 0.01,
         "unit": "*",
         "icon": "mdi:call-split",
@@ -416,7 +416,7 @@ CONFIG_ITEMS = [
         "description": "Models charging losses between energy drawn by the EV charger and energy stored in the vehicle battery.",
         "type": "input_number",
         "min": 0,
-        "max": 1.0,
+        "max": LOSS_SETTING_MAX,
         "step": 0.01,
         "unit": "*",
         "icon": "mdi:call-split",
