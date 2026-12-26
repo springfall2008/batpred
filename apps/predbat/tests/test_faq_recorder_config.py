@@ -32,8 +32,10 @@ PREFIX = "predbat"
 
 # Entities reached through a local variable rather than written inline at the history call, so the
 # source scan below can't see them - the ML load model builds these two from self.prefix before
-# handing them to minute_data_import_export()
-INDIRECT_HISTORY_ENTITIES = ["{}.rates".format(PREFIX), "{}.rates_export".format(PREFIX)]
+# handing them to minute_data_import_export(). The held charge/discharge rates are named by
+# Inverter.held_rate_entity() and read by the rate grid learner for an inverter whose rate Predbat holds
+# itself (#6468); inverter 0's are checked here
+INDIRECT_HISTORY_ENTITIES = ["{}.rates".format(PREFIX), "{}.rates_export".format(PREFIX), "{}.charge_rate_held".format(PREFIX), "{}.discharge_rate_held".format(PREFIX)]
 
 # First argument of a history call, i.e. the entity being asked for. Both readers count:
 # get_history_with_now_attrs() wraps get_history_wrapper() but is written as its own call, so

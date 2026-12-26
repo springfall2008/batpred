@@ -305,10 +305,12 @@ recorder:
       - predbat.battery_power
       - predbat.car_charging_power
       - predbat.carbon_today
+      - predbat.charge_rate_held
       - predbat.cost_today
       - predbat.cost_today_car
       - predbat.cost_yesterday
       - predbat.cost_yesterday_car
+      - predbat.discharge_rate_held
       - predbat.grid_power
       - predbat.load_ml_stats
       - predbat.load_power
@@ -343,6 +345,9 @@ every entity listed there and quietly loses a feature for each one it can no lon
 instance, is what the Plan tab's *History* and *Yesterday Without Predbat* views are built from, and the Power chart's actual lines are
 read from `predbat.battery_power`, `predbat.pv_power`, `predbat.grid_power` and `predbat.load_power`. Likewise the `predbat.compare_tariff_*`
 sensors are what the [Compare tab](compare.md) builds its day-by-day history from; without them it only ever shows the latest run.
+`predbat.charge_rate_held` and `predbat.discharge_rate_held` are the rates Predbat sends to a script-controlled inverter (such as SolaX Mode 8)
+as `{power}`, and the [battery rate grids](apps-yaml-advanced.md#battery-rate-grids) are learned from their history; for a second or
+later such inverter add its own entries too (`predbat.charge_rate_held_1`, `predbat.discharge_rate_held_1` and so on).
 - Don't add further Predbat sensors to the `exclude` list for the same reason. `sensor.predbat_pv_forecast_h0`,
 `sensor.predbat_pv_forecast_h0_uncalibrated` and `sensor.predbat_pv_today` are deliberately left out of it because PV
 calibration, the PV chart and the PV accuracy chart compare against their history. Adding a `sensor.*` entity to
@@ -409,7 +414,16 @@ If you get one of these messages in the logfile then Predbat is trying to learn 
 - "Warn: Inverter 0 Cannot find battery charge rate grid (missing history), no history found for battery_power (sensor.givtcp_xxxx_battery_power) - check the entity name in apps.yaml and that Home Assistant is recording its history" - the settings are configured,
 but the entities listed in brackets returned no history. It is followed by a "Sensor history record counts" line giving the number of history records found for each setting
 
+With `battery_rate_grid_auto` set to False the learned grids are not used, so the "settings missing" message is logged as `Info:` rather than `Warn:`.
+
 **Note:** In Read Only mode Predbat does not charge or export, so no new evidence for the rate grids is gathered; the `apps.yaml` curves (or what was learned earlier) are used meanwhile.
+
+**Script-controlled inverters:** where Predbat sends the charge or discharge rate to a script as `{power}` in `charge_start_service` / `discharge_start_service`
+and `charge_rate` / `discharge_rate` are not set (for example SolaX Mode 8 with the `solax_sx4` template), Predbat holds the rate itself and publishes it to
+`predbat.charge_rate_held` and `predbat.discharge_rate_held` (with `_1`, `_2` and so on added for a second or later inverter). The rate grids are learned from
+the history of those entities, so you do not need to set `charge_rate` / `discharge_rate` - setting them hands rate control to those entities instead.
+Until Predbat has recorded some history of them you will see an `Info:` line saying the held rate "has no history yet" rather than this warning; keep them
+in the Home Assistant recorder (see the [recorder example](#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log)).
 
 [The battery rate grids](apps-yaml-advanced.md#battery-rate-grids) are described in the `apps.yaml` document.
 

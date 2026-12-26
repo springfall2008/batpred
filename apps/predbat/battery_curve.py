@@ -88,7 +88,9 @@ class BatteryCurve:
         battery_power_invert) are read and combined: the SoC in kWh and the battery power are summed, and a minute counts
         as written at full rate only when every inverter was written at 95% or more of its own maximum - the combined
         rate series is then the fleet's maximum, otherwise 0, so the learners' full-rate test is unchanged. A single
-        inverter's series are its own.
+        inverter's series are its own. An inverter whose rate Predbat holds itself (Inverter.rate_without_entity(), with no
+        rate entity) has its written rate read from the entity Predbat publishes it to (Inverter.held_rate_entity()).
+        A missing setting is logged as a warning only with battery_rate_grid_auto on.
 
         Args:
             discharge: True to read discharge_rate rather than charge_rate
@@ -112,7 +114,10 @@ class BatteryCurve:
         # A window longer than days_previous is a one-off read: kept out of the history cache, which would otherwise hold
         # (and refresh every cycle) that much history of each sensor from then on
         tracked = days <= self.base.max_days_previous
-        rate_name = "discharge_rate" if discharge else "charge_rate"
+        direction = "discharge" if discharge else "charge"
+        rate_name = direction + "_rate"
+        # Without battery_rate_grid_auto nothing the plan uses depends on the evidence, so a missing setting is not a warning
+        missing_level = "Warn" if self.base.battery_rate_grid_auto else "Info"
         predbat_status_sensor = self.base.prefix + ".status"
         predbat_status_data = self.base.get_history_wrapper(entity_id=predbat_status_sensor, days=days, required=False, tracked=tracked)
 
@@ -168,6 +173,11 @@ class BatteryCurve:
                 soc_percent_sensor = False
                 soc_label = "soc_kw"
             rate_sensor = self.base.get_arg(rate_name, indirect=False, index=inverter.id)
+            held_rate = not is_entity_id(rate_sensor) and inverter.rate_without_entity(direction)
+            if held_rate:
+                # Predbat holds this inverter's rate itself and sends it as {power} (a script-driven inverter such as the
+                # Solax SX4 template), so the rate is read from the entity it publishes that rate to (#6468)
+                rate_sensor = inverter.held_rate_entity(direction)
             battery_power_sensor = self.base.get_arg("battery_power", indirect=False, index=inverter.id)
             battery_power_invert = self.base.get_arg("battery_power_invert", False, index=inverter.id)
             # This inverter's power is already counted in the first one's site-total sensor, so it is not a missing setting
@@ -176,7 +186,7 @@ class BatteryCurve:
                 missing_settings = [setting for setting, entity_id in [(soc_label, soc_sensor), (rate_name, rate_sensor), ("battery_power", battery_power_sensor or site_total)] if not entity_id]
                 if inverter is not self:
                     return fall_back(inverter, "{} not set in apps.yaml".format(", ".join(missing_settings)))
-                self.log("Warn: Inverter {} Cannot find {} (settings missing), {} not set in apps.yaml".format(inverter.id, purpose, ", ".join(missing_settings)))
+                self.log("{}: Inverter {} Cannot find {} (settings missing), {} not set in apps.yaml".format(missing_level, inverter.id, purpose, ", ".join(missing_settings)))
                 return None
             if site_total:
                 battery_power_sensor = "0 (counted in inverter {}'s sensor)".format(self.id)
@@ -193,6 +203,13 @@ class BatteryCurve:
                 no_history = ["{} ({})".format(setting, entity_id) for setting, entity_id, data in history_checks if not data]
                 if inverter is not self and predbat_status_data:
                     return fall_back(inverter, "has no history for {}".format(", ".join(no_history)))
+                if held_rate and [setting for setting, _, data in history_checks if not data] == [rate_name]:
+                    # Only the held rate's own history is missing: Predbat has not been recording it long, which is expected
+                    # after the upgrade rather than a setting to fix
+                    self.log(
+                        "Info: Inverter {} {} has no evidence yet, Predbat holds the {} itself and {} has no history yet - it is gathered as Predbat records it (keep {} in the recorder)".format(inverter.id, purpose, rate_name, rate_sensor, rate_sensor)
+                    )
+                    return None
                 self.log("Warn: Inverter {} Cannot find {} (missing history), no history found for {} - check the entity name in apps.yaml and that Home Assistant is recording its history".format(inverter.id, purpose, ", ".join(no_history)))
                 self.log("Warn: Inverter {} Sensor history record counts: {}".format(inverter.id, ", ".join("{} {}".format(setting, len(data[0]) if data else 0) for setting, entity_id, data in history_checks)))
                 return None
