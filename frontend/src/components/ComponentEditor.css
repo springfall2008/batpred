@@ -26,7 +26,7 @@
   font-weight: 400;
 }
 
-.config-required { color: var(--color-danger); font-size: 0.65rem; }
+.config-required { color: var(--color-danger-text); font-size: 0.65rem; }
 .config-required-or { color: var(--color-warning); font-size: 0.65rem; }
 
 .config-row {
@@ -96,7 +96,7 @@
   font-weight: 700;
 }
 
-.config-remove:hover { border-color: var(--color-danger); color: var(--color-danger); }
+.config-remove:hover { border-color: var(--color-danger); color: var(--color-danger-text); }
 .config-add:hover { border-color: var(--color-current); color: var(--color-current); }
 
 .config-list {
@@ -105,7 +105,7 @@
 }
 
 .config-error {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
   font-size: 0.7rem;
 }
 
@@ -130,5 +130,5 @@
 
 .config-message.is-error {
   border-color: var(--color-danger);
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }

@@ -4,14 +4,6 @@
 .apps-toolbar { position: sticky; top: 0.5rem; z-index: 5; flex-wrap: wrap; box-shadow: var(--shadow-card); }
 .app-shell.navigation-horizontal .apps-toolbar { top: calc(56px + 0.5rem); }
 .apps-save { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-left: auto; }
-.apps-button, .apps-save button {
-  display: inline-flex; align-items: center; gap: 0.35rem; min-height: 2rem; padding: 0.35rem 0.6rem;
-  border: 1px solid var(--color-field-border); border-radius: 7px; background: var(--color-surface);
-  color: var(--color-text); font: inherit; font-size: 0.75rem; font-weight: 700; white-space: nowrap; cursor: pointer;
-}
-.apps-button:hover { border-color: var(--color-current); }
-.apps-save button.is-primary { border-color: var(--color-current); background: var(--color-current); color: var(--color-semantic-contrast); }
-.apps-save button:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .apps-guide { margin: 0; color: var(--color-text-muted); font-size: 0.8rem; line-height: 1.5; }
 .apps-guide a { color: var(--color-current); font-weight: 700; }
@@ -36,7 +28,7 @@
 .apps-setting-name small, .apps-current small { display: block; margin-top: 0.15rem; color: var(--color-text-muted); font-size: 0.8rem; line-height: 1.4; }
 
 .apps-scalar { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 0.6rem; min-width: 0; }
-.config-switch.apps-scalar { justify-content: flex-start; }
+.switch-label.apps-scalar { justify-content: flex-start; }
 .apps-current { flex: 1; min-width: 0; color: var(--color-text); overflow-wrap: anywhere; }
 .apps-current a { color: var(--color-current); }
 .apps-current small.apps-warning, .apps-warning { color: var(--color-warning-text); font-weight: 700; }
@@ -52,7 +44,7 @@
 /* A nested group puts its own list on a line of its own, so names never squeeze the values. */
 .apps-nested li.is-group { grid-template-columns: minmax(0, 1fr) auto; margin-block: 0.4rem; padding: 0; border: 1px solid var(--color-border); overflow: hidden; }
 .apps-nested li.is-group > .apps-label { padding: 0.5rem 0.6rem; }
-.apps-nested li.is-group > .apps-button { margin-right: 0.5rem; }
+.apps-nested li.is-group > .button { margin-right: 0.5rem; }
 .apps-nested li.is-group > .apps-nested { grid-column: 1 / -1; grid-row: 2; padding: 0.35rem 0.6rem; border-top: 1px solid var(--color-border); }
 .is-tariffs > .apps-nested > ul > li.is-group { margin-bottom: 0.9rem; border-radius: 9px; }
 .is-tariffs > .apps-nested > ul > li.is-group > .apps-label { font-size: 0.95rem; }
@@ -76,6 +68,5 @@
   .apps-delete > span { display: none; }
 }
 @media (pointer: coarse) {
-  .apps-button, .apps-save button { min-height: 44px; }
   .apps-delete { min-width: 44px; justify-content: center; }
 }

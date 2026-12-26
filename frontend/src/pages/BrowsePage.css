@@ -35,7 +35,7 @@
   border: 1px solid var(--color-danger);
   border-radius: 8px;
   background: var(--color-surface);
-  color: var(--color-danger);
+  color: var(--color-danger-text);
   font-size: 0.8rem;
 }
 
@@ -89,8 +89,8 @@
   margin: 0;
   overflow: auto;
   padding: 1rem;
-  background: #0d1117;
-  color: #d1d5db;
+  background: var(--color-console-bg);
+  color: var(--color-console-text);
   font: 0.74rem/1.55 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   white-space: pre-wrap;
 }
@@ -101,7 +101,7 @@
 }
 
 .browse-file-notice a {
-  color: #93c5fd;
+  color: var(--color-console-accent);
 }
 
 @media (max-width: 680px) {
@@ -147,4 +147,10 @@
     width: auto;
     justify-content: flex-start;
   }
+}
+
+/* The column the list is sorted by; the library has its own fixed blue here */
+.browse-file-manager .files.list .files-header .active {
+  background: color-mix(in srgb, var(--color-current) 10%, var(--color-surface));
+  color: var(--color-charge-text);
 }

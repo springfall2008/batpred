@@ -149,7 +149,7 @@
 }
 
 .rate-bad {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 
 .action-value {

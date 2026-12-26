@@ -208,7 +208,7 @@ export default function ComparePage({ socBoundaries }: { socBoundaries?: SocBoun
     <section className="compare-page">
       <header className="compare-page-header">
         <div><h1>Tariff comparison</h1><p>Compare Predbat's forecast cost and battery plan across your configured tariffs.</p></div>
-        <button type="button" disabled={!data?.configured || data?.active || starting} onClick={runComparison}>
+        <button type="button" className="button is-primary" disabled={!data?.configured || data?.active || starting} onClick={runComparison}>
           <FontAwesomeIcon icon={data?.active ? faRotate : faScaleBalanced} spin={data?.active} />
           {data?.active || starting ? 'Comparing…' : 'Compare now'}
         </button>

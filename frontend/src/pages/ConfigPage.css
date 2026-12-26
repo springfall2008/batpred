@@ -10,11 +10,6 @@
 .config-page-header h1, .config-page-header p { margin: 0; }
 .config-page-header h1 { color: var(--color-text); font-size: 1.5rem; }
 .config-page-header p { margin-top: 0.2rem; color: var(--color-text-muted); font-size: 0.8rem; }
-.config-page-header button {
-  display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.42rem 0.65rem;
-  border: 1px solid var(--color-border); border-radius: 7px; background: var(--color-surface);
-  color: var(--color-text); font: inherit; font-size: 0.75rem; font-weight: 700; cursor: pointer;
-}
 .config-toolbar, .config-group, .config-error, .config-validation-errors, .config-empty {
   border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface);
 }
@@ -38,8 +33,6 @@
 .tariff-helper-review label span, .tariff-helper-review label strong, .tariff-helper-review label small { display: block; }
 .tariff-helper-review label strong { color: var(--color-text); font-size: 0.76rem; }
 .tariff-helper-review label small { margin-top: 0.15rem; color: var(--color-text-muted); font-size: 0.75rem; line-height: 1.4; }
-.tariff-helper-review button { justify-self: start; padding: 0.5rem 0.75rem; border: 0; border-radius: 7px; background: var(--color-current); color: var(--color-semantic-contrast); font: inherit; font-size: 0.75rem; font-weight: 700; cursor: pointer; }
-.tariff-helper-review button:disabled { opacity: 0.5; cursor: default; }
 .tariff-helper-result { padding: 0.85rem 1rem; color: var(--color-text-secondary); font-size: 0.75rem; }
 .config-groups { display: grid; gap: 1rem; min-width: 0; max-width: 100%; }
 .config-group { min-width: 0; max-width: 100%; overflow: hidden; }
@@ -86,76 +79,6 @@
   .config-table td:nth-child(4) input[type='number'] { width: 6rem; max-width: 100%; }
 }
 .config-table select, .config-table input[type='number'] { width: min(16rem, 100%); padding: 0.42rem 0.5rem; border: 1px solid var(--color-field-border); border-radius: 6px; background: var(--color-bg); color: var(--color-text); font: inherit; }
-.config-switch {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    min-height: 32px;
-    font-weight: 700;
-    cursor: pointer;
-}
-
-.config-switch input {
-    position: absolute;
-    top: 0;
-    left: 0;
-    width: 1px;
-    height: 1px;
-    margin: 0;
-    opacity: 0;
-    pointer-events: none;
-}
-
-.config-switch i {
-    position: relative;
-    flex: 0 0 auto;
-    box-sizing: border-box;
-    width: 32px;
-    height: 18px;
-    border: 1px solid var(--color-border);
-    border-radius: 9px;
-    background: var(--color-text-subtle);
-    transition: background 0.15s ease;
-}
-
-.config-switch i::after {
-    position: absolute;
-    top: 50%;
-    left: 2px;
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    background: white;
-    content: '';
-    transform: translateY(-50%);
-    transition: transform 0.15s ease;
-}
-
-.config-switch input:checked + i {
-    background: var(--color-current);
-}
-
-.config-switch input:checked + i::after {
-    background: var(--color-semantic-contrast);
-    transform: translate(14px, -50%);
-}
-
-.config-switch input:focus-visible + i {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 2px;
-}
-
-.config-switch input:disabled + i {
-    opacity: 0.55;
-}
-
-.config-switch span {
-    display: inline-flex;
-    align-items: center;
-    height: 18px;
-    line-height: 18px;
-}
 
 .config-table td {
     vertical-align: middle;
@@ -169,20 +92,17 @@
   color: var(--color-text-secondary);
   font-size: 0.85rem;
 }
-.config-validation-errors > strong { color: var(--color-danger); }
+.config-validation-errors > strong { color: var(--color-danger-text); }
 .config-validation-errors ul { margin: 0.55rem 0; padding-left: 1.25rem; }
 .config-validation-errors li + li { margin-top: 0.3rem; }
 .config-validation-errors b { color: var(--color-text); }
 .config-validation-errors a { color: var(--color-current); font-weight: 700; }
 .config-table tr.has-error td { background: color-mix(in srgb, var(--color-danger) 7%, var(--color-surface)); }
 .config-table tr.has-error td:first-child { box-shadow: inset 3px 0 var(--color-danger); }
-.config-item-error { display: block; margin-top: 0.3rem; color: var(--color-danger); font-size: 0.8rem; font-weight: 700; }
+.config-item-error { display: block; margin-top: 0.3rem; color: var(--color-danger-text); font-size: 0.8rem; font-weight: 700; }
 
 @media (max-width: 650px) {
   .config-page-header, .config-toolbar { align-items: flex-start; flex-direction: column; }
   .config-toolbar input { width: 100%; }
 }
-
-@media (pointer: coarse) {
-  .config-switch { min-height: 44px; }
-}
+.tariff-helper-review .button { justify-self: start; }

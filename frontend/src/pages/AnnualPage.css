@@ -15,11 +15,6 @@
 .annual-notice { padding: 0.75rem 0.9rem; border: 1px solid color-mix(in srgb, var(--color-current) 45%, var(--color-border)); border-radius: 8px; background: color-mix(in srgb, var(--color-current) 8%, var(--color-surface)); color: var(--color-text); }
 .annual-notice.is-warning { border-color: var(--color-warning); background: color-mix(in srgb, var(--color-warning) 10%, var(--color-surface)); }
 .annual-notice.is-error { border-color: var(--color-danger); background: color-mix(in srgb, var(--color-danger) 8%, var(--color-surface)); }
-
-.annual-button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.1rem; padding: 0.4rem 0.8rem; border: 1px solid var(--color-field-border); border-radius: 7px; background: var(--color-surface); color: var(--color-text); font-size: 0.8rem; font-weight: 700; text-decoration: none; cursor: pointer; }
-.annual-button:hover { border-color: var(--color-current); }
-.annual-button.is-primary { border-color: var(--color-current); background: var(--color-current); color: var(--color-semantic-contrast); }
-.annual-button:disabled { opacity: 0.5; cursor: not-allowed; }
 .annual-link { padding: 0; border: 0; background: none; color: var(--color-current); font: inherit; font-weight: 700; text-align: left; text-decoration: underline; cursor: pointer; }
 .annual-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
 
@@ -83,9 +78,9 @@
   .annual-header nav a { flex: 1; }
   .annual-field { grid-template-columns: minmax(0, 1fr) minmax(0, 9rem); }
   .annual-field:has(> select) { grid-template-columns: minmax(0, 1fr); }
-  .annual-actions .annual-button { flex: 1 1 auto; }
+  .annual-actions .button { flex: 1 1 auto; }
 }
 @media (pointer: coarse) {
-  .annual-button, .annual-header nav a, .annual-check { min-height: 44px; }
+  .annual-header nav a, .annual-check { min-height: 44px; }
 }
 .annual-page .is-before { order: -1; }

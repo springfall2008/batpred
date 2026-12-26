@@ -72,8 +72,8 @@ export default function EntityHistoryPage() {
           <label>History <select value={days} onChange={(event) => { const next = Number(event.target.value); setChoice((current) => ({ ...current, days: next })) }}>
             {HISTORY_DAYS.map((option) => <option key={option} value={option}>{option} {option === 1 ? 'day' : 'days'}</option>)}
           </select></label>
-          <button type="button" onClick={() => setPicking(true)}><FontAwesomeIcon icon={faPlus} /> Add entity</button>
-          <button type="button" onClick={refresh} disabled={loading}><FontAwesomeIcon icon={faRotate} /> Refresh</button>
+          <button type="button" className="button" onClick={() => setPicking(true)}><FontAwesomeIcon icon={faPlus} /> Add entity</button>
+          <button type="button" className="button" onClick={refresh} disabled={loading}><FontAwesomeIcon icon={faRotate} /> Refresh</button>
         </div>
       </header>
 

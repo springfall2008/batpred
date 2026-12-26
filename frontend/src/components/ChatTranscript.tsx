@@ -68,7 +68,7 @@ const Entry = memo(function Entry({ entry, active, onAnswer }: { entry: ChatEntr
     <div className="chat-entry chat-confirm" role="group" aria-label={`Approve ${entry.name}?`}>
       <strong>Allow the model to run <code>{entry.name}</code>?</strong>
       <pre>{json(entry.args)}</pre>
-      <div><button type="button" className="chat-button is-primary" disabled={answering} onClick={() => void answer(true)}>Approve</button><button type="button" className="chat-button" disabled={answering} onClick={() => void answer(false)}>Reject</button></div>
+      <div><button type="button" className="button is-primary" disabled={answering} onClick={() => void answer(true)}>Approve</button><button type="button" className="button" disabled={answering} onClick={() => void answer(false)}>Reject</button></div>
     </div>
   )
 })

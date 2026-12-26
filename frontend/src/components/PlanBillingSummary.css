@@ -34,7 +34,7 @@
 }
 
 .plan-billing-tile dd.is-more {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 
 .plan-billing-tile dd.is-less {

@@ -130,7 +130,7 @@
   font-size: 0.75rem;
 }
 
-.metrics-config-errors > strong { color: var(--color-danger); }
+.metrics-config-errors > strong { color: var(--color-danger-text); }
 .metrics-config-errors ul { margin: 0.45rem 0; padding-left: 1.2rem; }
 .metrics-config-errors li + li { margin-top: 0.25rem; }
 .metrics-config-errors b { color: var(--color-text); }
@@ -146,7 +146,7 @@
 }
 
 .metrics-card .is-bad {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 
 .metrics-table-wrap {

@@ -97,7 +97,7 @@ export default function CardsPage() {
             <div>
               <div className="card-yaml-heading">
                 <h3>YAML</h3>
-                <button type="button" onClick={() => copyYaml(planYaml, 'plan', planYamlRef.current)}>
+                <button type="button" className="button is-primary" onClick={() => copyYaml(planYaml, 'plan', planYamlRef.current)}>
                   <FontAwesomeIcon icon={copied === 'plan' ? faCheck : faClipboard} /> {copied === 'plan' ? 'Copied' : 'Copy YAML'}
                 </button>
               </div>
@@ -135,7 +135,7 @@ export default function CardsPage() {
             <div>
               <div className="card-yaml-heading">
                 <h3>YAML</h3>
-                <button type="button" onClick={() => copyYaml(glanceYaml, 'glance', glanceYamlRef.current)}>
+                <button type="button" className="button is-primary" onClick={() => copyYaml(glanceYaml, 'glance', glanceYamlRef.current)}>
                   <FontAwesomeIcon icon={copied === 'glance' ? faCheck : faClipboard} /> {copied === 'glance' ? 'Copied' : 'Copy YAML'}
                 </button>
               </div>

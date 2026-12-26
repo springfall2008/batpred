@@ -4,13 +4,11 @@
 .compare-page-header h1, .compare-page-header p, .compare-charts h2, .compare-charts p { margin: 0; }
 .compare-page-header h1 { color: var(--color-text); font-size: 1.5rem; }
 .compare-page-header p, .compare-charts p { margin-top: .2rem; color: var(--color-text-muted); font-size: .8rem; }
-.compare-page-header button { display: inline-flex; align-items: center; gap: .45rem; padding: .55rem .8rem; border: 0; border-radius: 8px; background: var(--color-current); color: var(--color-semantic-contrast); font: inherit; font-size: .75rem; font-weight: 700; cursor: pointer; }
-.compare-page-header button:disabled { opacity: .55; cursor: wait; }
 .compare-message { padding: 1rem; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface); color: var(--color-text-secondary); font-size: .82rem; }
 .compare-message.is-warning { border-color: var(--color-warning); }
 .compare-message p { margin: .3rem 0 0; }
 .compare-message ul { margin: .3rem 0 0; padding-left: 1.2rem; }
-.compare-message.is-error { border-color: var(--color-danger); color: var(--color-danger); }
+.compare-message.is-error { border-color: var(--color-danger); color: var(--color-danger-text); }
 .compare-table-card, .compare-charts article, .compare-plans details { border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface); box-shadow: var(--shadow-card); }
 .compare-table-scroll { overflow-x: auto; }
 

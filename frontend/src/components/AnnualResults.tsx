@@ -161,7 +161,7 @@ export default function AnnualResults({ runs, run, onSelect }: { runs: AnnualRun
     <div className="annual-results">
       <div className="annual-run-picker">
         <label>Run<select value={run} onChange={(event) => onSelect(event.target.value)}>{runs.some(({ id }) => id === run) ? null : <option value={run}>{run}</option>}{runs.map(({ id, label }) => <option key={id} value={id}>{label} ({id})</option>)}</select></label>
-        <a className="annual-button" href={`../annual_download?run=${encodeURIComponent(run)}`} download>Download as JSON</a>
+        <a className="button" href={`../annual_download?run=${encodeURIComponent(run)}`} download>Download as JSON</a>
       </div>
       {error && <p className="annual-notice is-error" role="alert">{error}</p>}
       {!data ? !error && <p className="annual-card">Loading results…</p> : <>

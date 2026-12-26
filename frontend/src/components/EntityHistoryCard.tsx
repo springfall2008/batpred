@@ -32,7 +32,7 @@ export default function EntityHistoryCard({ entity, selections, onSelect, onSave
   return (
     <section className="entity-history-card entity-history-current" aria-label={name}>
       {others && <h2>{name} <code>{entity_id}</code></h2>}
-      {others && <button type="button" className="entity-history-remove" aria-label={`Remove ${name}`} title="Remove" onClick={() => onSelect(selections.filter((selection) => selection.entity_id !== entity_id))}><FontAwesomeIcon icon={faXmark} /></button>}
+      {others && <button type="button" className="button entity-history-remove" aria-label={`Remove ${name}`} title="Remove" onClick={() => onSelect(selections.filter((selection) => selection.entity_id !== entity_id))}><FontAwesomeIcon icon={faXmark} /></button>}
       <strong>{state === null ? 'Unavailable' : `${state}${unit ? ` ${unit}` : ''}`}</strong>
       {last_updated && <span>Updated {new Date(last_updated).toLocaleString()}</span>}
       <EntityControl entity={entity} onSaved={onSaved} />

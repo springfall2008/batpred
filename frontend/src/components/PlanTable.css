@@ -275,7 +275,7 @@
  */
 .plan-action-charge {
   background: color-mix(in srgb, var(--color-charge) 15%, var(--color-surface));
-  color: var(--color-charge);
+  color: var(--color-charge-text);
 }
 
 /*
@@ -284,7 +284,7 @@
  */
 .plan-action-charge-secondary {
   background: color-mix(in srgb, var(--color-charge) 8%, var(--color-surface));
-  color: var(--color-charge);
+  color: var(--color-charge-text);
 }
 
 /*
@@ -292,7 +292,7 @@
  */
 .plan-action-export {
   background: color-mix(in srgb, var(--color-export) 15%, var(--color-surface));
-  color: var(--color-export);
+  color: var(--color-export-text);
 }
 
 /*
@@ -300,7 +300,7 @@
  */
 .plan-action-export-secondary {
   background: color-mix(in srgb, var(--color-export) 8%, var(--color-surface));
-  color: var(--color-export);
+  color: var(--color-export-text);
 }
 
 /*
@@ -437,7 +437,7 @@
 }
 
 .plan-warning-flag {
-  color: #dc2626;
+  color: var(--color-danger-text);
 }
 
 /*
@@ -647,7 +647,7 @@
   padding: 0.45rem 0.5rem;
   border-radius: 5px;
   background: color-mix(in srgb, var(--color-danger) 10%, var(--color-surface));
-  color: var(--color-danger);
+  color: var(--color-danger-text);
   font-size: 0.75rem;
   line-height: 1.35;
 }
@@ -959,7 +959,7 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
 }
 
 .plan-rate-error {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
   font-weight: 400;
   white-space: normal;
   font-size: 0.75rem;
@@ -1178,7 +1178,7 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
 }
 
 .plan-table td.plan-billed-diff.is-more {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 
 .plan-table td.plan-billed-diff.is-less {

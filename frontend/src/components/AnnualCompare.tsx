@@ -27,7 +27,7 @@ export default function AnnualCompare({ runs, selected, onSelect, onDelete }: An
               <td>{pence(summary.cost_with_predbat_p)}</td>
               <td>{pence(summary.saving_vs_none_p)}</td>
               {(['pv_only', 'pv_battery', 'pv_battery_predbat'] as const).map((key) => { const { text, title } = comparePayback(summary, key); return <td key={key} title={title || undefined}>{text}{title && <span className="visually-hidden">{title}</span>}</td> })}
-              <td><button type="button" className="annual-button" aria-label={`Delete ${run.label} (${run.id})`} onClick={() => setDeleting(run)}>Delete</button></td>
+              <td><button type="button" className="button" aria-label={`Delete ${run.label} (${run.id})`} onClick={() => setDeleting(run)}>Delete</button></td>
             </tr>
           )
         })}</tbody>

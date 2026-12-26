@@ -172,7 +172,7 @@ export default function ConfigPage({ onUpdatePendingChange }: { onUpdatePendingC
     <section className="config-page">
       <header className="config-page-header">
         <div><h1>Config</h1><p>Live Predbat controls exposed through Home Assistant.</p></div>
-        <button type="button" onClick={load}><FontAwesomeIcon icon={faRotate} /> Refresh</button>
+        <button type="button" className="button" onClick={load}><FontAwesomeIcon icon={faRotate} /> Refresh</button>
       </header>
 
       <div className="config-toolbar">
@@ -195,7 +195,7 @@ export default function ConfigPage({ onUpdatePendingChange }: { onUpdatePendingC
                 <span><strong>{item?.friendly_name ?? suggestion.name}</strong><small>{String(suggestion.current)} → {String(suggestion.value)} · {suggestion.reason}</small></span>
               </label>
             })}
-            <button type="button" disabled={saving.has('tariff-helper') || !tariffSelection.size} onClick={applyTariffSuggestions}>{saving.has('tariff-helper') ? 'Applying…' : `Apply ${tariffSelection.size} selected`}</button>
+            <button type="button" className="button is-primary" disabled={saving.has('tariff-helper') || !tariffSelection.size} onClick={applyTariffSuggestions}>{saving.has('tariff-helper') ? 'Applying…' : `Apply ${tariffSelection.size} selected`}</button>
           </div> : <p className="tariff-helper-result">Your available controls already match the suggested settings for this tariff.</p>}
           {tariffMessage && <p className="tariff-helper-result" role="status">{tariffMessage}</p>}
         </> : <p className="tariff-helper-result">{tariffError || 'Analysing tariff…'}</p>}
@@ -228,9 +228,9 @@ export default function ConfigPage({ onUpdatePendingChange }: { onUpdatePendingC
                     <td><span className="config-mobile-label">Default: </span>{String(item.default)} {item.unit}</td>
                     <td>
                       {item.type === 'switch' ? (
-                        <label className="config-switch">
-                          <input type="checkbox" aria-label={item.friendly_name} aria-invalid={Boolean(validationErrors[item.name])} aria-describedby={validationErrors[item.name] ? `config-error-${item.name}` : undefined} checked={Boolean(item.value)} disabled={disabled} onChange={(event) => save(item, event.target.checked)} />
-                          <i aria-hidden="true" /><span>{String(Boolean(item.value))}</span>
+                        <label className="switch-label">
+                          <input type="checkbox" className="switch" aria-label={item.friendly_name} aria-invalid={Boolean(validationErrors[item.name])} aria-describedby={validationErrors[item.name] ? `config-error-${item.name}` : undefined} checked={Boolean(item.value)} disabled={disabled} onChange={(event) => save(item, event.target.checked)} />
+                          <span>{String(Boolean(item.value))}</span>
                         </label>
                       ) : item.type === 'select' ? (
                         <select name={item.name} aria-label={item.friendly_name} aria-invalid={Boolean(validationErrors[item.name])} aria-describedby={validationErrors[item.name] ? `config-error-${item.name}` : undefined} autoComplete="off" value={String(item.value)} disabled={disabled} onChange={(event) => save(item, event.target.value)}>

@@ -50,7 +50,7 @@
 .flow-battery { color: var(--color-flow-battery); }
 .flow-home { color: var(--color-flow-home); }
 .flow-car { color: var(--color-success, #22c55e); }
-.flow-heat-pump { color: #b9c63a; }
+.flow-heat-pump { color: var(--color-flow-heat-pump); }
 .simple-flow-base {
   fill: none;
   stroke: currentColor;
@@ -72,10 +72,6 @@
   font-size: 0.6875rem;
   cursor: pointer;
 }
-.simple-flow-subtract .toggle-switch { width: 32px; height: 18px; }
-.simple-flow-subtract .toggle-slider { inset: 0; }
-.simple-flow-subtract .toggle-slider::before { width: 12px; height: 12px; }
-.simple-flow-subtract .toggle-switch input:checked + .toggle-slider::before { transform: translateX(14px); }
 @media (prefers-reduced-motion: reduce) {
   .simple-flow-dot { display: none; }
 }

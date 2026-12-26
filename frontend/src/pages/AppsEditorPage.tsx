@@ -5,8 +5,8 @@ import { EditorState, Compartment } from '@codemirror/state'
 import { EditorView, hoverTooltip, keymap } from '@codemirror/view'
 import { indentWithTab } from '@codemirror/commands'
 import { yaml, yamlLanguage } from '@codemirror/lang-yaml'
-import { indentUnit } from '@codemirror/language'
-import { oneDark } from '@codemirror/theme-one-dark'
+import { HighlightStyle, indentUnit, syntaxHighlighting } from '@codemirror/language'
+import { oneDarkHighlightStyle, oneDarkTheme } from '@codemirror/theme-one-dark'
 import { linter } from '@codemirror/lint'
 import { stateExtensions } from '@invopop/codemirror-json-schema'
 import { yamlSchemaHover } from '@invopop/codemirror-json-schema/yaml'
@@ -25,6 +25,13 @@ type SaveResponse = {
   checksum?: string
   error?: string
 }
+
+// One Dark's red and grey are too faint on our dark panels
+const LIGHTER: Record<string, string> = { '#e06c75': '#f08a92', '#7d8799': '#9aa5b8' }
+const dark = [
+  oneDarkTheme,
+  syntaxHighlighting(HighlightStyle.define(oneDarkHighlightStyle.specs.map((spec) => ({ ...spec, color: LIGHTER[spec.color] ?? spec.color })))),
+]
 
 /** Edit apps.yaml with schema-aware YAML validation and completion. */
 export default function AppsEditorPage() {
@@ -73,7 +80,7 @@ export default function AppsEditorPage() {
     if (!containerRef.current || !source || !schema) return
 
     const theme = new Compartment()
-    const currentTheme = () => document.documentElement.dataset.theme === 'dark' ? oneDark : EditorView.theme({}, { dark: false })
+    const currentTheme = () => document.documentElement.dataset.theme === 'dark' ? dark : EditorView.theme({}, { dark: false })
     const validate = createAppsYamlLinter()
     const editor = new EditorView({
       parent: containerRef.current,
@@ -163,13 +170,13 @@ export default function AppsEditorPage() {
         </div>
         <div className="apps-editor-actions">
           <span className={hasErrors ? 'is-error' : ''}>{hasErrors ? 'Fix validation errors before saving' : dirty ? 'Unsaved changes' : 'No unsaved changes'}</span>
-          <button type="button" className="secondary" disabled={!dirty || saving} onClick={() => setConfirming('revert')}>Revert</button>
-          <button type="button" disabled={!dirty || hasErrors || saving} onClick={askToSave}>{saving ? 'Saving…' : 'Save'}</button>
+          <button type="button" className="button" disabled={!dirty || saving} onClick={() => setConfirming('revert')}>Revert</button>
+          <button type="button" className="button is-primary" disabled={!dirty || hasErrors || saving} onClick={askToSave}>{saving ? 'Saving…' : 'Save'}</button>
         </div>
       </header>
 
       {loadingError ? (
-        <div className="apps-editor-error" role="alert">Unable to load the editor: {loadingError} <button type="button" onClick={load}>Retry</button></div>
+        <div className="apps-editor-error" role="alert">Unable to load the editor: {loadingError} <button type="button" className="button" onClick={load}>Retry</button></div>
       ) : !source || !schema ? (
         <div className="apps-editor-message">Loading apps.yaml…</div>
       ) : (

@@ -119,23 +119,23 @@ export default function LogPage() {
           <p>{searchMatches === null ? `${lines.length} of ${totalLines} lines` : `${searchMatches} matches`}{paused ? ' · Updates paused' : ' · Live updates'}</p>
         </div>
         <div className="log-page-actions">
-          <button type="button" onClick={() => setPaused((value) => !value)}>
+          <button type="button" className="button" onClick={() => setPaused((value) => !value)}>
             <FontAwesomeIcon icon={paused ? faPlay : faPause} />
             {paused ? 'Resume' : 'Pause'}
           </button>
-          <button type="button" onClick={() => setRefreshKey((value) => value + 1)}>
+          <button type="button" className="button" onClick={() => setRefreshKey((value) => value + 1)}>
             <FontAwesomeIcon icon={faRotate} />
             Refresh
           </button>
-          <a href="../debug_log">
+          <a className="button" href="../debug_log">
             <FontAwesomeIcon icon={faDownload} />
             Download log
           </a>
-          <a href="../debug_yaml">
+          <a className="button" href="../debug_yaml">
             <FontAwesomeIcon icon={faDownload} />
             Download debug YAML
           </a>
-          <a href="../debug_history_download_recent">
+          <a className="button" href="../debug_history_download_recent">
             <FontAwesomeIcon icon={faDownload} />
             Download debug history
           </a>
@@ -147,7 +147,7 @@ export default function LogPage() {
           {FILTERS.map((item) => (
             <button
               type="button"
-              className={filter === item.value ? 'is-active' : ''}
+              className="button"
               aria-pressed={filter === item.value}
               key={item.value}
               onClick={() => setFilter(item.value)}

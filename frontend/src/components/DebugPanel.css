@@ -87,44 +87,6 @@
   gap: 0.4rem;
 }
 
-.debug-action-button,
-.debug-action-buttons button,
-.debug-restart-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.35rem;
-  padding: 0.4rem 0.6rem;
-  border: 1px solid var(--color-border);
-  border-radius: 6px;
-  background: var(--color-surface);
-  color: var(--color-text);
-  font: inherit;
-  font-size: 0.68rem;
-  font-weight: 600;
-  text-decoration: none;
-  cursor: pointer;
-  transition:
-    background 0.2s ease,
-    border-color 0.2s ease;
-}
-
-.debug-action-button:hover,
-.debug-action-buttons button:hover {
-  background: var(--color-bg);
-  border-color: var(--color-text-muted);
-}
-
-.debug-restart-button {
-  border-color: var(--color-danger);
-  color: var(--color-danger);
-}
-
-.debug-restart-button:hover {
-  background: var(--color-danger);
-  color: var(--color-semantic-contrast);
-}
-
 .debug-companion-note {
   display: flex;
   flex-direction: column;
@@ -248,9 +210,7 @@
       minmax(0, 1fr);
   }
 
-  .debug-action-row > .debug-action-button,
-  .debug-action-row > .debug-action-buttons,
-  .debug-action-row > .debug-restart-button {
+  .debug-action-row > :is(.button, .debug-action-buttons) {
     grid-column: 2;
     justify-self: start;
   }

@@ -144,7 +144,7 @@ export default function ChartsPage({ plan, loadMlEnabled, predheatEnabled, onLoa
       {error && (
         <div className="charts-page-error" role="alert">
           <span>{error}</span>
-          <button type="button" onClick={() => fetchChart()}>Retry</button>
+          <button type="button" className="button" onClick={() => fetchChart()}>Retry</button>
         </div>
       )}
 

@@ -64,7 +64,7 @@ export default function PluginPage({ pages }: { pages: PluginPageSummary[] }) {
       {state.status === 'loading' && <div className="plugin-page-message" role="status">Loading {title}…</div>}
       {state.status === 'error' && (
         <div className="plugin-page-message is-error" role="alert">
-          Unable to load {title}: {state.message} <button type="button" onClick={() => load()}>Retry</button>
+          Unable to load {title}: {state.message} <button type="button" className="button" onClick={() => load()}>Retry</button>
         </div>
       )}
       <div ref={contentRef} className="plugin-page-content" />

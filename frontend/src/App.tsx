@@ -701,14 +701,14 @@ function App() {
           <div className="dashboard-load-error" role="status">
             <h1>{loadFailed ? 'Unable to load Predbat data' : 'No plan available'}</h1>
             <span>{loadFailed ? 'Predbat dashboard data could not be loaded. Predbat may still be starting.' : 'Predbat has not published a plan yet. Check the status and log for more information.'}</span>
-            <button type="button" onClick={retryAll} disabled={retrying}>{retrying ? 'Retrying…' : 'Retry'}</button>
+            <button type="button" className="button" onClick={retryAll} disabled={retrying}>{retrying ? 'Retrying…' : 'Retry'}</button>
           </div>
         )}
         {apiWarning && (
           <div className="api-error-notice" role="alert">
             <span>{apiWarning}</span>
             {/* Reload HA's page, not this frame, so an expired ingress session is replaced (batpred#6713) */}
-            <button type="button" onClick={reloadHomeAssistant}>
+            <button type="button" className="button" onClick={reloadHomeAssistant}>
               Reload
             </button>
           </div>
@@ -768,7 +768,7 @@ function App() {
             <div className="api-error-notice" role="alert">
               <span>{apiWarning}</span>
               {/* Reload HA's page, not this frame, so an expired ingress session is replaced (batpred#6713) */}
-              <button type="button" onClick={reloadHomeAssistant}>
+              <button type="button" className="button" onClick={reloadHomeAssistant}>
                 Reload
               </button>
             </div>

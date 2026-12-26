@@ -54,7 +54,7 @@ export default function DiscoveryPage() {
     <section className="discovery-page">
       <header className="discovery-header">
         <div><h1>Discovery</h1><p>Hardware and services detected by Predbat.</p></div>
-        <button type="button" onClick={load}><FontAwesomeIcon icon={faRotate} /> Refresh</button>
+        <button type="button" className="button" onClick={load}><FontAwesomeIcon icon={faRotate} /> Refresh</button>
       </header>
 
       <div className="discovery-toolbar">

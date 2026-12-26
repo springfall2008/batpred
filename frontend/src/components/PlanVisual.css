@@ -464,7 +464,7 @@
 }
 
 .plan-timeline-rate-event.is-power-down {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 
 .plan-timeline-rate-event.is-power-up {

@@ -118,7 +118,7 @@ export default function ComponentsPage() {
           <h1>Components</h1>
           <p>Health and configuration for Predbat integrations and services.</p>
         </div>
-        <button type="button" onClick={load}>
+        <button type="button" className="button" onClick={load}>
           <FontAwesomeIcon icon={faRotate} /> Refresh
         </button>
       </header>
@@ -150,15 +150,15 @@ export default function ComponentsPage() {
                 </div>
                 <div className="component-actions">
                   {component.can_restart && (
-                    <button type="button" disabled={restarting === component.id} onClick={() => restart(component)}>
+                    <button type="button" className="button" disabled={restarting === component.id} onClick={() => restart(component)}>
                       <FontAwesomeIcon icon={faRotate} /> {restarting === component.id ? 'Restarting…' : 'Restart'}
                     </button>
                   )}
-                  <button type="button" aria-label={`Edit ${component.name}`} title="Edit component configuration" onClick={() => setEditing(component)}>
+                  <button type="button" className="button" aria-label={`Edit ${component.name}`} title="Edit component configuration" onClick={() => setEditing(component)}>
                     <FontAwesomeIcon icon={faPen} /> Edit
                   </button>
                   {component.discovery !== null && (
-                    <button type="button" className="is-icon" aria-label={`Discovery info for ${component.name}`} title="Show what this component discovered" onClick={() => setDiscovering(component)}>
+                    <button type="button" className="button" aria-label={`Discovery info for ${component.name}`} title="Show what this component discovered" onClick={() => setDiscovering(component)}>
                       <FontAwesomeIcon icon={faCircleInfo} />
                     </button>
                   )}

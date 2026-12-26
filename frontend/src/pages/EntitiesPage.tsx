@@ -60,7 +60,7 @@ export default function EntitiesPage() {
     <section className="entities-page">
       <header className="entities-page-header">
         <div><h1>Entities</h1><p>Browse live Predbat and Home Assistant entity states.</p></div>
-        <button type="button" onClick={() => load(showAll)} disabled={loading}><FontAwesomeIcon icon={faRotate} /> Refresh</button>
+        <button type="button" className="button" onClick={() => load(showAll)} disabled={loading}><FontAwesomeIcon icon={faRotate} /> Refresh</button>
       </header>
 
       {error && <div className="entities-error" role="alert">{error}</div>}

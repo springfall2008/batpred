@@ -9,7 +9,21 @@
 - **Muted grey**: inactive, unavailable, or zero-power values.
 
 Use the existing CSS custom properties instead of introducing page-specific
-colour values.
+colour values. Log and code panels are dark in every theme; use the
+`--color-console-*` properties there. For text in a meaningful colour use its
+`-text` property (`--color-danger-text`, `--color-charge-text` and so on),
+which is dark or light enough to read.
+
+## Buttons, switches and page layout
+
+- Use the shared `.button` class from `src/styles/controls.css`, with
+  `is-primary` for a page's main action, `is-danger` for one that is hard to
+  undo and `aria-pressed` for one of a set of choices. Page styles only
+  position it.
+- An on/off setting is a checkbox with `role="switch"` and the `.switch` class,
+  inside a label. It is green when on.
+- A page starts with a `header` holding a 1.5rem `h1` and one line of muted
+  text, uses the full width, and puts its content in bordered panels.
 
 ## Plan table
 
