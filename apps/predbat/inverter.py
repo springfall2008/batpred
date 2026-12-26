@@ -23,6 +23,7 @@ import re
 import time
 import pytz
 from datetime import datetime, timedelta
+from functools import partial
 from config import INVERTER_DEF, SOLAX_SOLIS_MODES_NEW, SOLAX_SOLIS_MODES, SOLAX_SOLIS_MODES_FB00
 from const import (
     GE_CLOUD_STATUS_POLL_MINUTES,
@@ -185,9 +186,10 @@ class Inverter(BatteryCurve):
         """
         return "check the {} credentials and that the account still has this inverter attached".format(self.inverter_source_name())
 
-    def _poll_after_write(self, entity_id, matched, refresh=True, required_unit=None):
+    def _poll_after_write(self, entity_id, matched, refresh=True, required_unit=None, extra_wait=None):
         """
-        Spend one write_and_poll_sleep interval waiting for a written value, and return the last read.
+        Poll for one write interval. On the final attempt the publishing component may
+        supply extra_wait(seconds_already_waited) for a command still awaiting confirmation.
 
         inv_write_and_poll_sleep is a timeout, not a known duration: the HA service call returns as
         soon as Home Assistant has accepted it, and the value appears only once whatever owns the
@@ -209,7 +211,11 @@ class Inverter(BatteryCurve):
         while True:
             state = self.base.get_state_wrapper(entity_id, refresh=refresh, required_unit=required_unit)
             remaining = self.inv_write_and_poll_sleep - waited
-            if matched(state) or remaining <= 0:
+            if matched(state):
+                return state
+            if remaining <= 0 and extra_wait is not None:
+                remaining = extra_wait(waited)
+            if remaining <= 0:
                 return state
             step = min(delay, remaining)
             self.sleep(step)
@@ -2721,11 +2727,11 @@ class Inverter(BatteryCurve):
             return False
         domain, entity_name = entity_id.split(".")
 
-        def value_state(state, warn=False):
+        def value_state(state, warn=False, invalid=0.0):
             """
             A read coerced into the shape new_value is compared in - a float, or a plain string.
 
-            A failed read - "unavailable", "unknown", a missing entity - becomes 0.0, a
+            A failed read defaults to 0.0 (except when verifying a tracked rate), a
             real-looking number that passes every suppression rung. Reported to a customer that
             reads as "a third party set your charge rate to 0 W", produced by nothing more than a
             routine integration dropout - which is why the control ledger below is handed the raw
@@ -2739,11 +2745,22 @@ class Inverter(BatteryCurve):
             except (ValueError, TypeError):
                 if warn:
                     self.log("Warn: Inverter {} write_and_poll_value: Current state for {} is {}".format(self.id, name, state))
-                return 0.0
+                return invalid
+
+        # Only the component that publishes this entity can extend the last poll.
+        rate_wait = None
+        if domain == "number" and name in ("charge_rate", "discharge_rate"):
+            owner = getattr(self.base, "dashboard_index_app", {}).get(entity_id)
+            components = getattr(self.base, "components", None)
+            if owner and components:
+                rate_wait = getattr(components.get_component(owner), "rate_readback_remaining", None)
 
         def value_matched(state):
             """Whether a read is the value being written, within the fuzzy tolerance."""
-            state = value_state(state)
+            # Missing telemetry must not confirm a command to stop charging or discharging.
+            state = value_state(state, invalid=None if rate_wait else 0.0)
+            if state is None:
+                return False
             if isinstance(new_value, str):
                 return state == new_value
             return within_fuzzy(state, new_value, fuzzy, fuzzy_below)
@@ -2777,7 +2794,8 @@ class Inverter(BatteryCurve):
                     ledger.clear(entity_id)
                 return True
 
-            raw_state = self._poll_after_write(entity_id, value_matched, refresh=domain != "sensor", required_unit=required_unit)
+            extra_wait = partial(rate_wait, entity_id, name, new_value_conv) if rate_wait and retry == attempts else None
+            raw_state = self._poll_after_write(entity_id, value_matched, refresh=domain != "sensor", required_unit=required_unit, extra_wait=extra_wait)
             current_state = value_state(raw_state)
             matched = value_matched(raw_state)
 

@@ -8776,6 +8776,92 @@ class TestCommandAck:
             self._ack(gw, "PBAT2", "set_charge_slot", applied={"start": 30, "end": 500, "slot": 0, "recorded": True})
         assert gw.cache == {}
 
+    def _rate_readback(self, name, ack_at=None, telemetry_at=None, refused=False, acks_seen=True, attempts=1, target=9000, stale=6000):
+        """Drive the real Gateway and numeric poll loop on one clock, with no broker or real sleeps."""
+        import predbat  # noqa: F401  (load before config to avoid circular imports)
+        from tests.test_inverter_write_poll import _PollBase, _gateway_stub
+
+        gw = self._make_gateway(acks_seen=acks_seen)
+        entity = "number.predbat_gateway_456789_" + name
+        base = _PollBase(entity, target, 0, published_by="gateway", initial=stale)
+        base.components = SimpleNamespace(get_component=lambda key: gw if key == "gateway" else None)
+        base.call_service_wrapper = lambda service, **data: self._run(gw.number_event(**data))
+        errors = []
+        base.record_status = lambda message, **kwargs: errors.append(message)
+        inv, sends = _gateway_stub(base)
+        inv.inverter_type = "GWMQTT"
+        inv.inv_write_max_retry = attempts
+        clock, patcher = self._clock(gw)
+
+        def read(entity_id, **kwargs):
+            """Deliver the ACK and the independent telemetry at their respective offsets."""
+            nonlocal ack_at
+            elapsed = sum(inv.slept)
+            clock["now"] = 1000 + elapsed
+            if ack_at is not None and elapsed >= ack_at:
+                self._ack(gw, "PBAT1", "set_" + name, ok=not refused, applied={"power_w": target})
+                ack_at = None
+            return target if telemetry_at is not None and elapsed >= telemetry_at else stale
+
+        base.get_state_wrapper = read
+        with patcher:
+            success = inv.write_and_poll_value(name, entity, target, required_unit="W")
+        assert bool(errors) == (not success)
+        assert len(gw._published) == 1
+        assert len(sends) == attempts
+        return success, sum(inv.slept)
+
+    def test_late_rate_confirmation_waits_for_telemetry(self):
+        """A degraded control gets one send. Its reply can still take the full Hub window."""
+        for name in ("charge_rate", "discharge_rate"):
+            success, elapsed = self._rate_readback(name, ack_at=27.7, telemetry_at=31.5)
+            assert success and 31.5 <= elapsed <= 35
+            success, elapsed = self._rate_readback(name, ack_at=27.7, telemetry_at=31.5, attempts=3)
+            assert success and 31.5 <= elapsed <= 35
+
+    def test_rate_ack_requires_matching_readback(self):
+        """An ACK alone cannot verify the setting, and a missing reply has a finite deadline."""
+        success, elapsed = self._rate_readback("discharge_rate", ack_at=28)
+        assert not success and elapsed == 35
+        success, elapsed = self._rate_readback("discharge_rate")
+        assert not success and elapsed == 30
+
+    def test_gateway_rate_wait_only_for_live_ack_attempts(self):
+        """Unknown ACK support and refusals do not buy a fresh wait or another publication."""
+        assert self._rate_readback("charge_rate", acks_seen=False) == (False, 10)
+        assert self._rate_readback("charge_rate", ack_at=2, refused=True) == (False, 10)
+        assert self._rate_readback("charge_rate", telemetry_at=0.25) == (True, 0.25)
+
+        assert self._rate_readback("discharge_rate", ack_at=15, refused=True) == (False, 16)
+        assert self._rate_readback("discharge_rate", ack_at=2, refused=True, attempts=3) == (False, 30)
+
+    def test_missing_telemetry_does_not_confirm_a_stop(self):
+        """A missing rate is not evidence that the inverter is holding zero watts."""
+        for missing in (None, "unknown", "unavailable"):
+            for attempts in (1, 3):
+                assert self._rate_readback("discharge_rate", ack_at=8, target=0, stale=missing, attempts=attempts) == (False, 35)
+                assert self._rate_readback("charge_rate", ack_at=8, telemetry_at=32, target=0, stale=missing, attempts=attempts) == (True, 32)
+
+    def test_rate_wait_is_scoped_to_the_current_send(self):
+        """No extension for another target, an old ACK, a disconnect or a second silent send."""
+        gw = self._make_gateway()
+        clock, patcher = self._clock(gw)
+        with patcher:
+            self._run(gw.number_event(self.CHARGE_RATE, 3000))
+            assert gw.rate_readback_remaining(self.CHARGE_RATE, "charge_rate", 0, 10) == 0
+            assert gw.rate_readback_remaining(self.CHARGE_RATE, "discharge_rate", 3000, 10) == 0
+            gw._mqtt_connected = False
+            assert gw.rate_readback_remaining(self.CHARGE_RATE, "charge_rate", 3000, 10) == 0
+            gw._mqtt_connected = True
+            self._ack(gw, "PBAT1", "set_charge_rate", applied={"power_w": 3000})
+            clock["now"] += 31
+            self._run(gw.number_event(self.CHARGE_RATE, 3000))
+            clock["now"] += 10
+            assert gw.rate_readback_remaining(self.CHARGE_RATE, "charge_rate", 3000, 10) == 20
+            clock["now"] += 21
+            self._run(gw.number_event(self.CHARGE_RATE, 3000))
+            assert gw.rate_readback_remaining(self.CHARGE_RATE, "charge_rate", 3000, 10) == 0
+
     def test_number_ack_does_not_update_cache(self):
         """Numbers wait for telemetry; only slots and enables are applied from the ack."""
         gw = self._make_gateway()
