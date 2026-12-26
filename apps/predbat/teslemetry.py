@@ -177,11 +177,9 @@ SIGNAL_HOLD_DEADBAND_PERCENT = 1
 # The only reserve above 80 that Tesla still accepts: since firmware 25.18.4, 81-99 snap to 80.
 SIGNAL_HOLD_RESERVE = 100
 # Highest reserve below the snap band. A hold or reserve request in 81-99 goes through _settable_reserve(),
-# which sends 80 or 100 instead, so for those the device's snap direction does not matter. The real-rate
-# (teslemetry_tbc_control off) charge window is the exception: it sends its charge target as asked, so a
-# target in 81-99 still reaches the device and is snapped there - which way is not settled (see
-# set_backup_reserve). Either way what Predbat models and what the battery honours must agree, which is the
-# divergence GH#4953/#4956 fixed for the reserve floor generally.
+# which sends 80 or 100 instead, and the real-rate (teslemetry_tbc_control off) charge window charges to a
+# target in 81-99 on SIGNAL_HOLD_RESERVE, stopping when the SOC gets there (GH#7025). What Predbat models and
+# what the battery honours must agree, which is the divergence GH#4953/#4956 fixed for the reserve floor generally.
 SIGNAL_MAX_SETTABLE_RESERVE = 80
 # A hold request at or above this is sent as SIGNAL_HOLD_RESERVE: the battery is close to full, so the
 # top-up a 100% reserve makes from the grid is the smaller deviation from the plan (GH#6046).
@@ -572,7 +570,8 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         """The SoC percent at epoch seconds now with charging since the last fresh reading counted, or None if it cannot be worked out.
 
         Unlike soc_estimate() it can be above the last reading, so it must never feed a repeated reserve write: that is
-        the ratchet described there. It is for the one-off raise at the start of a hold (_update_hold_lift). It leans
+        the ratchet described there. It is for the one-off raise at the start of a hold (_update_hold_lift), and for
+        stopping a real-rate charge at a target the reserve cannot stop it at (evaluate_schedule). It leans
         low - charging counts only up to the last poll, as the battery may have stopped at any time since, and
         discharging up to now - but it is an estimate, and can be a fraction of a percent above the real SoC.
         """
@@ -1103,13 +1102,26 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         charge = self.schedule.get("charge", {})
         discharge = self.schedule.get("discharge", {})
         if self.in_window(minutes_now, charge):
-            # The charge target is a charge, not a hold, so it is sent as asked rather than through _settable_reserve,
-            # and the state change ends any hold
-            self._end_hold()
             target = int(charge.get("soc", 100))
+            in_band = SIGNAL_MAX_SETTABLE_RESERVE < target < SIGNAL_HOLD_RESERVE
+            if in_band:
+                # Sent as asked, Tesla would make this 80 and the charge would stop there (GH#7025). Only a 100% reserve
+                # charges past 80, so it is Predbat that has to stop at the target, not the reserve. percentage_charged
+                # can be 5 minutes of charging behind, so the charge measured since is counted. This only ever lowers
+                # the reserve, so it is not the ratchet soc_with_charge() warns of.
+                soc = max(soc, self.soc_with_charge(self._wall_clock().timestamp()) or 0)
             grid = soc < target
             self._charged_since_hold = self._charged_since_hold or grid
-            return {"export_rule": "pv_only", "grid_charging": grid, "reserve": target, "mode": "backup"}
+            if in_band and not grid:
+                # At the target: 80 with grid charging off, or 100 for a target _settable_reserve rounds up. This lasts only
+                # while the SOC is at the target. There is no deadband, so any drop below it charges again on the next call
+                # and the SIGNAL_HOLD_TOP_UP_PERCENT band is never reached: that keeps the battery close to the level the
+                # plan predicts, at the cost of more commands as the reserve moves between 80 and 100.
+                reserve, band_grid = self._settable_reserve(target, soc, kind="target:{}".format(target))
+                return {"export_rule": "pv_only", "grid_charging": bool(band_grid), "reserve": reserve, "mode": "backup"}
+            # A charge, or a hold at a reserve Tesla honours, ends any hold in the band before it
+            self._end_hold()
+            return {"export_rule": "pv_only", "grid_charging": grid, "reserve": SIGNAL_HOLD_RESERVE if in_band else target, "mode": "backup"}
         if self.in_window(minutes_now, discharge):
             self._end_hold()
             target = int(discharge.get("soc", 10))
@@ -1920,8 +1932,10 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         The full 0-100 range is forwarded as-is: the /backup endpoint accepts any value in 0-100 (the Home
         Assistant tesla_fleet integration exposes backup_reserve_percent as a 0-100 number over the same
         api.backup call), so a 100% charge target is accepted rather than rejected - there is no persistent
-        failure/retry loop. Users report the Powerwall snaps a request above 80% up to 100% (as the Tesla
-        app does); the exact device handling of intermediate >80% values is a pilot follow-up.
+        failure/retry loop. A value in 81-99 is accepted too but stored as 80, the reply saying "Max Backup
+        Reserve: 80%" (firmware 26.42.2, GH#7025). Nothing is mapped here: the charge and hold paths of the schedule do it
+        first (see SIGNAL_MAX_SETTABLE_RESERVE), but a value set by hand on the backup_reserve entity (number_event)
+        and a real-rate export target (evaluate_schedule) are sent as asked, so 81-99 from those is stored as 80.
         """
         percent = int(percent)
         return await self._apply_command("backup_reserve", percent, lambda: self._command("backup", {"backup_reserve_percent": percent}), force=force)
