@@ -1708,7 +1708,11 @@ class OhmeApiClient:
                 "temperature": None,
             }
 
-        session_id = self._last_rule.get("id")
+        # _last_rule is the rule applied to the last smart-charge session and is kept after that
+        # session ends. Ohme drops it once the car is unplugged, so a PATCH against its id then
+        # returns 404 until the next plug-in or a restart. With no charge in progress the rule that
+        # applies is the next session's
+        session_id = self._last_rule.get("id") if self._charge_in_progress() else None
         if session_id is None:
             session_id = self._next_session.get("id")
 
