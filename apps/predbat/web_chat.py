@@ -20,13 +20,14 @@ import copy
 import json
 import re
 import time
+from io import StringIO
 from urllib.parse import urlsplit
 
 from aiohttp import web
 from ruamel.yaml import YAML
 
 from chat import AgentNotReadyError, ChatBusyError, PROVIDER_DEFAULT_URLS, PROVIDER_SETUP_HINTS, PROVIDERS, conversation_model_for, default_model_for, default_url_for, normalise_system_context
-from utils import ROOT_YAML_KEY, SECRET_MASK, YAML_DUMP_WIDTH
+from utils import ROOT_YAML_KEY, SECRET_MASK, YAML_DUMP_WIDTH, write_apps_yaml
 
 SSE_POLL_SECONDS = 0.1
 SSE_HEARTBEAT_SECONDS = 15
@@ -661,9 +662,14 @@ class WebChat:
         keys_by_name = {entry["original_name"]: providers.get(entry["original_name"]) for entry in cleaned}
         for name in [name for name in list(providers.keys()) if name not in [entry["original_name"] for entry in cleaned]]:
             del providers[name]
+        # Every old name goes before any new one is written, as one provider can take another's old name
+        for entry in cleaned:
+            if entry["original_name"] != entry["name"]:
+                providers.pop(entry["original_name"], None)
 
         for entry in cleaned:
-            existing = keys_by_name.get(entry["original_name"])
+            # Taken once: a new provider can reuse the name of one being renamed
+            existing = keys_by_name.pop(entry["original_name"], None)
             target = existing if isinstance(existing, dict) else {}
             target["type"] = entry["type"]
             target["url"] = entry["url"]
@@ -683,13 +689,12 @@ class WebChat:
                 target["api_key"] = entry["api_key"]
             else:
                 target.pop("api_key", None)
-            if entry["original_name"] != entry["name"]:
-                providers.pop(entry["original_name"], None)
             providers[entry["name"]] = target
 
         try:
-            with open(APPS_YAML_PATH, "w") as handle:
-                yaml.dump(data, handle)
+            stream = StringIO()
+            yaml.dump(data, stream)
+            write_apps_yaml(stream.getvalue(), APPS_YAML_PATH, APPS_YAML_PATH + ".backup")
         except Exception as error:
             return None, "Error writing to apps.yaml: {}".format(error)
         return chat_block, None

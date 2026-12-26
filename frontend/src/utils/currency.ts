@@ -43,8 +43,10 @@ function currencyFormatter(code: string, symbol: string): Intl.NumberFormat | nu
 export function formatMajorCurrency(value: number, symbol: string, code?: string | null): string {
   const formatter = code ? currencyFormatter(code, symbol) : null
   if (formatter) return formatter.format(value)
-  const sign = value < 0 ? '-' : ''
-  return `${sign}${symbol}${Math.abs(value).toFixed(2)}`
+  const amount = Math.abs(value).toFixed(2)
+  // Sign from the rounded figure, so a value that shows as 0.00 never prints "-0.00".
+  const sign = value < 0 && Number(amount) !== 0 ? '-' : ''
+  return `${sign}${symbol}${amount}`
 }
 
 /** Format a major-unit amount, in the minor unit below 1 (88.0p rather than £0.88) so small sums keep their precision. */
@@ -53,11 +55,16 @@ export function formatSmallMoney(value: number, symbols: ResolvedCurrencySymbols
     return formatMajorCurrency(value, symbols.major, code)
   }
 
-  const sign = value < 0 ? '-' : ''
-  return `${sign}${(Math.abs(value) * 100).toFixed(1)}${symbols.minor}`
+  const amount = (Math.abs(value) * 100).toFixed(1)
+  return `${value < 0 && amount !== '0.0' ? '-' : ''}${amount}${symbols.minor}`
+}
+
+/** Format to two decimals without the sign that toFixed() leaves on a value rounding to zero (-0.00). */
+export function formatTwoDecimals(value: number): string {
+  return value.toFixed(2).replace(/^-0\.00$/, '0.00')
 }
 
 /** Format an electricity rate using Predbat's configured minor currency unit. */
 export function formatRate(value: number, minorSymbol: string): string {
-  return `${value.toFixed(2)}${minorSymbol}/kWh`
+  return `${formatTwoDecimals(value)}${minorSymbol}/kWh`
 }

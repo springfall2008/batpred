@@ -1,0 +1,44 @@
+.overview-christmas {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  /* Its own layer, or each twinkle repaints the house and its shadow too */
+  will-change: transform;
+}
+
+.overview-christmas.is-night .overview-christmas-art { filter: brightness(0.75); }
+
+.overview-christmas-wire {
+  fill: none;
+  stroke: rgb(24 44 30 / 75%);
+  stroke-width: 1.6;
+}
+
+/* Stepped rather than faded, so the lights only repaint when they change */
+.overview-christmas-lights {
+  fill: currentColor;
+  animation: overview-christmas-twinkle 4s step-end infinite;
+}
+
+.overview-christmas .is-red { color: #ff4a43; }
+.overview-christmas .is-gold { color: #ffc93d; }
+.overview-christmas .is-green { color: #4ade6b; }
+.overview-christmas .is-blue { color: #5aa9ff; }
+.overview-christmas-lights.is-gold { animation-delay: -1s; }
+.overview-christmas-lights.is-green { animation-delay: -2s; }
+.overview-christmas-lights.is-blue { animation-delay: -3s; }
+.overview-christmas-glow { opacity: 0.5; }
+.is-night .overview-christmas-glow { opacity: 1; }
+
+@keyframes overview-christmas-twinkle {
+  0% { opacity: 1; }
+  75% { opacity: 0.4; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overview-christmas-lights { animation: none; }
+}

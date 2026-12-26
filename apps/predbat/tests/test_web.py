@@ -24,6 +24,7 @@ coverage/apps.yaml is never touched; the cwd is restored in a finally block.
 """
 
 import asyncio
+import gzip
 import json
 import os
 import shutil
@@ -32,12 +33,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from aiohttp import web as aiohttp_web
+from aiohttp.test_utils import TestClient, TestServer
 
 from const import TIME_FORMAT
 from marginal import MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS
 from utils import SECRET_MASK, is_secret_key
 import web as web_module
-from web import WebInterface, YAML, subtract_series
+from web import BROWSE_PREVIEW_MAX_BYTES, WebInterface, YAML, subtract_series
 
 
 def _bare_web():
@@ -518,10 +520,11 @@ def test_editable_secret_and_raw_value_helpers(my_predbat):
     # recurse, everything else passes through untouched.
     calls = []
 
-    def resolving_resolve_arg(arg, value, indirect=False, quiet=False):
+    def resolving_resolve_arg(arg, value, indirect=False, quiet=False, extra_args=None):
         calls.append((arg, value, indirect, quiet))
         return "RESOLVED<{}>".format(value)
 
+    w.args = {}
     w.base = SimpleNamespace(resolve_arg=resolving_resolve_arg)
     if w.resolve_value_raw("task6_arg", "abc{def}") != "RESOLVED<abc{def}>":
         print("ERROR: a braced string should be resolved")
@@ -542,7 +545,7 @@ def test_editable_secret_and_raw_value_helpers(my_predbat):
         print("ERROR: non-string scalars should pass through")
         failed = True
     # A resolver that declines (None) leaves the original string in place.
-    w.base = SimpleNamespace(resolve_arg=lambda arg, value, indirect=False, quiet=False: None)
+    w.base = SimpleNamespace(resolve_arg=lambda arg, value, indirect=False, quiet=False, extra_args=None: None)
     if w.resolve_value_raw("task6_arg", "abc{def}") != "abc{def}":
         print("ERROR: a declining resolver should leave the value alone")
         failed = True
@@ -1258,6 +1261,9 @@ def test_web_browse_download_handlers(my_predbat):
         if "Viewing: task6.yaml" not in html or "code-content yaml" not in html:
             print("  ERROR: viewing a yaml file should render it with the yaml syntax class")
             failed = True
+        if 'href="./download?path=.&amp;file=task6.yaml" class="download-button"' not in html:
+            print("  ERROR: the file viewer's Download button should link to the download route")
+            failed = True
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6.py"}))))
         if "code-content python" not in html:
             print("  ERROR: viewing a python file should render it with the python syntax class")
@@ -1269,6 +1275,26 @@ def test_web_browse_download_handlers(my_predbat):
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6.log"}))))
         if "code-content log" not in html:
             print("  ERROR: viewing a log file should render it with the log syntax class")
+            failed = True
+        # A file over the preview limit is offered as a download, not rendered; binary content gets a notice
+        with open(os.path.join(SCRATCH_DIR, "task6_big.log"), "w") as f:
+            f.write("<x>" * (BROWSE_PREVIEW_MAX_BYTES // 3 + 1))
+        html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6_big.log"}))))
+        if "too large to preview" not in html or "download?path=.&amp;file=task6_big.log" not in html or "&lt;x&gt;" in html:
+            print("  ERROR: a file over the preview limit should offer a download instead of rendering")
+            failed = True
+        with open(os.path.join(SCRATCH_DIR, "task6_nul.dat"), "wb") as f:
+            f.write(b"SQLite format 3\x00\x01")
+        html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6_nul.dat"}))))
+        if "Cannot display binary file" not in html or 'href="./download?path=.&amp;file=task6_nul.dat"' not in html:
+            print("  ERROR: a file containing NUL bytes should be reported as binary, with a download link")
+            failed = True
+        # The Download button URL-encodes the file name, so "&" can't split the query
+        with open(os.path.join(SCRATCH_DIR, "task6 a&b.txt"), "w") as f:
+            f.write("hello")
+        html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6 a&b.txt"}))))
+        if 'href="./download?path=.&amp;file=task6%20a%26b.txt" class="download-button"' not in html:
+            print("  ERROR: the Download button should URL-encode the file name")
             failed = True
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "no_such_task6_file"}))))
         if "File not found" not in html:
@@ -1334,26 +1360,43 @@ def test_web_browse_download_handlers(my_predbat):
                 print(f"  ERROR: downloading {name} should be {content_type}, got {response.status} {response.content_type}")
                 failed = True
 
-        # html_download_file PermissionError branch: script the open failure rather than making one
-        # real with chmod 0 - as root a chmod-000 file still opens, and on Windows chmod raises
-        # nothing at all (the technique test_chat_tools.py's read_source test rejected for the same reason).
-        perm_path = os.path.join(SCRATCH_DIR, "task6_perm.txt")
-        with open(perm_path, "w") as f:
-            f.write("secret\n")
-        real_open = open
-        perm_real = os.path.realpath(perm_path)
+        # html_download_file streams through a real server: the body arrives intact with the attachment
+        # header, and a file aiohttp can't open becomes a 403 rather than an error page
+        async def fetch_downloads():
+            """Serve the download route and fetch one readable file and one that can't be opened."""
+            app = aiohttp_web.Application()
+            app.router.add_get("/download", web_iface.html_download_file)
+            client = TestClient(TestServer(app))
+            await client.start_server()
+            try:
+                ok = await client.get("/download", params={"path": ".", "file": "task6_big.log"})
+                ok_result = (ok.status, await ok.read(), ok.headers.get("Content-Disposition"))
+                # aiohttp would serve a .gz sibling in place of the named file to a gzip-accepting client
+                sidecar = await client.get("/download", params={"path": ".", "file": "task6.txt"}, headers={"Accept-Encoding": "gzip"})
+                ok_result += (await sidecar.read(),)
+                with patch("pathlib.Path.open", side_effect=PermissionError(13, "Permission denied")):
+                    denied = await client.get("/download", params={"path": ".", "file": "task6.txt"})
+                return ok_result, denied.status
+            finally:
+                await client.close()
 
-        def refusing_open(file, mode="r", *args, **kwargs):
-            """Refuse only the read of the permission-test file; everything else passes through."""
-            if os.path.realpath(str(file)) == perm_real:
-                raise PermissionError(13, "Permission denied")
-            return real_open(file, mode, *args, **kwargs)
-
-        with patch("builtins.open", new=refusing_open):
-            response = asyncio.run(web_iface.html_download_file(_FakeRequest(query={"path": ".", "file": "task6_perm.txt"})))
-            if response.status != 403:
-                print("  ERROR: downloading an unreadable file should be denied with 403")
-                failed = True
+        with open(os.path.join(SCRATCH_DIR, "task6.txt"), "rb") as f:
+            txt_body = f.read()
+        with gzip.open(os.path.join(SCRATCH_DIR, "task6.txt.gz"), "wb") as f:
+            f.write(b"stale sibling")
+        (ok_status, ok_body, ok_disposition, sidecar_body), denied_status = asyncio.run(fetch_downloads())
+        os.remove(os.path.join(SCRATCH_DIR, "task6.txt.gz"))
+        if sidecar_body != txt_body:
+            print(f"  ERROR: downloading task6.txt should send that file, not its .gz sibling, got {sidecar_body!r}")
+            failed = True
+        with open(os.path.join(SCRATCH_DIR, "task6_big.log"), "rb") as f:
+            big_body = f.read()
+        if ok_status != 200 or ok_body != big_body or ok_disposition != 'attachment; filename="task6_big.log"':
+            print(f"  ERROR: downloading a large file should stream it whole as an attachment, got {ok_status} {len(ok_body)} bytes {ok_disposition}")
+            failed = True
+        if denied_status != 403:
+            print(f"  ERROR: downloading an unreadable file should be denied with 403, got {denied_status}")
+            failed = True
     finally:
         os.chdir(old_cwd)
 
@@ -1399,14 +1442,18 @@ def test_web_override_handlers(my_predbat):
                 print(f"  ERROR: rate override {action!r} should set update_pending and clear plan_valid, got update_pending={my_predbat.update_pending} plan_valid={my_predbat.plan_valid}")
                 failed = True
 
-        # A non-numeric rate falls back to zero, and a missing rate too
-        for rate in ("abc", None):
-            form = {"time": valid_time, "action": "Set Import"}
+        # Every Set action rejects a missing, blank or non-finite value rather than storing 0, and changes nothing.
+        # Clear looks up the stored value, so it needs none, and an explicit 0 or negative is a real value.
+        rate_cases = [(action, rate, 400) for action in rate_actions if action.startswith("Set") for rate in ("abc", "", "nan", "inf", None)]
+        rate_cases += [("Clear Import", None, 200), ("Clear Import", "nan", 200), ("Set Import", "0", 200), ("Set Import", "-5", 200)]
+        for action, rate, expected in rate_cases:
+            form = {"time": valid_time, "action": action}
             if rate is not None:
                 form["rate"] = rate
+            my_predbat.update_pending = False
             response = asyncio.run(web_iface.html_rate_override(_FakeRequest(form=form)))
-            if response.status != 200:
-                print(f"  ERROR: rate override with rate={rate!r} should succeed, got {response.status}")
+            if response.status != expected or my_predbat.update_pending != (expected == 200):
+                print(f"  ERROR: rate override {action!r} with rate={rate!r} should return {expected}, got {response.status} update_pending={my_predbat.update_pending}")
                 failed = True
 
         # Unknown action, missing parameters, and an unparseable time string
@@ -1435,6 +1482,25 @@ def test_web_override_handlers(my_predbat):
             if not my_predbat.update_pending or my_predbat.plan_valid:
                 print(f"  ERROR: plan override {action!r} should set update_pending and clear plan_valid, got update_pending={my_predbat.update_pending} plan_valid={my_predbat.plan_valid}")
                 failed = True
+        # A batch is stored in one manual_select() per dropdown, so a re-plan can't start with only some of its slots
+        slots = [(web_iface.now_utc + timedelta(minutes=30 * step)).strftime("%a %H:%M") for step in range(1, 5)]
+        selected = lambda name: sorted(my_predbat.manual_times(name, update=False))
+        my_predbat.manual_select("manual_demand", "off")
+        with patch.object(my_predbat, "manual_select", wraps=my_predbat.manual_select) as select:
+            for action, times, expected_calls in (("Manual Charge", slots, 1), ("Manual Export", slots[1:3], 1), ("Clear", slots[2:], 2)):
+                select.reset_mock()
+                response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": ",".join(times), "action": action})))
+                if response.status != 200 or select.call_count != expected_calls:
+                    print(f"  ERROR: batch {action!r} should succeed with {expected_calls} selections, got {response.status} and {select.call_count}")
+                    failed = True
+                if action == "Manual Charge":
+                    minutes = selected("manual_charge")
+                elif action == "Manual Export" and (selected("manual_charge"), selected("manual_export")) != ([minutes[0], minutes[3]], minutes[1:3]):
+                    print(f"  ERROR: a batch export should move only its own slots out of charge, got charge={selected('manual_charge')} export={selected('manual_export')}")
+                    failed = True
+        if len(minutes) != 4 or (selected("manual_charge"), selected("manual_export"), selected("manual_demand")) != (minutes[:1], minutes[1:2], []):
+            print(f"  ERROR: a batch clear should clear only its own slots, got charge={selected('manual_charge')} export={selected('manual_export')} demand={selected('manual_demand')}")
+            failed = True
         # Rejected requests store nothing, so they must not request a re-plan
         my_predbat.update_pending = False
         my_predbat.plan_valid = True
@@ -1556,6 +1622,97 @@ def test_web_config_save_handlers(my_predbat):
         if status != 200 or "task6_text_key" in _load_scratch_apps_yaml()["pred_bat"]:
             print("  ERROR: a deletion should remove the key from apps.yaml")
             failed = True
+
+        # The save before the deletion is kept as the backup
+        with open("apps.yaml.backup", "r") as f:
+            if "task6_text_key" not in f.read():
+                print("  ERROR: a component save should back up apps.yaml first")
+                failed = True
+
+        def _save_editor(checksum, content):
+            """Post the modern editor's save and return its status and payload."""
+            response = asyncio.run(web_iface.html_api_apps_yaml_post(_FakeRequest(body={"content": content, "checksum": checksum})))
+            return response.status, json.loads(response.text)
+
+        def _apps_yaml():
+            """Return the scratch apps.yaml as it is on disk."""
+            with open("apps.yaml", "r") as f:
+                return f.read()
+
+        # The full editor saves with the checksum it loaded, and refuses once the file has changed on disk
+        opened = json.loads(asyncio.run(web_iface.html_api_apps_yaml(_FakeRequest())).text)
+        status, payload = _save_editor(opened["checksum"], "pred_bat:\r\n  db_days: 1\r\n")
+        if status != 200 or _apps_yaml() != "pred_bat:\n  db_days: 1\n":
+            print(f"  ERROR: an editor save should write the file, got {status} {payload}")
+            failed = True
+        status, _payload = _save_editor(opened["checksum"], "pred_bat:\n  db_days: 2\n")
+        if status != 409 or _apps_yaml() != "pred_bat:\n  db_days: 1\n":
+            print(f"  ERROR: an editor save over a changed file should 409 and leave it alone, got {status}")
+            failed = True
+        status, _payload = _save_editor(payload["checksum"], "pred_bat:\n  db_days: 3\n")
+        if status != 200:
+            print(f"  ERROR: a second save with the returned checksum should succeed, got {status}")
+            failed = True
+
+        # The classic editor saves through the same writer, so a full disk leaves its file whole too
+        def _save_classic(content):
+            """Post the classic editor's form and return where it redirects to."""
+            try:
+                asyncio.run(web_iface.html_apps_editor_post(_FakeRequest(form={"apps_content": content})))
+            except web_module.web.HTTPFound as redirect:
+                return redirect.location
+            return ""
+
+        location = _save_classic("pred_bat:\r\n  db_days: 5\r\n")
+        with open("apps.yaml.backup", "r") as f:
+            backup = f.read()
+        if "success=" not in str(location) or _apps_yaml() != "pred_bat:\n  db_days: 5\n" or backup != "pred_bat:\n  db_days: 3\n":
+            print(f"  ERROR: a classic editor save should write and back up apps.yaml, got {location} {_apps_yaml()!r} {backup!r}")
+            failed = True
+        with patch("utils.os.fsync", side_effect=OSError(28, "No space left on device")):
+            location = _save_classic("pred_bat:\n  db_days: 6\n")
+        if "error=" not in str(location) or _apps_yaml() != "pred_bat:\n  db_days: 5\n":
+            print(f"  ERROR: a full disk should leave the classic editor's apps.yaml as it was, got {location} {_apps_yaml()!r}")
+            failed = True
+        web_module.write_apps_yaml("pred_bat:\n  db_days: 3\n")
+
+        # A write that fails part-way leaves the file whole and no temporary file behind
+        with patch.object(web_module.os, "fsync", side_effect=OSError(28, "No space left on device")):
+            status, _payload = _save_editor(web_module.hashlib.md5(_apps_yaml().encode("utf-8")).hexdigest(), "pred_bat:\n  db_days: 4\n")
+        if status != 500 or _apps_yaml() != "pred_bat:\n  db_days: 3\n" or [name for name in os.listdir(".") if name.endswith(".tmp")]:
+            print(f"  ERROR: a full disk should leave apps.yaml as it was, got {status} {_apps_yaml()!r} {os.listdir('.')}")
+            failed = True
+
+        # The owner is kept, and not being allowed to set it doesn't stop the save
+        for refused in (None, PermissionError(1, "Operation not permitted")):
+            with patch.object(web_module.os, "chown", side_effect=refused) as chown:
+                web_module.write_apps_yaml("owned")
+            owner = os.stat("apps.yaml")
+            # The group goes first and by itself, as only root can set the owner
+            wanted = [(-1, owner.st_gid)] + ([] if refused else [(owner.st_uid, -1)])
+            if _apps_yaml() != "owned" or [call.args[1:] for call in chown.call_args_list] != wanted:
+                print(f"  ERROR: a save should keep the owner and group of apps.yaml, got {chown.call_args_list}")
+                failed = True
+
+        # Permissions are kept, a link still points at the same file, and a mounted file that can't be replaced is written in place
+        os.rename("apps.yaml", "real.yaml")
+        os.chmod("real.yaml", 0o640)
+        os.symlink("real.yaml", "apps.yaml")
+        web_module.write_apps_yaml("linked")
+        if not os.path.islink("apps.yaml") or _apps_yaml() != "linked" or os.stat("real.yaml").st_mode & 0o777 != 0o640:
+            print("  ERROR: a linked apps.yaml should keep its link and permissions")
+            failed = True
+        with patch.object(web_module.os, "replace", side_effect=OSError(16, "Device or resource busy")):
+            web_module.write_apps_yaml("mounted")
+        if _apps_yaml() != "mounted" or [name for name in os.listdir(".") if name.endswith(".tmp")]:
+            print("  ERROR: a mounted apps.yaml should be written in place")
+            failed = True
+        for refused in (PermissionError(13, "Permission denied"), OSError(30, "Read-only file system")):
+            with patch("utils.tempfile.NamedTemporaryFile", side_effect=refused):
+                web_module.write_apps_yaml(str(refused))
+            if _apps_yaml() != str(refused):
+                print(f"  ERROR: a writable apps.yaml in a folder that can't be written to should be written in place, got {_apps_yaml()!r}")
+                failed = True
     finally:
         os.chdir(old_cwd)
 
@@ -1636,8 +1793,6 @@ def test_web_api_handlers(my_predbat):
             return "not-a-dict"
         if arg == "car_charging_status":
             return "charging"
-        if arg == "car_charging_energy":
-            return "not-a-number"
         return saved_web_get_arg(arg, default=default, **kwargs)
 
     saved_web_get_arg = web_iface.get_arg
@@ -1647,10 +1802,11 @@ def test_web_api_handlers(my_predbat):
         for body, status in (
             ({"control": "mode", "value": "Control filled"}, 200),
             ({"control": "mode", "value": 5}, 400),
-            ({"control": "debug_enable", "value": True}, 200),
+            ({"control": "debug_enable", "value": True}, 400),
             ({"control": "set_read_only", "value": False}, 200),
+            ({"control": "set_status_notify", "value": False}, 200),
             ({"control": "active", "value": True}, 200),
-            ({"control": "debug_enable", "value": "on"}, 400),
+            ({"control": "set_read_only", "value": "on"}, 400),
             ({"control": "bogus", "value": 1}, 400),
         ):
             response = asyncio.run(web_iface.html_api_dashboard_control(_FakeRequest(body=body)))
@@ -1673,8 +1829,52 @@ def test_web_api_handlers(my_predbat):
         # html_api_get_status: the healthy payload, then a raising get_arg for the 500 path
         response = asyncio.run(web_iface.html_api_get_status(_FakeRequest()))
         payload = json.loads(response.text)
-        if response.status != 200 or "status" not in payload:
-            print(f"  ERROR: the status API should return 200 with a status field, got {response.status} {payload}")
+        if response.status != 200 or "status" not in payload or not isinstance(payload.get("status_notify"), bool):
+            print(f"  ERROR: the status API should return 200 with status and status_notify fields, got {response.status} {payload}")
+            failed = True
+        if "debug_enable" in payload:
+            print("  ERROR: the status API should no longer report debug_enable, which the modern interface does not read")
+            failed = True
+        # status_notify follows set_status_notify, which the test infra sets False; then stub it True
+        if payload.get("status_notify") is not False:
+            print(f"  ERROR: the status API's status_notify should follow set_status_notify (False), got {payload.get('status_notify')!r}")
+            failed = True
+        original_get_arg = web_iface.get_arg
+        web_iface.get_arg = lambda arg, default=None, **kwargs: True if arg == "set_status_notify" else original_get_arg(arg, default, **kwargs)
+        payload = json.loads(asyncio.run(web_iface.html_api_get_status(_FakeRequest())).text)
+        del web_iface.__dict__["get_arg"]
+        if payload.get("status_notify") is not True:
+            print(f"  ERROR: the status API's status_notify should follow set_status_notify (True), got {payload.get('status_notify')!r}")
+            failed = True
+
+        # healthy: is_running(), except that a start which hasn't finished its first run yet is unknown (None)
+        # rather than unhealthy, for a limited time. debug: the status sensor's attribute, always text.
+        now = datetime.now(timezone.utc)
+        for running, started_minutes, updated_minutes, expected in (
+            (True, 60, 1, True),
+            (False, 60, 1, False),  # A component died
+            (False, 5, 60, None),  # Just started, the status is from before the restart
+            (False, 5, None, None),  # Just started, no status yet
+            (False, 5, 1, False),  # Just started and this start's own run failed
+            (False, 20, 60, False),  # Started a while ago and never finished a run
+            (RuntimeError("is_running explosion"), 60, 1, False),
+        ):
+            attributes = {"last_updated": None if updated_minutes is None else (now - timedelta(minutes=updated_minutes)).strftime(TIME_FORMAT), "debug": None if running is True else "traceback"}
+            with patch.object(my_predbat, "is_running", side_effect=[running]), patch.object(my_predbat, "started_time", now - timedelta(minutes=started_minutes), create=True):
+                web_iface.get_state_wrapper = lambda entity_id=None, default=None, attribute=None, **kwargs: attributes.get(attribute, default) if entity_id == web_iface.prefix + ".status" else default
+                payload = json.loads(asyncio.run(web_iface.html_api_get_status(_FakeRequest())).text)
+                web_iface.get_state_wrapper = saved_gsw
+            if payload.get("healthy", "missing") is not expected:
+                print(f"  ERROR: healthy should be {expected} with is_running {running!r}, started {started_minutes} and updated {updated_minutes} minutes ago, got {payload.get('healthy', 'missing')!r}")
+                failed = True
+            if payload.get("debug") != ("" if running is True else "traceback"):
+                print(f"  ERROR: the status API should return the status sensor's debug text, got {payload.get('debug')!r}")
+                failed = True
+
+        from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
+
+        if payload.get("dev_build") is not (THIS_VERSION_DISPLAY != THIS_VERSION):
+            print(f"  ERROR: dev_build should be true only when the version carries a dev commit, got {payload.get('dev_build')!r} for {THIS_VERSION_DISPLAY!r}")
             failed = True
 
         def _raising_get_arg(arg, default=None, **kwargs):
@@ -1712,6 +1912,22 @@ def test_web_api_handlers(my_predbat):
                 elif expect_lines is not None and payload.get("returned_lines") != expect_lines:
                     print(f"  ERROR: the log API for {query} should return {expect_lines} lines, got {payload.get('returned_lines')}")
                     failed = True
+            # A poll returns only what follows the lines the client has, and doesn't classify the rest of the log
+            classified = []
+            saved_classify = web_module.classify_log_line
+            web_module.classify_log_line = lambda line: classified.append(line) or saved_classify(line)
+            try:
+                payload = json.loads(asyncio.run(web_iface.html_api_get_log(_FakeRequest(query={"filter": "all", "since": "3"}))).text)
+                polled = len(classified)
+                search = json.loads(asyncio.run(web_iface.html_api_get_log(_FakeRequest(query={"filter": "all", "since": "3", "search": "task6"}))).text)
+            finally:
+                web_module.classify_log_line = saved_classify
+            if [line["line_number"] for line in payload["lines"]] != [4, 5] or polled != 2:
+                print(f"  ERROR: a poll since line 3 should read and return lines 4 and 5 only, got {payload} after reading {polled}")
+                failed = True
+            if search["search_matches"] != 4 or [line["line_number"] for line in search["lines"]] != [4]:
+                print(f"  ERROR: a search poll should still count every match, got {search}")
+                failed = True
             response = asyncio.run(web_iface.html_api_get_log(_FakeRequest(query={"since": "abc"})))
             if response.status != 500:
                 print(f"  ERROR: an unparseable since parameter should 500, got {response.status}")
@@ -1772,6 +1988,33 @@ def test_web_api_handlers(my_predbat):
         payload = json.loads(asyncio.run(web_iface.html_api_plan_data(_FakeRequest(query={"newest_timestamp": "2026-12-05 01:00:00", "overrides_hash": plan_hash}))).text)
         if payload.get("unchanged") is not True or payload.get("overrides_hash") != plan_hash:
             print(f"  ERROR: a matching timestamp and hash should report unchanged, got {payload}")
+            failed = True
+
+        # One run publishes its plan twice with the same timestamp, and the second is still news
+        plan_state["plan"] = "task6 again"
+        payload = json.loads(asyncio.run(web_iface.html_api_plan_data(_FakeRequest(query={"newest_timestamp": "2026-12-05 01:00:00", "overrides_hash": plan_hash}))).text)
+        if payload.get("unchanged") is not False or payload["plan"]["plan"] != "task6 again":
+            print(f"  ERROR: a changed plan with the same timestamp should be sent, got {payload}")
+            failed = True
+        plan_hash = payload.get("overrides_hash")
+
+        # When the clocks go back a new plan's stamp sorts as text below the old one, but it is still news
+        plan_state["timestamp"] = "2026-10-25T01:05:00+0000"
+        payload = json.loads(asyncio.run(web_iface.html_api_plan_data(_FakeRequest(query={"newest_timestamp": "2026-10-25T01:55:00+0100", "overrides_hash": plan_hash}))).text)
+        if payload.get("unchanged") is not False:
+            print(f"  ERROR: a plan made after the clocks went back should be sent, got {payload}")
+            failed = True
+        # The classic page picks the newest stamp as text, so it sends the old one: that must not make every poll a redraw
+        plan_hash = payload.get("overrides_hash")
+        payload = json.loads(asyncio.run(web_iface.html_api_plan_data(_FakeRequest(query={"newest_timestamp": "2026-10-25T01:55:00+0100", "overrides_hash": plan_hash}))).text)
+        if payload.get("unchanged") is not True:
+            print(f"  ERROR: the same plan should not be sent again after the clocks went back, got {payload}")
+            failed = True
+
+        # The hash the classic page starts with matches, so its first poll doesn't redraw it either
+        page = asyncio.run(web_iface.html_plan_legacy(_FakeRequest())).text
+        if f'window.overridesHash = "{plan_hash}"' not in page:
+            print("  ERROR: the classic plan page should start with the hash of what it shows")
             failed = True
 
         def _no_state(entity_id=None, default=None, attribute=None, **kwargs):
@@ -1907,6 +2150,18 @@ def test_web_page_handlers(my_predbat):
         if "./entity?entity_id=" not in text:
             print(f"  ERROR: a $-attribute entity value should link to the entity page: {text[:200]}")
             failed = True
+        text = web_iface.render_type("task6_entity", "sensor.task6_thing$one$two", "")
+        if './entity?entity_id=sensor.task6_thing"' not in text:
+            print(f"  ERROR: a second $ in an entity value should not break the page: {text[:200]}")
+            failed = True
+        saved_resolve = web_iface.base.resolve_arg
+        for resolved, expected in (("sensor.task6_thing", "./entity?entity_id=sensor.task6_thing"), ([1, 2], "<table>"), (7, "7")):
+            web_iface.base.resolve_arg = lambda *args, resolved=resolved, **kwargs: resolved
+            text = web_iface.render_type("task6_braced", "{task6}", "")
+            if expected not in text:
+                print(f"  ERROR: a template that resolves to {resolved} should render as that value: {text[:200]}")
+                failed = True
+        web_iface.base.resolve_arg = saved_resolve
         web_iface.get_state_wrapper = saved_gsw
 
         # html_debug_apps: the masked download, the fail-closed guard on malformed YAML, and masked=0
@@ -1930,7 +2185,15 @@ def test_web_page_handlers(my_predbat):
             failed = True
 
         # html_dash_post: every control the legacy dashboard posts, then the raiser path
+        # debug_enable is an expert-mode config item, no longer a dashboard control, so a posted value is ignored
         form = {"mode": "Control filled", "debug_enable": "on", "set_read_only": "off", "active": "on", "unknown": "x"}
+        dash_writes = []
+
+        async def _record_write(entity_id, state, attributes=None):
+            """Record each entity the dashboard POST writes."""
+            dash_writes.append(entity_id)
+
+        web_iface.set_state_external = _record_write
         try:
             asyncio.run(web_iface.html_dash_post(_FakeRequest(form=form)))
             print("  ERROR: html_dash_post should redirect back to the dashboard")
@@ -1939,6 +2202,12 @@ def test_web_page_handlers(my_predbat):
             pass
         except Exception as e:
             print(f"  ERROR: html_dash_post raised {type(e).__name__}: {e}")
+            failed = True
+        finally:
+            del web_iface.__dict__["set_state_external"]
+        expected_writes = [f"select.{web_iface.prefix}_mode", f"switch.{web_iface.prefix}_set_read_only", f"switch.{web_iface.prefix}_active"]
+        if dash_writes != expected_writes:
+            print(f"  ERROR: html_dash_post should write only {expected_writes}, wrote {dash_writes}")
             failed = True
 
         async def _raiser(entity_id, state, attributes=None):
@@ -1987,6 +2256,9 @@ def test_web_page_handlers(my_predbat):
                 print(f"  ERROR: get_status_html raised {type(e).__name__}: {e}")
                 failed = True
                 continue
+            if "debug_enable" in text or "Debug Enable" in text:
+                print("  ERROR: the classic status table should no longer carry the debug_enable switch")
+                failed = True
             if status_text in ("Warn: task6 status",) and "Warn:" not in text:
                 print("  ERROR: a Warn status should render on the status page")
                 failed = True

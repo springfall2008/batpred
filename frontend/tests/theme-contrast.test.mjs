@@ -44,6 +44,11 @@ for (const [name, css] of [['light', light], ['dark', dark]]) {
     }
   })
 
+  test(`${name} text on the accent colour is readable`, () => {
+    const levels = [luminance(rgb(css, 'semantic-contrast')), luminance(rgb(css, 'current'))].sort((a, b) => b - a)
+    assert.ok((levels[0] + 0.05) / (levels[1] + 0.05) >= 4.5)
+  })
+
   test(`${name} warning and success text meet normal-text contrast on plain and tinted surfaces`, () => {
     for (const semantic of ['success', 'warning']) {
       for (const surface of ['bg', 'surface']) {
@@ -58,3 +63,20 @@ for (const [name, css] of [['light', light], ['dark', dark]]) {
     }
   })
 }
+
+test('accent buttons use the text colour made for the accent', () => {
+  const source = new URL('../src/', import.meta.url)
+  for (const file of fs.readdirSync(source, { recursive: true }).filter(name => name.endsWith('.css'))) {
+    for (const [rule] of fs.readFileSync(new URL(file, source), 'utf8').matchAll(/\{[^{}]*\}/g)) {
+      if (/background: var\(--color-(current|primary|charge)\)/.test(rule)) assert.doesNotMatch(rule, /[{;\s]color: (white|#fff)/, `${file}: ${rule}`)
+    }
+  }
+})
+
+test('forced colours mark what is selected, and a dialog keeps scrolling to itself', () => {
+  const read = file => fs.readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')
+  const forced = read('index.css').split('@media (forced-colors: active)')[1]
+  for (const selector of ["[aria-pressed='true']", "[aria-current='page']", ':checked']) assert.ok(forced.includes(selector), selector)
+  assert.match(forced, /Highlight/)
+  assert.match(read('components/Modal.css'), /::backdrop \{[^}]*overscroll-behavior: contain/)
+})

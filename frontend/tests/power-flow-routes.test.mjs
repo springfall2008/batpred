@@ -1,17 +1,15 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { test } from 'node:test'
-import ts from 'typescript'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
+import { runTs } from './load-ts.mjs'
+
 const source = fs.readFileSync(new URL('../src/utils/powerFlow.ts', import.meta.url), 'utf8')
-const module = { exports: {} }
-vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { module, exports: module.exports })
-const { resolvePowerFlow, getFlowDuration, gridToCarPath, pathEndPoint } = module.exports
+const { resolvePowerFlow, getFlowDuration, gridToCarPath, pathEndPoint } = runTs(source)
 
 test('outside-clamp overview route uses the configured grid and car points', () => {
   assert.equal(gridToCarPath({ x: 1430, y: 480 }, { x: 792, y: 870 }, { x: 1200, y: 700 }), 'M 1430 480 L 1470 480 L 1470 970 L 792 970 L 792 870')
@@ -91,12 +89,7 @@ test('dot speed increases with power and stays capped', () => {
 
 const require = createRequire(import.meta.url)
 function loadComponent(file, preference = 'off') {
-  const module = { exports: {} }
-  const compiled = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true }
-  }).outputText
-  vm.runInNewContext(compiled, {
-    module, exports: module.exports,
+  return runTs(fs.readFileSync(file, 'utf8'), {
     require(specifier) {
       if (specifier.endsWith('.css')) return {}
       if (specifier === '../hooks/useStoredState') return { useStoredState: () => [preference, () => {}] }
@@ -107,7 +100,6 @@ function loadComponent(file, preference = 'off') {
       return require(specifier)
     }
   })
-  return module.exports
 }
 const diagramFile = new URL('../src/components/SimplePowerFlow.tsx', import.meta.url).pathname
 function renderDiagram(data, preference, socBoundaries = { low: 20, medium: 50 }) {
@@ -118,10 +110,26 @@ test('battery icon uses configured SOC boundaries', () => {
   assert.match(renderDiagram(data, 'off', { low: 30, medium: 70 }), /simple-node-icon soc-medium/)
   assert.match(renderDiagram(data, 'off', { low: 60, medium: 80 }), /simple-node-icon soc-low/)
 })
+test('battery node shows a charge bolt instead of an arrow, grid keeps its arrow', () => {
+  const charging = renderDiagram({ ...data, grid_importing: true })
+  assert.match(charging, /simple-node-badge/)
+  assert.doesNotMatch(charging, /<\/tspan>1.0 kW/)
+  assert.match(charging, /↓ <\/tspan>400 W/)
+  const discharging = renderDiagram({ ...data, battery_charging: false, battery_discharging: true })
+  assert.doesNotMatch(discharging, /simple-node-badge/)
+  assert.doesNotMatch(discharging, /<\/tspan>1.0 kW/)
+  assert.match(discharging, /Battery: Discharging 1.0 kW, 55% full/)
+  assert.match(charging, /simple-node-caption" aria-hidden="true">Charging</)
+  assert.match(discharging, /simple-node-caption" aria-hidden="true">Discharging</)
+  const idle = renderDiagram({ ...data, battery_power: 5, battery_charging: false })
+  assert.doesNotMatch(idle, /simple-node-badge/)
+  assert.match(idle, /simple-node-caption" aria-hidden="true">Idle</)
+  assert.match(idle, /Battery: Idle 5 W/)
+})
 test('configured devices stay visible below 100 W and their dots stop', () => {
   const html = renderDiagram({ ...data, car: { ...data.car, power: 99 }, ashp: { power: 99 } })
   assert.match(html, /Car:  Idle/)
-  assert.match(html, /ASHP:  Idle/)
+  assert.match(html, /Heat pump:  Idle/)
   assert.match(html, /flow-car"><path[^>]+is-idle/)
   assert.match(html, /flow-heat-pump"><path[^>]+is-idle/)
   assert.doesNotMatch(html, /type="checkbox"[^>]*checked/)
@@ -131,7 +139,7 @@ test('configured devices stay visible below 100 W and their dots stop', () => {
 })
 test('optional nodes disappear and saved subtraction changes the home reading', () => {
   const minimal = renderDiagram({ ...data, car: { ...data.car, configured: false }, ashp: null })
-  assert.doesNotMatch(minimal, /aria-label="Car:|aria-label="ASHP:|Subtract heat pump/)
+  assert.doesNotMatch(minimal, /aria-label="Car:|aria-label="Heat pump:|Subtract heat pump/)
   const html = renderDiagram(data, 'on')
   assert.match(html, /Home:  900 W/)
   assert.match(html, /type="checkbox" role="switch" checked/)

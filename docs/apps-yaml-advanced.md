@@ -33,10 +33,15 @@ but for `apps.yaml` configuration items that can be a list such as **car_chargin
 
 ## Config validation retries
 
-`apps.yaml` is validated at startup and whenever its configuration changes. If a sensor you've mapped isn't populated yet at that exact moment
-(e.g. a slower-starting integration during a Home Assistant restart), Predbat reports a configuration error - correctly, at the time. If that
-sensor comes good on its own a few seconds later, Predbat automatically retries validation a few times, so a self-healed condition clears its
-own error status rather than needing a manual restart.
+`apps.yaml` is validated at startup, whenever its configuration changes, and on Predbat's periodic configuration refresh (every 8 hours).
+If a sensor you've mapped isn't populated yet at that exact moment (e.g. a slower-starting integration during a Home Assistant restart), Predbat
+reports a configuration error - correctly, at the time. If that sensor comes good on its own a few seconds later, Predbat automatically retries
+validation a few times, so a self-healed condition clears its own error status rather than needing a manual restart.
+
+If the error is still there once those quick retries are used up - for example a sensor that stays `unavailable` for several hours - Predbat keeps
+re-checking at a slower pace: every 15 minutes for the first hour, then hourly, until validation passes. The warning then clears by itself within
+an hour or so of the sensor recovering. Each re-check that still fails logs the validation errors again, so a sensor that stays broken adds a few
+log lines an hour. Once validation passes, Predbat stops re-checking.
 
 ```yaml
   validate_config_retries: 2
@@ -44,9 +49,10 @@ own error status rather than needing a manual restart.
 ```
 
 **validate_config_retries** sets how many times to retry after an initial validation failure - the default is 2. **validate_config_retry_minutes**
-sets how long to wait between each retry - the default is 1 minute. Retries only happen after a validation failure; a clean `apps.yaml` is never
-re-checked early. Set **validate_config_retries** to 0 to disable retries entirely and revert to the previous behaviour (a failed validation
-persists until the next restart or config change).
+sets how long to wait between each quick retry - the default is 1 minute. The slower 15-minute and hourly re-checks follow once the quick retries
+are used up. Retries only happen after a validation failure; a clean `apps.yaml` is never re-checked early. Set **validate_config_retries** to 0
+to disable retries entirely, including the slower re-checks (a failed validation then persists until the next restart, config change or
+8-hour configuration refresh).
 
 ## Workarounds
 
@@ -204,6 +210,9 @@ which must have an entry for each inverter:
     - 100
     - 98
 ```
+
+When Predbat configures your inverters by [discovery](discovery-catalogue.md) and an inverter reports its own reserve
+limit, that inverter gets the lower of its limit and your value. Other inverters keep your value.
 
 ### Savings Max Charge Slots
 
@@ -485,7 +494,7 @@ you can also set **latitude** and **longitude** in the alerts section of the `ap
 Events that match the given criteria will try to keep your battery at the percentage level specified by keep (default 100%) during the entire event period.
 This works by using a much stronger version of best_soc_keep but only for that time period.
 
-Your Predbat status will also have [Alert] in it during the alert time period and the triangle alert symbol will show on your HTML plan for the time period of the alert.
+During an active weather alert, Predbat adds `[Alert]` to its status and shows a cloud with lightning (&#127785;) beside the battery state of charge in each affected HTML plan slot.
 
 Predbat records details of any weather alerts in the entity **sensor.predbat_alertfeed_status** which has a state value of the textual description of the alert.  The entity has two attributes:
 
@@ -529,10 +538,10 @@ In the example above, the 'large' trigger will be set to On for the 1-hour perio
 For clarity the trigger is not set based on actual excess solar generation or export.<BR>
 It should also be recognised that this prediction could be wrong; there could be less solar generation or more house load than was predicted in the plan.
 
-If you wish to trigger activities based on Predbat charging or discharging the battery rather than spare solar energy you can instead use the following binary sensors in Home Assistant:
+You can also trigger Home Assistant automations based on how Predbat is controlling the battery.
 
 - **binary_sensor.predbat_charging** - Will be `On` when the home battery is inside a charge slot (either being charged or being held at a level).
 Note that this does include charge freeze slots where the discharge rate is set to zero without charging the battery.
 
-- **binary_sensor.predbat_exporting** - Will be `On` when the home battery is inside a force discharge slot. This does not include
-discharge freeze slots where the charge rate is set to zero to export excess solar only.
+- **binary_sensor.predbat_exporting** - Will be `On` when Predbat is executing an export, including Freeze Export.
+It is `Off` in read-only mode and during `Hold exporting`. Check battery power to see whether the battery is discharging.
