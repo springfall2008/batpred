@@ -1,4 +1,11 @@
-import type { Plan, PlanRow } from '../types/plan'
+import type { DebugSnapshot, Plan, PlanOverrides, PlanRow } from '../types/plan'
+
+/** For plans that can only be read. */
+export const EMPTY_OVERRIDES: PlanOverrides = {
+  manual_charge_times: [], manual_export_times: [], manual_freeze_charge_times: [],
+  manual_freeze_export_times: [], manual_demand_times: [], manual_import_rates: [],
+  manual_export_rates: [], manual_load_adjust: [], manual_soc: [], manual_soc_max: []
+}
 
 export type PlanView = 'plan' | 'yesterday' | 'baseline'
 
@@ -156,4 +163,25 @@ export function fitTableToWidth(scroll: Pick<HTMLElement, 'clientWidth' | 'scrol
   // The action menu and pop-ups sit inside the table, so they undo the zoom to stay readable
   table.style.setProperty('--plan-fit-zoom', String(zoom))
   return zoom
+}
+
+/**
+ * What a plan cell shows in each scenario, one line each starting with the expected one, or '' when they all read the same.
+ * valueOf turns a scenario's stored value into the one the cell shows.
+ */
+export function scenarioText(plan: Pick<Plan, 'scenario_fields' | 'scenario_names'>, row: Pick<PlanRow, 'scenarios'>, field: string, expected: number, format: (value: number) => string, valueOf: (value: number, scenario: string) => number = (value) => value): string {
+  const index = plan.scenario_fields?.indexOf(field) ?? -1
+  if (!row.scenarios || index < 0) return ''
+  const shown = format(expected)
+  const others = Object.entries(row.scenarios)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([scenario, values]) => ({ name: plan.scenario_names?.[scenario] ?? `PV${scenario}`, text: format(valueOf(values[index], scenario)) }))
+  if (others.every(({ text }) => text === shown)) return ''
+  return [`Expected ${shown}`, ...others.map(({ name, text }) => `${name} ${text}`)].join('\n')
+}
+
+/** The debug snapshot taken at a slot's start, if one was kept. Predbat stamps each with the start of its slot, so only an exact match (to the second) belongs to it. */
+export function debugSnapshotAt(snapshots: DebugSnapshot[], time: string): DebugSnapshot | null {
+  const start = Date.parse(time)
+  return snapshots.find((snapshot) => Math.abs(Date.parse(snapshot.timestamp) - start) <= 1000) ?? null
 }

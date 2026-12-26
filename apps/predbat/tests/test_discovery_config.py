@@ -442,6 +442,15 @@ def test_mixin_checker_warns_on_difference():
     assert len(checker_warnings(component.log_messages, "FakeCloud")) == 1, component.log_messages
 
 
+def test_mixin_checker_leaves_out_a_limited_setting():
+    """A device's own limit is not compared: the coordinator takes the lower of it and the user's value, per inverter."""
+    base, component, _ = site()
+    previous = component._legacy_bindings
+    component._legacy_bindings = lambda log=None: dict(previous(log), inverter_reserve_max=40)
+    base.args["inverter_reserve_max"] = [45, 40]
+    assert component.check_automatic_config([]) == [], component.log_messages
+
+
 def test_mixin_checker_inverter_without_a_slot():
     """An inverter discovery could give no slot is one Warn naming it, and the component's own check sees the others' slots."""
     serials = tuple("FAKE00000{}".format(index) for index in range(5))
@@ -606,6 +615,7 @@ def run_discovery_config_tests(my_predbat):
         test_mixin_manual_slot_kept,
         test_mixin_own_type_hand_slot_warns,
         test_mixin_checker_warns_on_difference,
+        test_mixin_checker_leaves_out_a_limited_setting,
         test_mixin_checker_inverter_without_a_slot,
         test_mixin_checker_never_raises,
         test_mixin_restart_with_nothing_reported,

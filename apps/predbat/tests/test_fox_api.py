@@ -8,6 +8,7 @@
 
 from datetime import datetime
 import asyncio
+import copy
 import time
 import pytz
 import aiohttp
@@ -8621,13 +8622,13 @@ def _fox_driven_mock(**detail):
 
 
 def test_fox_automatic_config_opts_in(my_predbat):
-    """automatic_config() opts in with no skipped or kept settings, files the report, and writes no arg."""
+    """automatic_config() opts in with no skipped settings and export_limit kept, files the report, and writes no arg."""
     print("**** test_fox_automatic_config_opts_in ****")
     fox = _fox_driven_mock()
     calls, refreshes = _fox_opt_in_recorder(fox)
     run_async(fox.automatic_config())
     # BATT001 has PV of its own, so PV-only devices are left out, as #2943 left them out
-    assert calls == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": False}], calls
+    assert calls == [{"skip_settings": (), "keep_user_settings": ("export_limit",), "include_pv_only": False}], calls
     assert refreshes == [1], refreshes
     assert fox.args_set == {}, fox.args_set
     print("PASS: Fox opts in to the coordinator")
@@ -8814,6 +8815,152 @@ def test_fox_checker_never_raises(my_predbat):
     return 0
 
 
+def _fox_export_site(my_predbat, apps_yaml=None, serials=("BATT001",), has_setting=True):
+    """A real FoxAPI configured through a real Coordinator with apps_yaml and one battery inverter per serial, each a copy of BATT001: (base, harness, fox)."""
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    base, harness, fox = _fox_on_coordinator(my_predbat)
+    base.args_from_apps_yaml = copy.deepcopy(apps_yaml or {})
+    base.args.update(copy.deepcopy(apps_yaml or {}))
+    fox.device_list = [dict(device_list[0], deviceSN=serial) for serial in serials]
+    fox.device_detail = {serial: dict(device_detail["BATT001"], deviceSN=serial) for serial in serials}
+    fox.device_settings = {serial: dict(device_settings["BATT001"]) for serial in serials}
+    if not has_setting:
+        for settings in fox.device_settings.values():
+            del settings["ExportLimit"]
+    run_async(fox.automatic_config())
+    assert base.args.get("inverter_type") == ["FoxCloud"] * len(serials), base.args.get("inverter_type")
+    return base, harness, fox
+
+
+def test_fox_export_limit_in_apps_yaml_wins(my_predbat):
+    """An export_limit apps.yaml gives wins over Fox's own: a single value as written, a list per slot, a slot it gives no value taking the inverter's."""
+    print("**** test_fox_export_limit_in_apps_yaml_wins ****")
+    own = {serial: "number.predbat_fox_{}_setting_exportlimit".format(serial.lower()) for serial in ("BATT001", "BATT002")}
+    one, two = ("BATT001",), ("BATT001", "BATT002")
+    cases = [
+        ("single value", one, {"export_limit": 3600}, 3600),
+        ("zero", one, {"export_limit": 0}, 0),
+        ("list", two, {"export_limit": [2000, 1600]}, [2000, 1600]),
+        ("zero in a list", two, {"export_limit": [0, 0]}, [0, 0]),
+        ("short list", two, {"export_limit": [2000]}, [2000, own["BATT002"]]),
+        ("None entry", two, {"export_limit": [None, 1600]}, [own["BATT001"], 1600]),
+        ("single value, two inverters", two, {"export_limit": 3600}, 3600),
+        ("nothing set", two, {}, [own["BATT001"], own["BATT002"]]),
+    ]
+    for name, serials, apps_yaml, expected in cases:
+        base, harness, fox = _fox_export_site(my_predbat, apps_yaml, serials=serials)
+        assert base.args.get("export_limit") == expected, "{}: {}".format(name, base.args.get("export_limit"))
+        harness.coordinator.configure()
+        assert base.args.get("export_limit") == expected, "{}, second pass: {}".format(name, base.args.get("export_limit"))
+    print("PASS: Fox keeps the user's export_limit")
+    return 0
+
+
+def test_fox_export_limit_without_the_setting(my_predbat):
+    """A Fox inverter with no ExportLimit setting keeps the user's value rather than the 99999 stand-in, which it gets only with none."""
+    print("**** test_fox_export_limit_without_the_setting ****")
+    base, harness, fox = _fox_export_site(my_predbat, {"export_limit": 3600}, has_setting=False)
+    assert base.args.get("export_limit") == 3600, base.args.get("export_limit")
+    base, harness, fox = _fox_export_site(my_predbat, has_setting=False)
+    assert base.args.get("export_limit") == [99999], base.args.get("export_limit")
+    print("PASS: Fox keeps the user's export_limit over the stand-in")
+    return 0
+
+
+def test_fox_checker_reports_a_kept_export_limit_as_info(my_predbat):
+    """A kept export_limit is one Info line per slot the user gave a value, never a Warn, and the options are not re-sent for it."""
+    print("**** test_fox_checker_reports_a_kept_export_limit_as_info ****")
+    two = ("BATT001", "BATT002")
+    for apps_value, kept in ((3600, ["export_limit[0]", "export_limit[1]"]), ([None, 0], ["export_limit[1]"]), (None, [])):
+        apps_yaml = {} if apps_value is None else {"export_limit": apps_value}
+        base, harness, fox = _fox_export_site(my_predbat, apps_yaml, serials=two)
+        assert fox.check_automatic_config([]) == [] and fox.check_automatic_config([]) == []
+        assert _fox_checker_warns(harness) == [], (apps_value, _fox_checker_warns(harness))
+        infos = [line for line in harness.log_lines if line.startswith("Info: Fox API: export_limit[")]
+        assert [line.split()[3] for line in infos] == kept, (apps_value, infos)
+        calls, _ = _fox_opt_in_recorder(fox)
+        fox._sync_automatic_options()
+        assert calls == [], calls
+    print("PASS: Fox checker reports a kept export_limit as Info")
+    return 0
+
+
+def test_fox_checker_export_limit_beside_a_manual_inverter(my_predbat):
+    """With a manual inverter in slot 0 the Fox one is slot 1: the checker reads apps.yaml at the slot, not at Fox's own index."""
+    print("**** test_fox_checker_export_limit_beside_a_manual_inverter ****")
+    manual = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.ge_charge_rate"]}
+    own = "number.predbat_fox_batt001_setting_exportlimit"
+    for given, live, lines in (([5000], [5000, own], []), ([5000, 3000], [5000, 3000], ["Info: Fox API: export_limit[1] keeps your apps.yaml value 3000"])):
+        base, harness, fox = _fox_on_coordinator(my_predbat)
+        apps_yaml = dict(manual, export_limit=given)
+        base.args_from_apps_yaml = copy.deepcopy(apps_yaml)
+        base.args.update(copy.deepcopy(apps_yaml))
+        device_list, device_detail, device_settings = _fox_discovery_devices()
+        fox.device_list = [device_list[0]]
+        fox.device_detail = {"BATT001": device_detail["BATT001"]}
+        fox.device_settings = {"BATT001": device_settings["BATT001"]}
+        run_async(fox.automatic_config())
+        assert base.args["inverter_type"] == ["GE", "FoxCloud"] and base.args["export_limit"] == live, (given, base.args["inverter_type"], base.args["export_limit"])
+        fox.check_automatic_config([])
+        assert [line for line in harness.log_lines if "export_limit" in line and line.startswith(("Info: Fox API", "Warn: Fox API"))] == lines, (given, harness.log_lines)
+    print("PASS: Fox checker reads apps.yaml at the slot")
+    return 0
+
+
+def test_fox_checker_single_export_limit_equal_to_the_inverters_own(my_predbat):
+    """A single value that equals an inverter's own reading still counts for every inverter: no Warn."""
+    print("**** test_fox_checker_single_export_limit_equal_to_the_inverters_own ****")
+    two = ("BATT001", "BATT002")
+    for value, has_setting in ((99999, False), ("number.predbat_fox_batt002_setting_exportlimit", True), ("number.predbat_fox_batt001_setting_exportlimit", True)):
+        base, harness, fox = _fox_export_site(my_predbat, {"export_limit": value}, serials=two, has_setting=has_setting)
+        assert fox.check_automatic_config([]) == [] and _fox_checker_warns(harness) == [], (value, _fox_checker_warns(harness))
+    print("PASS: Fox checker compares the value in force")
+    return 0
+
+
+def test_fox_checker_export_limit_logs_the_live_value(my_predbat):
+    """The kept line gives what is in use, not the apps.yaml text; a kept slot with no live value is a Warn."""
+    print("**** test_fox_checker_export_limit_logs_the_live_value ****")
+    base, harness, fox = _fox_export_site(my_predbat, {"export_limit": "re:(sensor.my_cap)"})
+    base.args["export_limit"] = "sensor.my_cap"
+    assert fox.check_automatic_config([]) == []
+    assert "Info: Fox API: export_limit[0] keeps your apps.yaml value sensor.my_cap" in harness.log_lines, harness.log_lines
+    base.args["export_limit"] = [None]
+    warnings = fox.check_automatic_config([])
+    assert len(warnings) == 1 and warnings[0].startswith("Warn: Fox API: discovery set export_limit[0] to None"), warnings
+    print("PASS: Fox checker logs the live export_limit")
+    return 0
+
+
+def test_fox_export_limit_list_outlives_a_late_or_returning_inverter(my_predbat):
+    """A second Fox inverter that joins late, or drops out of a report and returns, gets its own apps.yaml list entry, with no Warn."""
+    print("**** test_fox_export_limit_list_outlives_a_late_or_returning_inverter ****")
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    two = ("BATT001", "BATT002")
+
+    def report(fox, serials):
+        """Give fox one battery inverter per serial, each a copy of BATT001, and file its report."""
+        fox.device_list = [dict(device_list[0], deviceSN=serial) for serial in serials]
+        fox.device_detail = {serial: dict(device_detail["BATT001"], deviceSN=serial) for serial in serials}
+        fox.device_settings = {serial: dict(device_settings["BATT001"]) for serial in serials}
+        fox.refresh_discovery()
+
+    for start in (two[:1], two):
+        base, harness, fox = _fox_export_site(my_predbat, {"export_limit": [2000, 1600]}, serials=start)
+        for serials in (two[:1], two):
+            report(fox, serials)
+        assert base.args["export_limit"] == [2000, 1600], (start, base.args["export_limit"])
+        assert fox.check_automatic_config([]) == [] and _fox_checker_warns(harness) == [], _fox_checker_warns(harness)
+    base, harness, fox = _fox_export_site(my_predbat, {"export_limit": ["re:(sensor.no_such_cap)"]})
+    base.args["export_limit"] = [None]
+    harness.coordinator.configure()
+    assert base.args.get("export_limit") is None, "every entry unset, so no key: {}".format(base.args.get("export_limit"))
+    warnings = fox.check_automatic_config([])
+    assert len(warnings) == 1 and warnings[0].startswith("Warn: Fox API: discovery set export_limit[0] to None"), warnings
+    print("PASS: Fox keeps a late inverter's export_limit")
+    return 0
+
+
 def test_fox_include_pv_only_follows_the_previous_rule(my_predbat):
     """PV-only devices count only while some Fox battery inverter has no PV of its own (#2943), or when Fox drives no battery at all."""
     print("**** test_fox_include_pv_only_follows_the_previous_rule ****")
@@ -8856,9 +9003,9 @@ def test_fox_run_syncs_options_after_the_first_cycle(my_predbat):
     fox.device_list = [{"deviceSN": "TEST123"}]
     calls, _ = _fox_opt_in_recorder(fox)
     fox.refresh_discovery = lambda: None
-    fox.automatic_options = {"skip_settings": (), "keep_user_settings": (), "include_pv_only": False}
+    fox.automatic_options = {"skip_settings": (), "keep_user_settings": ("export_limit",), "include_pv_only": False}
     run_async(fox.run(120, first=False))
-    assert calls == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": True}], calls
+    assert calls == [{"skip_settings": (), "keep_user_settings": ("export_limit",), "include_pv_only": True}], calls
     run_async(fox.run(240, first=False))
     assert len(calls) == 1, calls
     print("PASS: run() re-sends changed options only")
@@ -9196,6 +9343,13 @@ def run_fox_api_tests(my_predbat):
         failed |= test_fox_checker_warns_on_double_counting(my_predbat)
         failed |= test_fox_checker_ignores_extra_pv_and_zero_stand_ins(my_predbat)
         failed |= test_fox_checker_never_raises(my_predbat)
+        failed |= test_fox_export_limit_in_apps_yaml_wins(my_predbat)
+        failed |= test_fox_export_limit_without_the_setting(my_predbat)
+        failed |= test_fox_checker_reports_a_kept_export_limit_as_info(my_predbat)
+        failed |= test_fox_checker_export_limit_beside_a_manual_inverter(my_predbat)
+        failed |= test_fox_checker_export_limit_logs_the_live_value(my_predbat)
+        failed |= test_fox_checker_single_export_limit_equal_to_the_inverters_own(my_predbat)
+        failed |= test_fox_export_limit_list_outlives_a_late_or_returning_inverter(my_predbat)
         failed |= test_fox_include_pv_only_follows_the_previous_rule(my_predbat)
         failed |= test_fox_pv_only_option_follows_the_devices(my_predbat)
         failed |= test_fox_run_syncs_options_after_the_first_cycle(my_predbat)

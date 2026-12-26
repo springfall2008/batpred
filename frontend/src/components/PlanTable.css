@@ -91,6 +91,11 @@
   background: color-mix(in srgb, var(--color-text) 4%, transparent);
 }
 
+/* Every other slot, over whatever colour its cells have; the current and picked slots keep their own */
+.plan-row:nth-child(even of .plan-row):not(.is-current, .is-batch-selected) td {
+  background-image: linear-gradient(color-mix(in srgb, var(--color-text) 5%, transparent) 0 0);
+}
+
 /*
  * Current Predbat slot.
  */
@@ -99,7 +104,7 @@
 }
 
 .plan-row.is-current td {
-  background: color-mix(in srgb, var(--color-current) 10%, var(--color-surface));
+  background: color-mix(in srgb, var(--color-row-tint) 10%, var(--color-surface));
 }
 
 .plan-row.is-current {
@@ -108,7 +113,7 @@
 
 .plan-row.is-current .plan-now-label {
   background: var(--color-current);
-  color: white;
+  color: var(--color-semantic-contrast);
 }
 
 /*
@@ -206,6 +211,13 @@
   align-items: flex-start;
 }
 
+.plan-rate-values .plan-rate-car {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--color-car);
+}
+
 .plan-soc {
   font-weight: 700;
   color: var(--color-text);
@@ -259,10 +271,10 @@
 }
 
 /*
- * Active charge.
+ * Active charge. Solid, so a striped or highlighted row does not make the label harder to read.
  */
 .plan-action-charge {
-  background: color-mix(in srgb, var(--color-charge) 15%, transparent);
+  background: color-mix(in srgb, var(--color-charge) 15%, var(--color-surface));
   color: var(--color-charge);
 }
 
@@ -271,7 +283,7 @@
  * but is deliberately visually quieter than active charging.
  */
 .plan-action-charge-secondary {
-  background: color-mix(in srgb, var(--color-charge) 8%, transparent);
+  background: color-mix(in srgb, var(--color-charge) 8%, var(--color-surface));
   color: var(--color-charge);
 }
 
@@ -279,7 +291,7 @@
  * Active export.
  */
 .plan-action-export {
-  background: color-mix(in srgb, var(--color-export) 15%, transparent);
+  background: color-mix(in srgb, var(--color-export) 15%, var(--color-surface));
   color: var(--color-export);
 }
 
@@ -287,7 +299,7 @@
  * Hold/freeze export.
  */
 .plan-action-export-secondary {
-  background: color-mix(in srgb, var(--color-export) 8%, transparent);
+  background: color-mix(in srgb, var(--color-export) 8%, var(--color-surface));
   color: var(--color-export);
 }
 
@@ -634,8 +646,8 @@
   margin-top: 0.3rem;
   padding: 0.45rem 0.5rem;
   border-radius: 5px;
-  background: color-mix(in srgb, #dc2626 10%, var(--color-surface));
-  color: #dc2626;
+  background: color-mix(in srgb, var(--color-danger) 10%, var(--color-surface));
+  color: var(--color-danger);
   font-size: 0.75rem;
   line-height: 1.35;
 }
@@ -662,7 +674,7 @@
 }
 
 .plan-table .plan-row.is-batch-selected td {
-  background: color-mix(in srgb, var(--color-primary) 16%, var(--color-surface));
+  background: color-mix(in srgb, var(--color-row-tint) 16%, var(--color-surface));
 }
 
 .plan-batch-check {
@@ -724,8 +736,8 @@ html:has(.plan-batch-bar),
   pointer-events: none;
 }
 
-/* The app's notices share the foot of the screen and would hide the bar's buttons */
-body:has(.plan-batch-bar) :is(.plan-calculating-overlay.is-non-blocking, .api-error-notice) {
+/* The app's notices share the foot of the screen and would hide the bar's buttons or a failed save */
+body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non-blocking, .api-error-notice) {
   top: 4.5rem;
   bottom: auto;
 }
@@ -775,6 +787,18 @@ body:has(.plan-batch-bar) :is(.plan-calculating-overlay.is-non-blocking, .api-er
 .plan-batch-actions .plan-batch-cancel {
   border-color: transparent;
   color: var(--color-text-muted);
+}
+
+.plan-save-error {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  left: 1rem;
+  z-index: 100;
+  width: fit-content;
+  max-width: 32rem;
+  margin: 0 auto;
+  border: 1px solid var(--color-danger);
 }
 
 .plan-batch-bar .plan-action-menu-error {
@@ -862,6 +886,17 @@ body:has(.plan-batch-bar) :is(.plan-calculating-overlay.is-non-blocking, .api-er
   box-shadow: 0 10px 30px color-mix(in srgb, var(--color-text) 20%, transparent);
 }
 
+.plan-cell-popover form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.plan-cell-popover form + form {
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--color-border);
+}
+
 .plan-cell-popover label {
   display: flex;
   flex-direction: column;
@@ -924,7 +959,9 @@ body:has(.plan-batch-bar) :is(.plan-calculating-overlay.is-non-blocking, .api-er
 }
 
 .plan-rate-error {
-  color: #dc2626;
+  color: var(--color-danger);
+  font-weight: 400;
+  white-space: normal;
   font-size: 0.75rem;
   line-height: 1.35;
 }
@@ -967,6 +1004,22 @@ body:has(.plan-batch-bar) :is(.plan-calculating-overlay.is-non-blocking, .api-er
   background: currentColor;
 }
 
+.plan-table .plan-scenario-tooltip {
+  white-space: pre-line;
+}
+
+.plan-snapshot a {
+  color: var(--color-current);
+  white-space: nowrap;
+}
+
+.plan-target-maximum {
+  color: var(--color-text-muted);
+  font-size: 0.7rem;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
 .plan-car-value {
   display: inline-flex;
   align-items: center;
@@ -997,6 +1050,11 @@ body:has(.plan-batch-bar) :is(.plan-calculating-overlay.is-non-blocking, .api-er
  */
 @media (hover: none) {
   .plan-action-tooltip {
+    display: none;
+  }
+
+  /* A tap on the load value opens its editor, so don't open the scenario tip over it too. */
+  .plan-load-button .plan-scenario-tooltip {
     display: none;
   }
 }
@@ -1074,6 +1132,7 @@ body:has(.plan-batch-bar) :is(.plan-calculating-overlay.is-non-blocking, .api-er
     width: auto;
     max-width: none;
     max-height: calc(100vh - var(--plan-mobile-keyboard-offset, 0px));
+    overflow-y: auto;
     padding: 0.8rem;
     padding-bottom: max(0.8rem, env(safe-area-inset-bottom));
     border-radius: 1rem 1rem 0 0;

@@ -215,6 +215,11 @@
   user-select: none;
 }
 
+/* Notices sit above the open phone menu, but with the page inert a tap on one would go through to the menu's links */
+.app-content[inert] .api-error-notice {
+  visibility: hidden;
+}
+
 /*
  * Full-screen software-update blocker.
  *

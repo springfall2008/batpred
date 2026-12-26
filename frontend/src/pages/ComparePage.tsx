@@ -16,8 +16,8 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faRotate, faScaleBalanced } from '@fortawesome/free-solid-svg-icons'
 
 import PlanTable from '../components/PlanTable'
-import type { SocBoundaries } from '../utils/plan'
-import type { Plan, PlanOverrides } from '../types/plan'
+import { EMPTY_OVERRIDES, type SocBoundaries } from '../utils/plan'
+import type { Plan } from '../types/plan'
 import { formatMajorCurrency } from '../utils/currency'
 import { toChartPoints, type ChartPoint } from '../utils/batteryChart'
 import { formatChartTimestamp } from '../utils/chartZoom'
@@ -60,16 +60,11 @@ type CompareData = {
   show_carbon: boolean
   actual: Record<string, number>
   actual_no_car: Record<string, number>
+  problems: string[]
   tariffs: TariffComparison[]
 }
 
 const colours = ['#2563eb', '#f59e0b', '#059669', '#dc2626', '#7c3aed', '#0891b2', '#db2777', '#65a30d']
-const emptyOverrides: PlanOverrides = {
-  manual_charge_times: [], manual_export_times: [], manual_freeze_charge_times: [],
-  manual_freeze_export_times: [], manual_demand_times: [], manual_import_rates: [],
-  manual_export_rates: [], manual_load_adjust: [], manual_soc: []
-}
-
 function value(value: number | null, suffix = '') {
   return value === null || value === undefined ? '—' : `${value.toFixed(2)}${suffix}`
 }
@@ -190,7 +185,18 @@ export default function ComparePage({ socBoundaries }: { socBoundaries?: SocBoun
 
       {error && <div className="compare-message is-error" role="alert">Unable to update comparisons: {error}</div>}
       {!data && !error && <div className="compare-message">Loading tariff comparisons…</div>}
-      {data && !data.configured && <div className="compare-message">No tariffs are configured. Add entries to <code>compare_list</code> in apps.yaml.</div>}
+      {data && !data.configured && !data.problems.length && (
+        <div className="compare-message">
+          No tariffs are configured. Add entries to <code>compare_list</code> in apps.yaml. See <a href="https://springfall2008.github.io/batpred/compare/" target="_blank" rel="noopener noreferrer">Comparing Energy Tariffs</a> for how to set them up.
+        </div>
+      )}
+      {data && data.problems.length > 0 && (
+        <div className="compare-message is-warning">
+          <strong>Skipped tariffs</strong>
+          <p>These entries can't be compared until they are fixed in apps.yaml:</p>
+          <ul>{data.problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>
+        </div>
+      )}
       {data?.configured && !data.ready && <div className="compare-message">No comparison results yet. Select Compare now to create them.</div>}
 
       {data?.ready && (
@@ -198,7 +204,7 @@ export default function ComparePage({ socBoundaries }: { socBoundaries?: SocBoun
           <div className="compare-table-card">
             <div className="compare-table-scroll"><table><thead><tr>
               <th>Tariff</th><th>True cost</th><th>Forecast cost</th><th>10% case</th><th>7-day average</th><th>Import</th><th>Export</th><th>Final battery</th>
-              {data.show_iboost && <th>iBoost</th>}{data.show_carbon && <th>CO₂</th>}<th>Result</th>
+              {data.show_iboost && <th>iBoost</th>}{data.show_carbon && <th>CO₂</th>}<th>Last compared</th><th>Result</th>
             </tr></thead><tbody>{data.tariffs.map((tariff) => (
               <tr key={tariff.id} className={tariff.best ? 'is-best' : ''}>
                 <th><a href={`#compare-${tariff.id}`}>{tariff.name}</a><small>{tariff.id}</small></th>
@@ -208,6 +214,7 @@ export default function ComparePage({ socBoundaries }: { socBoundaries?: SocBoun
                 <td>{tariff.average7 === null ? '—' : `${formatMajorCurrency(tariff.average7, data.currency_symbol, data.currency_code)} (${tariff.average_days}d)`}</td>
                 <td>{value(tariff.import_kwh, ' kWh')}</td><td>{value(tariff.export_kwh, ' kWh')}</td><td>{value(tariff.soc, ' kWh')}</td>
                 {data.show_iboost && <td>{value(tariff.final_iboost, ' kWh')}</td>}{data.show_carbon && <td>{value(tariff.final_carbon_g, ' g')}</td>}
+                <td>{tariff.date ? tariff.date.slice(0, 16) : '—'}</td>
                 <td><span className="compare-badges">{tariff.best && <b>Best</b>}{tariff.existing && <i>Current</i>}</span></td>
               </tr>
             ))}</tbody></table></div>
@@ -221,7 +228,7 @@ export default function ComparePage({ socBoundaries }: { socBoundaries?: SocBoun
           <div className="compare-plans">{data.tariffs.map((tariff) => (
             <details id={`compare-${tariff.id}`} key={tariff.id} open={tariff.best}>
               <summary>{tariff.name}{tariff.best && <span>Best result</span>}</summary>
-              {tariff.plan ? <PlanTable plan={tariff.plan} overrides={emptyOverrides} debugEnabled={false} readOnly onOverrideSubmitted={() => {}} socBoundaries={socBoundaries} /> : <p>No detailed plan is available yet.</p>}
+              {tariff.plan ? <PlanTable plan={tariff.plan} overrides={EMPTY_OVERRIDES} debugEnabled={false} readOnly onOverrideSubmitted={() => {}} socBoundaries={socBoundaries} /> : <p>No detailed plan is available yet.</p>}
             </details>
           ))}</div>
         </>

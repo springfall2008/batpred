@@ -383,6 +383,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.validate_config_slow_retries_done = 0
         self.ha_interface = None
         self.num_cars = 0
+        # When the car plan was last published (the cycle's start), for a charger whose car number has just changed
+        self.car_plan_published = None
         # Set from apps.yaml by get_car_charging_planned(); defaults here so the web UI can read them before the first fetch
         self.car_charging_planned_response = list(CAR_CHARGING_PLANNED_RESPONSE)
         self.car_charging_now_response = list(CAR_CHARGING_NOW_RESPONSE)
@@ -620,7 +622,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # One replan may take a same-cost plan once a run becomes boosted (should_replace_plan)
         self.io_confirmed_tiebreak = False
         # The next replan takes the new plan over the incumbent, set when a dispatch is cancelled (dynamic_load_car_check)
+        # or the supplier withdraws one the plan charges in (io_dispatch_withdrawn_update)
         self.plan_replace_forced = False
+        # Last cycle's dispatch minutes and the midnight they count from (io_dispatch_withdrawn_update)
+        self.io_dispatch_minutes_prev = None
         # Target % of the charge running when the planner started, kept by optimise_charge_limit (calculate_plan)
         self.charge_keep_target = None
         # Repeated Intelligent slot lists are logged briefly between full logs (rate_add_io_slots)
@@ -832,6 +837,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.rate_import_pre_saving = {}
         self.rate_export = {}
         self.rate_export_replicated = {}
+        # minute -> (low, high) price range from the rate sources, on the minutes it still applies to (rate_band.py)
+        self.rate_import_band = {}
+        self.rate_export_band = {}
         self.rate_export_saving_minutes = set()
         self.rate_export_pre_saving = {}
         self.rate_slots = []
@@ -2705,6 +2713,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         auto-configuration. Headless hosts can disable timer-based validation retries and use
         the returned validation result. Plan restoration stays explicit, after host policy.
         """
+        # Before the settings are registered, as the car ones are offered only when there is a car
+        self.count_wired_car()
         self.load_user_config(quiet=quiet, register=True)
         if before_validate is not None:
             before_validate(self)

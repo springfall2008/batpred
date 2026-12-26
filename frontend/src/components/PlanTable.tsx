@@ -1,5 +1,5 @@
 import Popup from './Popup'
-import { Fragment, useEffect, useId, useLayoutEffect, useState, useRef, type CSSProperties } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useState, useRef, type CSSProperties, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
@@ -16,6 +16,7 @@ import {
   faClock,
   faCloudBolt,
   faCrosshairs,
+  faDownload,
   faGaugeSimpleHigh,
   faFlag,
   faHouse,
@@ -33,7 +34,7 @@ import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 import NordPoolIcon from './NordPoolIcon'
 import { getRateSource } from './rateSource'
 
-import type { Plan, PlanOverrides } from '../types/plan'
+import type { DebugSnapshot, Plan, PlanOverrides } from '../types/plan'
 import { formatMajorCurrency, formatTwoDecimals, resolveCurrencySymbols } from '../utils/currency'
 import { parseNumberInput } from '../utils/numberInput'
 import { formatPlanTime, planDateKey, resolvePlanTimeZone } from '../utils/planTime'
@@ -45,8 +46,10 @@ import {
   DEFAULT_SOC_BOUNDARIES,
   getSocColour,
   pastSlotClickOpensExplanation,
+  debugSnapshotAt,
   fitTableToWidth,
   pickBatchSlot,
+  scenarioText,
   slotStarts,
   OVERRIDE_LIMIT_MS,
   type ActionType,
@@ -92,6 +95,8 @@ type PlanTableProps = {
   onOverrideSubmitted: () => void
   /** Battery colour boundaries from UI Settings; the theme defaults when absent. */
   socBoundaries?: SocBoundaries
+  /** Retained debug history, linked from the slots it was taken in (the History view) */
+  debugSnapshots?: DebugSnapshot[]
 }
 
 type PlanRow = Plan['rows'][number]
@@ -244,18 +249,35 @@ type CellEditorOptions = {
   onToggle: () => void
   onClose: () => void
   onOverrideSubmitted: () => void
+  /** A save failed after its box was closed, so the box cannot show the error. */
+  onSaveFailed: (message: string) => void
   /** What a failed save could not update, for the error message. */
   subject: string
 }
 
+/** Closing a box drops keyboard focus to the page, so give it back to the button that opened it. */
+function returnFocus(control?: Element | null) {
+  // Someone typing elsewhere in Home Assistant, outside this frame, must keep the keyboard
+  if (!document.hasFocus()) return
+  const active = document.activeElement
+  // Saving disables the box's buttons, which has already dropped focus to the page
+  if (active === document.body || control?.contains(active)) control?.querySelector('button')?.focus({ preventScroll: true })
+}
+
 /** Open, close and save behaviour shared by the rate, load and target boxes. */
-function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject }: CellEditorOptions) {
+function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, onSaveFailed, subject }: CellEditorOptions) {
   const [value, setValue] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const controlRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const openRef = useRef(open)
+  const errorId = useId()
+
+  // A failed save disabled the input, which dropped keyboard focus to the page
+  useEffect(() => {
+    if (error && document.hasFocus() && document.activeElement === document.body) inputRef.current?.focus()
+  }, [error])
 
   useEffect(() => {
     openRef.current = open
@@ -272,6 +294,7 @@ function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverr
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
+        returnFocus(controlRef.current)
         onClose()
       }
     }
@@ -305,8 +328,8 @@ function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverr
     inputRef.current?.focus()
   }
 
-  /** Predbat calls the value "rate" for every kind of override. */
-  async function sendOverride(action: string, rate: number) {
+  /** Predbat calls the value "rate" for every kind of override. An error names what was being changed. */
+  async function sendOverride(action: string, rate: number, changing = subject) {
     setSaving(true)
     setError(null)
 
@@ -325,7 +348,10 @@ function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverr
       }
 
       // onClose() closes whichever box is open, and another may have been opened during the save
-      if (openRef.current) onClose()
+      if (openRef.current) {
+        returnFocus(controlRef.current)
+        onClose()
+      }
 
       /*
        * App immediately refreshes status.
@@ -335,19 +361,38 @@ function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverr
       onOverrideSubmitted()
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
-      setError(`Unable to update ${subject}: ${message}`)
+      setError(`Unable to update ${changing}: ${message}`)
+      if (!openRef.current) onSaveFailed(`Unable to update ${changing}: ${message}`)
     } finally {
       setSaving(false)
     }
   }
 
-  return { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride }
+  // Ties the message to the input it is about
+  const inputErrorProps = error ? { 'aria-invalid': true, 'aria-describedby': errorId } : {}
+
+  return { value, setValue, saving, error, setError, errorId, inputErrorProps, controlRef, inputRef, toggleEditor, sendOverride }
 }
+
+/** A plan value with a tip giving it in each scenario. Without a difference to show it is just the value. */
+function ScenarioValue({ tip, children }: { tip: string; children: ReactNode }) {
+  if (!tip) return children
+  return (
+    <span className="plan-scenario-value">
+      {children}
+      <Popup passive className="plan-scenario-tooltip">{tip}</Popup>
+    </span>
+  )
+}
+
+const formatEnergy = (value: number) => `${value.toFixed(2)} kWh`
 
 type RateCellProps = {
   row: PlanRow
   timezone?: string
   type: RateType
+  /** Show the car's own import rate where it differs from the house's */
+  showCarRate?: boolean
   overrides: PlanOverrides
   isPast: boolean
   /** While batch selecting, the row's click picks the slot, so this button leaves the Tab order */
@@ -355,6 +400,7 @@ type RateCellProps = {
   debugEnabled: boolean
   currencyMinor: string
   onOverrideSubmitted: () => void
+  onSaveFailed: (message: string) => void
   open: boolean
   onToggle: () => void
   onClose: () => void
@@ -364,12 +410,14 @@ function RateCell({
   row,
   timezone,
   type,
+  showCarRate = false,
   overrides,
   isPast,
   batching,
   debugEnabled,
   currencyMinor,
   onOverrideSubmitted,
+  onSaveFailed,
   open,
   onToggle,
   onClose
@@ -387,10 +435,12 @@ function RateCell({
 
   const isPredicted = adjustType === 'future'
 
-  const rateLabel = `${type} rate ${formatTwoDecimals(rate)} ${currencyMinor} per kWh`
+  const carRate = showCarRate && type === 'import' && row.rate_split && typeof row.car_rate === 'number' ? row.car_rate : null
 
-  const { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
-    row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject: 'rate'
+  const rateLabel = `${type} rate ${formatTwoDecimals(rate)} ${currencyMinor} per kWh${carRate === null ? '' : `, car rate ${formatTwoDecimals(carRate)} ${currencyMinor} per kWh`}`
+
+  const { value, setValue, saving, error, setError, errorId, inputErrorProps, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
+    row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, onSaveFailed, subject: 'rate'
   })
   const predictedPointerType = useRef('')
   const predictedHelpId = useId()
@@ -504,6 +554,14 @@ function RateCell({
                 {formatTwoDecimals(adjustedRate)}{currencyMinor} with loss
               </small>
             )}
+
+            {carRate !== null && (
+              <small className="plan-rate-car" title="Car rate (differs from the house rate above)">
+                {row.car_rate_color && <span className="plan-value-indicator" style={{ backgroundColor: row.car_rate_color }} aria-hidden="true" />}
+                <FontAwesomeIcon icon={faCar} aria-hidden="true" />
+                <span>{formatTwoDecimals(carRate)}{currencyMinor}</span>
+              </small>
+            )}
           </span>
 
           {override && (
@@ -532,6 +590,7 @@ function RateCell({
                   value={value}
                   onChange={(event) => setValue(event.target.value)}
                   ref={inputRef}
+                  {...inputErrorProps}
                   disabled={saving}
                 />
 
@@ -557,7 +616,7 @@ function RateCell({
             )}
 
             {error && (
-              <div className="plan-rate-error" role="alert">
+              <div id={errorId} className="plan-rate-error" role="alert">
                 {error}
               </div>
             )}
@@ -570,6 +629,7 @@ function RateCell({
 
 type LoadCellProps = {
   row: PlanRow
+  scenarioTip: string
   timezone?: string
   overrides: PlanOverrides
   isPast: boolean
@@ -580,10 +640,12 @@ type LoadCellProps = {
   onToggle: () => void
   onClose: () => void
   onOverrideSubmitted: () => void
+  onSaveFailed: (message: string) => void
 }
 
 function LoadCell({
   row,
+  scenarioTip,
   timezone,
   overrides,
   isPast,
@@ -592,11 +654,12 @@ function LoadCell({
   open,
   onToggle,
   onClose,
-  onOverrideSubmitted
+  onOverrideSubmitted,
+  onSaveFailed
 }: LoadCellProps) {
   const override = (overrides.manual_load_adjust ?? []).find((item) => item.minutes === row.slot_minute) ?? null
-  const { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
-    row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject: 'load forecast'
+  const { value, setValue, saving, error, setError, errorId, inputErrorProps, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
+    row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, onSaveFailed, subject: 'load forecast'
   })
 
   async function setLoad(event: React.FormEvent) {
@@ -629,7 +692,7 @@ function LoadCell({
             {row.load_forecast > 0 && row.load_color && (
               <span className="plan-value-indicator" style={{ backgroundColor: row.load_color }} aria-hidden="true" />
             )}
-            <span>{row.load_forecast.toFixed(2)}</span>
+            <ScenarioValue tip={scenarioTip}><span>{row.load_forecast.toFixed(2)}</span></ScenarioValue>
           </span>
 
           {override && <span className="plan-rate-manual-dot" title="Manual load override" aria-hidden="true" />}
@@ -654,6 +717,7 @@ function LoadCell({
                   value={value}
                   onChange={(event) => setValue(event.target.value)}
                   ref={inputRef}
+                  {...inputErrorProps}
                   disabled={saving}
                 />
 
@@ -669,7 +733,7 @@ function LoadCell({
               </button>
             )}
 
-            {error && <div className="plan-rate-error" role="alert">{error}</div>}
+            {error && <div id={errorId} className="plan-rate-error" role="alert">{error}</div>}
           </form>
         )}
       </div>
@@ -689,6 +753,7 @@ type TargetCellProps = {
   onToggle: () => void
   onClose: () => void
   onOverrideSubmitted: () => void
+  onSaveFailed: (message: string) => void
 }
 
 function TargetCell({
@@ -701,13 +766,19 @@ function TargetCell({
   open,
   onToggle,
   onClose,
-  onOverrideSubmitted
+  onOverrideSubmitted,
+  onSaveFailed
 }: TargetCellProps) {
-  const { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
-    row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject: 'target SOC'
+  const { value, setValue, saving, error, setError, errorId, inputErrorProps, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
+    row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, onSaveFailed, subject: 'target SOC'
   })
 
   const override = overrides.manual_soc.find((item) => item.minutes === row.slot_minute) ?? null
+
+  const maximum = overrides.manual_soc_max.find((item) => item.minutes === row.slot_minute) ?? null
+  const [maxValue, setMaxValue] = useState('')
+  // The box an error and the focus after it belong to, as both save through the same hook
+  const [maxFailed, setMaxFailed] = useState(false)
 
   const plannedTarget = row.state_target?.trim() ? Number(row.state_target) : null
 
@@ -721,6 +792,7 @@ function TargetCell({
 
   async function setTarget(event: React.FormEvent) {
     event.preventDefault()
+    setMaxFailed(false)
 
     const target = parseNumberInput(value)
 
@@ -738,7 +810,32 @@ function TargetCell({
       return
     }
 
+    setMaxFailed(false)
     await sendOverride('Clear SOC', override.target)
+  }
+
+  async function setMaximum(event: React.FormEvent) {
+    event.preventDefault()
+    setMaxFailed(true)
+
+    const target = parseNumberInput(maxValue)
+
+    if (target === null || target < 0 || target > 100) {
+      setError('Enter a maximum between 0 and 100%.')
+
+      return
+    }
+
+    await sendOverride('Set SOC Max', target, 'maximum SOC')
+  }
+
+  async function clearMaximum() {
+    if (!maximum) {
+      return
+    }
+
+    setMaxFailed(true)
+    await sendOverride('Clear SOC Max', maximum.target, 'maximum SOC')
   }
 
   const action = getActionType(row.state)
@@ -757,12 +854,16 @@ function TargetCell({
       <div ref={controlRef} className="plan-target-control">
         <button
           type="button"
-          className={['plan-target-button', override ? 'is-manual' : ''].filter(Boolean).join(' ')}
+          className={['plan-target-button', override || maximum ? 'is-manual' : ''].filter(Boolean).join(' ')}
           tabIndex={batching ? -1 : undefined}
           // Without a target, the slot's predicted SOC is a useful starting point.
-          onClick={() => toggleEditor(displayedTarget ?? row.soc_percent)}
+          onClick={() => {
+            setMaxFailed(false)
+            setMaxValue(String(maximum?.target ?? row.soc_percent))
+            toggleEditor(displayedTarget ?? row.soc_percent)
+          }}
           aria-disabled={isPast}
-          aria-label={`Target SOC ${displayedTarget !== null ? `${displayedTarget}%` : 'not set'}${override ? ', manually overridden' : ''}`}
+          aria-label={`Target SOC ${displayedTarget !== null ? `${displayedTarget}%` : 'not set'}${override ? ', manually overridden' : ''}${maximum ? `, maximum ${maximum.target}%` : ''}`}
         >
           <span>{displayedTarget !== null ? `${displayedTarget}%` : '—'}</span>
 
@@ -775,57 +876,110 @@ function TargetCell({
           {override && (
             <span className="plan-target-manual-dot" title="Manual SOC target" aria-hidden="true" />
           )}
+
+          {maximum && (
+            <small className="plan-target-maximum" title="Manual maximum SOC">max {maximum.target}%</small>
+          )}
         </button>
 
         {open && !isPast && (
-          <form className="plan-cell-popover" onSubmit={setTarget}>
+          <div className="plan-cell-popover">
             <div className="plan-cell-popover-title">
-              {formatTime(row.time, timezone)} target override
+              {formatTime(row.time, timezone)} SOC override
             </div>
 
-            <label>
-              <span>Target SOC</span>
+            <form onSubmit={setTarget}>
+              <label>
+                <span>Target SOC</span>
 
-              <div className="plan-target-input">
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="1"
-                  inputMode="numeric"
-                  value={value}
-                  onChange={(event) => setValue(event.target.value)}
-                  ref={inputRef}
-                  disabled={saving}
-                />
+                <div className="plan-rate-input">
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="1"
+                    inputMode="numeric"
+                    value={value}
+                    onChange={(event) => setValue(event.target.value)}
+                    ref={maxFailed ? undefined : inputRef}
+                    {...(maxFailed ? {} : inputErrorProps)}
+                    disabled={saving}
+                  />
 
-                <span>%</span>
-              </div>
-            </label>
+                  <span>%</span>
+                </div>
+              </label>
 
-            <button type="submit" disabled={saving}>
-              {saving ? 'Saving…' : 'Set target'}
-            </button>
-
-            {override && (
-              <button
-                type="button"
-                className="plan-target-clear"
-                disabled={saving}
-                onClick={() => {
-                  void clearTarget()
-                }}
-              >
-                Use Predbat target
+              <button type="submit" disabled={saving}>
+                {saving ? 'Saving…' : 'Set target'}
               </button>
-            )}
 
-            {error && (
-              <div className="plan-target-error" role="alert">
-                {error}
-              </div>
-            )}
-          </form>
+              {override && (
+                <button
+                  type="button"
+                  className="plan-target-clear"
+                  disabled={saving}
+                  onClick={() => {
+                    void clearTarget()
+                  }}
+                >
+                  Use Predbat target
+                </button>
+              )}
+
+              {error && !maxFailed && (
+                <div id={errorId} className="plan-rate-error" role="alert">
+                  {error}
+                </div>
+              )}
+            </form>
+
+            <form onSubmit={setMaximum}>
+              <label>
+                <span>Maximum SOC</span>
+
+                <div className="plan-rate-input">
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="1"
+                    inputMode="numeric"
+                    value={maxValue}
+                    onChange={(event) => setMaxValue(event.target.value)}
+                    ref={maxFailed ? inputRef : undefined}
+                    {...(maxFailed ? inputErrorProps : {})}
+                    disabled={saving}
+                  />
+
+                  <span>%</span>
+                </div>
+              </label>
+
+              <button type="submit" disabled={saving}>
+                {saving ? 'Saving…' : 'Set maximum'}
+              </button>
+
+              {maximum && (
+                <button
+                  type="button"
+                  className="plan-target-clear"
+                  disabled={saving}
+                  onClick={() => {
+                    void clearMaximum()
+                  }}
+                >
+                  Remove maximum
+                </button>
+              )}
+
+              {error && maxFailed && (
+                <div id={errorId} className="plan-rate-error" role="alert">
+                  {error}
+                </div>
+              )}
+            </form>
+          </div>
         )}
       </div>
     </td>
@@ -1106,17 +1260,27 @@ export default function PlanTable({
   debugEnabled,
   readOnly = false,
   onOverrideSubmitted,
-  socBoundaries = DEFAULT_SOC_BOUNDARIES
+  socBoundaries = DEFAULT_SOC_BOUNDARIES,
+  debugSnapshots = []
 }: PlanTableProps) {
   const rows = plan.rows ?? []
-  const dailyCosts = (() => {
-    let offset = 0
-    return rows.map((row, index) => {
-      if (index > 0 && planDateKey(rows[index - 1].time, plan.timezone) !== planDateKey(row.time, plan.timezone)) offset = row.total_cost
-      return row.total_cost - offset
-    })
-  })()
+  // The row each day's cost counts from: its midnight, or none on the first day
+  const dayStarts: (PlanRow | null)[] = []
+  rows.forEach((row, index) => {
+    const newDay = index > 0 && planDateKey(rows[index - 1].time, plan.timezone) !== planDateKey(row.time, plan.timezone)
+    dayStarts.push(newDay ? row : dayStarts[index - 1] ?? null)
+  })
+  const totalCost = (index: number) => rows[index].total_cost - (plan.plan_daily_cost ? dayStarts[index]?.total_cost ?? 0 : 0)
+  const totalCostField = plan.scenario_fields?.indexOf('total_cost') ?? -1
+  // A scenario missing from the midnight row matched the expected plan there
+  const scenarioTotalCost = (index: number) => (value: number, scenario: string) => {
+    const start = plan.plan_daily_cost ? dayStarts[index] : null
+    return value - (start ? start.scenarios?.[scenario]?.[totalCostField] ?? start.total_cost : 0)
+  }
   const { major: currencyMajor, minor: currencyMinor } = resolveCurrencySymbols(plan.currency_symbols)
+
+  const formatCost = (value: number) => formatMajorCurrency(value, currencyMajor, plan.currency_code)
+  const formatCostChange = (value: number) => `${value > 0 ? '+' : ''}${formatCost(value)}`
 
   const showCar = plan.num_cars > 0
 
@@ -1128,9 +1292,11 @@ export default function PlanTable({
 
   // Billing columns appear on a History view only once the supplier's half-hourly bill is attached
   const showBilling = rows.some((row) => row.billed !== undefined)
-  const billingMoney = (value: number) => formatMajorCurrency(value, currencyMajor, plan.currency_code)
 
-  const columnCount = 10 + (showCar ? 1 : 0) + (showIBoost ? 1 : 0) + (debugEnabled ? 1 : 0) + (showExtraLoad ? 1 : 0) + (showBilling ? 2 : 0) + (showCarbon ? 2 : 0)
+  const rowSnapshots = rows.map((row) => debugSnapshotAt(debugSnapshots, row.time))
+  const showSnapshots = rowSnapshots.some(Boolean)
+
+  const columnCount = 10 + (showSnapshots ? 1 : 0) + (showCar ? 1 : 0) + (showIBoost ? 1 : 0) + (debugEnabled ? 1 : 0) + (showExtraLoad ? 1 : 0) + (showBilling ? 2 : 0) + (showCarbon ? 2 : 0)
 
   const [openOverrideTime, setOpenOverrideTime] = useState<string | null>(null)
 
@@ -1140,7 +1306,9 @@ export default function PlanTable({
 
   const [savingOverrideTime, setSavingOverrideTime] = useState<string | null>(null)
 
-  const [overrideError, setOverrideError] = useState<string | null>(null)
+  const [overrideError, setOverrideError] = useState<{ slot?: string; text: string } | null>(null)
+  // Away from its own slot, an error has to say which one it is about. A batch save's covers several, so has no slot.
+  const overrideErrorText = overrideError && `${overrideError.slot ? `${formatTime(overrideError.slot, plan.timezone)}: ` : ''}${overrideError.text}`
 
   const currentRowIndex = readOnly ? -1 : findCurrentRowIndex(rows)
 
@@ -1302,7 +1470,7 @@ export default function PlanTable({
   const scrollRef = useRef<HTMLDivElement>(null)
 
   // Columns in table order, so Compact can hide the rest; the totals row's first cell spans Time to Export
-  const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : [])]
+  const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : []), ...(showSnapshots ? ['snapshot'] : [])]
   const compactColumns = new Set(['time', 'action', 'import', 'export', 'soc', 'cost', 'billed', 'total'])
   const compactCss = compact
     ? columnKeys.flatMap((key, index) => compactColumns.has(key) ? [] : [
@@ -1344,6 +1512,7 @@ export default function PlanTable({
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
+        returnFocus(document.querySelector('.plan-action-menu')?.parentElement)
         closeMenu()
       }
     }
@@ -1379,6 +1548,8 @@ export default function PlanTable({
 
   async function setPlanOverride(targets: PlanRow[], action: OverrideAction | 'Clear') {
     const saving = targets[0].time
+    // Another slot's menu may be open by the time the save ends. This one has left the page by then, so has no parent to focus.
+    const menu = document.querySelector('.plan-action-menu')
     leaveBatchBar()
     setSavingOverrideTime(saving)
 
@@ -1401,7 +1572,8 @@ export default function PlanTable({
         throw new Error(result.message || `HTTP ${response.status}`)
       }
 
-      setOpenOverrideTime(null)
+      returnFocus(menu?.parentElement)
+      setOpenOverrideTime((current) => (current === saving ? null : current))
       // Null when this save came from a slot's own menu, which must not end a batch started since
       if (batch) setSlotBatch(null)
 
@@ -1414,7 +1586,8 @@ export default function PlanTable({
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
 
-      setOverrideError(`Unable to update ${targets.length > 1 ? 'these slots' : 'this slot'}: ${message}`)
+      returnFocus(menu?.parentElement)
+      setOverrideError({ slot: targets.length > 1 ? undefined : saving, text: `Unable to update ${targets.length > 1 ? 'these slots' : 'this slot'}: ${message}` })
     } finally {
       // Another save may have started since
       setSavingOverrideTime((current) => (current === saving ? null : current))
@@ -1441,10 +1614,15 @@ export default function PlanTable({
         </div>
       )}
 
+      {/* The save's own menu or box has been closed, so it cannot show the error */}
+      {overrideError && !batch && overrideError.slot !== openOverrideTime && (
+        <div className="plan-action-menu-error plan-save-error" role="alert">{overrideErrorText}</div>
+      )}
+
       {batch && (
         // Before the table so it is a short way back by keyboard; it is fixed to the foot of the screen.
         <div className="plan-batch-bar" role="group" aria-label="Batch select">
-          {overrideError && <div className="plan-action-menu-error" role="alert">{overrideError}</div>}
+          {overrideError && <div className="plan-action-menu-error" role="alert">{overrideErrorText}</div>}
 
           <div className="plan-batch-status" role="status">
             <strong>{batchRows.length} {batchRows.length === 1 ? 'slot' : 'slots'} selected</strong>
@@ -1589,7 +1767,7 @@ export default function PlanTable({
                 <th>
                   <ColumnHeading
                     label="XLoad"
-                    help="Extra forecast load added by external sources such as PredAI or PredHeat, in kWh."
+                    help="The load forecasts that feed into Load: ML load prediction or the automatic forecast from past days, plus any load_forecast sensors such as PredAI or PredHeat, in kWh."
                   />
                 </th>
               )}
@@ -1687,6 +1865,16 @@ export default function PlanTable({
                     />
                   </th>
                 </>
+              )}
+
+              {showSnapshots && (
+                <th>
+                  <ColumnHeading
+                    label="Debug"
+                    icon={faDownload}
+                    help="Download Predbat's saved state from this slot, to attach to a bug report. Only a limited number are kept."
+                  />
+                </th>
               )}
             </tr>
           </thead>
@@ -1798,7 +1986,7 @@ export default function PlanTable({
                           aria-pressed={pickable ? batchSelected : undefined}
                           aria-disabled={tooFarAhead || undefined}
                           aria-expanded={pickable || (isPast && !actionSheetLayout && !menuOpen) ? undefined : menuOpen}
-                          aria-haspopup={pickable ? undefined : isPast ? (actionSheetLayout || menuOpen ? 'dialog' : undefined) : 'menu'}
+                          aria-haspopup={isPast && !pickable && (actionSheetLayout || menuOpen) ? 'dialog' : undefined}
                           aria-describedby={isPast && !menuOpen ? `${tooltipIdPrefix}-tooltip-${index}` : undefined}
                           onPointerDown={(event) => {
                             lastActionPointerType.current = event.pointerType
@@ -1884,8 +2072,8 @@ export default function PlanTable({
                           <div
                             ref={constrainActionMenu}
                             className="plan-action-menu"
-                            role={isPast ? 'dialog' : 'menu'}
-                            aria-label={isPast ? `${formatDateHeading(row.time, plan.timezone)}, ${formatTime(row.time, plan.timezone)} explanation` : undefined}
+                            role={isPast ? 'dialog' : 'group'}
+                            aria-label={`${formatDateHeading(row.time, plan.timezone)}, ${formatTime(row.time, plan.timezone)} ${isPast ? 'explanation' : 'override'}`}
                           >
                             <div className="plan-action-menu-reason">{actionTooltip}</div>
 
@@ -1904,7 +2092,6 @@ export default function PlanTable({
                                     <button
                                       key={option.action}
                                       type="button"
-                                      role="menuitem"
                                       className={selected ? 'is-selected' : ''}
                                       disabled={saving}
                                       onClick={() => {
@@ -1934,7 +2121,6 @@ export default function PlanTable({
 
                                     <button
                                       type="button"
-                                      role="menuitem"
                                       className="plan-action-menu-clear"
                                       disabled={saving}
                                       onClick={() => {
@@ -1952,9 +2138,9 @@ export default function PlanTable({
                                   <div className="plan-action-menu-status">Updating plan…</div>
                                 )}
 
-                                {overrideError && (
+                                {overrideError?.slot === row.time && (
                                   <div className="plan-action-menu-error" role="alert">
-                                    {overrideError}
+                                    {overrideError.text}
                                   </div>
                                 )}
 
@@ -1963,12 +2149,12 @@ export default function PlanTable({
                                   <>
                                     <div className="plan-action-menu-divider" />
 
-                                    <button type="button" role="menuitem" disabled={savingOverrideTime !== null} onClick={() => startBatch(starts[index], false)}>
+                                    <button type="button" disabled={savingOverrideTime !== null} onClick={() => startBatch(starts[index], false)}>
                                       <FontAwesomeIcon icon={faListCheck} className="plan-action-menu-icon" />
                                       <span>Batch select</span>
                                     </button>
 
-                                    <button type="button" role="menuitem" disabled={savingOverrideTime !== null} onClick={() => startBatch(starts[index], true)}>
+                                    <button type="button" disabled={savingOverrideTime !== null} onClick={() => startBatch(starts[index], true)}>
                                       <FontAwesomeIcon icon={faArrowsUpDown} className="plan-action-menu-icon" />
                                       <span>Select period</span>
                                     </button>
@@ -1985,12 +2171,14 @@ export default function PlanTable({
                       row={row}
                       timezone={plan.timezone}
                       type="import"
+                      showCarRate={readOnly}
                       overrides={overrides}
                       isPast={isPast}
                       batching={batching}
                       debugEnabled={debugEnabled}
                       currencyMinor={currencyMinor}
                       onOverrideSubmitted={onOverrideSubmitted}
+                      onSaveFailed={(text) => setOverrideError({ slot: row.time, text })}
                       open={openCellEditor === `rate:${row.time}:import`}
                       onToggle={() => {
                         const key = `rate:${row.time}:import`
@@ -2012,6 +2200,7 @@ export default function PlanTable({
                       debugEnabled={debugEnabled}
                       currencyMinor={currencyMinor}
                       onOverrideSubmitted={onOverrideSubmitted}
+                      onSaveFailed={(text) => setOverrideError({ slot: row.time, text })}
                       open={openCellEditor === `rate:${row.time}:export`}
                       onToggle={() => {
                         const key = `rate:${row.time}:export`
@@ -2030,7 +2219,7 @@ export default function PlanTable({
                         row.pv_forecast > 0 ? 'is-generating' : ''
                       ].filter(Boolean).join(' ')}
                     >
-                      {row.pv_forecast.toFixed(2)}
+                      <ScenarioValue tip={scenarioText(plan, row, 'pv_forecast', row.pv_forecast, formatEnergy)}>{row.pv_forecast.toFixed(2)}</ScenarioValue>
                       {debugEnabled && (row.pv_forecast10 ?? 0) > 0 && (
                         <small className="plan-debug-value">
                           ({row.pv_forecast10?.toFixed(2)})
@@ -2040,12 +2229,14 @@ export default function PlanTable({
 
                     <LoadCell
                       row={row}
+                      scenarioTip={scenarioText(plan, row, 'load_forecast', row.load_forecast, formatEnergy)}
                       timezone={plan.timezone}
                       overrides={overrides}
                       isPast={isPast}
                       batching={batching}
                       debugEnabled={debugEnabled}
                       onOverrideSubmitted={onOverrideSubmitted}
+                      onSaveFailed={(text) => setOverrideError({ slot: row.time, text })}
                       open={openCellEditor === `load:${row.time}`}
                       onToggle={() => {
                         toggleCellEditor(`load:${row.time}`)
@@ -2149,6 +2340,7 @@ export default function PlanTable({
                         setOpenCellEditor(null)
                       }}
                       onOverrideSubmitted={onOverrideSubmitted}
+                      onSaveFailed={(text) => setOverrideError({ slot: row.time, text })}
                     />
 
                     <td
@@ -2161,7 +2353,7 @@ export default function PlanTable({
                           style={{ backgroundColor: getSocColour(row.soc_percent, socBoundaries) }}
                           aria-hidden="true"
                         />
-                        <span>{row.soc_percent}%</span>
+                        <ScenarioValue tip={scenarioText(plan, row, 'soc_percent', row.soc_percent, (value) => `${value}%`)}><span>{row.soc_percent}%</span></ScenarioValue>
                         {row.alert && <FontAwesomeIcon icon={faCloudBolt} title="Weather alert" aria-label="Weather alert" />}
                       </span>
                     </td>
@@ -2178,21 +2370,20 @@ export default function PlanTable({
                             aria-hidden="true"
                           />
                         )}
-                        <span>
-                          {row.cost_change > 0 ? '+' : ''}
-                          {formatMajorCurrency(row.cost_change, currencyMajor, plan.currency_code)}
-                        </span>
+                        <ScenarioValue tip={scenarioText(plan, row, 'cost_change', row.cost_change, formatCostChange)}><span>{formatCostChange(row.cost_change)}</span></ScenarioValue>
                       </span>
                     </td>
 
                     {showBilling && (
                       <>
-                        <BilledCell row={row} money={billingMoney} minor={currencyMinor} />
-                        <BillingDiffCell diff={row.billing_diff} money={billingMoney} />
+                        <BilledCell row={row} money={formatCost} minor={currencyMinor} />
+                        <BillingDiffCell diff={row.billing_diff} money={formatCost} />
                       </>
                     )}
 
-                    <td className="plan-number">{formatMajorCurrency(plan.plan_daily_cost ? dailyCosts[index] : row.total_cost, currencyMajor, plan.currency_code)}</td>
+                    <td className="plan-number">
+                      <ScenarioValue tip={scenarioText(plan, row, 'total_cost', totalCost(index), formatCost, scenarioTotalCost(index))}>{formatCost(totalCost(index))}</ScenarioValue>
+                    </td>
 
                     {showCarbon && (
                       <>
@@ -2229,6 +2420,16 @@ export default function PlanTable({
                         </td>
                       </>
                     )}
+
+                    {showSnapshots && (
+                      <td className="plan-number plan-snapshot">
+                        {rowSnapshots[index] && (
+                          <a href={`../debug_history_download?id=${encodeURIComponent(rowSnapshots[index].id)}`} aria-label={`Download the debug snapshot from ${formatTime(row.time, plan.timezone)}`}>
+                            <FontAwesomeIcon icon={faDownload} aria-hidden="true" /> Download
+                          </a>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 </Fragment>
               )
@@ -2263,6 +2464,7 @@ export default function PlanTable({
                     <td>{plan.totals.total_carbon?.toFixed(2) ?? '—'}</td>
                   </>
                 )}
+                {showSnapshots && <td></td>}
               </tr>
             </tfoot>
           )}

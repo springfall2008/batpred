@@ -338,7 +338,15 @@ class LoadMLComponent(ComponentBase):
         """The car_charging_energy entity ids taken out of the load history, empty while car energy is not being subtracted."""
         if not self.get_arg("car_charging_hold", True) or not self.get_arg("car_energy_reported_load", True):
             return []
-        value = self.get_arg("car_charging_energy", None, indirect=False)
+        return self.configured_entity_ids("car_charging_energy")
+
+    def iboost_subtract_ids(self):
+        """The iboost_energy_today entity ids taken out of the load history, empty while iBoost energy is not being subtracted."""
+        return self.configured_entity_ids("iboost_energy_today") if self.iboost_subtract_active() else []
+
+    def configured_entity_ids(self, name):
+        """The entity ids in a setting that holds a sensor or a list of them."""
+        value = self.get_arg(name, None, indirect=False)
         values = [value] if isinstance(value, str) else (value if isinstance(value, list) else [])
         return [entity for entity in values if isinstance(entity, str)]
 
@@ -346,18 +354,18 @@ class LoadMLComponent(ComponentBase):
         """
         The entity ids whose energy is in the saved load history but not in fresh fetches, or the other way round.
 
-        A sensor moved between car_charging_energy and load_exclude_energy or heat_pump_energy is removed either way, so
-        it is not a change. A file saved before this was recorded is only compared on the heat pump: that forecast is
-        added back on top, so history that still holds the heat pump would count it twice.
+        A sensor also in car_charging_energy or iboost_energy_today is removed either way, so moving it between them and
+        load_exclude_energy or heat_pump_energy is not a change. A file saved before this was recorded is only compared on
+        the heat pump: that forecast is added back on top, so history that still holds the heat pump would count it twice.
         """
         current = set(self.load_exclude_ids())
-        current_all = current | set(self.car_subtract_ids())
         if "load_excluded" not in metadata:
             applied = heat_pump_forecast_applied(self.get_arg("heat_pump_forecast_enable", False), self.get_arg("heat_pump_forecast_shadow", True))
             already, _ = load_exclude_entity_ids(self.get_arg("load_exclude_energy", None, indirect=False))
             return sorted(current - set(already)) if applied else []
         saved = set(metadata["load_excluded"])
-        saved_all = saved | set(metadata.get("load_car_subtracted", []))
+        current_all = current | set(self.car_subtract_ids()) | set(self.iboost_subtract_ids())
+        saved_all = saved | set(metadata.get("load_car_subtracted", [])) | set(metadata.get("load_iboost_subtracted", []))
         return sorted((current - saved_all) | (saved - current_all))
 
     def discard_model(self):
@@ -991,6 +999,7 @@ class LoadMLComponent(ComponentBase):
                 "iboost_subtracted": self.iboost_subtract_active(),
                 "load_excluded": self.load_exclude_ids(),
                 "load_car_subtracted": self.car_subtract_ids(),
+                "load_iboost_subtracted": self.iboost_subtract_ids(),
             }
         )
 
@@ -1036,15 +1045,16 @@ class LoadMLComponent(ComponentBase):
 
                 # The saved load channel is already prepped; if it was saved with a different iBoost subtraction
                 # (including any database from before LoadML subtracted iBoost at all) old rows would keep or lose the
-                # diverter's energy unlike every fresh fetch, so discard it rather than train on a mixed series
+                # diverter's energy unlike every fresh fetch, so discard it rather than train on a mixed series.
+                # The model learnt from those rows, so it starts again too rather than forecasting that load until it unlearns it
                 saved_iboost_subtracted = metadata.get("iboost_subtracted", False)
                 iboost_subtracted = self.iboost_subtract_active()
                 if saved_iboost_subtracted != iboost_subtracted:
-                    self.log("Warn: ML Component: Database iBoost subtraction mismatch (saved={}, current={}), discarding".format(saved_iboost_subtracted, iboost_subtracted))
+                    self.log("Warn: ML Component: Database iBoost subtraction mismatch (saved={}, current={}), discarding the saved history and model".format(saved_iboost_subtracted, iboost_subtracted))
+                    self.discard_model()
                     return
 
-                # The same for loads taken out of the history: rows saved before a sensor was excluded still hold its energy.
-                # The model learnt from those rows, so it starts again too rather than forecasting that load until it unlearns it
+                # The same for loads taken out of the history: rows saved before a sensor was excluded still hold its energy
                 changed = self.load_exclude_changed(metadata)
                 if changed:
                     self.log("Warn: ML Component: The loads taken out of the history have changed ({}), discarding the saved history and model".format(", ".join(changed)))

@@ -1305,6 +1305,9 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin, EMSLoadReset):
         self.automatic_check_logged = set()
         # Whether async_automatic_config() has warned that there is no discovery coordinator to configure the inverters
         self.automatic_unavailable_warned = False
+        self.no_coordinator_warned = False
+        # Whether the discovery coordinator has accepted the EV chargers
+        self.evc_opted_in = False
 
         # Customer account details, including the timezone the inverter register times are expressed in
         self.account = {}
@@ -3374,16 +3377,22 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin, EMSLoadReset):
 
         # Always empty - see _meter_cross_link for why a CT clamp does not become a
         # fabricated meters record.
-        return {"automatic": self.automatic and self.inverter_control, "inverters": inverters, "meters": [], "chargers": chargers, "cars": cars}
+        return {"automatic": self.automatic and self.inverter_control, "automatic_chargers": False, "inverters": inverters, "meters": [], "chargers": chargers, "cars": cars}
+
+    def discovery_device_id(self, uuid):
+        """An EV charger's device_id in the discovery report, by its hardware serial, or None while it has none."""
+        serial = self.evc_device.get(uuid, {}).get("serial_number", None)
+        return "gecloud:{}".format(serial) if serial else None
 
     def _discovery_evc_records(self):
         """(chargers, cars) records for the GivEnergy EV chargers, in car order.
 
         One charger per charger in controlled_evc_devices() - those that have answered with a serial,
-        in serial order, the order async_automatic_config_evc() wires cars in - keyed "gecloud:{serial}"
-        by the hardware serial. GE Cloud knows nothing about the vehicle, so each car is a stub. The
-        entities are the four async_automatic_config_evc() binds, named from the lower-cased serial as
-        published; the published but never-bound _evc_soc sensor is left out.
+        in serial order, which the coordinator numbers the cars by - keyed "gecloud:{serial}" by the
+        hardware serial. GE Cloud knows nothing about the vehicle, so each car is a stub. The entities are
+        the four the coordinator writes the car settings from (car_charging_now follows the power sensor),
+        named from the lower-cased serial as published. Their names are fixed by the serial, so none is left
+        out for not having been published yet. The _evc_soc sensor is not among them.
 
         Never reported: the charger alias (user-chosen) and the GE Cloud uuid.
         """
@@ -3392,17 +3401,18 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin, EMSLoadReset):
         for uuid in self.controlled_evc_devices():
             serial = str(self.evc_device[uuid]["serial_number"])
             stem = "{}_gecloud_{}".format(self.prefix, serial).lower()
-            descriptors = {
+            entities = {
                 "car_charging_planned": {"entity_id": "binary_sensor." + stem + "_evc_car_connected", "domain": "binary_sensor", "access": "r"},
                 "car_charging_plugged": {"entity_id": "binary_sensor." + stem + "_evc_car_plugged", "domain": "binary_sensor", "access": "r"},
                 "car_charging_energy": {"entity_id": "sensor." + stem + "_evc_energy_active_import_register", "domain": "sensor", "access": "r"},
                 "car_charging_power": {"entity_id": "sensor." + stem + "_evc_power_active_import", "domain": "sensor", "access": "r"},
             }
             charger, car = charger_with_stub_car(
-                "gecloud:{}".format(serial),
+                self.discovery_device_id(uuid),
                 hardware_ids={"serial": serial},
                 info={"vendor": "GivEnergy"},
-                entities=self.discovery_entities(descriptors),
+                entities=entities,
+                connection="cloud",
             )
             chargers.append(charger)
             cars.append(car)
@@ -3455,18 +3465,17 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin, EMSLoadReset):
         return bool(read_only)
 
     def controlled_evc_devices(self):
-        """The chargers to drive, in serial order, so charger N is auto-config's Nth car.
-
-        async_automatic_config_evc() wires car_charging_energy and car_charging_planned as
-        per-car lists in this same order, so the two cannot disagree about which charger
-        is which car.
-        """
+        """The chargers to drive, in serial order, which is the order they are reported to discovery."""
         known = [uuid for uuid in self.evc_device_list if self.evc_device.get(uuid, {}).get("serial_number", None)]
         return sorted(known, key=lambda uuid: str(self.evc_device[uuid]["serial_number"]))
 
     def charger_control_chargers(self):
-        """The chargers to drive, in car order - see controlled_evc_devices()."""
+        """The chargers to drive, in serial order - see controlled_evc_devices()."""
         return [(uuid, uuid) for uuid in self.controlled_evc_devices()]
+
+    def charger_control_device_id(self, key, handle):
+        """The charger's device_id as build_discovery() reports it."""
+        return self.discovery_device_id(key)
 
     def charger_control_car_plugged(self, uuid):
         """Is a car plugged in, for ending guest charging - only a status known to mean an empty
@@ -3557,61 +3566,30 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin, EMSLoadReset):
             raise EVCCommandFailed("the release was not accepted by EV charger {}".format(self.evc_device[uuid]["serial_number"]))
 
     async def async_automatic_config_evc(self):
-        """Wire the EV chargers into Predbat's car charging inputs.
+        """Hand the EV chargers to the discovery coordinator, which writes the car settings and num_cars from every integration's chargers.
 
         Deliberately separate from async_automatic_config(), which returns early when no
         battery inverter is found: a GivEnergy charger paired with somebody else's battery
         is a normal setup, and folding this in there would leave it unconfigured.
 
-        Chargers are taken in serial order so charger N is always the same car as entry N
-        of both lists, and so the mapping does not shuffle when the API returns the
-        devices in a different order. car_charging_energy lets car_charging_hold subtract
-        the charging precisely instead of falling back to the car_charging_threshold
-        heuristic; car_charging_planned tells Predbat when there is actually a car to plan
-        for; car_charging_plugged whether the cable is in, for the manual car SoC's reset on
-        unplug (see evc_car_plugged()); car_charging_power is display-only and drives the web power flow diagram. Both go through set_arg_auto so an apps.yaml entry that auto-discovery is
-        about to override is logged rather than silently discarded.
+        The account's chargers are opted in whether or not they have answered with a serial yet, so one
+        whose serial arrives later is configured by the next settings pass's report. A car_charging_now the user set in
+        apps.yaml is kept. Charge control then follows the car numbers the coordinator gives.
         """
-        energy_entities = []
-        power_entities = []
-        connected_entities = []
-        plugged_entities = []
-        for uuid in sorted(self.evc_device_list, key=lambda item: str(self.evc_device.get(item, {}).get("serial_number", "") or "")):
-            serial = self.evc_device.get(uuid, {}).get("serial_number", None)
-            if not serial:
-                # The serial is read from the device endpoint, so a charger that has not
-                # answered yet has no entity name to point at - skip it rather than wire
-                # up a name with a hole in it.
-                self.log("GECloud: Warn: EV charger {} has no serial number yet, skipping it in automatic configuration".format(uuid))
-                continue
-            entity_name = "{}_gecloud_{}".format(self.prefix, serial).lower()
-            energy_entities.append("sensor." + entity_name + "_evc_energy_active_import_register")
-            power_entities.append("sensor." + entity_name + "_evc_power_active_import")
-            connected_entities.append("binary_sensor." + entity_name + "_evc_car_connected")
-            plugged_entities.append("binary_sensor." + entity_name + "_evc_car_plugged")
-
-        if not energy_entities:
+        if not self.evc_device_list:
             return
-
-        # Only ever raised, never lowered, as ohme and octopus do with the same setting -
-        # another component may already have registered cars of its own that are not this
-        # charger, and shrinking the count would drop them off the plan.
-        if self.get_arg("num_cars", 0) < len(energy_entities):
-            self.set_arg("num_cars", len(energy_entities))
-
-        self.log("GECloud: Setting car_charging_energy to {}".format(energy_entities))
-        self.set_arg_auto("car_charging_energy", energy_entities)
-        self.log("GECloud: Setting car_charging_planned to {}".format(connected_entities))
-        self.set_arg_auto("car_charging_planned", connected_entities)
-        # The cable alone, for the manual car SoC's reset on unplug - unavailable while the charger is offline
-        self.log("GECloud: Setting car_charging_plugged to {}".format(plugged_entities))
-        self.set_arg_auto("car_charging_plugged", plugged_entities)
-        self.log("GECloud: Setting car_charging_power to {}".format(power_entities))
-        self.set_arg_auto("car_charging_power", power_entities)
-        # The same import power is the evidence the car is charging, as for Ohme, Zappi, Wallbox and Hypervolt: it holds the
-        # battery for a car seen charging even when Predbat does not plan or start the charger. A user's own sensor wins.
-        self.log("GECloud: Setting car_charging_now to {}".format(power_entities))
-        self.set_arg_auto("car_charging_now", power_entities, overwrite=False)
+        for uuid in self.evc_device_list:
+            if not self.evc_device.get(uuid, {}).get("serial_number", None):
+                # The serial is read from the device endpoint, so a charger that has not
+                # answered yet has no entity name to point at - it is left out of the report
+                self.log("GECloud: Warn: EV charger {} has no serial number yet, skipping it in automatic configuration".format(uuid))
+        # The report is filed first, so the coordinator has the chargers when it opts them in
+        self.refresh_discovery()
+        self.evc_opted_in = self.allow_automatic_charger_config(keep_user_settings=("car_charging_now",))
+        self.charger_control_discovery = self.evc_opted_in
+        if not self.evc_opted_in and not self.no_coordinator_warned:
+            self.no_coordinator_warned = True
+            self.log("Warn: GECloud: automatic configuration needs the discovery coordinator, which is not available - no charger is configured")
 
     def select_poll_devices(self, devices):
         """
@@ -3797,6 +3775,10 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin, EMSLoadReset):
             # for a cycle and then hand it over again
             await self.charger_control_load_enabled()
             self.evc_control_enable()
+            # Until a charger is opted in and reported the coordinator has no answer for it, so control leaves it alone
+            # rather than following its place in the list. With control off nothing is driven from a plan, so a charger
+            # an earlier run held is released at once rather than waiting for the opt-in
+            self.charger_control_discovery = bool(self.charger_control_active and self.automatic_evc and self._coordinator() is not None)
             if self.automatic and not self.inverter_monitor:
                 self.log("GECloud: Warn: ge_cloud_automatic is ignored because ge_cloud_direct is not set, Predbat will not read or write to the inverter")
             elif self.automatic and not self.inverter_control:
@@ -3995,8 +3977,9 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin, EMSLoadReset):
             if first or devices_changed:
                 if self.automatic and self.inverter_control:
                     await self.async_automatic_config(self.devices_dict)
-                if self.automatic_evc:
-                    await self.async_automatic_config_evc()
+            # Also until the chargers are opted in, as a pass GivEnergy refused or that raised may have missed it
+            if self.automatic_evc and (first or devices_changed or not self.evc_opted_in):
+                await self.async_automatic_config_evc()
 
             # After automatic config, which is what names the control registers in apps.yaml on a first run
             for device, reason in control_devices:

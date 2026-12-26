@@ -1,4 +1,9 @@
-.modal-dialog::backdrop { background: color-mix(in srgb, #000 55%, transparent); }
+/* A scroll container that keeps scrolling to itself, so the page behind stays put */
+.modal-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: color-mix(in srgb, #000 55%, transparent);
+}
 
 .modal-dialog {
   width: min(100% - 2rem, 36rem);
@@ -8,6 +13,7 @@
   margin: auto;
   padding: 0;
   overflow: hidden;
+  overscroll-behavior: contain;
   border: 1px solid var(--color-border);
   border-radius: 12px;
   background: var(--color-surface);

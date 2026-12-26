@@ -809,6 +809,49 @@ class Plan:
             self.io_confirmed_tiebreak = True
         return newly
 
+    def io_dispatch_withdrawn_update(self, save=True):
+        """
+        Arm the forced replan (plan_replace_forced) when the supplier has withdrawn the dispatch rate from
+        minutes the plan in force charges the battery in. Returns True when it has, so the fetch asks for a
+        replan.
+
+        Octopus can shorten or drop a planned dispatch at any time: the car nears its target, the ready time
+        is changed, smart charging is paused. The minutes it gives up go back to the full rate and no low-rate
+        window covers them any more, so the optimiser can no longer build a charge there. The incumbent still
+        has one, made while the dispatch stood. Charging in it now costs the full rate, yet metric_keep credits
+        it for the fuller battery by more than a new plan saves in cost, so should_replace_plan() kept it on
+        every replan and the battery grid-charged at the full rate until that window ran out.
+        dynamic_load_car_check() arms the forced replan when Predbat itself cancels a dispatch (#6361); this
+        does the same when the supplier does.
+
+        The dispatch minutes (io_adjusted) of the last cycle are compared with this one's, from now onwards and
+        outside the fixed off-peak window, where a dispatch never changes the rate. Only a withdrawal the
+        incumbent charges in counts, so a dispatch that is merely re-planned elsewhere does not cost the plan
+        its hysteresis. The minutes count from midnight, so last cycle's are moved onto this cycle's midnight
+        first. With save False (compare.py), or on a cycle whose import rates did not load (so no minute is marked
+        at all), nothing is compared and the state is not advanced.
+        """
+        if not save or not self.rate_import:
+            return False
+        current = {minute for minute, marked in (self.io_adjusted or {}).items() if marked}
+        previous = self.io_dispatch_minutes_prev
+        self.io_dispatch_minutes_prev = (self.midnight_utc, current)
+        if not previous or not self.plan_valid:
+            return False
+
+        offset = int((self.midnight_utc - previous[0]).total_seconds() // 60)
+        withdrawn = {minute - offset for minute in previous[1]} - current
+        withdrawn = sorted(minute for minute in withdrawn if minute >= self.minutes_now and not self.in_iog_fixed_window(minute))
+        if not withdrawn:
+            return False
+
+        charged = [minute for minute in withdrawn if any(limit > 0 and window["start"] <= minute < window["end"] for window, limit in zip(self.charge_window_best, self.charge_limit_best))]
+        if not charged:
+            return False
+        self.log("Octopus Intelligent: dispatch rate withdrawn from {} to {}, where the plan charges the battery - the next plan replaces it".format(self.time_abs_str(charged[0]), self.time_abs_str(charged[-1] + 1)))
+        self.plan_replace_forced = True
+        return True
+
     def dynamic_load_car_strip_from(self, car_n):
         """
         The first minute (since midnight_utc) from which car_n's dispatches lose their cheap rate, or None
@@ -2419,7 +2462,8 @@ class Plan:
         credit existed, and the credit is far smaller than the band, so it would otherwise never take effect.
         Only that once - later in the run both plans carry the credit, and the band keeps the plan steady.
 
-        When dynamic_load_car_check() has just cancelled a dispatch (plan_replace_forced) the incumbent was
+        When dynamic_load_car_check() has just cancelled a dispatch, or the supplier has withdrawn one the
+        incumbent charges in (io_dispatch_withdrawn_update()) - plan_replace_forced either way - the incumbent was
         optimised at the dispatch's cheap rate, which has now been withdrawn, so its metric is not comparable:
         metric_keep credits it for the early charge by more than the new plan saves in cost, and it would win
         every cycle for the rest of the run while the battery grid-charges at the full rate (#6361). The new
@@ -3024,7 +3068,7 @@ class Plan:
                     # like for like
                     preclip_new = preclip_prev
                 elif self.plan_replace_forced:
-                    self.log("Octopus Intelligent dispatch was cancelled, so the previous plan was made at a rate that no longer applies - using new plan")
+                    self.log("Octopus Intelligent dispatch was cancelled or withdrawn, so the previous plan was made at a rate that no longer applies - using new plan")
                 elif (metric_prev - metric) >= self.metric_min_improvement_plan:
                     self.log("New plan metric is significantly better from previous plan, using new plan")
                 elif fragmentation_new >= fragmentation_prev:
@@ -6422,6 +6466,7 @@ class Plan:
             predict_state = pred.predict_state
             predict_battery_cycle = pred.predict_battery_cycle
             predict_pv_power = pred.predict_pv_power
+            predict_pv_power_after_clipping = pred.predict_pv_power_after_clipping
             predict_grid_power = pred.predict_grid_power
             predict_load_power = pred.predict_load_power
             final_export_kwh = pred.final_export_kwh
@@ -6781,6 +6826,19 @@ class Plan:
                         "unit_of_measurement": "kW",
                         "device_class": "power",
                         "icon": "mdi:battery",
+                    },
+                )
+                self.dashboard_item(
+                    self.prefix + ".pv_power_after_clipping_best",
+                    state=dp3(self.pv_power / 1000.0),
+                    attributes={
+                        "results": self.filtered_times(predict_pv_power_after_clipping),
+                        "today": self.filtered_today(predict_pv_power_after_clipping),
+                        "friendly_name": "Predicted PV Power After Clipping Best",
+                        "state_class": "measurement",
+                        "unit_of_measurement": "kW",
+                        "device_class": "power",
+                        "icon": "mdi:solar-power",
                     },
                 )
                 self.dashboard_item(
