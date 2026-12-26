@@ -4,8 +4,11 @@
 #
 # GE Local talks Modbus TCP straight to the EMS and the inverters, with no
 # GivTCP, MQTT broker or GivEnergy cloud involved. Predbat controls the plant
-# through the EMS charge and export slot 1; the per-inverter entities are used
-# for battery SoC, size, reserve and charge/discharge rate.
+# through the EMS charge and export slot 1, and keeps the EMS discharge slot 1
+# open all day; the per-inverter entities are used for battery SoC, size,
+# reserve and charge/discharge rate.
+# The entity names are <area>_givenergy_ems_<serial>_... for the EMS and
+# <area>_givenergy_inverter_<serial>_... for the inverters.
 # See the GivEnergy EMS with GE Local section of the inverter setup docs.
 #
 # Copy this over your apps.yaml and:
@@ -47,13 +50,13 @@ pred_bat:
   # integral or utility meter helpers are needed. List each sensor once, as
   # the EMS covers the whole plant.
   load_today:
-    - sensor.{area}_givenergy_{ems_serial}_ems_calculated_load_energy_today
+    - sensor.{area}_givenergy_ems_{ems_serial}_ems_calculated_load_energy_today
   import_today:
-    - sensor.{area}_givenergy_{ems_serial}_grid_import_today
+    - sensor.{area}_givenergy_ems_{ems_serial}_grid_import_today
   export_today:
-    - sensor.{area}_givenergy_{ems_serial}_grid_export_today
+    - sensor.{area}_givenergy_ems_{ems_serial}_grid_export_today
   pv_today:
-    - sensor.{area}_givenergy_{ems_serial}_pv_energy_today
+    - sensor.{area}_givenergy_ems_{ems_serial}_pv_energy_today
 
   # ─── Inverters ────────────────────────────────────────────────────────────
   # GEE is Predbat's built-in GivEnergy EMS inverter type
@@ -68,28 +71,28 @@ pred_bat:
   # The EMS reports for the whole plant, so the second inverter gets 0
   # (otherwise Predbat counts everything twice)
   battery_power:
-    - sensor.{area}_givenergy_{ems_serial}_battery_power
+    - sensor.{area}_givenergy_ems_{ems_serial}_battery_power
     - 0
   pv_power:
-    - sensor.{area}_givenergy_{ems_serial}_pv_power
+    - sensor.{area}_givenergy_ems_{ems_serial}_pv_power
     - 0
   load_power:
-    - sensor.{area}_givenergy_{ems_serial}_ems_calculated_load_power
+    - sensor.{area}_givenergy_ems_{ems_serial}_ems_calculated_load_power
     - 0
   grid_power:
-    - sensor.{area}_givenergy_{ems_serial}_ems_grid_meter_power
+    - sensor.{area}_givenergy_ems_{ems_serial}_ems_grid_meter_power
     - 0
 
   # ─── Battery per inverter (read) ──────────────────────────────────────────
   soc_kw:
-    - sensor.{area}_givenergy_{inv1_serial}_battery_soc_kwh
-    - sensor.{area}_givenergy_{inv2_serial}_battery_soc_kwh
+    - sensor.{area}_givenergy_inverter_{inv1_serial}_battery_soc_kwh
+    - sensor.{area}_givenergy_inverter_{inv2_serial}_battery_soc_kwh
   soc_percent:
-    - sensor.{area}_givenergy_{inv1_serial}_battery_soc
-    - sensor.{area}_givenergy_{inv2_serial}_battery_soc
+    - sensor.{area}_givenergy_inverter_{inv1_serial}_battery_soc
+    - sensor.{area}_givenergy_inverter_{inv2_serial}_battery_soc
   soc_max:
-    - sensor.{area}_givenergy_{inv1_serial}_battery_nominal_capacity
-    - sensor.{area}_givenergy_{inv2_serial}_battery_nominal_capacity
+    - sensor.{area}_givenergy_inverter_{inv1_serial}_battery_nominal_capacity
+    - sensor.{area}_givenergy_inverter_{inv2_serial}_battery_nominal_capacity
   # If a battery reports more capacity than it can use (e.g. an older 80%
   # depth of discharge battery), scale it down, e.g. 0.8
   battery_scaling:
@@ -97,43 +100,52 @@ pred_bat:
     - 1.0
 
   # ─── EMS control surface (write) ──────────────────────────────────────────
-  # Predbat uses EMS charge slot 1 and export slot 1 only: turn slots 2-4 off
+  # Predbat only uses slot 1 of each kind, so turn EMS charge, export and discharge
+  # slots 2 and 3 off by setting their start and end times to 00:00
   charge_start_time:
-    - time.{area}_givenergy_{ems_serial}_ems_charge_slot_1_start
-    - time.{area}_givenergy_{ems_serial}_ems_charge_slot_1_start
+    - time.{area}_givenergy_ems_{ems_serial}_ems_charge_slot_1_start
+    - time.{area}_givenergy_ems_{ems_serial}_ems_charge_slot_1_start
   charge_end_time:
-    - time.{area}_givenergy_{ems_serial}_ems_charge_slot_1_end
-    - time.{area}_givenergy_{ems_serial}_ems_charge_slot_1_end
+    - time.{area}_givenergy_ems_{ems_serial}_ems_charge_slot_1_end
+    - time.{area}_givenergy_ems_{ems_serial}_ems_charge_slot_1_end
   charge_limit:
-    - number.{area}_givenergy_{ems_serial}_ems_charge_slot_1_target_soc
-    - number.{area}_givenergy_{ems_serial}_ems_charge_slot_1_target_soc
+    - number.{area}_givenergy_ems_{ems_serial}_ems_charge_slot_1_target_soc
+    - number.{area}_givenergy_ems_{ems_serial}_ems_charge_slot_1_target_soc
   discharge_start_time:
-    - time.{area}_givenergy_{ems_serial}_ems_export_slot_1_start
-    - time.{area}_givenergy_{ems_serial}_ems_export_slot_1_start
+    - time.{area}_givenergy_ems_{ems_serial}_ems_export_slot_1_start
+    - time.{area}_givenergy_ems_{ems_serial}_ems_export_slot_1_start
   discharge_end_time:
-    - time.{area}_givenergy_{ems_serial}_ems_export_slot_1_end
-    - time.{area}_givenergy_{ems_serial}_ems_export_slot_1_end
+    - time.{area}_givenergy_ems_{ems_serial}_ems_export_slot_1_end
+    - time.{area}_givenergy_ems_{ems_serial}_ems_export_slot_1_end
   # EMS export slot 1 target SoC. Predbat keeps it at the reserve, so the EMS
   # can't export the batteries below it. GE Local's generated config leaves it out
   discharge_target_soc:
-    - number.{area}_givenergy_{ems_serial}_ems_export_slot_1_target_soc
-    - number.{area}_givenergy_{ems_serial}_ems_export_slot_1_target_soc
+    - number.{area}_givenergy_ems_{ems_serial}_ems_export_slot_1_target_soc
+    - number.{area}_givenergy_ems_{ems_serial}_ems_export_slot_1_target_soc
+  # EMS discharge slot 1. The batteries can't discharge outside it, so Predbat
+  # keeps it at 00:00-23:59 while it is in control and not read only
+  idle_start_time:
+    - time.{area}_givenergy_ems_{ems_serial}_ems_discharge_slot_1_start
+    - time.{area}_givenergy_ems_{ems_serial}_ems_discharge_slot_1_start
+  idle_end_time:
+    - time.{area}_givenergy_ems_{ems_serial}_ems_discharge_slot_1_end
+    - time.{area}_givenergy_ems_{ems_serial}_ems_discharge_slot_1_end
 
   # ─── Per-inverter controls (write) ────────────────────────────────────────
   # Set each inverter's own charge and discharge rates to their maximum in the
   # GivEnergy app first, so these percentages work as expected
   reserve:
-    - number.{area}_givenergy_{inv1_serial}_battery_soc_reserve
-    - number.{area}_givenergy_{inv2_serial}_battery_soc_reserve
+    - number.{area}_givenergy_inverter_{inv1_serial}_battery_soc_reserve
+    - number.{area}_givenergy_inverter_{inv2_serial}_battery_soc_reserve
   charge_rate_percent:
-    - number.{area}_givenergy_{inv1_serial}_inverter_charge_power_percentage
-    - number.{area}_givenergy_{inv2_serial}_inverter_charge_power_percentage
+    - number.{area}_givenergy_inverter_{inv1_serial}_inverter_charge_power_percentage
+    - number.{area}_givenergy_inverter_{inv2_serial}_inverter_charge_power_percentage
   discharge_rate_percent:
-    - number.{area}_givenergy_{inv1_serial}_inverter_discharge_power_percentage
-    - number.{area}_givenergy_{inv2_serial}_inverter_discharge_power_percentage
+    - number.{area}_givenergy_inverter_{inv1_serial}_inverter_discharge_power_percentage
+    - number.{area}_givenergy_inverter_{inv2_serial}_inverter_discharge_power_percentage
   inverter_time:
-    - datetime.{area}_givenergy_{inv1_serial}_system_time
-    - datetime.{area}_givenergy_{inv2_serial}_system_time
+    - datetime.{area}_givenergy_inverter_{inv1_serial}_system_time
+    - datetime.{area}_givenergy_inverter_{inv2_serial}_system_time
 
   # ─── Inverter limits ──────────────────────────────────────────────────────
   # Inverter AC limit in W, one per inverter, e.g. 3000 for a 3 kW AC-coupled

@@ -227,15 +227,15 @@ This is being worked on by the author of GivTCP, e.g. see [GivTCP issue: unable 
 [GE Local](https://github.com/dewet22/givenergy-hass) (`givenergy_local`) is a Home Assistant integration that talks to the GivEnergy EMS and its inverters directly over Modbus TCP on your network, with no GivTCP, MQTT broker or GivEnergy cloud involved.
 Users running an EMS with two AC-coupled inverters have found it more reliable than GivTCP for local EMS control, and it provides the house load energy and power sensors that previously had to be built by hand with integral and utility meter helpers.
 
-Predbat uses its built-in GivEnergy EMS inverter type (`GEE`) and controls the plant through the EMS charge and export slot 1. The EMS reports battery power, PV, load and grid for the whole plant, while battery SoC, size, reserve and charge/discharge rate come from each inverter.
+Predbat uses its built-in GivEnergy EMS inverter type (`GEE`) and controls the plant through the EMS charge and export slot 1, keeping the EMS discharge slot 1 open all day. The EMS reports battery power, PV, load and grid for the whole plant, while battery SoC, size, reserve and charge/discharge rate come from each inverter.
 Thanks @njhcarroll for this configuration, and @andrewmusty and @markbw999 for the earlier GivTCP work on EMS local control.
 
 - Install GE Local version 1.3.34 or later from the [Marketplace](install.md#hacs-and-the-marketplace) (or from HACS on Home Assistant 2026.10 or older), and configure it for your EMS
-- Confirm that the EMS and both inverters show their sensors, and the EMS shows its charge and export slot controls
+- Confirm that the EMS and both inverters show their sensors, and the EMS shows its charge, export and discharge slot controls
 - Copy the template [givenergy_local_ems.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/givenergy_local_ems.yaml) over your `apps.yaml`. The template is for an EMS with two inverters; for a single inverter set `num_inverters: 1` and delete the second entry of every list
 - At the top of `apps.yaml`, set:
     - **ems_serial**, **inv1_serial** and **inv2_serial** to your EMS and inverter serial numbers, in lower case as they appear in the GE Local entity names. It doesn't matter which inverter is 1 and which is 2
-    - **area** to the Home Assistant area your GivEnergy devices are in, as Home Assistant includes the area at the start of the entity names (e.g. `sensor.garage_givenergy_...`). If your devices have no area, remove `{area}_` from every entity name
+    - **area** to the Home Assistant area your GivEnergy devices are in, as Home Assistant includes the area at the start of the entity names (e.g. `sensor.garage_givenergy_ems_...` for the EMS and `sensor.garage_givenergy_inverter_...` for the inverters). If your devices have no area, remove `{area}_` from every entity name
 - Check that every entity in `apps.yaml` exists in Developer Tools / States. GE Local can also write out a starting `apps.yaml` with the correct entity names for your install: in Home Assistant go to **Developer Tools → Actions** and run **GivEnergy Local: Generate Predbat Config**
 - Set **inverter_limit** to each inverter's AC rating, e.g. 3000 for a 3 kW AC-coupled inverter
 - Set **battery_rate_max** to each battery's maximum charge/discharge power in watts. Predbat plans with this figure and writes the charge and discharge rates as a percentage of it, so if it's missing or wrong, Predbat assumes 2600 W and the battery charges or exports faster or slower than planned
@@ -245,13 +245,13 @@ The individual inverters must be set up so that they never override a command fr
 
 - On each inverter set AC charge slot 1 and DC discharge slot 1 to 00:00-23:59
 - On each inverter set the battery charge and discharge rates to their maximum (e.g. 3000 W), so that Predbat's charge and discharge rate percentages work as expected
-- Predbat only uses EMS charge slot 1 and export slot 1, so turn EMS charge and export slots 2, 3 and 4 off by setting their start and end times to 00:00
+- Predbat only uses slot 1 of each kind, and the EMS would run any other slot that is set on its own schedule, so turn EMS charge, export and discharge slots 2 and 3 off by setting their start and end times to 00:00
 
 Notes:
 
 - The EMS balances the inverters itself, so leave Predbat's inverter balancing off: **switch.predbat_balance_inverters_enable** is off by default, don't turn it on
 - GE Local's house load (**load_today** / **load_power**) is worked out from the EMS power readings, so it only has data from the day you installed the integration. Wait a day or two before relying on Predbat's plan
-- Predbat does not use the EMS discharge slots with the `GEE` inverter type: it has no idle window, so Predbat neither reads nor writes them. Don't add **idle_start_time** or **idle_end_time** to the template, as Predbat replaces them with its own internal entities
+- The template sets **idle_start_time** and **idle_end_time** to the EMS's discharge slot 1. The batteries cannot discharge outside that slot, so Predbat keeps it at 00:00-23:59 while it is in control and not read only, and does not use it as an idle window. GE Local's generated config leaves these two settings out; without them, set the slot to 00:00-23:59 by hand
 - If a battery reports more capacity than it can use (e.g. an older battery with 80% depth of discharge), set its **battery_scaling** entry to 0.8
 - GE Local's generated config leaves **reserve** and the charge and discharge rates out (it notes that the EMS controller has no register for them). The template sets them on each inverter instead, which is how this setup has been tested
 - GE Local's generated config also leaves out **discharge_target_soc**. The template points it at the EMS export slot 1 target SoC, so Predbat keeps that target at the reserve and the EMS can't export the batteries below it
