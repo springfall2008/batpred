@@ -29,7 +29,7 @@
 .tariff-helper h2, .tariff-helper p { margin: 0; }
 .tariff-helper h2 { color: var(--color-text); font-size: 1rem; }
 .tariff-helper header p { margin-top: 0.2rem; color: var(--color-text-muted); font-size: 0.75rem; }
-.tariff-helper header > strong { padding: 0.3rem 0.55rem; border-radius: 999px; background: var(--color-current); color: white; font-size: 0.75rem; white-space: nowrap; }
+.tariff-helper header > strong { padding: 0.3rem 0.55rem; border-radius: 999px; background: var(--color-current); color: var(--color-semantic-contrast); font-size: 0.75rem; white-space: nowrap; }
 .tariff-helper-rates { display: flex; flex-wrap: wrap; gap: 1.5rem; padding: 0.7rem 1rem; border-block: 1px solid var(--color-border); color: var(--color-text-muted); font-size: 0.75rem; }
 .tariff-helper-rates b { margin-left: 0.25rem; color: var(--color-text); }
 .tariff-helper-review { display: grid; gap: 0.65rem; padding: 0.85rem 1rem; }
@@ -38,7 +38,7 @@
 .tariff-helper-review label span, .tariff-helper-review label strong, .tariff-helper-review label small { display: block; }
 .tariff-helper-review label strong { color: var(--color-text); font-size: 0.76rem; }
 .tariff-helper-review label small { margin-top: 0.15rem; color: var(--color-text-muted); font-size: 0.75rem; line-height: 1.4; }
-.tariff-helper-review button { justify-self: start; padding: 0.5rem 0.75rem; border: 0; border-radius: 7px; background: var(--color-current); color: white; font: inherit; font-size: 0.75rem; font-weight: 700; cursor: pointer; }
+.tariff-helper-review button { justify-self: start; padding: 0.5rem 0.75rem; border: 0; border-radius: 7px; background: var(--color-current); color: var(--color-semantic-contrast); font: inherit; font-size: 0.75rem; font-weight: 700; cursor: pointer; }
 .tariff-helper-review button:disabled { opacity: 0.5; cursor: default; }
 .tariff-helper-result { padding: 0.85rem 1rem; color: var(--color-text-secondary); font-size: 0.75rem; }
 .config-groups { display: grid; gap: 1rem; min-width: 0; max-width: 100%; }
@@ -65,6 +65,7 @@
 .config-help:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .popup.config-help-popup { --popup-width: min(22rem, 70vw); background: var(--color-text); color: var(--color-surface); font-size: 0.87rem; font-weight: 400; line-height: 1.35; }
 .config-table small { margin-top: 0.2rem; color: var(--color-text-muted); font-size: 0.82rem; line-height: 1.4; }
+.config-table small a { color: var(--color-current); overflow-wrap: anywhere; }
 .config-table td.is-changed { color: var(--color-warning-text); font-weight: 700; }
 .config-mobile-label { display: none; }
 
@@ -136,6 +137,7 @@
 }
 
 .config-switch input:checked + i::after {
+    background: var(--color-semantic-contrast);
     transform: translate(14px, -50%);
 }
 

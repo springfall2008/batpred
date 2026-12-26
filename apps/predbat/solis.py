@@ -32,6 +32,9 @@ from utils import load_apps_yaml
 # The keys the previous automatic configuration bound with set_arg_auto(..., overwrite=False), so a value in apps.yaml won
 SOLIS_LEGACY_USER_WINS = ("inverter_limit_charge", "inverter_limit_discharge")
 
+# Settings Solis binds where an apps.yaml value wins (see bindings.desired_args()): a site's export cap is often lower than the inverter's own
+SOLIS_KEEP_USER_SETTINGS = ("export_limit",)
+
 # Every setting a Solis record can bind: SolisAPI._discovery_entities() and _discovery_pv_entities()
 SOLIS_RECORD_SETTINGS = frozenset(
     {
@@ -2868,7 +2871,8 @@ class SolisAPI(ComponentBase, OAuthMixin):
 
         Solis writes no inverter binding itself: it opts in with _automatic_options(), and the coordinator binds what each
         record names. Settings the record never binds keep the user's own value (the coordinator's default), the slot
-        power caps a record names are written only where apps.yaml gives none, and solis_cloud_pv_load_ignore leaves
+        power caps a record names are written only where apps.yaml gives none, an export_limit in apps.yaml wins over the
+        record's (SOLIS_KEEP_USER_SETTINGS), and solis_cloud_pv_load_ignore leaves
         load_today, pv_today, load_power and pv_power to apps.yaml. Every inverter's PV counts, battery or not (#4922).
 
         Returns True once opted in, so run() asks only once; an inverter whose detail arrives later is configured from
@@ -2891,7 +2895,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
     def _automatic_options(self):
         """The options Solis opts in to the discovery coordinator with, as allow_automatic_config() keywords."""
         skip = ("load_today", "pv_today", "load_power", "pv_power") if self.get_arg("solis_cloud_pv_load_ignore", default=False) else ()
-        return {"skip_settings": skip, "keep_user_settings": (), "include_pv_only": True}
+        return {"skip_settings": skip, "keep_user_settings": SOLIS_KEEP_USER_SETTINGS, "include_pv_only": True}
 
     def _log_no_battery(self):
         """When no inverter is a battery inverter Predbat drives, say so once: a Warn once every detail is read, an Info while some are not."""
@@ -2938,7 +2942,8 @@ class SolisAPI(ComponentBase, OAuthMixin):
         interface and not needed). A driven inverter with no slot that is not on standby is one Warn line. Per-inverter
         settings are compared at that slot; num_inverters not at all, nor the four load/PV settings under
         solis_cloud_pv_load_ignore; a slot power cap only where apps.yaml gives that slot none (the user's then, as
-        before); battery_power_invert as a bool, since the previous "True" is now the record's invert. A summed setting
+        before); an export_limit apps.yaml gives a slot is the user's (SOLIS_KEEP_USER_SETTINGS), so while args hold a value there it is one Info line giving it;
+        battery_power_invert as a bool, since the previous "True" is now the record's invert. A summed setting
         is compared by content: each entity the legacy list counts must be in the live list, except that an inverter
         whose details are unread is an Info line (its record names no PV yet), and one the live list holds twice is
         counted twice. A slot configured by hand as a Solis inverter is a Warn (_check_manual_solis_slots()). With no
@@ -3036,6 +3041,15 @@ class SolisAPI(ComponentBase, OAuthMixin):
                 for index, slot in sorted(slots.items()):
                     if setting in SOLIS_LEGACY_USER_WINS and slot_value(self.apps_yaml_value(setting), slot) is not None:
                         continue
+                    if setting in SOLIS_KEEP_USER_SETTINGS:
+                        user_value = self.apps_yaml_value(setting)
+                        # A single value is the user's for every inverter, a list is per slot
+                        user = user_value if user_value is not None and not isinstance(user_value, (list, tuple)) else slot_value(user_value, slot)
+                        # The value in force at this slot: a single one left whole in args counts for every slot, one that has gone is compared like any other setting
+                        kept = live if live is not None and not isinstance(live, (list, tuple)) else slot_value(live, slot)
+                        if user is not None and kept is not None:
+                            self._log_check_once("Info: Solis API: {}[{}] keeps your apps.yaml value {}".format(setting, slot, kept))
+                            continue
                     expected = slot_value(value, index)
                     actual = slot_value(live, slot)
                     if setting in INVERT_SETTINGS:

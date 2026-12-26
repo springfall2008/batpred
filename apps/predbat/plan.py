@@ -2755,6 +2755,7 @@ class Plan:
             self.minutes_now,
             forward=False,
             scale_today=self.load_inday_adjustment,
+            scale_today_carry=self.load_inday_carry,
             scale_fixed=self.load_scaling,
             type_load=True,
             load_forecast=self.load_forecast,
@@ -2768,6 +2769,7 @@ class Plan:
             self.minutes_now,
             forward=False,
             scale_today=self.load_inday_adjustment,
+            scale_today_carry=self.load_inday_carry,
             scale_fixed=load_scaling10,
             type_load=True,
             load_forecast=self.load_forecast,
@@ -2789,6 +2791,7 @@ class Plan:
             self.minutes_now,
             forward=False,
             scale_today=self.load_inday_adjustment,
+            scale_today_carry=self.load_inday_carry,
             scale_fixed=load_scaling90,
             type_load=True,
             load_forecast=self.load_forecast,
@@ -2892,7 +2895,7 @@ class Plan:
             self.update_target_values()
 
             # Remove charge windows that overlap with export windows
-            self.charge_limit_best, self.charge_window_best = remove_intersecting_windows(self.charge_limit_best, self.charge_window_best, self.export_limits_best, self.export_window_best)
+            self.charge_limit_best, self.charge_window_best = remove_intersecting_windows(self.charge_limit_best, self.charge_window_best, self.export_limits_best, self.export_window_best, self.export_charge_slot_minutes())
 
             # Snapshot the plan as optimised, before clipping adjusts the percentages for execution
             preclip_new = (self.charge_limit_best.copy(), clone_windows(self.charge_window_best), clone_windows(self.export_window_best), self.export_limits_best.copy())
@@ -2992,6 +2995,9 @@ class Plan:
                 # clip and prune decisions, while its pre-clip snapshot can tie with the new plan's - so comparing
                 # would keep the old decisions in force. Always replace it.
                 self.log("Previous plan was made by Predbat {}, now running {} - using new plan".format(self.plan_made_by_version or "(unknown version)", self.running_version))
+            elif charge_window_best_prev is not None and not debug_mode and self.exports_in_blocked_slot(export_window_best_prev, export_limits_best_prev):
+                # The new plan was built without these slots, so keeping the old one would export where it is now blocked (#3325)
+                self.log("Previous plan exports where import is cheaper than export after losses - using new plan")
             elif charge_window_best_prev is not None and not debug_mode:
                 # Score the plans as optimised rather than as clipped - see plan_scoring_pair()
                 score_new, score_prev = self.plan_scoring_pair(
@@ -4885,7 +4891,7 @@ class Plan:
         if debug_mode:
             orig_charge_limit_best = self.charge_limit_best.copy()
             orig_charge_window_best = clone_windows(self.charge_window_best)
-            self.charge_limit_best, self.charge_window_best = remove_intersecting_windows(self.charge_limit_best, self.charge_window_best, self.export_limits_best, self.export_window_best)
+            self.charge_limit_best, self.charge_window_best = remove_intersecting_windows(self.charge_limit_best, self.charge_window_best, self.export_limits_best, self.export_window_best, self.export_charge_slot_minutes())
 
             (
                 cost10,
@@ -5215,10 +5221,11 @@ class Plan:
                             window_end_target = self.export_window_best[window_n_target]["end"]
                             is_combined = False
                             if export_mode_of(export_limit_target) == EXPORT_MODE_TARGET and (window_length_target + window_length) <= orig_length_target:
-                                # Full combine
+                                # Full combine - the merged window does the work of both, so it needs the
+                                # deeper target. A shallower one stops it short of what they exported (#6633)
                                 limit_new = pack_export_limit(EXPORT_MODE_IDLE)
                                 start_new = window_start_orig
-                                limit_target_new = export_limit
+                                limit_target_new = min(export_limit, export_limit_target, key=export_limit_sort_key)
                                 start_target_new = window_end_target - (window_length + window_length_target)
                                 is_combined = True
                             elif export_mode_of(export_limit_target) == EXPORT_MODE_TARGET and window_length_target < orig_length_target:
@@ -5437,6 +5444,17 @@ class Plan:
                         break
 
             self.log("Swap charge optimisation finished metric {}{}, cost {}{}".format(dp2(selected_metric), curr, dp2(selected_cost), curr))
+
+    def export_charge_slot_minutes(self):
+        """
+        The plan slot length that active exports clip charge windows out to, or 0 for no widening.
+
+        With calculate_export_oncharge off a plan slot never both charges and exports (#6553), so each active
+        export clips charges back to whole slots - see remove_intersecting_windows and the kernel's
+        build_export_active. With it on, a slot may hold both and exports clip only what they cover.
+        """
+        # int: plan_interval_minutes comes from apps.yaml as written, and the kernel context holds an int32
+        return 0 if self.calculate_export_oncharge else int(self.plan_interval_minutes)
 
     def allow_this_charge_window(self, charge_window_n):
         """
@@ -6404,6 +6422,7 @@ class Plan:
             predict_state = pred.predict_state
             predict_battery_cycle = pred.predict_battery_cycle
             predict_pv_power = pred.predict_pv_power
+            predict_pv_power_after_clipping = pred.predict_pv_power_after_clipping
             predict_grid_power = pred.predict_grid_power
             predict_load_power = pred.predict_load_power
             final_export_kwh = pred.final_export_kwh
@@ -6763,6 +6782,19 @@ class Plan:
                         "unit_of_measurement": "kW",
                         "device_class": "power",
                         "icon": "mdi:battery",
+                    },
+                )
+                self.dashboard_item(
+                    self.prefix + ".pv_power_after_clipping_best",
+                    state=dp3(self.pv_power / 1000.0),
+                    attributes={
+                        "results": self.filtered_times(predict_pv_power_after_clipping),
+                        "today": self.filtered_today(predict_pv_power_after_clipping),
+                        "friendly_name": "Predicted PV Power After Clipping Best",
+                        "state_class": "measurement",
+                        "unit_of_measurement": "kW",
+                        "device_class": "power",
+                        "icon": "mdi:solar-power",
                     },
                 )
                 self.dashboard_item(
@@ -7524,6 +7556,24 @@ class Plan:
         if total_kwh > 0.0001:
             return dp2(total_cost / total_kwh)
         return None
+
+    def exports_in_blocked_slot(self, export_windows, export_limits):
+        """
+        Whether a previous plan must be replaced because an export it plans, from now on, falls in a minute
+        set_export_block_cheap_import blocked (export_blocked_minutes, from export_rates_without_cheap_import()).
+        An idle window plans nothing. Only when Predbat plans the export windows itself: otherwise the plan
+        starts from the inverter's own export windows, which the switch does not filter, so a new plan would
+        hold the same export and replacing the old one on every cycle would only defeat metric_min_improvement_plan.
+        """
+        if not self.export_blocked_minutes or not (self.calculate_best_export and self.set_export_window):
+            return False
+        for window, limit in zip(export_windows, export_limits):
+            if export_mode_of(limit) == EXPORT_MODE_IDLE:
+                continue
+            for minute in range(max(window["start"], self.minutes_now), window["end"]):
+                if minute in self.export_blocked_minutes:
+                    return True
+        return False
 
     def export_freeze_over_car(self, window_start, window_end):
         """

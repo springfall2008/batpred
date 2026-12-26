@@ -13,7 +13,7 @@ from unittest.mock import patch
 from config import INVERTER_DEF, APPS_SCHEMA
 from components import COMPONENT_LIST
 from coordinator import validate_report
-from sunsynk_const import SUNSYNK_TTL_STATIC
+from sunsynk_const import SUNSYNK_ENERGY, SUNSYNK_TTL_STATIC
 from sunsynk import SunsynkAPI, load_apps_yaml_credentials, apply_oauth_refresh_settings, _tou_test_window
 from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 from tests.test_sunsynk_api import MockSunsynk
@@ -1690,6 +1690,85 @@ def test_accept_sunsynk_counter_arrives_later():
     return False
 
 
+def _sk_restart(first_poll):
+    """Configure two inverters, then restart: a new component on the same Coordinator whose first poll brings back first_poll ({serial: energy totals}; a serial left out gives nothing).
+
+    No energy total may change in that cycle, and after a complete poll all are bound for both inverters with the checker quiet.
+    """
+    base, old, harness = _sunsynk_site()
+    before = {total: list(base.args.get(total) or []) for total in SUNSYNK_ENERGY}
+    assert all(len(value) == 2 for value in before.values()), before
+    fleet = _sunsynk_driven_fleet((SK_A, SK_B))
+    s = RunSunsynk(control_enable=False)
+    s.automatic = True
+    s.base = base
+    s.component_name = "sunsynk"
+    harness.register("sunsynk", s)
+    s.device_rated_power = dict(fleet.device_rated_power)
+    s.device_settings = dict(fleet.device_settings)
+    polled = dict(first_poll)
+
+    async def fake_device_data(sn):
+        """The telemetry polled holds for the inverter, or none."""
+        if sn not in polled:
+            return {}
+        s.device_values[sn] = dict(fleet.device_values[sn])
+        s.device_energy[sn] = {total: 1.0 for total in polled[sn]}
+        return s.device_values[sn]
+
+    def poll(first):
+        """One run() cycle with a live poll."""
+        s._tier_refreshed.pop("live", None)
+        with _sk_run_patches(s, devices=(SK_A, SK_B)), patch.object(s, "fetch_device_data", side_effect=fake_device_data):
+            return run_async_local(s.run(0 if first else 60, first))
+
+    writes = []
+    with patch.object(base, "set_arg", side_effect=lambda key, value, index=None, real=base.set_arg: (writes.append((key, value)), real(key, value, index=index))):
+        assert poll(True) is bool(first_poll)
+        after = {total: base.args.get(total) for total in SUNSYNK_ENERGY}
+        assert after == before, (after, before)
+        polled.update({SK_A: SUNSYNK_ENERGY, SK_B: SUNSYNK_ENERGY})
+        assert poll(not s.automatic_config_done) is True
+    for total in SUNSYNK_ENERGY:
+        assert base.args.get(total) == [s._sensor_name(sn, total) for sn in (SK_A, SK_B)], (total, base.args.get(total))
+    assert s.automatic_options_sent["skip_settings"] == (), s.automatic_options_sent
+    assert not [write for write in writes if write[0] in SUNSYNK_ENERGY and write[1] is None], writes
+    assert not _sk_warnings(_sk_lines(s, harness)), _sk_warnings(_sk_lines(s, harness))
+
+
+def test_accept_sunsynk_restart_with_a_failed_first_poll():
+    """The first poll after a component restart returns nothing: no energy total is lost (#6899)."""
+    _sk_restart({})
+    return False
+
+
+def test_accept_sunsynk_restart_missing_a_total():
+    """One inverter leaves load_today out of the first poll after a component restart: it stays bound (#6899)."""
+    _sk_restart({SK_A: SUNSYNK_ENERGY, SK_B: tuple(total for total in SUNSYNK_ENERGY if total != "load_today")})
+    return False
+
+
+def test_accept_sunsynk_total_kept_when_the_report_fails():
+    """B's load_today arrives in a cycle whose report fails to build: the user's total stays until a report that binds it is filed (#6899)."""
+
+    def no_load_for_b(s):
+        """B does not report load_today yet."""
+        del s.device_energy[SK_B]["load_today"]
+
+    base, s, harness = _sunsynk_site(apps_yaml={"load_today": ["sensor.user_load"]}, setup=no_load_for_b)
+    s.device_energy[SK_B]["load_today"] = 1.0
+    with patch.object(s, "build_discovery", side_effect=RuntimeError("build failed")):
+        s._refresh_automatic_options(before_report=True)
+        s.refresh_discovery()
+        s._refresh_automatic_options()
+    assert base.args.get("load_today") == ["sensor.user_load"], base.args.get("load_today")
+    s._refresh_automatic_options(before_report=True)
+    s.refresh_discovery()
+    s._refresh_automatic_options()
+    assert base.args.get("load_today") == [s._sensor_name(SK_A, "load_today"), s._sensor_name(SK_B, "load_today")], base.args.get("load_today")
+    return False
+
+
 def test_accept_sunsynk_ignore_pv():
     """Under sunsynk_automatic_ignore_pv the user's pv_today and pv_power are kept and the checker is quiet."""
     apps_yaml = {"pv_today": ["sensor.user_pv_today"], "pv_power": ["sensor.user_pv_power"]}
@@ -1815,6 +1894,9 @@ def run_sunsynk_config_tests(my_predbat):
         ("accept_rating_falls_back_per_slot", test_accept_sunsynk_rating_falls_back_per_slot),
         ("accept_user_size_power_wins", test_accept_sunsynk_user_size_power_wins),
         ("accept_counter_arrives_later", test_accept_sunsynk_counter_arrives_later),
+        ("accept_restart_failed_first_poll", test_accept_sunsynk_restart_with_a_failed_first_poll),
+        ("accept_restart_missing_a_total", test_accept_sunsynk_restart_missing_a_total),
+        ("accept_total_kept_when_report_fails", test_accept_sunsynk_total_kept_when_the_report_fails),
         ("accept_ignore_pv", test_accept_sunsynk_ignore_pv),
         ("accept_manual_slot_kept", test_accept_sunsynk_manual_slot_kept),
         ("accept_leftover_sk_slot_warns", test_accept_sunsynk_leftover_sk_slot_warns),

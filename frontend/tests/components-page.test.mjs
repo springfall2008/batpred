@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 const source = fs.readFileSync(new URL('../src/pages/ComponentsPage.tsx', import.meta.url), 'utf8')
 
-// Stand-ins for the two dialogs, so the tree shows which one is open and for which component
+// Stand-ins for the dialogs, so the tree shows which one is open and for which component
 function ComponentEditor() { return null }
 function ComponentDiscovery() { return null }
+function ComponentEntities() { return null }
 
 function componentsPage() {
   const slots = [], effects = [], requests = []
@@ -24,26 +25,26 @@ function componentsPage() {
     useCallback(callback) { return callback },
     useEffect(effect) { if (!tree) effects.push(effect) }
   }
-  const module = { exports: {} }
-  vm.runInNewContext(ts.transpileModule(source, {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-  }).outputText, {
-    module, exports: module.exports, Error, URLSearchParams,
-    sessionStorage: { getItem: () => null, setItem() {} },
-    window: { setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, confirm: () => true },
+  const loaded = runTs(source, {
+    Error, URLSearchParams,
+    document: { hidden: false, addEventListener() {}, removeEventListener() {} },
+    window: { sessionStorage: { getItem: () => null, setItem() {} }, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0 },
     fetch(url) { return new Promise(resolve => requests.push({ url, resolve })) },
     require(specifier) {
       if (specifier === 'react') return hooks
       if (specifier.endsWith('.css')) return {}
+      if (specifier.endsWith('/polling')) return { pollWhileVisible() {} }
+      if (specifier.endsWith('/uiNavigation')) return { withSessionStorage: (_access, fallback) => fallback }
       if (specifier.endsWith('/ComponentEditor')) return { __esModule: true, default: ComponentEditor }
       if (specifier.endsWith('/ComponentDiscovery')) return { __esModule: true, default: ComponentDiscovery }
+      if (specifier.endsWith('/ComponentEntities')) return { __esModule: true, default: ComponentEntities }
       return require(specifier)
     }
   })
   const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
   const render = () => {
     cursor = 0
-    tree = module.exports.default()
+    tree = loaded.default()
     effects.splice(0).forEach(effect => effect())
     return nodes(tree)
   }
@@ -101,4 +102,18 @@ test('saving in the editor closes it, shows the message and reloads the componen
   const nodes = page.nodes()
   assert.ok(!nodes.some(node => node.type === ComponentEditor))
   assert.ok(nodes.some(node => node.props?.role === 'status' && [node.props.children].flat().join('').includes('Configuration saved')))
+})
+
+test('the entity count opens the list of entities, unless there is nothing to list', async () => {
+  const page = componentsPage()
+  await page.respond(0, { components: [component('wallbox', 'Wallbox Charger', { event_filter: 'predbat_wallbox' }), component('web', 'Web Interface'), component('ohme', 'Ohme Charger', { event_filter: 'predbat_ohme', entity_count: 0 })] })
+  const labels = page.nodes().map(node => node.props?.['aria-label']).filter(label => label?.includes('entities'))
+  assert.deepEqual(labels, ['11: show the entities of Wallbox Charger'])
+
+  const opened = page.click(labels[0]).find(node => node.type === ComponentEntities)
+  assert.equal(opened?.props.eventFilter, 'predbat_wallbox')
+  assert.equal(opened?.props.componentName, 'Wallbox Charger')
+
+  opened.props.onClose()
+  assert.ok(!page.nodes().some(node => node.type === ComponentEntities))
 })
