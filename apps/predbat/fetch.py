@@ -502,7 +502,8 @@ class Fetch:
 
         For historical (days_previous) data the car-charging hold and car/iBoost subtraction are applied to
         each previous day individually and only then weighted-averaged, so a single day's car charging is not
-        diluted below the hold threshold by averaging it with the other (lower-load) days first.
+        diluted below the hold threshold by averaging it with the other (lower-load) days first. With
+        load_exclude_sessions on, a day with a session at this time is left out of that average.
 
         base_in_raw controls whether the base-load top-up is reflected in the returned raw value. Set it to
         False to keep the raw value at the true measured load so callers can detect genuine zero/gap buckets.
@@ -511,11 +512,17 @@ class Fetch:
             total = 0.0
             total_raw = 0.0
             total_weight = 0.0
+            day_windows = []
             for point, days in enumerate(self.days_previous):
                 use_days = max(min(days, self.load_minutes_age), 1)
-                weight = self.days_previous_weight[point]
                 full_days = 24 * 60 * (use_days - 1)
-                indices = [24 * 60 - (minute_previous + offset) + full_days for offset in range(step)]
+                day_windows.append((self.days_previous_weight[point], [24 * 60 - (minute_previous + offset) + full_days for offset in range(step)]))
+            if self.load_session_minutes:
+                # Leave out the days that had a session at this time, unless no other day is left to average
+                normal_windows = [(weight, indices) for weight, indices in day_windows if not self.load_session_excluded(indices)]
+                if sum(weight for weight, _ in normal_windows) > 0:
+                    day_windows = normal_windows
+            for weight, indices in day_windows:
                 day_load, day_raw = self.get_filtered_load_window(data, indices, step)
                 total += day_load * weight
                 total_raw += day_raw * weight
@@ -1861,6 +1868,7 @@ class Fetch:
         self.rate_export_replicated = {}
         self.rate_export_saving_minutes = set()
         self.rate_export_pre_saving = {}
+        self.rate_override_windows = []
         self.rate_slots = []
         self.io_adjusted = {}
         self.low_rates = []
@@ -2279,6 +2287,9 @@ class Fetch:
                 self.cost_today_sofar, self.carbon_today_sofar = self.today_cost(self.import_today, self.export_today, self.car_charging_energy, self.load_minutes, save=save)
             finally:
                 self.rate_import, self.rate_export = rates
+
+        # Record the sessions and rate overrides now running, and leave past ones out of the load history if asked to
+        self.update_load_sessions(save=save)
 
         if self.load_minutes and not self.load_forecast_only and not self.load_forecast_history:
             # Apply modal filter to historical data. Skipped for days_previous_auto: the weighted-bucket
@@ -3767,10 +3778,11 @@ class Fetch:
         discourage charging in the session, say) back to the bare tariff and the override would
         drop out of the threshold stats. With no saving minutes nothing reads pre_saving, and with no
         overrides there is nothing to apply, so either way it is left alone. Only the session minutes of
-        pre_saving are returned (see pre_saving_for_session_minutes()).
+        pre_saving are returned (see pre_saving_for_session_minutes()). The dated overrides are noted in
+        rate_override_windows for update_load_sessions().
         """
         rates_before = rates
-        rates = self.basic_rates(override_items, rtype, rates, rate_replicate)
+        rates = self.basic_rates(override_items, rtype, rates, rate_replicate, dated_windows=self.rate_override_windows)
         rates = self.apply_manual_rates(rates, manual_items, is_import=is_import, rate_replicate=rate_replicate)
         if saving_minutes and pre_saving and (override_items or manual_items):
             pre_saving = self.override_session_rates(rates_before, pre_saving, saving_minutes, override_items, rtype, manual_items, is_import)
@@ -3813,7 +3825,7 @@ class Fetch:
 
         return rates
 
-    def basic_rates(self, info, rtype, prev=None, rate_replicate=None, include_manual_api=True):
+    def basic_rates(self, info, rtype, prev=None, rate_replicate=None, include_manual_api=True, dated_windows=None):
         """
         Work out the energy rates based on user supplied time periods. Weekly rules on the base
         tariff are stamped across the whole horizon, each day against its own day_of_week; any
@@ -3822,6 +3834,8 @@ class Fetch:
         include_manual_api should be False for callers (e.g. tariff comparison, annual replay)
         that simulate a tariff other than the live one - the live system's manual API overrides
         apply to the actual running plan and must not leak into those simulations.
+
+        dated_windows, if given, is a list that the (start, end) minutes of each entry with a date are added to.
         """
         rates = {}
         if rate_replicate is None:
@@ -3972,6 +3986,8 @@ class Fetch:
                     delta_minutes = minutes_to_time(date.replace(tzinfo=self.midnight_utc.tzinfo), self.midnight_utc)
                     start_minutes += delta_minutes
                     end_minutes += delta_minutes
+                    if dated_windows is not None:
+                        dated_windows.append((start_minutes, end_minutes))
 
                 self.log(
                     "Adding rate {}: {}{} => {} to {} @ {}{}, date {}, day_of_week {}, increment {}{}".format(rtype, this_rate, curr, self.time_abs_str(start_minutes), self.time_abs_str(end_minutes), rate, curr, date, day_of_week, rate_increment, curr)
@@ -5055,19 +5071,22 @@ class Fetch:
         holiday_minutes, _ = minute_data(history[0], history_days, now_utc, "state", "last_updated", backwards=True)
         return holiday_minutes or None
 
-    def sample_load_history_bucket(self, minute_previous, holiday_minutes, max_holiday_index):
+    def sample_load_history_bucket(self, minute_previous, holiday_minutes, max_holiday_index, include_sessions=False):
         """
         Read one 5-minute load history bucket (minute_previous minutes ago) for the weighted-bucket forecast.
 
         Returns (sample, holiday_active), or None for a zero (missing-data) bucket - those are skipped entirely
         so gaps in the history do not drag the estimate down. base_in_raw=False keeps raw at the true measured
         load so genuine gaps are detected even when a base load is configured (the sample still has it applied).
+        With load_exclude_sessions on, a bucket in a session is None as well unless include_sessions is set.
 
         holiday_active is the holiday state at the moment this individual sample was recorded. A sample older
         than the holiday history we hold is treated as not on holiday, the same default minute_data gives for a
         gap inside the window - treating it as matching instead would hand full weight to exactly the
         pre-holiday days holiday mode exists to discount.
         """
+        if not include_sessions and self.load_session_excluded(range(minute_previous, minute_previous + PREDICT_STEP)):
+            return None
         sample, raw = self.get_filtered_load_minute(self.load_minutes, minute_previous, historical=False, step=PREDICT_STEP, base_in_raw=False)
         if raw <= 0:
             return None
@@ -5076,6 +5095,27 @@ class Fetch:
         else:
             holiday_active = holiday_minutes.get(minute_previous, 0) > 0
         return sample, holiday_active
+
+    def sample_load_history_days(self, tod, num_days, holiday_minutes, max_holiday_index):
+        """
+        Read the load at a time of day (minutes from midnight) on each past day, as {days back: (sample, holiday_active)}
+        for the days that have it.
+
+        A day with a session at this time is left out while load_exclude_sessions is on, unless every day had one:
+        that is then the only record of the time of day, and a better guess than the average of the other times.
+        """
+        buckets = {}
+        for include_sessions in (False, True):
+            for d in range(1, num_days + 1):
+                # Sample d whole days ago at this time of day. Counting in whole days from today keeps each day
+                # distinct and handles midnight crossings (the slot may be tomorrow or later).
+                minute_previous = (self.minutes_now - tod) + d * 24 * 60
+                bucket = self.sample_load_history_bucket(minute_previous, holiday_minutes, max_holiday_index, include_sessions=include_sessions)
+                if bucket is not None:
+                    buckets[d] = bucket
+            if buckets or not self.load_session_minutes:
+                break
+        return buckets
 
     def recorded_load_average(self, num_days, holiday_minutes, max_holiday_index):
         """
@@ -5149,6 +5189,9 @@ class Fetch:
         established install is unaffected. Today's elapsed slots read today's own load, which keeps the in-day
         adjustment neutral rather than letting it scale up a forecast that is already built from today.
 
+        With load_exclude_sessions on, samples taken during a session or one-off rate override are skipped as if they
+        were missing, see sample_load_history_days().
+
         In a home heated by electricity each day is then moved with its outside temperature, today's elapsed slots
         included so that the in-day adjustment does not count the cold a second time (see heating_load.py).
 
@@ -5201,14 +5244,7 @@ class Fetch:
             all_weight = 0.0
             match_days = []
             all_days = []
-            for d in range(1, num_days + 1):
-                # Sample d whole days ago at this slot's time of day. Counting in whole days from today keeps
-                # each day distinct and handles midnight crossings (the slot may be tomorrow or later).
-                minute_previous = (self.minutes_now - tod) + d * 24 * 60
-                bucket = self.sample_load_history_bucket(minute_previous, holiday_minutes, max_holiday_index)
-                if bucket is None:
-                    continue
-                sample, holiday_active = bucket
+            for d, (sample, holiday_active) in self.sample_load_history_days(tod, num_days, holiday_minutes, max_holiday_index).items():
                 all_total += sample * day_static_weight[d]
                 all_weight += day_static_weight[d]
                 all_days.append(d)
@@ -5774,6 +5810,7 @@ class Fetch:
 
         # Enable load filtering
         self.load_filter_modal = self.get_arg("load_filter_modal")
+        self.load_exclude_sessions = self.get_arg("load_exclude_sessions")
 
         # Calculate savings
         self.calculate_savings = True

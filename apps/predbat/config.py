@@ -1724,6 +1724,14 @@ CONFIG_ITEMS = [
         "default": True,
     },
     {
+        "name": "load_exclude_sessions",
+        "friendly_name": "Leave energy sessions out of the load history",
+        "description": "Forecasts house load without the load during past free, Power Up, Power Down and Axle sessions and one-off rate overrides.",
+        "type": "switch",
+        "enable": "expert_mode",
+        "default": False,
+    },
+    {
         "name": "iboost_enable",
         "friendly_name": "iBoost enable",
         "description": "Enables Predbat’s hot-water or solar-diverter model and planning controls.",

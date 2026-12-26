@@ -505,6 +505,7 @@ class PackedRates(Mapping):
 # log-repeat bookkeeping. Shared with is_debug_excluded_key(). io_slot_log_gate keys its history by
 # tuples, which a dump writes as YAML sequences that cannot be loaded back as dict keys, so a dump
 # carrying it cannot be replayed (#5569) - and a replay has no use for which log lines were already written.
+# load_session_overrides_skipped, a set of tuples, is left out for the same reasons (#1564).
 # The rate grid evidence (a year of samples) and the grids derived from the learned ones are rebuilt on replay
 # (rate_grids()), so only battery_rate_grid_learned is dumped - every debug_history snapshot would otherwise carry them.
 # control_ledger and control_monitor are execution-side runtime state: a replay only re-plans (calculate_plan), so it
@@ -533,6 +534,7 @@ DEBUG_EXCLUDE_LIST = [
     "secrets",
     "status_lock",
     "io_slot_log_gate",
+    "load_session_overrides_skipped",
     "load_power_warned",
     "load_power_warn_lock",
     "battery_rate_grid_samples",

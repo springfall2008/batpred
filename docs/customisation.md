@@ -345,6 +345,22 @@ The historical load data is taken from the load sensor as configured in `apps.ya
 **switch.predbat_load_filter_modal** (_expert mode_) when turned On (the default) will automatically discard the lowest daily consumption day from the list of days to use (provided you have more than 1 day selected in days_previous).
 This can be used to ignore a single low usage day in your average calculation. By default is feature is On but can be turned Off only in expert mode.
 
+**switch.predbat_load_exclude_sessions** (_expert mode_) when turned On leaves energy sessions out of your load history, so a one-off spike or dip in your load does not turn up in later plans.
+For example, the extra washing and cooking you do in a free session would otherwise be forecast again at the same time on the following days. Off by default. These are left out:
+
+- Octopus free sessions and Power Ups, Power Downs (Saving Sessions) you joined, and Axle events.
+- **rates_import_override** and **rates_export_override** entries with a **date**, in `apps.yaml` or through the [Manual API](manual-api.md), if they are no longer than 2 hours. The load during a longer one, such as a day-long tariff correction, is kept. Entries without a date apply every day, so their load is kept too.
+- Slots you set with **select.predbat_manual_import_rates** or **select.predbat_manual_export_rates**, whatever you set them for.
+
+The forecast uses the load at the same time on your other days instead. If every day in the history had a session at that time, the load is used as it is.
+With **days_previous_auto** turned off this means that **days_previous** needs more than one day in it for the switch to have an effect.
+
+Load in one of today's sessions is also ignored by the in-day adjustment, so it does not scale the forecast for the rest of the day. Your actual load and costs are still reported in full.
+
+Predbat records each session as it starts and keeps the record for 90 days (or **load_ml_database_days**, if that is longer), whether or not the switch is On. Sessions before you installed a version with this feature, or while Predbat was not running, may not be known.
+
+The switch applies to [LoadML](load-ml.md) too. Its own database always keeps the load as it was, so turning the switch Off brings the sessions back.
+
 **switch.predbat_predheat_enable** when turned On, uses the Predheat model to predict your home heating system. Outputs include predicted temperature and energy usage and costs.  See [Predheat documentation](predheat.md) for details. Off by default.
 
 ### Electric heating
