@@ -69,7 +69,9 @@ def hold_reserve_percent(inverter, target_percent, no_discharge=False):
     drifting down. An inverter that charges from the grid to reach a reserve above its SoC (a Tesla
     Powerwall does, even with grid charging disallowed) would turn that into a grid import, and each
     cycle's rounded-up SoC would ratchet the reserve higher again, so it never gets a reserve above
-    the SoC rounded down.
+    the SoC rounded down. SolisCloud reports a whole percent, which soc_kw holds rounded to 3
+    decimal places: 33% of 13.104kWh is stored as 4.324kWh, which is 32.998%. Rounding that down would put
+    the reserve 1% under a target the battery is already at, so one step of soc_kw is added back first.
 
     A Powerwall also honours no reserve between 80 and 100 (inv_reserve_full_only_above_80, GH#6046), and
     its component holds a request up there near the requested level, letting the battery give up a few
@@ -77,7 +79,7 @@ def hold_reserve_percent(inverter, target_percent, no_discharge=False):
     the car - and above 80% it asks for 100 on such an inverter, accepting a grid top-up to full instead.
     """
     if inverter.inv_reserve_above_soc_charges_from_grid:
-        live_percent = int(inverter.soc_kw / inverter.soc_max * 100.0) if inverter.soc_max > 0 else 0
+        live_percent = int((inverter.soc_kw + 0.001) / inverter.soc_max * 100.0) if inverter.soc_max > 0 else 0
         percent = min(target_percent, live_percent, 100)
         if no_discharge and inverter.inv_reserve_full_only_above_80 and percent > 80:
             return 100
@@ -902,6 +904,7 @@ class Execute:
             pause_discharge_requested = False
             resetPause = self.set_charge_window or self.set_export_window
             resetReserve = self.set_charge_window or self.set_export_window
+            hold_reserve = None
             disabled_charge_window = False
             discharging_to_target = False
             disabled_export = False
@@ -1046,7 +1049,7 @@ class Execute:
                                 inverter.disable_charge_window()
                                 disabled_charge_window = True
                                 if self.set_reserve_enable and (not inverter.inv_has_timed_pause):
-                                    inverter.adjust_reserve(hold_reserve_percent(inverter, inverter.soc_percent))
+                                    hold_reserve = hold_reserve_percent(inverter, inverter.soc_percent)
                                     resetReserve = False
                             else:
                                 inverter.adjust_charge_window(charge_start_time, charge_end_time, self.minutes_now)
@@ -1084,7 +1087,7 @@ class Execute:
 
                                         # Hold on reserve if we can't pause or won't pause the discharge (due to higher battery level)
                                         if self.set_reserve_enable and (not inverter.inv_has_timed_pause or (inverter.soc_percent > inv_target_soc_percent)):
-                                            inverter.adjust_reserve(min(hold_reserve_percent(inverter, inv_target_soc_percent), inverter.reserve_max))
+                                            hold_reserve = min(hold_reserve_percent(inverter, inv_target_soc_percent), inverter.reserve_max)
                                             resetReserve = False
                                     elif self.set_discharge_during_charge and not inverter.inv_has_target_soc and inverter.soc_percent > inv_target_soc_percent + 1.0:
                                         # Neither the reserve nor a pause can floor the battery at the target, and nor can the window, as the inverter has
@@ -1419,7 +1422,7 @@ class Execute:
                                     if discharge_rate is None:
                                         discharge_rate = 0
                                     if self.set_reserve_enable:
-                                        inverter.adjust_reserve(hold_reserve_percent(inverter, inverter.soc_percent, no_discharge=True))
+                                        hold_reserve = hold_reserve_percent(inverter, inverter.soc_percent, no_discharge=True)
                                         resetReserve = False
                                 if hold_applied:
                                     self.log("Disabling battery discharge whilst car {} is charging".format(car_n))
@@ -1451,7 +1454,7 @@ class Execute:
                         if discharge_rate is None:
                             discharge_rate = 0
                         if self.set_reserve_enable:
-                            inverter.adjust_reserve(hold_reserve_percent(inverter, inverter.soc_percent))
+                            hold_reserve = hold_reserve_percent(inverter, inverter.soc_percent)
                             resetReserve = False
                     boostHolding = True
                     self.log("Disabling battery discharge whilst iBoost is running")
@@ -1460,6 +1463,12 @@ class Execute:
                             status = RUN_STATE_HOLD_FOR_IBOOST
                         else:
                             status_hold_iboost = ", " + RUN_STATE_HOLD_FOR_IBOOST
+
+            # The charge, car and iBoost holds above can each want a different reserve in the same cycle, and the
+            # last one to claim it wins. Written once here, as a write from each of them flipped the register
+            # between two values on every cycle for as long as the holds overlapped (#6333).
+            if hold_reserve is not None:
+                inverter.adjust_reserve(hold_reserve)
 
             # An inverter with no reserve register only has the reserve in the plan: in Demand its own
             # self-consumption carries on serving the house from the battery down to the device's cut-off

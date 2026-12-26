@@ -14,6 +14,7 @@ from tests.test_infra import reset_inverter
 from const import EXPORT_LIMIT_DEFAULT_W, EXPORT_MODE_TARGET, EXPORT_MODE_FREEZE, EXPORT_LIMIT_IDLE, MINUTE_WATT
 from utils import pack_export_limit
 from utils import calc_percent_limit
+from utils import dp3
 from utils import services_send_power
 from control_monitor import ControlMonitor, MODE_CHARGING, MODE_EXPORTING, GRACE_S
 
@@ -2388,9 +2389,93 @@ def test_reserve_above_soc_inverter_types():
 
     failed = False
     opted_in = sorted(name for name, idef in INVERTER_DEF.items() if idef.get("reserve_above_soc_charges_from_grid", False))
-    if opted_in != ["EnphaseCloud", "TESLA"]:
-        print("ERROR: reserve_above_soc_charges_from_grid should be set for EnphaseCloud and TESLA only, got {}".format(opted_in))
+    if opted_in != ["EnphaseCloud", "SolisCloud", "TESLA"]:
+        print("ERROR: reserve_above_soc_charges_from_grid should be set for EnphaseCloud, SolisCloud and TESLA only, got {}".format(opted_in))
         failed = True
+    return failed
+
+
+class ReserveRecordingInverter(ActiveTestInverter):
+    """Test inverter that records every reserve write, so a test can count them as well as see the last one."""
+
+    def __init__(self, *args, **kwargs):
+        """Start with no reserve writes recorded."""
+        super().__init__(*args, **kwargs)
+        self.reserve_calls = []
+
+    def adjust_reserve(self, reserve):
+        """Record the write, then apply it as usual."""
+        self.reserve_calls.append(reserve)
+        super().adjust_reserve(reserve)
+
+
+def test_soliscloud_hold_reserve(my_predbat):
+    """
+    A SolisCloud hold never sets the reserve above the live SoC, and overlapping holds write it once (#6333).
+
+    The inverter charges from the grid at full rate to reach a reserve above its SoC, so a hold at SoC+1 cycled the
+    battery between charging and discharging. The flag comes from INVERTER_DEF, so this fails if SolisCloud loses it.
+    The sizes are the reporter's: a 13.104kWh battery whose SoC arrives as a whole percent and is stored in soc_kw
+    to 3 decimal places, so 33% reads back as 32.998%.
+    """
+    from config import INVERTER_DEF
+
+    failed = False
+    soc_max = 13.104
+    solis = INVERTER_DEF["SolisCloud"]
+    window = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + 60, "average": 1}]
+    car_slot = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + 60, "kwh": 7.5}]
+    target = 33 * soc_max / 100.0
+    freeze = 1
+    saved_inverters = my_predbat.inverters
+    saved_num_inverters = my_predbat.args.get("num_inverters")
+    inverter = ReserveRecordingInverter(0, 0, soc_max, my_predbat.now_utc)
+    my_predbat.inverters = [inverter]
+    my_predbat.args["num_inverters"] = 1
+    try:
+        # name, live SoC %, charge limit, car charging, status, discharge rate, reserve
+        for name, soc_percent, limit, car, status, discharge_rate, expect_reserve in (
+            ("at_target", 33, target, False, "Hold charging", 0, 33),
+            ("above_target", 35, target, False, "Hold charging", 1000, 33),
+            ("at_target_car", 33, target, True, "Hold charging, Hold for car", 0, 33),
+            # The target hold wants 33 and the car hold 35: only the car's is written
+            ("above_target_car", 35, target, True, "Hold charging, Hold for car", 0, 35),
+            # The 24 Nov capture: a freeze charge with the car charging
+            ("freeze_car", 45, freeze, True, "Freeze charging, Hold for car", 0, 45),
+            ("car_only", 34, None, True, "Hold for car", 0, 34),
+        ):
+            inverter.reserve_calls = []
+            failed |= run_execute_test(
+                my_predbat,
+                "soliscloud_hold_" + name,
+                charge_window_best=window if limit is not None else [],
+                charge_limit_best=[limit] if limit is not None else [],
+                car_slot=car_slot if car else [],
+                soc_kw=dp3(soc_percent * soc_max / 100.0),
+                soc_max=soc_max,
+                set_charge_window=True,
+                set_export_window=True,
+                has_timed_pause=solis["has_timed_pause"],
+                has_target_soc=solis["has_target_soc"],
+                has_charge_enable_time=solis["has_charge_enable_time"],
+                reserve_above_soc_charges_from_grid=solis.get("reserve_above_soc_charges_from_grid", False),
+                inverter_hybrid=True,
+                assert_status=status,
+                assert_discharge_rate=discharge_rate,
+                assert_reserve=expect_reserve,
+                # Untouched: a hybrid with a charge enable switch has no target written while its window is off
+                assert_soc_target=-1,
+                assert_immediate_charge_soc_target_array=[soc_percent if limit in (None, freeze) else 33],
+            )
+            if inverter.reserve_calls != [expect_reserve]:
+                print("ERROR: soliscloud_hold_{} should write the reserve once as {} got {}".format(name, expect_reserve, inverter.reserve_calls))
+                failed = True
+    finally:
+        my_predbat.inverters = saved_inverters
+        if saved_num_inverters is None:
+            my_predbat.args.pop("num_inverters", None)
+        else:
+            my_predbat.args["num_inverters"] = saved_num_inverters
     return failed
 
 
@@ -2601,6 +2686,11 @@ def run_execute_tests(my_predbat):
 
     reset_inverter(my_predbat)
     failed |= test_reserve_hold_via_discharge_rate(my_predbat)
+    if failed:
+        return failed
+
+    reset_inverter(my_predbat)
+    failed |= test_soliscloud_hold_reserve(my_predbat)
     if failed:
         return failed
 
