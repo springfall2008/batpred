@@ -569,6 +569,19 @@ def test_ems_discharge_slot_kept_at_whole_day(my_predbat):
         build("12:00:00", "16:00:00", entities=times).ems_discharge_slot_reset()
         failed |= check("time entities", whole_day, entities=times)
 
+        # templates/givenergy_local_ems.yaml names them with {area} and {ems_serial}, which apps.yaml sets (#7022)
+        my_predbat.args.update({"area": "garage", "ems_serial": "em1234g567"})
+        for inverter_id in (0, 1):
+            inv = build("12:00:00", "16:00:00", entities=times, inverter_id=inverter_id)
+            for arg, end in (("idle_start_time", "start"), ("idle_end_time", "end")):
+                for args in (my_predbat.args, my_predbat.args_from_apps_yaml):
+                    args[arg] = ["time.{area}_givenergy_ems_{ems_serial}_ems_discharge_slot_1_" + end] * 2
+            templated = tuple("time.garage_givenergy_ems_em1234g567_ems_discharge_slot_1_" + end for end in ("start", "end"))
+            items[templated[0]], items[templated[1]] = "12:00:00", "16:00:00"
+            inv.refresh_config()
+            inv.ems_discharge_slot_reset()
+            failed |= check("templated entity names, inverter {}".format(inverter_id), whole_day, entities=templated)
+
         # A planned export no longer writes an idle window over it
         inv = build(*whole_day)
         inv.adjust_idle_time(charge_start="00:00:00", charge_end="00:00:00", discharge_start="16:00:00", discharge_end="19:00:00")

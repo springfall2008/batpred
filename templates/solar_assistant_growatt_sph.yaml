@@ -67,6 +67,9 @@ pred_bat:
     - number.growatt_sph_grid_first_stop_discharge
 
   # Service for start/stop
+  # Turn switch.predbat_inverter_set_charge_before off (expert mode). Otherwise
+  # Predbat calls charge_start_service up to 30 minutes before each charge, and
+  # Battery first starts the battery charging from the grid early
   charge_start_service:
     service: select.select_option
     entity_id: select.growatt_sph_work_mode_priority
