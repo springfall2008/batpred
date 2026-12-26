@@ -519,7 +519,7 @@ class LoadMLComponent(ComponentBase):
             # Fetch load sensor history
             self.log("ML Component: Fetching {} days of load history from {}".format(days_to_fetch, self.ml_load_sensor))
 
-            # Use the same reference time for both histories and gap warnings, even if the main loop advances the clock during a read.
+            # Use the same reference time for the load, its gap warnings and all that is subtracted from it, even if the main loop advances the clock during a read.
             load_time = self.now_utc
             load_minutes, load_minutes_age = self.base.minute_data_load(load_time, "load_today", days_to_fetch, required_unit="kWh", load_scaling=1.0, interpolate=True, pad=False)
             if not load_minutes:
@@ -548,7 +548,7 @@ class LoadMLComponent(ComponentBase):
             # judges diverter-free load, the same order as the standard path.
             iboost_energy = {}
             if self.iboost_subtract_active():
-                iboost_energy = self.base.minute_data_import_export(subtract_days, self.now_utc, "iboost_energy_today", required_unit="kWh", mark_covered=True)
+                iboost_energy = self.base.minute_data_import_export(subtract_days, load_time, "iboost_energy_today", required_unit="kWh", mark_covered=True)
                 covered = min(covered, self.subtraction_covered("iboost_energy_today", iboost_energy, load_window))
                 if iboost_energy:
                     self.log("ML Component: Applying iBoost energy subtraction")
@@ -567,7 +567,7 @@ class LoadMLComponent(ComponentBase):
 
             car_charging_energy = {}
             if self.get_arg("car_charging_energy", default=None, indirect=False):
-                car_charging_energy = self.base.minute_data_import_export(subtract_days, self.now_utc, "car_charging_energy", scale=car_charging_energy_scale, required_unit="kWh", mark_covered=True)
+                car_charging_energy = self.base.minute_data_import_export(subtract_days, load_time, "car_charging_energy", scale=car_charging_energy_scale, required_unit="kWh", mark_covered=True)
                 if car_charging_hold:
                     covered = min(covered, self.subtraction_covered("car_charging_energy", car_charging_energy, load_window))
                     if car_charging_energy and load_power_data:
@@ -588,7 +588,7 @@ class LoadMLComponent(ComponentBase):
             if exclude_entities:
                 # Padded, so a sensor with less history than another holds its oldest value rather than leaving a step
                 # in the summed series that would read as one interval's worth of excluded energy
-                exclude_energy = self.base.minute_data_import_export(subtract_days, self.now_utc, exclude_entities, required_unit="kWh", mark_covered=True)
+                exclude_energy = self.base.minute_data_import_export(subtract_days, load_time, exclude_entities, required_unit="kWh", mark_covered=True)
                 covered = min(covered, self.subtraction_covered("load_exclude_energy", exclude_energy, load_window))
                 if exclude_energy:
                     if exclude_entities != self.load_exclude_logged:

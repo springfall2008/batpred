@@ -45,6 +45,7 @@ def test_load_ml_component_quick(my_predbat=None):
         ("fetch_car_threshold", _test_fetch_car_threshold, "_fetch_load_data car-rate threshold subtraction when no car series"),
         ("restart_keeps_clean_rows", _test_restart_keeps_clean_rows, "the short fetch after a restart takes the car out of the load, leaving clean stored rows clean"),
         ("short_series_not_stored", _test_short_series_not_stored, "load older than a subtracted series is not stored and does not replace a stored row"),
+        ("clock_moves_during_fetch", _test_clock_moves_during_fetch, "series subtracted from the load are keyed from the same time as it, even if the clock moves on during the fetch"),
         ("missing_series_not_stored", _test_missing_series_not_stored, "no load is stored while a subtracted sensor has no history, but recent rows are still predicted from"),
         ("gap_while_charging", _test_gap_while_charging, "a gap filled from load_power while the car charged unmetered is not stored"),
         ("coarse_counter_after_charging", _test_coarse_counter_after_charging, "a whole kWh load counter standing still after the car finished is not taken for unmetered charging"),
@@ -346,6 +347,42 @@ def _test_short_series_not_stored():
     component = _recorder_component(sensors, car_charging_energy=["sensor.other"], car_charging_hold=False)
     _run_async(component._do_fetch())
     assert abs(component.load_data[5 * DAY] - HOUSE_STEP - CAR_STEP) < 0.01 and not _coverage_warnings(component)
+
+
+def _test_clock_moves_during_fetch():
+    """The main loop moving the clock on after the load is read must not shift what is subtracted from it, or how far back that covers."""
+
+    def running(minute):
+        """The car (or other load) ran for two hours a day ago."""
+        return CAR_STEP if DAY <= minute < DAY + 120 else 0.0
+
+    recorded = 3 * DAY + 600  # a sensor first recorded 3 days and 10 hours ago
+    sensors = {
+        "sensor.load_today": ("kWh", _counter(lambda minute: HOUSE_STEP + running(minute), 9 * DAY)),
+        "sensor.other": ("kWh", _counter(running, recorded)),
+    }
+    for setting, value in (("car_charging_energy", ["sensor.other"]), ("iboost_energy_today", "sensor.other"), ("load_exclude_energy", {"heat_pump": "sensor.other"})):
+        fetched = {}
+        for moved in (0, 10):
+            component = _recorder_component(sensors, **{setting: value})
+            base = component.base
+            read_load = base.minute_data_load
+            # The records keep the times they were made at, whatever the clock says when they are read
+            histories = {entity_id: base.get_history_wrapper(entity_id) for entity_id in sensors}
+            base.get_history_wrapper = lambda entity_id, days=30, histories=histories, **kwargs: histories.get(entity_id, [[]])
+
+            def load_then_tick(*args, base=base, read_load=read_load, moved=moved, **kwargs):
+                """Read the load, then move the clock on as the main loop does on its own thread."""
+                result = read_load(*args, **kwargs)
+                base.now_utc += timedelta(minutes=moved)
+                return result
+
+            base.minute_data_load = load_then_tick
+            fetched[moved] = _run_async(component._fetch_load_data())[0]
+            assert base.now_utc.minute == moved, "the clock should have moved during the fetch"
+        assert max(fetched[0]) == recorded - PREDICT_STEP, "{}: only the load the series covers should be stored, got back to {}".format(setting, max(fetched[0]))
+        assert max(fetched[10]) == max(fetched[0]), "{}: load from before the series starts was stored, back to {}".format(setting, max(fetched[10]))
+        assert fetched[10] == fetched[0], "{}: the energy was subtracted from the wrong steps".format(setting)
 
 
 def _test_missing_series_not_stored():
