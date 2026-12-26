@@ -2559,6 +2559,13 @@ def _test_ohme_iog_device_decides(my_predbat=None):
         api.ohme_automatic_octopus_intelligent = flag
         return api.octopus_intelligent_wanted(), api.octopus_other_device
 
+    # The Components page used to save the setting as text, and "false" must not read as on
+    for text, wanted in (("false", False), ("False", False), ("true", True), (False, False), (True, True)):
+        api = _ohme_api_with_octopus(IOG_TARIFF, {"dev1": IOG_DEVICE_OHME})
+        with patch.object(MockOhmeAPI, "http_session", None, create=True):
+            api.initialize("test@example.com", "test_password", ohme_automatic=True, ohme_automatic_octopus_intelligent=text)
+        assert api.octopus_intelligent_wanted() is wanted, f"Expected {text!r} to read as {wanted}"
+
     # Octopus drives the Ohme: Octopus's own dispatch sensor has the slots, ready time and charge limit, so
     # they are left with the Octopus component as for any other device - Ohme's session slots are only a
     # relayed copy of the same dispatches, with no source to tell a boost from a dispatch

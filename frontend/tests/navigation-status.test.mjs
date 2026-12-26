@@ -109,13 +109,14 @@ test('the open phone menu holds focus, and closing it hands the page and focus b
   const wide = { matches: false, addEventListener: (type, listener) => listeners.set(type, listener), removeEventListener: type => listeners.delete(type) }
   const document = {
     documentElement: { style: { overflow: '' } },
-    querySelector: selector => element(selector),
+    // No top-bar dropdown is open
+    querySelector: selector => selector.includes('[open]') ? null : element(selector),
     querySelectorAll: () => behind
   }
   const window = {
     matchMedia: () => wide,
     // Only a capture listener on the window comes before the page's own Escape handlers
-    addEventListener: (type, listener, capture) => { if (capture) listeners.set(type, listener) },
+    addEventListener: (type, listener, capture) => { if (capture && type === 'keydown') listeners.set(type, listener) },
     removeEventListener: (type, _listener, capture) => { if (capture) listeners.delete(type) }
   }
   let stopped = 0
@@ -133,6 +134,10 @@ test('the open phone menu holds focus, and closing it hands the page and focus b
   }
   const click = name => nodes(render()).find(node => node.props?.className === name).props.onClick()
   const inert = () => behind.map(item => item.inert)
+
+  render()
+  // The top bar's own Escape listener is always there; only the drawer's come and go
+  listeners.clear()
 
   for (const close of [
     () => press('Escape'),
@@ -179,6 +184,46 @@ test('the open phone menu holds focus, and closing it hands the page and focus b
   assert.deepEqual(inert(), [true, true, true])
   link.props.onClick()
   assert.deepEqual(inert(), [false, false, false])
+})
+
+test('an open top-bar menu closes on Escape, on a press elsewhere and when the window loses focus', () => {
+  const hooks = fakeHooks()
+  const listeners = {}
+  const focused = []
+  class Node {}
+  const inside = new Node()
+  const menu = { open: true, contains: target => target === inside, querySelector: selector => ({ focus: () => focused.push(selector) }) }
+  const document = { activeElement: inside, querySelector: selector => selector.includes('.navigation-group[open]') && menu.open ? menu : null }
+  const { default: Navigation } = loadTs(new URL('../src/components/AppNavigation.tsx', import.meta.url), {
+    URLSearchParams, Node, document,
+    window: { addEventListener: (type, listener) => { listeners[type] = listener }, removeEventListener: type => { delete listeners[type] } },
+    mocks: { react: hooks.react, 'react-dom': {}, '.png': {}, RestartDialog: { default: () => null } }
+  })
+  hooks.begin()
+  Navigation({ currentPage: 'dash', collapsed: false, layout: 'horizontal', onCollapsedChange() {}, planStatus: 'ready', batterySoc: null, chatEnabled: false, version: '' })
+  hooks.flush()
+
+  let stopped = 0
+  const press = key => listeners.keydown({ key, stopPropagation() { stopped += 1 } })
+  press('a')
+  listeners.pointerdown({ target: inside })
+  assert.equal(menu.open, true)
+
+  press('Escape')
+  assert.equal(menu.open, false)
+  assert.deepEqual(focused, ['summary'])
+  press('Escape')
+  assert.equal(stopped, 1, 'with no menu open, Escape is left to the page')
+
+  for (const [type, target] of [['pointerdown', new Node()], ['blur', {}]]) {
+    menu.open = true
+    listeners[type]({ target })
+    assert.equal(menu.open, false, type)
+  }
+  assert.deepEqual(focused, ['summary'], 'a press elsewhere keeps the focus it moved')
+
+  hooks.unmount()
+  assert.deepEqual(listeners, {})
 })
 
 test('apps.yaml errors put a warning linked to Apps in the menu and on the phone top bar', () => {

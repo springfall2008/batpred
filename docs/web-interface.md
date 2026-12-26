@@ -2,7 +2,7 @@
 
 The Predbat Web Interface provides an easy to use way to see and change different aspects of your Predbat system including viewing the current plan, adjusting the configuration, viewing the charts, checking your apps.yaml and viewing the logfiles.
 
-The modern Plan view, the Overview clock, the Dashboard's control failures and the charts show times in Predbat’s configured time zone (`timezone`), even when you travel. If the plan omits the time zone or your browser does not recognise it, they use your browser’s time zone. The Solar chart still uses your browser’s time zone, and the Savings and Battery degradation charts show calendar dates, which don’t depend on a time zone. Overrides still use the local time recorded in the selected plan slot.
+The modern Plan view, the Overview clock, the Dashboard's control failures, the Entities view and the charts show times in Predbat’s configured time zone (`timezone`), even when you travel. If the plan omits the time zone or your browser does not recognise it, they use your browser’s time zone. The Solar chart still uses your browser’s time zone, and the Savings and Battery degradation charts show calendar dates, which don’t depend on a time zone. Overrides still use the local time recorded in the selected plan slot.
 
 ![image](images/web-interface-plan-view.png)
 
@@ -160,7 +160,7 @@ The two are the same while the battery can take the solar above the limit, and t
 An actual line only appears if Home Assistant's recorder keeps that sensor's history: if you use a `recorder:` filter that excludes the `predbat` domain, include all four sensors again as shown in the [recorder example in the FAQ](faq.md#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log)
 - **Cost** - Shows the historic import, export and net total cost incurred for today and the predicted cost for the plan duration under the Base/Base10/Best and Best10 scenarios
 - **Rates** - Shows historic and future import and export rates along with historic hourly and today pence per kWh so you can see where you have earned or spent the most on electricity during today.
-  Where a rate source forecasts a low/high range around its prices ([AgilePredict](energy-rates.md#agilepredict-forecast), or `low` / `high` keys on a [spot rate sensor](energy-rates.md#forecast-range-optional)), the range is shaded behind the rate on the classic Rates chart (the new interface does not draw it yet). It is for information only: the plan uses the rate itself
+  Where a rate source forecasts a low/high range around its prices ([AgilePredict](energy-rates.md#agilepredict-forecast), or `low` / `high` keys on a [spot rate sensor](energy-rates.md#forecast-range-optional)), the range is shaded behind the rate. In the modern interface, point at the chart to see the low and high. It is for information only: the plan uses the rate itself
 - **InDay** - Shows Predbat's predicted house load for today, the actual house load that has occurred so far today, and then Predbat's adjusted house load prediction based on the variance of today's actual load to predicted load
 - **PV** - Shows today's predicted solar power generation under the PV, PV10 and PV90 scenarios alongside today's actual solar power generation
 - **PV7** - Similar to the PV chart, but shows actual solar power generation and forecast for the last 7 days including today
@@ -200,7 +200,7 @@ The example below shows Predbat import and export rates charted for the last 7 d
 
 In the modern interface, open an entity in the list and choose **History and controls** to see its current state, a chart and a table of past values. Choose from 1 to 90 days of history at the top of the page.
 
-- Numbers are drawn as a line. Text and on/off states are drawn as coloured bars, and hovering over one shows when the state started and ended and how long it lasted. Scroll or pinch to zoom in, and double-click to reset.
+- Numbers are drawn as a line. Text and on/off states are drawn as coloured bars, and hovering over one shows when the state started and ended and how long it lasted. Zoom in with the **+** button, by pinching, or by holding Ctrl while you scroll, and double-click or select **Reset** to go back.
 - The table has a row for each half hour. A value that changed during the half hour is marked, with a second colour for one that changed and changed back. Open a row to see its 5-minute slots. Rows where nothing changed are hidden and counted.
 
 Choose **Add entity** to show more entities on the same page. Those with the same unit share a chart, and the table has a column for each. Open **Attributes** under an entity to show its attributes as well as, or instead of, its state. While more than one entity is shown, each has a button to remove it. The page address keeps your choice, so you can bookmark it.
@@ -428,6 +428,8 @@ The Components View enables you see the current status of the different [Predbat
 
 You can restart individual Predbat components if required.
 
+You can also edit a component's `apps.yaml` settings. Each setting has an input for its type: a toggle for on/off settings, a dropdown for settings with a fixed set of choices, one box per entry for lists, and a check that numbers are valid. Predbat restarts when you save. The Edit button is greyed out for a component with no settings.
+
 Choose a component's **Entities** count to list the entities it provides, with their current states. You can search the list, and each entity links to its history and controls.
 
 Each save first copies the current `apps.yaml` to `apps.yaml.backup`.
@@ -447,11 +449,11 @@ The **Advanced** menu groups the views most users rarely need. Click it to open 
 
 #### Discovery
 
-The Discovery view shows the catalogue of inverters, meters and other devices Predbat has discovered. Identifying values are redacted by default; **Show raw values** shows them in full.
+The Discovery view shows the catalogue of inverters, meters and other devices Predbat has discovered. Identifying values are redacted by default; **Show raw values** shows them in full. **Not reported yet** means Predbat has had no report from that component.
 
 #### Browse View
 
-The Browse view gives a simple file system browser to enable you to view any of the configuration, output and code files in the directory that Predbat is installed in.
+The Browse view gives a simple file system browser to enable you to view any of the configuration, output and code files in the directory that Predbat is installed in. In the modern interface the folder list starts closed on a phone; the button beside the path opens it.
 
 You can navigate around subfolders and view files, but not make any changes using the Browse view.
 
@@ -497,7 +499,7 @@ The modern interface includes the Overview, Dashboard, Plan, Charts, Compare, co
 
 Your browser remembers the interface you choose for this Predbat installation. Opening the main address uses that preference. No configuration change or restart is needed. If browser storage is unavailable, the main address uses the classic interface. Existing classic page links continue to work.
 
-Open **Theme & UI** from the modern interface's menu to change how it looks. **Appearance** chooses light, dark or automatic mode (following your device), puts the menu along the top or down the side, and offers a larger text size. **Plan** chooses whether the Detailed Plan colours each slot with dots or fills whole cells, and, under **On phones and tablets**, how it fits screens up to 1024 px wide: **Fit to width** (the default) shrinks the whole table to fit the screen, **Compact** keeps only the Time, Action, Import, Export, SOC, Cost and Total columns (and Billed on the History view) at full size, and **Scroll** keeps every column at full size and scrolls sideways. These choices apply straight away and are saved in this browser only. The page also holds the theme colours, the battery SOC levels and the [Overview settings](#overview-settings).
+Open **Theme & UI** from the modern interface's menu to change how it looks. **Appearance** chooses light, dark or automatic mode (following your device), puts the menu along the top or down the side, and offers a larger text size. **Plan** chooses whether the Detailed Plan colours each slot with dots or fills whole cells, and, under **On phones and tablets**, how it fits screens up to 1024 px wide: **Fit to width** (the default) shrinks the whole table to fit the screen; on a touch screen you can then press anywhere in an action, rate, load or target cell to change it, **Compact** keeps only the Time, Action, Import, Export, SOC, Cost and Total columns (and Billed on the History view) at full size, and **Scroll** keeps every column at full size and scrolls sideways. These choices apply straight away and are saved in this browser only. The page also holds the theme colours, the battery SOC levels and the [Overview settings](#overview-settings). Theme colours and battery levels preview until you press **Save** in the bar at the top, which stays in view as you scroll.
 
 On the modern interface's **Theme & UI** page, choose a **Default page** under **Interface preferences**. Select **Last opened page** to return to the most recent page in this browser, or select a specific page to always start there. **Last opened page** skips **Theme & UI**, **Chat** and plugin pages, but you can still pick **Theme & UI** as your default page. The new choice takes effect the next time you open the interface, not on the current page. The preference is saved automatically in your browser, so different browsers or devices can use different pages. It survives Predbat upgrades, but clearing browser storage resets it to Dashboard. A direct page link always opens the linked page.
 
@@ -720,7 +722,9 @@ When [Predheat](predheat.md) is configured and its enable switch is on, the Char
 - **PredHeat cost** shows the heating cost so far today and the predicted cost, in the same units as your energy rates.
 - **PredHeat calibration** shows how well Predheat predicts. It draws the predictions made 1, 2 and 8 hours ahead at the time they were for, against what then happened, since midnight yesterday. Choose **Temperature** or **Energy**; energy has no 2-hour line.
 
-All modern Chart.js charts can be explored directly: use the mouse wheel or a pinch gesture to zoom horizontally, drag to pan, and double-click a chart to restore its original range.
+The **Savings** chart is drawn from Home Assistant's history, which keeps 10 days by default. When the recorded savings don't reach back over the range you chose, the chart starts at the first recorded day and a note above it says which day that is. To see more, [increase `purge_keep_days`](apps-yaml.md#days_previous); the extra days build up from then on.
+
+All modern Chart.js charts can be explored directly: zoom with the **+** and **−** buttons under the chart, by pinching, or by holding Ctrl while you turn the mouse wheel. Drag sideways to pan, and double-click the chart or select **Reset** to restore its original range. Scrolling or swiping up and down over a chart moves the page. **Show as table** swaps the chart for its values, one row for each time, and **Show as chart** goes back.
 
 ### Tariff helper
 

@@ -4,13 +4,14 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faRotate } from '@fortawesome/free-solid-svg-icons'
 
 import { filterEntities, formatEntityState, type EntityState, type EntitySummary } from '../utils/entities'
+import { formatPlanTime } from '../utils/planTime'
 import { useStoredState } from '../hooks/useStoredState'
 import './EntitiesPage.css'
 
 const SHOW_ALL_KEY = 'predbat-entities-show-all'
 
 /** Browse Predbat and Home Assistant entities with their live state and attributes. */
-export default function EntitiesPage() {
+export default function EntitiesPage({ timezone }: { timezone?: string }) {
   const [entities, setEntities] = useState<EntitySummary[]>([])
   const [states, setStates] = useState<Record<string, EntityState>>({})
   const [search, setSearch] = useState('')
@@ -60,7 +61,7 @@ export default function EntitiesPage() {
     <section className="entities-page">
       <header className="entities-page-header">
         <div><h1>Entities</h1><p>Browse live Predbat and Home Assistant entity states.</p></div>
-        <button type="button" onClick={() => load(showAll)} disabled={loading}><FontAwesomeIcon icon={faRotate} /> Refresh</button>
+        <button type="button" className="button" onClick={() => load(showAll)} disabled={loading}><FontAwesomeIcon icon={faRotate} /> Refresh</button>
       </header>
 
       {error && <div className="entities-error" role="alert">{error}</div>}
@@ -84,7 +85,7 @@ export default function EntitiesPage() {
                     <summary>
                       <span><strong>{entity.name}</strong><code>{entity.id}</code></span>
                       <span>{formatEntityState(value)}</span>
-                      <time>{value?.last_updated ? new Date(value.last_updated).toLocaleString() : '—'}</time>
+                      <time>{value?.last_updated ? formatPlanTime(value.last_updated, timezone, { dateStyle: 'medium', timeStyle: 'short' }) : '—'}</time>
                     </summary>
                     <div className="entity-details">
                       <dl>

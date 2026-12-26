@@ -94,10 +94,20 @@ export function applyChatEvent(entries: ChatEntry[], type: string, data: ChatEve
       const result = { status: data.ok ? 'ok' as const : 'error' as const, preview: data.preview ?? '', elapsed: data.elapsed }
       return running?.kind === 'tool' ? replaceAt(entries, index, { ...running, ...result }) : [...entries, { kind: 'tool', id, name: data.name ?? '', args: {}, ...result }]
     }
-    case 'confirm': return entries.some((entry) => entry.kind === 'approval' && entry.id === id) ? entries : [...entries, { kind: 'approval', id, toolId: data.tool_call_id ?? id, name: data.name ?? '', args: data.arguments, status: 'pending' }]
+    case 'confirm': {
+      if (entries.some((entry) => entry.kind === 'approval' && entry.id === id)) return entries
+      const toolId = data.tool_call_id ?? id
+      // A page loaded before the approval was asked for lists its call, which has not run
+      const waiting = runningTool(entries, toolId)
+      return [...entries.filter((_, index) => index !== waiting), { kind: 'approval', id, toolId, name: data.name ?? '', args: data.arguments, status: 'pending' }]
+    }
     case 'confirm_result': return entries.map((entry) => entry.kind === 'approval' && entry.id === id ? { ...entry, status: data.approved ? 'approved' : 'rejected' } : entry)
     case 'error': return [...settle(entries), { kind: 'error', text: data.message || 'Something went wrong', detail: data.detail }]
-    case 'done': return settle(entries)
+    // Stopping a turn refuses the calls left in it without an event
+    case 'done': {
+      const turn = entries.findLastIndex((entry) => entry.kind === 'user')
+      return settle(entries.filter((entry, index) => index < turn || entry.kind !== 'tool' || entry.status !== 'running'))
+    }
     default: return entries
   }
 }
@@ -130,7 +140,7 @@ export function chatEntries({ messages, approvals = [], last_error: lastError }:
       const waiting = runningTool(entries, toolId)
       entries.splice(waiting < 0 ? entries.length : waiting, waiting < 0 ? 0 : 1, { kind: 'approval', id, toolId, name, args, status })
     } else {
-      const index = entries.findIndex((entry) => entry.kind === 'tool' && entry.id === toolId && !entry.approval)
+      const index = entries.findIndex((entry) => entry.kind === 'tool' && entry.id === toolId && entry.name === name && !entry.approval)
       const tool = entries[index]
       if (tool?.kind === 'tool') entries[index] = { ...tool, approval: status }
     }

@@ -255,6 +255,32 @@
     min-height: 44px;
     min-width: 44px;
   }
+
+  /* Fit to width shrinks the buttons too, so there a press anywhere in the cell counts. */
+  .plan-table.is-fit td:has(> :is(.plan-action-control, .plan-rate-control, .plan-load-control, .plan-target-control)) {
+    position: relative;
+    height: calc(24px / var(--plan-fit-zoom, 1));
+  }
+
+  .plan-table.is-fit :is(.plan-action-control, .plan-rate-control, .plan-load-control, .plan-target-control) {
+    position: static;
+  }
+
+  .plan-table.is-fit :is(.plan-action, .plan-rate-button, .plan-load-button, .plan-target-button) {
+    min-width: 68px;
+  }
+
+  .plan-table.is-fit :is(.plan-action, .plan-rate-button, .plan-load-button, .plan-target-button)::after {
+    position: absolute;
+    inset: 0;
+    content: '';
+  }
+
+  /* The rate icons keep their own tap, which explains them */
+  .plan-table.is-fit .plan-rate-button .plan-tooltip-trigger {
+    position: relative;
+    z-index: 1;
+  }
 }
 
 /* A split Predbat slot remains one editable control, with one badge per action. */
@@ -275,7 +301,7 @@
  */
 .plan-action-charge {
   background: color-mix(in srgb, var(--color-charge) 15%, var(--color-surface));
-  color: var(--color-charge);
+  color: var(--color-charge-text);
 }
 
 /*
@@ -284,7 +310,7 @@
  */
 .plan-action-charge-secondary {
   background: color-mix(in srgb, var(--color-charge) 8%, var(--color-surface));
-  color: var(--color-charge);
+  color: var(--color-charge-text);
 }
 
 /*
@@ -292,7 +318,7 @@
  */
 .plan-action-export {
   background: color-mix(in srgb, var(--color-export) 15%, var(--color-surface));
-  color: var(--color-export);
+  color: var(--color-export-text);
 }
 
 /*
@@ -300,7 +326,7 @@
  */
 .plan-action-export-secondary {
   background: color-mix(in srgb, var(--color-export) 8%, var(--color-surface));
-  color: var(--color-export);
+  color: var(--color-export-text);
 }
 
 /*
@@ -437,7 +463,7 @@
 }
 
 .plan-warning-flag {
-  color: #dc2626;
+  color: var(--color-danger-text);
 }
 
 /*
@@ -647,7 +673,7 @@
   padding: 0.45rem 0.5rem;
   border-radius: 5px;
   background: color-mix(in srgb, var(--color-danger) 10%, var(--color-surface));
-  color: var(--color-danger);
+  color: var(--color-danger-text);
   font-size: 0.75rem;
   line-height: 1.35;
 }
@@ -959,7 +985,7 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
 }
 
 .plan-rate-error {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
   font-weight: 400;
   white-space: normal;
   font-size: 0.75rem;
@@ -1178,7 +1204,7 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
 }
 
 .plan-table td.plan-billed-diff.is-more {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 
 .plan-table td.plan-billed-diff.is-less {

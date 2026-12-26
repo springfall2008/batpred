@@ -108,7 +108,6 @@
   background: var(--color-danger);
 }
 
-
 .status-card-details {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -196,7 +195,7 @@
 .status-card-detail strong.is-error,
 .status-card-detail strong.is-error a,
 .status-card-unhealthy {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 
 .status-card-unhealthy {
@@ -236,63 +235,6 @@
   .status-card-select {
     min-height: 44px;
   }
-}
-
-/* Toggle switch */
-.toggle-switch {
-  position: relative;
-  display: inline-block;
-  width: 42px;
-  height: 32px;
-  flex-shrink: 0;
-  cursor: pointer;
-}
-
-/* Hide the native checkbox visually */
-.toggle-switch input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-}
-
-/* Switch track */
-.toggle-slider {
-  position: absolute;
-  inset: 4px 0;
-  background: var(--color-border);
-  border-radius: 999px;
-  transition: background 0.2s ease;
-}
-
-/* Switch handle */
-.toggle-slider::before {
-  content: '';
-  position: absolute;
-  width: 18px;
-  height: 18px;
-  left: 3px;
-  top: 3px;
-  background: var(--color-surface);
-  border-radius: 50%;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
-  transition: transform 0.2s ease;
-}
-
-/* Enabled state */
-.toggle-switch input:checked + .toggle-slider {
-  background: var(--color-success);
-}
-
-/* Move handle when enabled */
-.toggle-switch input:checked + .toggle-slider::before {
-  transform: translateX(18px);
-}
-
-/* Keyboard focus */
-.toggle-switch input:focus-visible + .toggle-slider {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
 }
 
 @media (max-width: 700px) {
@@ -355,9 +297,4 @@
     padding: 0.5rem;
     margin: 0.5rem;
   }
-}
-
-@media (pointer: coarse) {
-  .toggle-switch { width: 44px; height: 44px; }
-  .toggle-slider { inset-block: 10px; }
 }

@@ -123,7 +123,7 @@ export default function ChartsPage({ plan, loadMlEnabled, predheatEnabled, onLoa
           <p>Clear views of Predbat's history, forecast and scheduled actions.</p>
         </div>
 
-        <div className="charts-page-tabs" aria-label="Chart type">
+        <div className="charts-page-tabs" role="group" aria-label="Chart type">
           {visibleChartNames.map((chart) => (
             <button
               type="button"
@@ -144,7 +144,7 @@ export default function ChartsPage({ plan, loadMlEnabled, predheatEnabled, onLoa
       {error && (
         <div className="charts-page-error" role="alert">
           <span>{error}</span>
-          <button type="button" onClick={() => fetchChart()}>Retry</button>
+          <button type="button" className="button" onClick={() => fetchChart()}>Retry</button>
         </div>
       )}
 

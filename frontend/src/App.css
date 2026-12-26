@@ -70,25 +70,6 @@
   color: var(--color-text-muted);
 }
 
-.api-error-notice button,
-.dashboard-load-error button {
-  flex: 0 0 auto;
-  padding: 0.4rem 0.65rem;
-  border: 1px solid var(--color-border);
-  border-radius: 6px;
-  background: var(--color-surface);
-  color: var(--color-text);
-  font: inherit;
-  font-size: 0.7rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.api-error-notice button:hover,
-.dashboard-load-error button:hover {
-  border-color: var(--color-text-muted);
-}
-
 .dashboard-load-error {
   display: flex;
   flex-direction: column;
@@ -106,10 +87,6 @@
 .dashboard-load-error h1 {
   margin: 0;
   font-size: 1rem;
-}
-
-.dashboard-load-error button:disabled {
-  opacity: 0.6;
 }
 
 .dashboard-load-error span {

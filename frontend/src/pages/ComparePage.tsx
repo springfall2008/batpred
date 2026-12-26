@@ -3,7 +3,6 @@ import {
   BarController,
   BarElement,
   Chart,
-  Legend,
   LinearScale,
   LineController,
   LineElement,
@@ -20,13 +19,15 @@ import { EMPTY_OVERRIDES, type SocBoundaries } from '../utils/plan'
 import type { Plan } from '../types/plan'
 import { formatMajorCurrency } from '../utils/currency'
 import { toChartPoints, type ChartPoint } from '../utils/batteryChart'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { pollWhileVisible } from '../utils/polling'
 import { useThemeRevision } from '../hooks/useThemeRevision'
 
+import '../components/BatteryChart.css'
 import './ComparePage.css'
 
-Chart.register(BarController, BarElement, LineController, LineElement, PointElement, LinearScale, Tooltip, Legend)
+Chart.register(BarController, BarElement, LineController, LineElement, PointElement, LinearScale, Tooltip)
 
 type TariffComparison = {
   id: string
@@ -65,6 +66,9 @@ type CompareData = {
 }
 
 const colours = ['#2563eb', '#f59e0b', '#059669', '#dc2626', '#7c3aed', '#0891b2', '#db2777', '#65a30d']
+// Not valid tariff ids, so they can't match one
+const ACTUAL = ' actual'
+const ACTUAL_NO_CAR = ' actual_no_car'
 function value(value: number | null, suffix = '') {
   return value === null || value === undefined ? '—' : `${value.toFixed(2)}${suffix}`
 }
@@ -72,6 +76,15 @@ function value(value: number | null, suffix = '') {
 function ComparisonChart({ data, rolling = false }: { data: CompareData, rolling?: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const themeRevision = useThemeRevision()
+  const [hidden, setHidden] = useState<string[]>([])
+  // Drawn as HTML so that it wraps: the chart's own legend cut off a long list of tariffs on a phone
+  const legend = [
+    ...data.tariffs
+      .map((tariff, index) => ({ id: tariff.id, name: tariff.name, colour: colours[index % colours.length], history: rolling ? tariff.rolling7 : tariff.history }))
+      .filter(({ history }) => Object.keys(history).length),
+    ...(rolling ? [] : [{ id: ACTUAL, name: 'Actual', colour: 'var(--color-text)' }]),
+    ...(rolling || !Object.keys(data.actual_no_car).length ? [] : [{ id: ACTUAL_NO_CAR, name: 'Actual without car', colour: '#64748b' }])
+  ]
 
   useEffect(() => {
     if (!canvasRef.current) return
@@ -83,6 +96,7 @@ function ComparisonChart({ data, rolling = false }: { data: CompareData, rolling
       .map((tariff, index) => ({
         type: rolling ? 'line' as const : 'bar' as const,
         label: tariff.name,
+        hidden: hidden.includes(tariff.id),
         data: toChartPoints(rolling ? tariff.rolling7 : tariff.history),
         borderColor: colours[index % colours.length],
         backgroundColor: `${colours[index % colours.length]}99`,
@@ -93,9 +107,9 @@ function ComparisonChart({ data, rolling = false }: { data: CompareData, rolling
       .filter((dataset) => dataset.data.length)
 
     if (!rolling) {
-      datasets.push({ type: 'line', label: 'Actual', data: toChartPoints(data.actual), borderColor: actualColour, backgroundColor: actualColour, borderWidth: 2, pointRadius: 2, cubicInterpolationMode: 'monotone' })
+      datasets.push({ type: 'line', label: 'Actual', hidden: hidden.includes(ACTUAL), data: toChartPoints(data.actual), borderColor: actualColour, backgroundColor: actualColour, borderWidth: 2, pointRadius: 2, cubicInterpolationMode: 'monotone' })
       if (Object.keys(data.actual_no_car).length) {
-        datasets.push({ type: 'line', label: 'Actual without car', data: toChartPoints(data.actual_no_car), borderColor: '#64748b', backgroundColor: '#64748b', borderWidth: 2, borderDash: [5, 4], pointRadius: 2, cubicInterpolationMode: 'monotone' })
+        datasets.push({ type: 'line', label: 'Actual without car', hidden: hidden.includes(ACTUAL_NO_CAR), data: toChartPoints(data.actual_no_car), borderColor: '#64748b', backgroundColor: '#64748b', borderWidth: 2, borderDash: [5, 4], pointRadius: 2, cubicInterpolationMode: 'monotone' })
       }
     }
 
@@ -109,12 +123,13 @@ function ComparisonChart({ data, rolling = false }: { data: CompareData, rolling
         parsing: false,
         interaction: { intersect: false, mode: 'index' },
         plugins: {
-          legend: { labels: { color: textColour, usePointStyle: true, padding: 22 } },
+          legend: { display: false },
           tooltip: { callbacks: { title: (items) => formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', month: 'short' }, 'UTC'), label: (context) => `${context.dataset.label}: ${formatMajorCurrency(context.parsed.y ?? 0, data.currency_symbol, data.currency_code)}` } }
         },
         scales: {
           x: {
             type: 'linear',
+            afterBuildTicks: roundTimeTicks('UTC', true),
             grid: { color: gridColour },
             // Points are YYYY-MM-DD day keys, which parse as UTC midnight, so read the date back in UTC
             ticks: { color: textColour, callback: (tick) => formatChartTimestamp(tick, { day: 'numeric', month: 'short' }, 'UTC') }
@@ -128,9 +143,27 @@ function ComparisonChart({ data, rolling = false }: { data: CompareData, rolling
     }
     const chart = new Chart(canvasRef.current, configuration)
     return () => chart.destroy()
-  }, [data, rolling, themeRevision])
+  }, [data, rolling, hidden, themeRevision])
 
-  return <div className="compare-chart"><canvas ref={canvasRef} role="img" aria-label={rolling ? '7-day rolling average tariff cost comparison' : 'Daily true cost comparison of tariffs and actual costs'} /></div>
+  return (
+    <>
+      <div className="battery-chart-legend compare-chart-legend" role="group" aria-label="Show or hide a series">
+        {legend.map(({ id, name, colour }) => (
+          <button
+            type="button"
+            className="battery-chart-legend-item"
+            key={id}
+            aria-pressed={!hidden.includes(id)}
+            onClick={() => setHidden(hidden.includes(id) ? hidden.filter((other) => other !== id) : [...hidden, id])}
+          >
+            <span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': colour } as React.CSSProperties} aria-hidden="true" />
+            <span>{name}</span>
+          </button>
+        ))}
+      </div>
+      <div className="compare-chart"><canvas ref={canvasRef} role="img" aria-label={rolling ? '7-day rolling average tariff cost comparison' : 'Daily true cost comparison of tariffs and actual costs'} /></div>
+    </>
+  )
 }
 
 /** Compare configured tariffs using Predbat's stored scenario results. */
@@ -177,7 +210,7 @@ export default function ComparePage({ socBoundaries }: { socBoundaries?: SocBoun
     <section className="compare-page">
       <header className="compare-page-header">
         <div><h1>Tariff comparison</h1><p>Compare Predbat's forecast cost and battery plan across your configured tariffs.</p></div>
-        <button type="button" disabled={!data?.configured || data?.active || starting} onClick={runComparison}>
+        <button type="button" className="button is-primary" disabled={!data?.configured || data?.active || starting} onClick={runComparison}>
           <FontAwesomeIcon icon={data?.active ? faRotate : faScaleBalanced} spin={data?.active} />
           {data?.active || starting ? 'Comparing…' : 'Compare now'}
         </button>

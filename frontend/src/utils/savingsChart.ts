@@ -1,3 +1,5 @@
+import type { ChartPoint, ChartWindow } from './batteryChart'
+
 export type AxisBounds = {
   min: number
   max: number
@@ -57,4 +59,17 @@ export function alignedSavingsAxisBounds(dailyValues: number[], totalValues: num
     daily: alignBounds(daily, zeroPosition),
     total: alignBounds(total, zeroPosition)
   }
+}
+
+const DAY = 24 * 60 * 60 * 1000
+
+/** The selected range, shortened to start at the first recorded day when the history does not reach that far back. */
+export function savingsWindow(series: ChartPoint[][], end: number, rangeDays: number): ChartWindow & { historyStart: number | null } {
+  const start = end - rangeDays * DAY
+  const first = Math.min(...series.flat().map((point) => point.x))
+  // Points are a day apart, so the first in a full range can be up to a day after its start
+  if (!Number.isFinite(first) || first - start <= DAY) {
+    return { start, end, historyStart: null }
+  }
+  return { start: Math.min(first, end - DAY), end, historyStart: first }
 }

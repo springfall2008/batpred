@@ -142,7 +142,7 @@ test('optional nodes disappear and saved subtraction changes the home reading', 
   assert.doesNotMatch(minimal, /aria-label="Car:|aria-label="Heat pump:|Subtract heat pump/)
   const html = renderDiagram(data, 'on')
   assert.match(html, /Home:  900 W/)
-  assert.match(html, /type="checkbox" role="switch" checked/)
+  assert.match(html, /type="checkbox" role="switch"[^>]* checked/)
   assert.doesNotMatch(html, /simple-node-label">Home/)
   assert.match(html, /Grid: Exporting 400 W/)
   assert.match(html, /Battery: Charging 1.0 kW, 55% full/)

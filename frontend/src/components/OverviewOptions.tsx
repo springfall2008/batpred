@@ -4,7 +4,7 @@ import { useOverviewOptions } from '../hooks/useOverviewOptions'
 function OptionSwitch({ label, description, checked, disabled = false, onChange }: { label: string; description: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
   return (
     <label className="theme-switch">
-      <input type="checkbox" role="switch" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+      <input type="checkbox" role="switch" className="switch" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
       <span><strong>{label}</strong><small>{description}</small></span>
     </label>
   )

@@ -787,6 +787,18 @@ def mask_secret_args(args):
     return masked
 
 
+class MaskedArgs:
+    """apps.yaml settings as str.format_map() reads them, each with its credentials redacted only when asked for."""
+
+    def __init__(self, args):
+        """Keep the live settings, which are never changed."""
+        self.args = args
+
+    def __getitem__(self, key):
+        """Return one setting, redacted."""
+        return mask_secret_args({key: self.args[key]})[key]
+
+
 def _collect_secret_values(value, found, label_prefix=""):
     """
     Recursively gather {value: label} for the string values of credential-like keys, mirroring

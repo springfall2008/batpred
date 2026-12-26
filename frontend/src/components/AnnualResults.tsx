@@ -56,7 +56,7 @@ function Payback({ annual }: { annual: AnnualTotals }) {
       {!payback?.available ? <p className="annual-note">{payback?.reason ?? 'Payback could not be calculated.'}</p>
         : !rows.length ? <p className="annual-note">No solar or battery is configured, so there is no payback to work out.</p>
           : <>
-            <div className="annual-scroll"><table>
+            <div className="annual-scroll" tabIndex={0} role="region" aria-label="Cost and payback"><table>
               <thead><tr><th scope="col">Option</th><th scope="col">Cost</th><th scope="col">Saving a year</th><th scope="col">Pays back in</th><th scope="col">Battery cycles a year</th></tr></thead>
               <tbody>{rows.map((row) => (
                 <tr key={row.key}>
@@ -77,7 +77,7 @@ function Payback({ annual }: { annual: AnnualTotals }) {
 
 function MonthTable({ months }: { months: AnnualMonth[] }) {
   return (
-    <div className="annual-scroll"><table className="annual-months">
+    <div className="annual-scroll" tabIndex={0} role="region" aria-label="Costs by month"><table className="annual-months">
       <thead><tr>{['Month', 'Scenario', 'Cost', 'Import', 'Export', 'Solar', 'Battery', 'Battery cycles'].map((heading) => <th scope="col" key={heading}>{heading}</th>)}</tr></thead>
       {months.map((month) => {
         const rows = isIncluded(month) ? SCENARIOS.filter(({ key }) => month.scenarios?.[key]) : []
@@ -161,7 +161,7 @@ export default function AnnualResults({ runs, run, onSelect }: { runs: AnnualRun
     <div className="annual-results">
       <div className="annual-run-picker">
         <label>Run<select value={run} onChange={(event) => onSelect(event.target.value)}>{runs.some(({ id }) => id === run) ? null : <option value={run}>{run}</option>}{runs.map(({ id, label }) => <option key={id} value={id}>{label} ({id})</option>)}</select></label>
-        <a className="annual-button" href={`../annual_download?run=${encodeURIComponent(run)}`} download>Download as JSON</a>
+        <a className="button" href={`../annual_download?run=${encodeURIComponent(run)}`} download>Download as JSON</a>
       </div>
       {error && <p className="annual-notice is-error" role="alert">{error}</p>}
       {!data ? !error && <p className="annual-card">Loading results…</p> : <>
@@ -172,7 +172,7 @@ export default function AnnualResults({ runs, run, onSelect }: { runs: AnnualRun
               <p><strong>{pence(annual.savings?.pv_battery_vs_none_p)}</strong>saved by solar and battery, against no system</p>
               <p><strong>{pence(annual.savings?.predbat_vs_baseline_p)}</strong>more saved by Predbat, against a battery on a timer</p>
             </div>
-            <div className="annual-scroll"><table>
+            <div className="annual-scroll" tabIndex={0} role="region" aria-label="Yearly cost"><table>
               <thead><tr><th scope="col">Scenario</th><th scope="col">Cost</th><th scope="col">Import</th><th scope="col">Export</th></tr></thead>
               <tbody>{SCENARIOS.map(({ key, label, colour }) => {
                 const figures = annual.scenarios?.[key]

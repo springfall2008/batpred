@@ -17,7 +17,7 @@
   padding: 0.9rem 1rem 0.75rem;
 }
 
-.plan-timeline-header h3 {
+.plan-timeline-header h2 {
   margin: 0;
   font-size: 0.9rem;
 }
@@ -307,6 +307,23 @@
   white-space: nowrap;
 }
 
+/* A short block takes a finger-width press: the extra lies over its longer neighbours. */
+.plan-timeline-event.is-narrow {
+  z-index: 3;
+  overflow: visible;
+}
+
+.plan-timeline-event.is-narrow::after {
+  position: absolute;
+  inset: 0 calc(50% - 12px);
+  content: '';
+}
+
+.is-narrow .plan-timeline-event-main {
+  width: 100%;
+  overflow: hidden;
+}
+
 .plan-timeline-event:hover,
 .plan-timeline-event.is-active {
   z-index: 4;
@@ -464,7 +481,7 @@
 }
 
 .plan-timeline-rate-event.is-power-down {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 
 .plan-timeline-rate-event.is-power-up {

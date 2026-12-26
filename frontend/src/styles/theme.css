@@ -60,6 +60,7 @@
   --color-success-text: #166534;
   --color-warning-text: #92400e;
   --color-danger: #dc2626;
+  --color-danger-text: #991b1b;
   --color-current: #2563eb;
   --color-row-tint: var(--color-current);
   --color-primary: var(--color-current);
@@ -97,6 +98,15 @@
   --color-flow-grid: var(--user-light-flow-grid, var(--default-light-flow-grid));
   --color-flow-car: var(--color-charge);
   --color-flow-home: var(--user-light-flow-home, var(--default-light-flow-home));
+  --color-flow-heat-pump: #6f7a12;
+  /* Log and code panels are dark in both themes */
+  --color-console-bg: #0d1117;
+  --color-console-text: #d1d5db;
+  --color-console-muted: #94a3b8;
+  --color-console-accent: #93c5fd;
+  --color-console-error: #fca5a5;
+  --color-console-warning: #fcd34d;
+  --color-console-success: #86efac;
 }
 
 :root[data-theme='dark'] {
@@ -114,6 +124,7 @@
   --color-success-text: #4ade80;
   --color-warning-text: #fbbf24;
   --color-danger: #f87171;
+  --color-danger-text: #fca5a5;
   --color-current: #60a5fa;
   /* Darker than the accent, or the blue and purple text on these rows is too faint */
   --color-row-tint: #2563eb;
@@ -151,6 +162,7 @@
   --color-flow-grid: var(--user-dark-flow-grid, var(--default-dark-flow-grid));
   --color-flow-car: var(--color-charge);
   --color-flow-home: var(--user-dark-flow-home, var(--default-dark-flow-home));
+  --color-flow-heat-pump: #b9c63a;
 }
 
 /* Built-in palettes retain semantic tokens so every dashboard surface follows them. */
@@ -166,6 +178,8 @@
   --default-light-flow-grid: #526c60; --default-dark-flow-grid: #a5c8b4;
   --default-light-flow-home: #137a4c; --default-dark-flow-home: #41ec9d;
   font-family: 'Courier Prime', ui-monospace, monospace;
+  --color-console-bg: #0f0f0f; --color-console-text: #c6f5d7; --color-console-muted: #83a48c; --color-console-accent: #8edee0;
+  --color-console-error: #ff9d95; --color-console-warning: #f5c660; --color-console-success: #41ec9d;
 }
 :root[data-preset='retro'] :is(h1, h2) {
   font-family: 'Press Start 2P', ui-monospace, monospace;
