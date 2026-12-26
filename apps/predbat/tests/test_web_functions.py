@@ -214,8 +214,10 @@ def run_web_functions_tests(my_predbat):
     # The classes above only colour anything if the page stylesheet defines them
     print("Test: header stylesheet defines the export icon colours for light and dark mode")
     header_html = get_header_html("Test", False, "./dash", {}, "1.0", result)
+    # Compare whole lines: the light mode selector is also the tail of the dark mode one
+    header_lines = [line.strip() for line in header_html.splitlines()]
     for css_rule in [".export-active {", ".export-freeze {", "body.dark-mode .export-active {", "body.dark-mode .export-freeze {"]:
-        if css_rule not in header_html:
+        if css_rule not in header_lines:
             print(f"  ERROR: expected the header stylesheet to define '{css_rule}'")
             failed += 1
 
