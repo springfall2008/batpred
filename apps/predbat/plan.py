@@ -2992,10 +2992,16 @@ class Plan:
             self.plan_replace_forced = False
 
         if self.calculate_best and recompute:
-            flexible_selection_saved = not self.house_load_additional_flexible_storage_pending
+            selection_committed = True
             flexible_changed, load_minutes_step, load_minutes_step10, selected_load_adjust, selected_flexible = self.select_flexible_additional_loads(load_minutes_step, load_minutes_step10, pv_forecast_minute_step, pv_forecast_minute10_step, persist=False)
             if flexible_changed:
                 load_minutes_step90 = self.add_additional_load_to_step_data(load_minutes_step90, selected_load_adjust, allow_negative=True)
+                self.recap_car_slots_for_site_import(load_minutes_step)
+                cancel_threshold = self.car_cancel_export_rate()
+                cancel_slots = self.car_cancel_slots(threshold=cancel_threshold)
+                self.car_cancel_keys = frozenset((slot.car_n, slot.index) for slot in cancel_slots)
+                car_slots_model = self.car_charging_slots_model()
+                car_cancel = build_car_cancel_table(self, car_slots_model, cancel_slots, threshold=cancel_threshold)
                 self.load_minutes_step = load_minutes_step
                 self.load_minutes_step10 = load_minutes_step10
                 self.load_minutes_step90 = load_minutes_step90
@@ -3017,16 +3023,16 @@ class Plan:
                 preclip_new = self.optimise_best_windows_once(metric, metric_keep, debug_mode)
                 self.plan_preclip = self.retain_best_plan(plan_prev, preclip_prev, preclip_new, debug_mode)
             if publish and selected_flexible:
-                flexible_selection_saved = self.apply_flexible_additional_loads(selected_flexible)
+                selection_committed = not self.update_pending and self.apply_flexible_additional_loads(selected_flexible)
 
-            # The plan is valid only after every optimisation pass has completed.
+            # The plan is valid only after the load-aware pass and selection commit have completed.
             self.log("Plan valid is now true after recompute was {}".format(self.plan_valid))
-            if not self.update_pending and flexible_selection_saved:
+            if not self.update_pending and selection_committed:
                 self.plan_valid = True
                 if publish:
                     metrics().plan_valid.set(1)
             else:
-                self.log("Plan is not valid as update or flexible-load persistence is pending, will re-compute on next run...")
+                self.log("Plan is not valid as an update or flexible selection is pending, will re-compute on next run...")
                 self.plan_valid = False
                 if publish:
                     metrics().plan_valid.set(0)

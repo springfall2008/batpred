@@ -410,6 +410,43 @@ def test_compare_rate_sources(my_predbat):
     return failed
 
 
+def test_compare_plan_uses_replanned_load_series():
+    """The rendered comparison uses the flexible-load series produced by calculate_plan()."""
+    pb = _FakePredbat()
+    pb.pv_forecast_minute_step = {0: 1.0}
+    pb.pv_forecast_minute10_step = {0: 0.5}
+    pb.load_minutes_step = {0: 2.0}
+    pb.load_minutes_step10 = {0: 2.5}
+    pb.charge_limit_best = []
+    pb.charge_window_best = []
+    pb.export_window_best = []
+    pb.export_limits_best = []
+    pb.now_utc = MagicMock()
+    pb.now_utc.strftime.return_value = "2026-12-25 12:00:00"
+    replanned = ({0: 3.0}, {0: 1.5}, {0: 4.0}, {0: 4.5})
+
+    def calculate_plan(**kwargs):
+        """Install the series a non-publishing flexible selection produced."""
+        pb.pv_forecast_minute_step, pb.pv_forecast_minute10_step, pb.load_minutes_step, pb.load_minutes_step10 = replanned
+
+    captured = []
+
+    def publish_html_plan(pv, pv10, load, load10, end_record, publish=False):
+        """Capture the series used to render the comparison."""
+        captured.append((pv, pv10, load, load10))
+        return "", {}
+
+    pb.calculate_plan = calculate_plan
+    pb.run_prediction = lambda *args, **kwargs: (0.0,) * 11
+    pb.compute_metric = lambda *args, **kwargs: (0.0, 0.0)
+    pb.publish_html_plan = publish_html_plan
+    compare = Compare.__new__(Compare)
+    compare.pb = pb
+    compare.run_scenario(60)
+    assert captured == [replanned], captured
+    return 0
+
+
 def test_compare(my_predbat):
     """Run all compare unit tests."""
     failed = 0
@@ -419,6 +456,7 @@ def test_compare(my_predbat):
     failed += test_run_all_keeps_pending_replan(my_predbat)
     failed += test_run_all_restores_when_config_restore_raises(my_predbat)
     failed += test_compare_rate_sources(my_predbat)
+    failed += test_compare_plan_uses_replanned_load_series()
 
     # ------------------------------------------------------------------
     # T1: apply_hardware_overrides – soc_max override

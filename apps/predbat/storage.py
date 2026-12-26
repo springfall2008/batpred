@@ -107,10 +107,6 @@ class StorageBase(ABC):
         """
         pass
 
-    async def entry_exists(self, module, filename):
-        """Return whether any stored files exist for a key, or None when unsupported."""
-        return None
-
     @abstractmethod
     async def cleanup(self):
         """Delete all expired cached files."""
@@ -370,12 +366,6 @@ class StorageLocalFiles(StorageBase):
             self.log("Storage: Warn: Failed to deserialise {}: {}".format(data_path, e))
             return None
 
-    async def entry_exists(self, module, filename):
-        """Return whether metadata or data exists, including an unreadable partial entry."""
-        if os.path.exists(self._meta_path(module, filename)):
-            return True
-        return any(os.path.exists(self._data_path(module, filename, format)) for format in STORAGE_FORMATS)
-
     async def age(self, module, filename):
         """Return the age of stored data in minutes since it was created.
 
@@ -555,10 +545,6 @@ class StorageComponent(ComponentBase):
             Deserialised data, or None if missing or expired
         """
         return await self.backend.load(module, filename)
-
-    async def entry_exists(self, module, filename):
-        """Return whether the backend has files for a key, even when they are unreadable."""
-        return await self.backend.entry_exists(module, filename)
 
     async def age(self, module, filename):
         """Return the age of stored data in minutes since it was created.
