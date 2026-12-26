@@ -31,6 +31,7 @@ from utils import (
     dp4,
     time_string_to_stamp,
     minute_data,
+    history_depth_minutes,
     get_now_from_cumulative,
     MinuteArray,
     PackedRates,
@@ -1124,7 +1125,7 @@ class Fetch:
         else:
             return max(data.get(index + 1, 0) - data.get(index, 0), 0)
 
-    def minute_data_import_export(self, max_days_previous, now_utc, key, scale=1.0, required_unit=None, increment=True, smoothing=True, pad=True, required=True, tracked=True):
+    def minute_data_import_export(self, max_days_previous, now_utc, key, scale=1.0, required_unit=None, increment=True, smoothing=True, pad=True, required=True, tracked=True, mark_covered=False):
         """
         Download one or more entities for import/export data
 
@@ -1133,6 +1134,8 @@ class Fetch:
                          history is then reported once as information instead of as a fetch failure, as
                          Home Assistant legitimately has no history for entities its recorder isn't storing.
         :param key: an apps.yaml item name, an entity id, or a list of entity ids whose histories are summed
+        :param mark_covered: Set covered_minutes on a smoothed result to how far back every one of the entities was read, 0 if
+                             any has no history. Not for a series kept on self: the debug dump writes a marked one slowly.
         """
         if isinstance(key, list):
             entity_ids = key
@@ -1148,6 +1151,7 @@ class Fetch:
             entity_ids = []
 
         import_today = {}
+        depths = []
         for entity_id in entity_ids:
             # Ignore invalid entity IDs, they might be fixed values
             if (not entity_id) or ("." not in entity_id):
@@ -1173,6 +1177,8 @@ class Fetch:
                 else:
                     age_days = min(age_days, age.days)
 
+                if mark_covered:
+                    depths.append(history_depth_minutes(history[0], now_utc))
                 import_today, _ = minute_data(
                     history[0],
                     max_days_previous if pad else age_days,
@@ -1188,6 +1194,8 @@ class Fetch:
                     can_modify_history=True,  # history is not accessed after this point, so minute_data can freely modify it
                 )
             else:
+                if mark_covered:
+                    depths.append(0)
                 if not required:
                     # Optional data - Home Assistant simply has no history for this entity, which is
                     # normal when its recorder isn't configured to store it, so don't cry wolf
@@ -1201,7 +1209,10 @@ class Fetch:
 
         if import_today and smoothing:
             size = (max_days_previous * 24 * 60 + 2) if pad else (max(import_today.keys()) + 2)
-            return MinuteArray(import_today, size)
+            series = MinuteArray(import_today, size)
+            if mark_covered:
+                series.covered_minutes = min(depths + [size - 2])
+            return series
         return import_today
 
     def minute_data_load(self, now_utc, entity_name, max_days_previous, load_scaling=1.0, required_unit=None, interpolate=False, pad=True, clean_increment=True):

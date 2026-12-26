@@ -124,6 +124,14 @@ def test_minute_array(my_predbat):
     if not all(getattr(series, "missing_load_sensor", False) for series in (partial, repeated)):
         print("ERROR: Test 9e failed - copy lost the missing load sensor marker")
         failed = True
+    # Only a series that was marked holds covered_minutes itself, as the debug dump only writes a MinuteArray quickly when it holds just its data
+    if "covered_minutes" in vars(repeated):
+        print("ERROR: Test 9g failed - copy marked a series that was not marked")
+        failed = True
+    ma9.covered_minutes = 0
+    if ma9.copy().covered_minutes != 0:
+        print("ERROR: Test 9h failed - copy lost how far back the series was read")
+        failed = True
     repeated[1] = 42.0
     if ma9[1] != 2.0 or partial[1] != 2.0:
         print("ERROR: Test 9f failed - successive copies share storage")
