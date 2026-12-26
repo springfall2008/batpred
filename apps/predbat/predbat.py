@@ -461,6 +461,12 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.calculate_plan_every = 5
         self.prediction_started = False
         self.inverter_rate_intent = {}
+        # The planned dispatch depths that go with inverter_rate_intent, so the 60s poll can
+        # re-apply the block after a balancing hold (see rebalance_inverter_rates()).
+        self.dispatch_intent = {}
+        # inverter id -> discharge rate the dispatch block was last told (0 when stopped), so the
+        # 60s poll only re-applies dispatch when it changed something - see rebalance_inverter_rates().
+        self.dispatch_applied_rate = {}
         self.inverter_balance_overridden = {}
         self.update_pending = True
         self.midnight_utc = None

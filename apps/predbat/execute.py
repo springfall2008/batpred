@@ -49,6 +49,7 @@ from battery_rate_grid import COLUMNS, rate_grid_curve
 from utils import services_send_power, dp0, dp2, dp3, calc_percent_limit, find_charge_rate, balance_inverters, learn_rate_ceilings, allocate_export_rates, export_mode_of, export_power_of, export_target_of, get_charge_rate_curve, get_discharge_rate_curve
 from predbat_metrics import metrics
 from inverter import Inverter, calibration_reported
+from dispatch import dispatch_power_for_rate
 import time
 from control_monitor import GRACE_S, MODE_CHARGING, MODE_EXPORTING, MODE_FREEZE_CHARGING, MODE_FREEZE_EXPORTING, format_failure
 
@@ -611,6 +612,70 @@ class Execute:
         else:
             inverter.requested_discharge_w = int(inverter.battery_rate_max_discharge * MINUTE_WATT) if reset_rates else None
 
+    def apply_dispatch_intent(self, dispatch_intent, intent):
+        """
+        Apply this cycle's real-time dispatch commands, once the rates are on the inverters.
+
+        Dispatch is an immediate control the inverter obeys until its own failsafe expires, so it
+        has to be re-sent every cycle and it has to carry the rate this cycle actually chose. Both
+        of those are only true here: applying it from adjust_force_export(), as the first version
+        of this feature did, sent the rate left on the inverter by the previous cycle - full power
+        on the first cycle of a low-power export - and needed a stashed rate and an active flag
+        that refresh_config() then reset.
+
+        An inverter with no dispatch intent this cycle is not exporting, so any block still running
+        from an earlier window is stopped here rather than left to the failsafe.
+
+        Args:
+            dispatch_intent (dict): inverter id -> dispatch SOC floor % for inverters exporting
+                this cycle; absent for every other inverter.
+            intent (dict): inverter id -> final rate intent, already applied above. An inverter
+                missing from it was skipped by the read-only or calibration branch, so nothing was
+                written for it and its dispatch is left untouched.
+        """
+        for inverter in self.inverters:
+            dispatch = inverter.dispatch
+            if not dispatch.enabled():
+                continue
+            entry = intent.get(inverter.id)
+            if entry is None:
+                continue
+            if inverter.id not in dispatch_intent:
+                # Only stop a block Predbat is responsible for. In Monitor mode
+                # (set_charge_window and set_export_window both off) Predbat writes nothing, yet
+                # the per-inverter loop above still records an intent entry, so this branch is
+                # reached on every cycle: disable_dispatch() writes when the block is tracked or
+                # when the status reads hot, which would press Disable every cycle against a
+                # dispatch the user started - or one whose status vocabulary
+                # DISPATCH_IDLE_STATUS does not know.
+                if dispatch.active or self.set_charge_window or self.set_export_window:
+                    if dispatch.disable_dispatch():
+                        self.dispatch_applied_rate[inverter.id] = 0
+                continue
+            # The rate that actually reached the inverter, not the intent: adjust_discharge_rate()
+            # floors the write off the ceiling, so the two can differ by a rate step. And on the
+            # path where apply_inverter_rates() stopped the export because the discharge cap could
+            # not be confirmed, it writes 0 back here - applying the intent's rate instead would
+            # force the master on and press Apply moments after that same pass pressed Disable and
+            # turned it off, discharging past the depth the rate was sized for.
+            rate_w = inverter.requested_discharge_w
+            if rate_w is None:
+                rate_w = entry.get("discharge_rate")
+            if not rate_w:
+                if dispatch.disable_dispatch():
+                    self.dispatch_applied_rate[inverter.id] = 0
+                continue
+            applied = dispatch.apply_dispatch(
+                power_w=dispatch_power_for_rate(rate_w),
+                soc_min=dispatch_intent[inverter.id],
+                soc_max=100,
+            )
+            if applied:
+                # What the block was last told, so the 60s poll can skip a re-apply that would
+                # only re-stage master/mode and press Apply again (see rebalance_inverter_rates()).
+                # A failed Apply is deliberately not recorded: the next poll retries it.
+                self.dispatch_applied_rate[inverter.id] = rate_w
+
     def record_control_expectations(self, status_per_inverter, monitor_slots, now=None):
         """
         Tell the control-failure monitor what each inverter should now be doing.
@@ -838,6 +903,10 @@ class Execute:
         # (#5252). See queue_immediate().
         immediate_calls = [] if services_send_power(self.args) else None
         capped_export_calls = []
+        # Inverter id -> dispatch SOC floor % for inverters exporting this cycle. Applied after the
+        # rates are written (see apply_dispatch_intent), so real-time dispatch carries this cycle's
+        # power and planned depth rather than the previous cycle's.
+        dispatch_intent = {}
         export_rate_alloc = self.allocate_fleet_export_rates()
         # Inverter id -> (mode, slot start minutes, slot end minutes, target percent), for the
         # control-failure monitor. Only the four judged modes are recorded.
@@ -873,6 +942,16 @@ class Execute:
                     if self.set_export_window:
                         inverter.adjust_force_export(False)
                         inverter.adjust_export_immediate(int(EXPORT_LIMIT_IDLE))
+                elif self.set_export_window and inverter.dispatch.enabled():
+                    # A RAM dispatch block ignores the target, reserve and timed-slot registers
+                    # written above, so target 100 does not stop an export this block is driving:
+                    # it keeps force-discharging at the previous cycle's power against the
+                    # full-rate charge calibration until its failsafe (10 minutes by default).
+                    # The plan run cannot stop it either - the per-inverter loop is skipped while
+                    # anything calibrates, so both intent dicts stay empty and apply_dispatch_intent()
+                    # skips every inverter. Stop it here, under the same guard as the stock call
+                    # above so Monitor mode still writes nothing.
+                    inverter.dispatch.disable_dispatch()
             # Those writes go through the ordinary helpers, so they CONFER ownership - in
             # exactly the mode where the inverter's own firmware is driving its settings.
             # A value found moved next cycle is the inverter calibrating, not a third
@@ -1276,6 +1355,21 @@ class Execute:
                     if target_export and export_cap != 0:
                         discharge_rate = min(export_rate, export_cap) if export_cap is not None else export_rate
                         rate_owner = "export"
+                        # The depth this export is planned to stop at, per inverter: the same
+                        # target the stock path hands adjust_export_immediate()
+                        # (export_target_soc_percent()), scaled to this inverter's share of the
+                        # fleet and never below its own reserve. Real-time dispatch uses it as the
+                        # dispatch SOC floor, so between cycles (and for as long as the failsafe
+                        # keeps the block running) the battery cannot discharge past the depth its
+                        # rate was sized for. Only computed for a dispatch inverter, so a site
+                        # that never opted in pays nothing; check=True keeps this a read-only
+                        # calculation (no target write and no log line), and the stock paths
+                        # below set their own target.
+                        dispatch_soc_min = None
+                        if inverter.dispatch.enabled():
+                            inv_export_target = self.adjust_battery_target_multi(inverter, self.export_target_soc_percent(), False, True, check=True)
+                            dispatch_soc_min = max(inv_export_target, inverter.reserve_percent or 0)
+                            dispatch_intent[inverter.id] = int(dispatch_soc_min)
                         if export_cap is None:
                             inverter.adjust_force_export(True, discharge_start_time, discharge_end_time)
                         elif not self.set_soc_enable:
@@ -1295,7 +1389,14 @@ class Execute:
                         status_per_inverter[inverter.id] = status
                         # adjust_reserve() clamps to each inverter's own minimum, so an inverter with
                         # a higher reserve rightly stops above the fleet target - judge it at its own
-                        monitor_target = max(calc_percent_limit(discharge_soc, self.soc_max), inverter.reserve_percent or 0)
+                        # depth. Only a dispatch inverter is driven to the per-inverter share, though:
+                        # dispatch_soc_min drops best_soc_min, so using it for everyone silently moved
+                        # the judge target on multi-inverter or best_soc_min sites that never opted
+                        # in to dispatch.
+                        if inverter.dispatch.enabled():
+                            monitor_target = dispatch_soc_min
+                        else:
+                            monitor_target = max(calc_percent_limit(discharge_soc, self.soc_max), inverter.reserve_percent or 0)
                         monitor_slots[inverter.id] = (MODE_EXPORTING, window["start"], window["end"], monitor_target)
                         status_extra_parts.append((inverter.id, "target", status, "{}%-{}%".format(inverter.soc_percent, int(target))))  # append multi-inverter target SoC's together
                         # Immediate export mode
@@ -1635,6 +1736,11 @@ class Execute:
         # poll would re-apply them every cycle - the balancer returns without touching a rate once
         # the fleet is back in balance, so the hold would stick until the next plan run.
         self.inverter_rate_intent = {inverter_id: dict(value) for inverter_id, value in intent.items()}
+        # The per-inverter dispatch depths this plan chose, kept next to the rate intent so the
+        # 60s poll can re-apply dispatch after a balancing hold. Without it a hold reached the
+        # rate register but not the RAM block, which kept exporting at the previous cycle's
+        # power for up to RUN_EVERY - the cross-charge the hold exists to stop.
+        self.dispatch_intent = dict(dispatch_intent)
 
         self.balance_inverter_rates(intent)
 
@@ -1657,6 +1763,9 @@ class Execute:
         # Now the rates are set, start or stop each inverter through its services, in the order the loop chose
         for call in (immediate_calls or []) + capped_export_calls:
             call()
+
+        # Real-time dispatch, from the same post-rate point: this cycle's rate and planned depth
+        self.apply_dispatch_intent(dispatch_intent, intent)
 
         # After the queued calls, so a slot's grace period starts once its start service has been called
         self.record_control_expectations(status_per_inverter, monitor_slots)
@@ -2124,6 +2233,8 @@ class Execute:
         if any(inverter.in_calibration for inverter in self.inverters):
             self.log("Balance: an inverter is calibrating, discarding the stored rate intent")
             self.inverter_rate_intent = {}
+            self.dispatch_intent = {}
+            self.dispatch_applied_rate = {}
             return
         intent = {inverter_id: dict(value) for inverter_id, value in self.inverter_rate_intent.items()}
 
@@ -2143,6 +2254,23 @@ class Execute:
 
         self.balance_inverter_rates(intent)
         self.apply_rate_intent(intent)
+        # Feed dispatch from this poll only when it changed what the block should be doing. A hold
+        # the balancer just took is already on the rate register, and the block would otherwise
+        # keep exporting at the previous cycle's power until the next plan run; but apply_dispatch()
+        # re-stages master and the mode select and presses Apply on every call, and a Solis Apply is
+        # a non-volatile write, so re-applying with the fleet in balance would take a default
+        # 5-minute plan's ~12 applies an hour to ~72 and wear the flash this RAM block exists to
+        # spare. The plan run still re-applies every cycle to feed the failsafe.
+        for inverter in self.inverters:
+            entry = intent.get(inverter.id)
+            if not inverter.dispatch.enabled() or entry is None:
+                continue
+            rate_w = inverter.requested_discharge_w
+            if rate_w is None:
+                rate_w = entry.get("discharge_rate")
+            if self.dispatch_applied_rate.get(inverter.id) != (rate_w or 0):
+                self.apply_dispatch_intent(self.dispatch_intent, intent)
+                break
 
     def update_car_charging_power(self):
         """
