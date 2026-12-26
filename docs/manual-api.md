@@ -168,6 +168,8 @@ The load adjustment details will be sent to the Predbat manual API and you will 
 
 Named entries configured with [house_load_additional_forecast](apps-yaml-forecasts.md#additional-house-load-forecast) can be updated from a Home Assistant automation using **select.predbat_load_forecast_delta_api**. This uses Home Assistant's standard **select.select_option** action, so it is visible in Developer Tools and automations.
 
+Sending a forecast does not remove past appliance use from the house load history. If your automation forecasts every cycle of a metered appliance included in **load_today**, use [**load_exclude_energy**](apps-yaml.md#excluding-other-loads) to avoid counting it twice.
+
 For example, to schedule a dishwasher load:
 
 ```yaml
