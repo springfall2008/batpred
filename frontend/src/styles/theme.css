@@ -61,6 +61,7 @@
   --color-warning-text: #92400e;
   --color-danger: #dc2626;
   --color-current: #2563eb;
+  --color-row-tint: var(--color-current);
   --color-primary: var(--color-current);
   --color-car: #b45309;
   --color-semantic-contrast: #ffffff;
@@ -113,6 +114,9 @@
   --color-success-text: #4ade80;
   --color-warning-text: #fbbf24;
   --color-danger: #f87171;
+  --color-current: #60a5fa;
+  /* Darker than the accent, or the blue and purple text on these rows is too faint */
+  --color-row-tint: #2563eb;
   --color-primary: var(--color-current);
   --color-car: #fbbf24;
   --color-semantic-contrast: #111827;
@@ -180,7 +184,7 @@
 :root[data-preset='retro'][data-theme='dark'] {
   --color-surface: #1a2212; --color-border: #2b4e33; --color-border-soft: #448053;
   --color-text-muted: #a7c8b2; --color-text-secondary: #b8ddc5; --color-text-subtle: #83a48c;
-  --color-current: #41ec9d; --focus-ring: #41ec9d; --color-field-border: #79b18c;
+  --color-current: #41ec9d; --color-row-tint: var(--color-current); --focus-ring: #41ec9d; --color-field-border: #79b18c;
   --color-charge-text: #8af8c3; --color-export-text: #a7e7e4; --color-solar-text: #f5c660;
   --color-battery-track: #2b4e33;
 }

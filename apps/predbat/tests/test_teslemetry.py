@@ -5,6 +5,7 @@
 # -----------------------------------------------------------------------------
 """Unit tests for the TeslemetryAPI component (Tesla Powerwall via Teslemetry)."""
 
+import asyncio
 import copy
 import json
 from datetime import datetime, timedelta, timezone
@@ -77,6 +78,14 @@ class MockTeslemetryAPI(TeslemetryAPI):
         self.mock_responses = {}
         self.requests_made = []
         self._last_sent = {}
+        self.api_stop = False
+        self.component_loop = None
+        self._assert_request = 0
+        self._assert_requested_at = None
+        self._assert_lock = asyncio.Lock()
+        self._mode_changed_at = None
+        self._hold_lift = None
+        self._charged_since_hold = False
         self.schedule = copy.deepcopy(DEFAULT_SCHEDULE)
         self.pending_schedule = copy.deepcopy(DEFAULT_SCHEDULE)
         self.schedule_loaded = False
@@ -2791,8 +2800,14 @@ def test_teslemetry_assert_device_state_dedupes_repeat():
     assert len(api.requests_made) == first_count
 
 
-def test_teslemetry_apply_schedule_asserts_immediately():
-    """Committing a schedule mid-window asserts the device state without waiting for the next run cycle."""
+def settle_commits(api):
+    """Let the latest commit's settle wait run out, as it does on the component's own loop a few seconds after the commit."""
+    with patch("asyncio.sleep", AsyncMock()):
+        run_async(api._assert_when_settled(api._assert_request))
+
+
+def test_teslemetry_apply_schedule_asserts_once_settled():
+    """Committing a schedule mid-window asserts the device state once the commits settle, without waiting for the next run cycle."""
     api = MockTeslemetryAPI()
     api.register_control_entities()
     command_ok_responses(api)
@@ -2800,6 +2815,8 @@ def test_teslemetry_apply_schedule_asserts_immediately():
     api.get_minutes_now = lambda: 2 * 60
     api.pending_schedule["charge"] = {"start_time": "01:00:00", "end_time": "05:00:00", "soc": 90, "enable": 1}
     run_async(api.switch_event("switch.predbat_teslemetry_schedule_write", "turn_on"))
+    assert api.requests_made == [], "nothing is sent until the commit has settled"
+    settle_commits(api)
     posts = [(req[1], req[2]) for req in api.requests_made if req[0] == "POST"]
     assert ("/api/1/energy_sites/123456/operation", {"default_real_mode": "backup"}) in posts
     assert ("/api/1/energy_sites/123456/backup", {"backup_reserve_percent": 90}) in posts
@@ -4744,7 +4761,7 @@ def test_teslemetry(my_predbat=None):
     test_teslemetry_assert_device_state_posts_commands()
     test_teslemetry_set_grid_import_export_single_post_and_coherent()
     test_teslemetry_assert_device_state_dedupes_repeat()
-    test_teslemetry_apply_schedule_asserts_immediately()
+    test_teslemetry_apply_schedule_asserts_once_settled()
     test_teslemetry_run_asserts_schedule_each_cycle()
     test_teslemetry_run_skips_assert_when_read_only()
     test_teslemetry_run_skips_assert_without_soc()

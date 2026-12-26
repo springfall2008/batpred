@@ -22,6 +22,8 @@ Integrates with Ohme EV chargers to monitor charging sessions and coordinate cha
 - Monitors real-time charging status and energy consumption
 - Publishes `sensor.predbat_ohme_energy_today`, the energy delivered to the car today, and wires it to `car_charging_energy` when `ohme_automatic` is set.
   See [Ohme charge energy](ev-chargers.md#ohme-charge-energy)
+- With `ohme_automatic` set, the Ohme is always car 0, and chargers from the GivEnergy Gateway, GivEnergy Cloud, Hypervolt, myenergi and Wallbox are numbered after it. Predbat manages **num_cars** for you: a value in `apps.yaml` is a minimum.
+  A **car_charging_now** you have set yourself is kept, unless the GivEnergy Gateway sets up a charger too, and a **car_charging_energy** is kept while the Ohme is the only charger Predbat sets up. A charger given a new number is not started or stopped until Predbat has made a new plan
 
 ### Holding a charger off for an export (ohme)
 
@@ -60,7 +62,8 @@ Predbat supports both of myenergi's APIs:
 
 ### Important notes (myenergi)
 
-- With `myenergi_automatic` on (the default), Predbat sets these `apps.yaml` values for you:
+- With `myenergi_automatic` on (the default), Predbat sets these `apps.yaml` values for you. Your Zappis are added alongside any Ohme, GivEnergy Gateway, GivEnergy Cloud, Hypervolt and Wallbox chargers:
+    - `num_cars` — raised to the number of chargers, even where your template sets it to 0. A value in `apps.yaml` is a minimum
     - `car_charging_energy` — every Zappi's session energy, so charging is subtracted from your house load rather than being learnt as base load. Ensure `switch.predbat_car_charging_hold` is on (it is by default) for that subtraction to take effect
     - `car_charging_planned` — every Zappi's plug status sensor, one entry per car, so Predbat knows when the car is plugged in and due to charge. The regex the `apps.yaml` templates ship for this key matches the third-party `ha-myenergi` integration's entity names, not the ones Predbat publishes, so without this Predbat would fall back to the `car_charging_threshold` heuristic
     - `car_charging_plugged` — every Zappi's `_plugged` binary sensor, one entry per car. It resets the [manual car SoC](car-charging.md#predbat-led-charging) when the car is unplugged, and lets Predbat track the SoC of a car with no `car_charging_soc`. It reads `unavailable` rather than `off` when the plug state is not known or is a fault, so a dropout does not reset the car
@@ -69,7 +72,7 @@ Predbat supports both of myenergi's APIs:
 - If you have an Eddi but charge your car with a different make of charger, set `myenergi_automatic_zappi` to `false`. It gates only the Zappi half, so `iboost_energy_today` is still wired from your Eddi while your Zappi contributes no car inputs and does not compete with the charger you actually use. The mirror case — a Zappi owner whose hot water diversion is handled elsewhere — is `myenergi_automatic_eddi: false`, which wires the Zappis but not `iboost_energy_today`. Turning `myenergi_automatic` off instead drops both halves
 - Only Zappis that are online get a car. A Zappi that has died or been removed but is still listed on your myenergi account is left out, with a `Zappi ... is offline` warning in the log, so it cannot take car 0 from the Zappi you actually use. On the hub serial and API key connection, a Zappi counts as offline when it reports no plug state. On the OAuth connection, myenergi's own online flag decides
 - Auto-configuration runs after the first poll that returns devices, and again whenever the set of online Zappis or the Eddi used for `iboost_energy_today` changes, so a Zappi that dies, comes back or is added, or an Eddi added later, re-wires without a restart. A Zappi that was online keeps its car for 8 hours after it stops reporting, so a Wi-Fi dropout or a myenergi outage does not renumber your cars, and gets it back as soon as it reports again. When each Zappi was last online is saved, so a restart during a dropout does not cost it its car either. A Zappi or Eddi that briefly drops out of myenergi's replies is likewise kept, with its last reading, for up to 8 hours, so one missed reply cannot move `iboost_energy_today` to a different Eddi
-- If you set `car_charging_planned` yourself in `apps.yaml`, Predbat logs a note and auto-discovery still wins — remove your entry to silence it
+- If you set `car_charging_planned` yourself in `apps.yaml`, Predbat logs a note and replaces the entry in the Zappi's place. Entries for a car you wire up by hand, listed after the chargers, are kept - see [the example](car-charging.md#adding-a-car-by-hand-beside-a-discovered-charger)
 - Predbat's shipped `car_charging_planned_response` list covers the plug states a Zappi reports when the car is connected, including `ev ready to charge`. If you maintain your own list, add that value or Predbat will treat a car that is plugged in and waiting as not planned to charge
 - Boosting a Zappi is only accepted by myenergi while it is in Eco or Eco+ mode
 - Set `myenergi_enable_controls` to `false` for monitor-only operation — the boost switches are still published but stop responding
@@ -84,8 +87,8 @@ Predbat supports both of myenergi's APIs:
 | `key` | String | No | - | `myenergi_key` | OAuth access token, cloud transport |
 | `token_hash` | String | No | - | `myenergi_token_hash` | OAuth refresh token hash, used to refresh `key` automatically. At least one of `key` or `token_hash` is required when `auth_method` is `oauth` |
 | `token_expires_at` | String | No | - | `myenergi_token_expires_at` | OAuth access token expiry, used to trigger a refresh |
-| `automatic` | Boolean | No | true | `myenergi_automatic` | Set to `false` to stop Predbat wiring the device sensors into `car_charging_energy`, `car_charging_planned`, `car_charging_plugged`, `car_charging_now` and `iboost_energy_today` automatically |
-| `automatic_zappi` | Boolean | No | true | `myenergi_automatic_zappi` | Set to `false` to wire only the Eddi half of the automatic configuration, leaving your Zappis out of `car_charging_energy`, `car_charging_planned`, `car_charging_plugged`, `car_charging_now` and `car_charging_power`. Separate from `automatic` because the Zappi half registers a car |
+| `automatic` | Boolean | No | true | `myenergi_automatic` | Set to `false` to stop Predbat adding your Zappis as cars (`num_cars`, `car_charging_energy`, `car_charging_planned`, `car_charging_plugged`, `car_charging_power` and `car_charging_now`) and wiring your Eddi into `iboost_energy_today` automatically |
+| `automatic_zappi` | Boolean | No | true | `myenergi_automatic_zappi` | Set to `false` to wire only the Eddi half of the automatic configuration, leaving your Zappis out of `num_cars`, `car_charging_energy`, `car_charging_planned`, `car_charging_plugged`, `car_charging_now` and `car_charging_power`. Separate from `automatic` because the Zappi half registers a car |
 | `automatic_eddi` | Boolean | No | true | `myenergi_automatic_eddi` | Set to `false` to wire only the Zappi half of the automatic configuration, leaving your Eddi out of `iboost_energy_today`. Separate from `automatic` so either device kind can be excluded on its own |
 | `enable_controls` | Boolean | No | true | `myenergi_enable_controls` | Set to `false` for monitor-only operation |
 | `poll_seconds` | Integer | No | 60 | `myenergi_poll_seconds` | Poll interval in seconds, rounded to the nearest whole multiple of 60, minimum 60 and maximum 1800 (a longer gap would make Predbat's own health check report the component as failed) |
@@ -141,7 +144,7 @@ With Zappi control on, Predbat drives your Zappi from the car charging plan it h
 
 Inside a planned charging window Predbat puts the Zappi in **Fast**, and outside one it puts it in **Stopped**. Fast is used because the window was chosen for its electricity rate rather than for sunshine — Eco or Eco+ would only charge from surplus, and the car would not get what the plan assumed.
 
-Each Zappi follows its own car. Online Zappis are matched to cars in serial number order, the same order `car_charging_energy` and `car_charging_planned` are wired in, so your first online Zappi follows car 0's plan, your second follows car 1's, and so on. An offline Zappi is skipped, as described under "Important notes (myenergi)" above.
+Each Zappi follows its own car. Your online Zappis are numbered in serial number order, alongside any other chargers Predbat adds (the Ohme first, then the GivEnergy Gateway's, GivEnergy Cloud, Hypervolt, myenergi and Wallbox), and the log says which car each charger is. A Zappi given a new number is not started or stopped until Predbat has made a new plan. An offline Zappi is skipped, as described under "Important notes (myenergi)" above.
 
 Predbat re-checks the Zappi every minute. If the mode is changed in the myenergi app while Predbat is in control, it is put back — otherwise control would drift away silently.
 
@@ -262,7 +265,7 @@ A locked charger cannot be paused or resumed: Wallbox refuses both. Predbat ther
 
 ### Automatic configuration (wallbox)
 
-With `wallbox_automatic` on (the default), Predbat sets **car_charging_energy**, **car_charging_planned**, **car_charging_plugged**, **car_charging_power** and **car_charging_now** to the Wallbox entities, and raises **num_cars** to the number of chargers. Chargers are taken in numeric order of their id, so the charger with the lowest id is car 0. A charger added to the account while Predbat is running becomes the next car. A **car_charging_now** you have set yourself is kept.
+With `wallbox_automatic` on (the default), Predbat adds every Wallbox charger to **car_charging_energy**, **car_charging_planned**, **car_charging_plugged**, **car_charging_power** and **car_charging_now**, and manages **num_cars** for you: a value in `apps.yaml` is a minimum. Your Wallbox chargers are numbered in order of their id, and a charger added to the account while Predbat is running goes after them. A charger that cannot be read keeps its place. Chargers from Ohme, the GivEnergy Gateway, GivEnergy Cloud, Hypervolt and myenergi are added too, numbered the Ohme first, then the GivEnergy Gateway's, GivEnergy Cloud, Hypervolt, myenergi and Wallbox, and the log says which car each charger is. A car you wire up by hand must be listed after the discovered chargers' own entries, with **num_cars** counting it - see [the example](car-charging.md#adding-a-car-by-hand-beside-a-discovered-charger). A car from Octopus Intelligent or Kraken takes the first number, so with two chargers it may be matched to the wrong one. A **car_charging_now** you have set yourself is kept.
 
 Predbat does not set **car_charging_soc**. If you want Predbat to plan to a target charge level, set it from your car's own integration.
 
@@ -381,7 +384,7 @@ Hypervolt 2.0 chargers on older firmware cannot report a car that is plugged in 
 
 ### Automatic configuration (hypervolt)
 
-With `hypervolt_automatic` on (the default), Predbat sets **car_charging_energy**, **car_charging_planned**, **car_charging_plugged**, **car_charging_power** and **car_charging_now** to the Hypervolt entities, and raises **num_cars** to the number of chargers. Chargers are taken in numeric order of their id, so the charger with the lowest id is car 0. A charger added to the account while Predbat is running becomes the next car. A **car_charging_now** you have set yourself is kept.
+With `hypervolt_automatic` on (the default), Predbat adds every Hypervolt charger to **car_charging_energy**, **car_charging_planned**, **car_charging_plugged**, **car_charging_power** and **car_charging_now**, and manages **num_cars** for you: a value in `apps.yaml` is a minimum. Your Hypervolt chargers are numbered in order of their id, and a charger added to the account while Predbat is running goes after them. A charger that cannot be read keeps its place. Chargers from Ohme, the GivEnergy Gateway, GivEnergy Cloud, myenergi and Wallbox are added too, numbered the Ohme first, then the GivEnergy Gateway's, GivEnergy Cloud, Hypervolt, myenergi and Wallbox, and the log says which car each charger is. A car you wire up by hand must be listed after the discovered chargers' own entries, with **num_cars** counting it - see [the example](car-charging.md#adding-a-car-by-hand-beside-a-discovered-charger). A car from Octopus Intelligent or Kraken takes the first number, so with two chargers it may be matched to the wrong one. A **car_charging_now** you have set yourself is kept.
 
 Predbat does not set **car_charging_soc**. If you want Predbat to plan to a target charge level, set it from your car's own integration.
 

@@ -313,6 +313,7 @@
   font-weight: 700;
 }
 
+.component-meta button,
 .component-discovery-line button {
   padding: 0;
   border: 0;

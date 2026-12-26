@@ -12,3 +12,16 @@ export function previewBlockedBySize(size: number | undefined): string | null {
 export function previewBlockedByContent(bytes: Uint8Array): string | null {
   return previewBlockedBySize(bytes.byteLength) ?? (bytes.includes(0) ? 'This looks like a binary file, so it can’t be previewed.' : null)
 }
+
+/** Replace one folder's entries with a fresh listing, dropping what was deleted from it and anything inside a deleted folder. */
+export function mergeListing<T extends { path: string }>(current: T[], folder: string, listing: T[]): T[] {
+  const prefix = `/${folder.replace(/^\/|\/$/g, '')}/`.replace('//', '/')
+  const listed = new Set(listing.map((file) => file.path))
+  const kept = current.filter(({ path }) => {
+    if (listed.has(path)) return false
+    if (!path.startsWith(prefix)) return true
+    const child = prefix + path.slice(prefix.length).split('/')[0]
+    return listed.has(child)
+  })
+  return [...kept, ...listing]
+}

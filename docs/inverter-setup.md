@@ -165,6 +165,12 @@ These settings are documented in the appropriate place in the documentation, but
 - If you have a single AIO then control is directly to the AIO, so make sure [givtcp_rest](apps-yaml-inverter.md#rest-interface-inverter-control) lists the AIO's own GivTCP endpoint
 - If you have multiple AIOs then all control of the AIOs is done through the Gateway; Predbat works this out from what GivTCP reports and configures them as one inverter
 - If you configure the GivTCP entities in `apps.yaml` yourself (`givtcp_automatic: false`), see [geserial in apps.yaml](apps-yaml-inverter.md#geserial) for AIO, Gateway and 3-phase setups
+- If you have a GivEnergy EMS, the simplest setup is to list the EMS's own GivTCP endpoint in **givtcp_rest**: Predbat then configures the plant through it
+  and keeps the slots it does not use right by itself, see [GivEnergy EMS through GivTCP](apps-yaml-inverter.md#givenergy-ems-through-givtcp)
+- If you have a GivEnergy EMS and configure its GivTCP entities in `apps.yaml` yourself (**inverter_type** `GEE`), set **idle_start_time** and **idle_end_time** to the EMS's discharge slot 1.
+  The battery cannot discharge outside that slot, so Predbat keeps it at 00:00-23:59 while it is in control and not read only. Without these two settings, set the slot to 00:00-23:59 by hand.
+  Leave each battery inverter's own charge slot 1 and discharge slot 1 at 00:00-23:59 too, and turn off the EMS's charge, export and discharge slots 2 and above by setting them to 00:00-00:00;
+  Predbat does not check those through GivTCP entities you configure yourself
 - If you have multiple AIOs you might want to consider setting [inverter charge and discharge limits](apps-yaml-inverter.md#inverter-control-configurations)
   unless you want to charge and discharge at the full 12kWh!
 - Predbat scales the battery size by the state of health and depth of discharge GivTCP reports. If the size it shows is still wrong (2.6kWh, 5.2kWh and AIO batteries
@@ -204,7 +210,10 @@ This is being worked on by the author of GivTCP, e.g. see [GivTCP issue: unable 
     - Set **ge_cloud_key** to your API key (ideally as `!secret ge_cloud_key`, see [Storing secrets](apps-yaml.md#storing-secrets))
     - The template already sets **ge_cloud_direct** and **ge_cloud_automatic** to `true`, so no inverter serial numbers are needed: Predbat finds the EMS and its inverters itself
 - Predbat will auto-configure itself to use the appropriate GE Cloud controls for the EMS and if you add extra inverter and battery controls to `apps.yaml`, these will be ignored
-- As Predbat will only use slot 1, turn off charge, export and discharge slots 2, 3 and 4  - set the start and end times for these to 00:00
+- Predbat only uses slot 1, and the EMS would run any other slot that is set on its own schedule, so Predbat turns off the EMS's charge, export and discharge slots 2, 3 and 4 by setting their start and end times to 00:00.
+  It does this while it is not read only: all three kinds in Control charge & discharge mode, and only the charge and discharge slots in Control charge mode, where export is left to you.
+  Predbat logs the times each slot had, so note them if you may want them back. Check once in the GivEnergy portal that the slots are off, and set them to 00:00 by hand if they are not or if the log warns that one could not be turned off.
+  Predbat re-reads these slots only every 7 days (every 10 minutes with **ge_cloud_poll_settings**), so if you set one again in the portal, turn it off there too
 - On each battery inverter, leave its own charge slot 1 and DC discharge slot 1 set to 00:00-23:59 so that they never override a command from the EMS. Predbat re-reads these windows every 12 hours, with its other control settings; if it finds a slot 1 window set to anything else it warns in the log and in the Predbat status, and, while it is in control and not read only, puts the window back to 00:00-23:59. A change made in the GivEnergy portal can therefore stand for up to 12 hours before Predbat notices it.
 - Predbat keeps the EMS's own discharge slot 1 at 00:00-23:59 too (re-reading it every 12 hours and putting it back if it has changed), and does not use it as an idle window. It controls the plant through the EMS:
     - the charge slot 1 window and its **Charge SOC % Limit 1** (the charge target),
@@ -946,7 +955,14 @@ Copy the template [hanchu.yaml](https://raw.githubusercontent.com/springfall2008
 
 With `hanchu_automatic: True` Predbat's discovery also sets **switch.predbat_inverter_hybrid** from the inverter's AC-coupled setting: off when it reports AC coupling, on otherwise, and left alone when the unit does not report it (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). A value you set by hand is put back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml-inverter.md#inverter_hybrid_override) to manage the switch yourself.
 
-If you set `load_today`, `import_today`, `export_today` or `pv_today` in `apps.yaml` yourself, your entry is kept and the automatic setup fills in only the ones you leave out. Any sensor you set must be a cumulative kWh total for the day that Home Assistant records history for.
+With `hanchu_automatic: True` Hanchu hands its inverter configuration to Predbat's discovery rather than writing it itself (see [Automatic configuration](discovery-catalogue.md#automatic-configuration)), once the first telemetry poll has succeeded:
+
+- Each inverter takes an inverter slot after any you configured by hand, and an inverter found later is configured without a restart. A slot you configured by hand as `HanchuCloud` with entities that name no inverter serial is kept, and Hanchu warns about it: if it is the same inverter, remove it from `apps.yaml`, or it is counted and driven twice. A slot whose entities name the serial, such as the old automatic configuration saved into `apps.yaml`, is taken over by discovery.
+- A rating (battery size, charge rate, inverter limit) is used for each inverter that has a figure for it, even if another inverter does not. An inverter without one keeps your `apps.yaml` value. With more than one inverter of any kind, give a list with one entry per inverter (a single value applies to the first inverter only).
+- `load_today`, `import_today`, `export_today` and `pv_today` are configured only once every inverter has reported them, as Predbat adds the inverters' totals together. Until then that total is not configured from discovery. A total you name yourself is always kept, as described below. If an inverter found later never reports one that is already configured, the total covers only the others until Predbat restarts.
+- Each inverter's `inverter_reserve_max` is the highest reserve it accepts (45% on the units seen so far), or your `apps.yaml` value where that is lower. A higher value of yours is lowered for the Hanchu only; other inverters keep it (see [A limit a record names](discovery-catalogue.md#a-limit-a-record-names)).
+
+If you name `load_today`, `import_today`, `export_today` or `pv_today` in `apps.yaml` yourself, your entry is kept as the total for the whole site: no Hanchu inverter's counter is added to it, so it must cover all of them. This includes a total you wrote for an inverter you configured by hand: add each Hanchu inverter's own sensor (`sensor.predbat_hanchu_<serial>_load_today`, and likewise for the other totals) to that list. The ones you leave out are still configured automatically. Any sensor you set must be a cumulative kWh total for the day that Home Assistant records history for.
 
 If your EV charger is wired outside the Hanchu meter, leave `import_today` to the automatic setup: turn **switch.predbat_car_energy_reported_load** off and configure your car's energy sensor (`car_charging_energy`), and Predbat adds the car's charging to today's cost itself - see [Car charging](car-charging.md). Pointing `import_today` at a smart meter sensor that already includes the car as well would count the car twice.
 
@@ -964,7 +980,7 @@ If your EV charger is wired outside the Hanchu meter, leave `import_today` to th
 
 Predbat looks your model up from the model code the inverter reports, and logs what it found, for example `Hanchu ... is a HESS-HY-S-5.0K (devModel 4): battery limit 5000 W, AC rating 5000 W`. The battery limit becomes `battery_rate_max` and the AC rating becomes `inverter_limit`, which is what Predbat plans with. What Predbat *writes* as a charge or discharge power limit stays within what the inverter is known to accept - the settings menu's maximum (0-5000 W on every unit seen so far), or a higher limit the inverter has been seen holding - and never above the model's battery limit, since a higher setting moves no more power (a HESS-HY-S-6.0K set to 6000 W still exports at 5000 W). On a larger unit Predbat logs that gap once, and forced charge and export windows run at that lower limit until the inverter is seen holding more. For a model Predbat does not know, it logs the code and falls back to the power limits the settings menu reports and the device holds - please report the code and your model so it can be added. Set `hanchu_battery_rate_max` or `hanchu_inverter_limit` to override either figure.
 
-The API does not report a grid export limit, so if your connection is capped below the inverter rating (G98/G99) set `export_limit` yourself.
+The API does not report a grid export limit, so if your connection is capped below the inverter rating (G98/G99) set `export_limit` yourself. With more than one inverter, give `export_limit` as a list with one entry per inverter adding up to your site's limit (see [export_limit](apps-yaml-inverter.md#export_limit)).
 
 ### Verifying with the Hanchu diagnostics CLI
 

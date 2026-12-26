@@ -11,6 +11,7 @@
 # Helper functions for web pages
 
 import html
+import json
 
 """Web UI component generators for CSS and JavaScript.
 
@@ -20,7 +21,28 @@ selectors, form controls, code editors (CodeMirror), modals, and responsive
 navigation menus.
 """
 
+from web_escape import ESCAPE_HTML_JS
 from web_money import MONEY_JS
+
+
+def json_for_script(value):
+    """
+    Return value as JSON that is safe to write inside a <script> block.
+
+    json.dumps() leaves <, > and & as they are, so a value containing </script> would end the block and the rest of
+    it would be read as HTML. They only ever appear inside JSON strings, where the \\u escapes mean the same thing.
+    """
+    return json.dumps(value).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+
+
+def js_str(value):
+    """
+    Return value as text that is safe to write between single quotes inside a <script> block, see json_for_script().
+
+    Line ends are escaped too, as a raw one inside the quotes is a syntax error that stops the whole script.
+    """
+    text = str(value).replace("\\", "\\\\").replace("'", "\\'").replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return text.replace("\n", "\\n").replace("\r", "\\r").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
 
 def get_page_refresh_js(refresh_seconds):
@@ -245,9 +267,15 @@ def get_entity_detailed_row_js():
 
 
 def get_entity_js(selected_entities_json, entity_attributes_json):
+    """
+    Return the entity page's selector script. Both arguments must come from json_for_script().
+    """
     text = (
         """
         <script>
+"""
+        + ESCAPE_HTML_JS
+        + """
         // Entity data structure
         let allEntities = [];
         let filteredEntities = [];
@@ -356,6 +384,7 @@ def get_entity_js(selected_entities_json, entity_attributes_json):
             });
         }
 
+        // The selected entities and attributes come from the page address, so they are escaped before going into HTML
         function updateSelectedEntitiesDisplay() {
             const display = document.getElementById('selectedEntitiesDisplay');
             if (!display) return;
@@ -379,7 +408,7 @@ def get_entity_js(selected_entities_json, entity_attributes_json):
                 const availableAttrs = entityAttributes[selection.entity] || [];
 
                 html += '<tr style=\"border-bottom: 1px solid #eee;\">';
-                html += '<td style=\"padding: 8px;\">' + entityName + '</td>';
+                html += '<td style=\"padding: 8px;\">' + escapeHtml(entityName) + '</td>';
                 html += '<td style=\"padding: 8px; position: relative;\">';
 
                 // Multi-select dropdown with tag display
@@ -392,7 +421,7 @@ def get_entity_js(selected_entities_json, entity_attributes_json):
                 } else {
                     selection.attributes.forEach(attr => {
                         const displayName = attr === '' ? 'state' : attr;
-                        html += '<span class=\"attr-tag\">' + displayName + '</span>';
+                        html += '<span class=\"attr-tag\">' + escapeHtml(displayName) + '</span>';
                     });
                 }
                 html += '<span style=\"float: right; color: #999;\">\u25bc</span>';
@@ -412,8 +441,8 @@ def get_entity_js(selected_entities_json, entity_attributes_json):
                 availableAttrs.forEach(attr => {
                     const attrChecked = selection.attributes.includes(attr) ? ' checked' : '';
                     html += '<label class=\"attr-option\">';
-                    html += '<input type=\"checkbox\" onchange=\"toggleEntityAttribute(' + idx + ', \\'' + attr + '\\')\"' + attrChecked + ' />';
-                    html += attr;
+                    html += '<input type=\"checkbox\" data-attribute=\"' + escapeHtml(attr) + '\" onchange=\"toggleEntityAttribute(' + idx + ', this.dataset.attribute)\"' + attrChecked + ' />';
+                    html += escapeHtml(attr);
                     html += '</label>';
                 });
 
@@ -942,10 +971,13 @@ def get_entity_toggle_js():
 
 def get_apps_js(all_states_json):
     text = (
-        f"""
+        """
 <script>
+"""
+        + ESCAPE_HTML_JS
+        + """
 // Global object to track pending changes
-let pendingChanges = {{}};
+let pendingChanges = {};
 
 // All Home Assistant states for entity dropdown
 const allStates = """
@@ -981,6 +1013,14 @@ function updateChangeCounter() {
         discardButton.disabled = false;
     }
 }
+
+// Entity links stay clickable while edits are pending, so ask before leaving the page discards them
+window.addEventListener('beforeunload', (event) => {
+    if (Object.keys(pendingChanges).length > 0) {
+        event.preventDefault();
+        event.returnValue = '';
+    }
+});
 
 function markRowAsChanged(rowId) {
     const row = document.getElementById('row_' + rowId);
@@ -1058,9 +1098,10 @@ async function editValue(rowId) {
 
     // Check if there's a pending change, use that value instead of original
     const currentValue = pendingChanges[argName] ? pendingChanges[argName].newValue : originalValue;
+    keepOriginalCell(valueCell);
 
     // Check if this is an entity string (contains dots)
-    if (row.dataset.revealed !== '1' && currentValue && currentValue.match(/^[a-zA-Z]+\\.\\S+/)) {
+    if (row.dataset.revealed !== '1' && currentValue && typeIsEntity(currentValue)) {
         // Show entity dropdown
         showEntityDropdown(rowId, currentValue);
     } else {
@@ -1079,38 +1120,55 @@ async function editValue(rowId) {
     }
 }
 
-function getDisplayValueEntity(entityId) {
-    // Get the state of the entity from allStates
-    if (typeIsEntity(entityId) && allStates[entityId])
-    {
-        const entityState = allStates[entityId];
-        const state = entityState.state || '';
-        const unit = entityState.unit_of_measurement || '';
-        return escapeHtml(`${entityId} = ${state} ${unit}`);
+function keepOriginalCell(valueCell) {
+    // Kept as nodes, not markup, so a nested table put back still holds its own rows' state
+    if (!valueCell.originalNodes) {
+        valueCell.originalNodes = Array.from(valueCell.childNodes);
     }
-    // Every caller assigns the result to innerHTML, and a revealed credential can hold < or &
-    return escapeHtml(entityId); // Fallback to just the entity ID if no state found
+}
+
+function restoreOriginalCell(valueCell) {
+    valueCell.replaceChildren(...valueCell.originalNodes);
+}
+
+function redrawValueCell(row, valueCell, path) {
+    // Close the editor: show the pending value if there is one, else the cell as the page first drew it
+    if (pendingChanges[path]) {
+        showPendingValue(row, valueCell, path, pendingChanges[path].newValue);
+    } else {
+        restoreOriginalCell(valueCell);
+    }
+}
+
+async function showPendingValue(row, valueCell, path, value) {
+    // Plain text straight away, then the server's own rendering of it (entity link and state)
+    valueCell.textContent = value;
+    if (row.dataset.revealed === '1') {
+        return; // A credential is only ever text
+    }
+    try {
+        const formData = new FormData();
+        formData.append('path', path);
+        formData.append('value', value);
+        const response = await fetch('./apps_display', {method: 'POST', body: formData});
+        const result = await response.json();
+        // Skip a late answer if the cell has since been edited, changed again or discarded
+        if (result.success && valueCell.textContent === value) {
+            valueCell.innerHTML = result.html;
+        }
+    } catch (error) {
+        console.log('Could not draw the edited value, leaving it as text: ' + error.message);
+    }
 }
 
 function cancelEdit(rowId) {
     const row = document.getElementById('row_' + rowId);
-    const valueCell = document.getElementById('value_' + rowId);
-    const argName = row.dataset.argName;
-
-    // Check if there's a pending change for this row
-    if (pendingChanges[argName]) {
-        // Show the pending value - need to check if it's an entity
-        const pendingValue = pendingChanges[argName].newValue;
-        valueCell.innerHTML = getDisplayValueEntity(pendingValue);
-    } else {
-        // Show the original value - need to check if it's an entity
-        const originalValue = row.dataset.originalValue;
-        valueCell.innerHTML = getDisplayValueEntity(originalValue);
-    }
+    redrawValueCell(row, document.getElementById('value_' + rowId), row.dataset.argName);
 }
 
 function typeIsEntity(value) {
-    if (value.match(/^[a-zA-Z]+\\.\\S+/) && !typeIsNumerical(value))
+    // The same pattern as render_type() in web.py - a domain can hold an underscore (input_number)
+    if (value.match(/^[a-zA-Z_]+\\.\\S+/) && !typeIsNumerical(value))
     {
         return true; // This looks like an entity ID (contains dots but is not a number)
     }
@@ -1187,8 +1245,7 @@ function saveValue(rowId) {
     }
 
     // Update the display value
-    const valueCell = document.getElementById('value_' + rowId);
-    valueCell.innerHTML = getDisplayValueEntity(newValue);
+    redrawValueCell(row, document.getElementById('value_' + rowId), argName);
 
     updateChangeCounter();
 }
@@ -1404,11 +1461,8 @@ function saveEntityValue(rowId) {
         }
     }
 
-    // Update the display value - show entity's current state value, not just the entity ID
-    const valueCell = document.getElementById('value_' + rowId);
-
-    // Get the entity's current state value for display
-    valueCell.innerHTML = getDisplayValueEntity(newValue);
+    // Update the display value
+    redrawValueCell(row, document.getElementById('value_' + rowId), argName);
     updateChangeCounter();
 }
 
@@ -1623,11 +1677,8 @@ function saveNestedEntityValue(rowId) {
         }
     }
 
-    // Update the display value - show entity's current state value, not just the entity ID
-    const valueCell = document.getElementById('nested_value_' + rowId);
-
-    // Get the entity's current state value for display
-    valueCell.innerHTML = getDisplayValueEntity(newValue);
+    // Update the display value
+    redrawValueCell(row, document.getElementById('nested_value_' + rowId), nestedPath);
 
     updateChangeCounter();
 }
@@ -1761,9 +1812,10 @@ async function editNestedValue(rowId) {
 
     // Check if there's a pending change, use that value instead of original
     const currentValue = pendingChanges[nestedPath] ? pendingChanges[nestedPath].newValue : originalValue;
+    keepOriginalCell(valueCell);
 
     // Check if this is an entity string (contains dots)
-    if (row.dataset.revealed !== '1' && currentValue && currentValue.match(/^[a-zA-Z]+\\.\\S+/)) {
+    if (row.dataset.revealed !== '1' && currentValue && typeIsEntity(currentValue)) {
         // Show entity dropdown for nested values
         showNestedEntityDropdown(rowId, currentValue);
     } else {
@@ -1783,18 +1835,7 @@ async function editNestedValue(rowId) {
 
 function cancelNestedEdit(rowId) {
     const row = document.getElementById('nested_row_' + rowId);
-    const valueCell = document.getElementById('nested_value_' + rowId);
-    const nestedPath = row.dataset.nestedPath;
-
-    // Check if there's a pending change for this nested value
-    if (pendingChanges[nestedPath]) {
-        // Show the pending value
-        valueCell.innerHTML = getDisplayValueEntity(pendingChanges[nestedPath].newValue);
-    } else {
-        // Show the original value
-        const originalValue = row.dataset.nestedOriginal;
-        valueCell.innerHTML = getDisplayValueEntity(originalValue);
-    }
+    redrawValueCell(row, document.getElementById('nested_value_' + rowId), row.dataset.nestedPath);
 }
 
 function saveNestedValue(rowId) {
@@ -1839,20 +1880,13 @@ function saveNestedValue(rowId) {
     }
 
     // Update the display value
-    const valueCell = document.getElementById('nested_value_' + rowId);
-    valueCell.innerHTML = getDisplayValueEntity(newValue);
+    redrawValueCell(row, document.getElementById('nested_value_' + rowId), nestedPath);
 
     updateChangeCounter();
 }
 
 // Counter used to give each pending addition a unique key, as several can target the same list
 let addCounter = 0;
-
-function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
 
 function deleteNestedValue(rowId) {
     const row = document.getElementById('nested_row_' + rowId);
@@ -2069,10 +2103,10 @@ function discardAllChanges() {
                 } else {
                     toggleButton.classList.remove('active');
                 }
-                valueCell.innerHTML = getDisplayValueEntity(change.originalValue);
+                valueCell.textContent = change.originalValue;
             } else {
-                // Reset numerical value
-                valueCell.innerHTML = getDisplayValueEntity(change.originalValue);
+                // Reset numerical or entity value
+                restoreOriginalCell(valueCell);
             }
 
             unmarkNestedRowAsChanged(change.rowId);
@@ -2091,10 +2125,10 @@ function discardAllChanges() {
                 } else {
                     toggleButton.classList.remove('active');
                 }
-                valueCell.innerHTML = getDisplayValueEntity(change.originalValue);
+                valueCell.textContent = change.originalValue;
             } else {
                 // Reset numerical or entity value
-                valueCell.innerHTML = getDisplayValueEntity(change.originalValue);
+                restoreOriginalCell(valueCell);
             }
 
             unmarkRowAsChanged(change.rowId);
@@ -4111,8 +4145,12 @@ def get_entity_modal_js():
     """
     Return JavaScript for entity modal popup
     """
-    text = """
+    text = (
+        """
 <script>
+"""
+        + ESCAPE_HTML_JS
+        + """
 let currentEntityData = [];
 
 async function showEntityModal(filter) {
@@ -4204,12 +4242,6 @@ function closeEntityModal() {
     modal.style.display = 'none';
 }
 
-function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
-
 // Close modal when clicking outside of it
 window.onclick = function(event) {
     const modal = document.getElementById('entityModal');
@@ -4219,6 +4251,7 @@ window.onclick = function(event) {
 }
 </script>
 """
+    )
     return text
 
 
@@ -5610,13 +5643,6 @@ def get_logfile_js(filter_type):
             }}
         }}
 
-        // Escape HTML to prevent XSS
-        function escapeHtml(text) {{
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
-        }}
-
         // Add new log entries
         function addLogEntries(lines) {{
             const tbody = document.getElementById('logTableBody');
@@ -6981,7 +7007,8 @@ def get_plan_css():
         // Create a form data object to send the override parameters
         const formData = new FormData();
         formData.append('time', time);
-        formData.append('rate', rate || '0');
+        // A blank box is sent as it is, and Predbat asks for a number: 0 is a real rate
+        formData.append('rate', rate);
         formData.append('action', action);
 
         // Send the override request to the server
@@ -7057,7 +7084,7 @@ def get_plan_css():
         // Create a form data object to send the override parameters
         const formData = new FormData();
         formData.append('time', time);
-        formData.append('rate', adjustment || '0');
+        formData.append('rate', adjustment);
         formData.append('action', action);
         // Send the override request to the server
         fetch('./rate_override', {
@@ -7314,7 +7341,7 @@ def get_plan_css():
         const formData = new FormData();
         formData.append('time', time);
         formData.append('action', action);
-        formData.append('rate', value || '0');
+        formData.append('rate', value);
 
         // Send the override request to the server
         fetch('./rate_override', {
@@ -7493,7 +7520,7 @@ def get_plan_renderer_js():
                 pv: 'Predicted solar generation for this slot, from the Solcast forecast.',
                 load: 'Predicted house electricity consumption for this slot, from historical data.',
                 clip: "Solar energy predicted to be lost - the inverter can't handle all the PV generated, or an export limit is set.",
-                xload: 'Extra load added externally via load_forecast settings (e.g. PredAI, PredHeat).',
+                xload: 'Load forecasts feeding into Load kWh: ML load prediction or the automatic forecast from past days, plus any load_forecast sensors (e.g. PredAI, PredHeat).',
                 car: 'Predicted car charging energy for this slot.',
                 iboost: 'Energy planned for the solar diverter (iBoost, MyEnergi Eddi, etc) this slot.',
                 soc: 'Estimated battery state of charge at the start of this slot.',
@@ -7507,7 +7534,7 @@ def get_plan_renderer_js():
 
             function th(key, innerHtml, extraAttrs) {
                 const helpText = COLUMN_HEADER_HELP[key];
-                const titleAttr = helpText ? ` title="${escapeAttr(helpText)}"` : '';
+                const titleAttr = helpText ? ` title="${escapeHtml(helpText)}"` : '';
                 const attrs = extraAttrs ? ` ${extraAttrs.trim()}` : '';
                 return `<th${attrs}${titleAttr}><b>${innerHtml}</b></th>`;
             }
@@ -7592,8 +7619,8 @@ def get_plan_renderer_js():
                     // Car's own rate has diverged from the house rate - not necessarily an IOG cap
                     // (any car window with its own average can diverge, e.g. combined dynamic-rate
                     // windows) - split the cell, house on the left, car on the right, own tooltip each.
-                    const houseTitle = escapeAttr(`House rate: ${row.import_rate.toFixed(2)}${currencyMinor}/kWh`);
-                    const carTitle = escapeAttr(`Car rate: ${row.car_rate.toFixed(2)}${currencyMinor}/kWh (differs from house rate)`);
+                    const houseTitle = escapeHtml(`House rate: ${row.import_rate.toFixed(2)}${currencyMinor}/kWh`);
+                    const carTitle = escapeHtml(`Car rate: ${row.car_rate.toFixed(2)}${currencyMinor}/kWh (differs from house rate)`);
                     html += `<td id=import data-minute="${row.slot_minute}" data-rate="${row.import_rate}" style="padding:0;">`;
                     html += `<div style="display:flex;">`;
                     html += `<div style="flex:1;padding:4px;background-color:${row.rate_color_import || '#FFFFFF'};" title="${houseTitle}">${importText}</div>`;
@@ -7726,21 +7753,21 @@ def get_plan_renderer_js():
                     if (row.billing_credit) {
                         // Billed at the full rate here and refunded later as an account credit, counted in the day's Credits
                         const creditTitle = row.billing_credit === 'pending' ? 'Weekend Happy Hour: billed at the full rate, refunded later as an account credit (not posted yet)' : 'Weekend Happy Hour: billed at the full rate and refunded as an account credit, shown in the Credits total';
-                        billedStr += `<span title="${escapeAttr(creditTitle)}">*</span>`;
+                        billedStr += `<span title="${escapeHtml(creditTitle)}">*</span>`;
                     }
                     if (row.billing_axle !== null && row.billing_axle !== undefined) {
                         // Paid by Axle, not on the bill: an estimate from Predbat's own kWh, counted in the day's Axle total
-                        billedStr += `<span title="${escapeAttr('Axle VPP event: Predbat priced in the event price, which isn\\'t on the bill; ' + Math.round(row.billing_axle * 100) + minor + ' estimated from Predbat\\'s recorded kWh, taken off the Diff and shown in the Axle (est.) total')}">&dagger;</span>`;
+                        billedStr += `<span title="${escapeHtml('Axle VPP event: Predbat priced in the event price, which isn\\'t on the bill; ' + Math.round(row.billing_axle * 100) + minor + ' estimated from Predbat\\'s recorded kWh, taken off the Diff and shown in the Axle (est.) total')}">&dagger;</span>`;
                     }
                     if (row.billing_saving !== null && row.billing_saving !== undefined) {
                         // Rewarded in Octopoints, not money: Predbat's price for the session is left out of its cost, and estimated here in points, with roughly what they're worth
                         const savingWorth = (row.billing_saving_value !== null && row.billing_saving_value !== undefined) ? ' (worth about ' + Math.round(row.billing_saving_value * 100) + minor + ')' : '';
-                        billedStr += `<span title="${escapeAttr('Octopus saving session: rewarded in Octopoints, not money, so the price Predbat gave the session is left out of its cost and the Diff; about ' + row.billing_saving + ' points' + savingWorth + ' estimated from Predbat\\'s recorded kWh, counted in the Saving session (est.) total')}">&sect;</span>`;
+                        billedStr += `<span title="${escapeHtml('Octopus saving session: rewarded in Octopoints, not money, so the price Predbat gave the session is left out of its cost and the Diff; about ' + row.billing_saving + ' points' + savingWorth + ' estimated from Predbat\\'s recorded kWh, counted in the Saving session (est.) total')}">&sect;</span>`;
                     }
                     if (row.billing_event) {
-                        billedStr += ` <span style="font-size: 11px;" title="${escapeAttr(row.billing_event + ' in this slot: the bill may not show it the way Predbat priced it')}">(${row.billing_event})</span>`;
+                        billedStr += ` <span style="font-size: 11px;" title="${escapeHtml(row.billing_event + ' in this slot: the bill may not show it the way Predbat priced it')}">(${row.billing_event})</span>`;
                     }
-                    html += `<td id=billed bgcolor=${row.billing_event ? '#FFF2B0' : '#EEF6FF'} title="${escapeAttr(billedTitle)}">${billedStr}</td>`;
+                    html += `<td id=billed bgcolor=${row.billing_event ? '#FFF2B0' : '#EEF6FF'} title="${escapeHtml(billedTitle)}">${billedStr}</td>`;
 
                     let diffStr = '&mdash;';
                     let diffColor = '#FFFFFF';
@@ -7921,13 +7948,6 @@ def get_plan_renderer_js():
         return html;
     }
 
-    // Escape text for safe use inside an HTML attribute (e.g. title="...")
-    function escapeAttr(text) {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML.replace(/"/g, '&quot;');
-    }
-
     // Render a row's "reasons" (list of {code, params}) into a single sentence, filling in
     // each entry's template (looked up from the shared reason_templates table, published once
     // per response rather than duplicating the rendered sentence on every row) with its params.
@@ -7960,7 +7980,7 @@ def get_plan_renderer_js():
     // paths so the History/Yesterday views get the same tooltips as the plan view.
     function reasonTitleAttr(row, templates) {
         const reasonText = renderReasonText(row.reasons, templates);
-        return reasonText ? ` title="${escapeAttr(reasonText)}"` : '';
+        return reasonText ? ` title="${escapeHtml(reasonText)}"` : '';
     }
 
     // Render state cell without dropdown (dropdown moved to time column)
@@ -8001,7 +8021,7 @@ def get_plan_renderer_js():
         // (for touch and keyboard, neither of which can trigger a hover state at all) - the two
         // never fire together in practice, since a touch interaction can't trigger :hover/title
         // in the first place, so there's nothing to reconcile between them.
-        const titleAttr = reasonText ? ` title="${escapeAttr(reasonText)}"` : '';
+        const titleAttr = reasonText ? ` title="${escapeHtml(reasonText)}"` : '';
 
         function reasonCellAttrs(extraClass) {
             if (!reasonText) {
@@ -8015,7 +8035,7 @@ def get_plan_renderer_js():
             const keydown = `if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleForceDropdown('${dropdownId}')}`;
             return {
                 clickAttrs: ` onclick="toggleForceDropdown('${dropdownId}')" onkeydown="${keydown}" tabindex="0" role="button" aria-label="Why this slot" class="${classAttr}"`,
-                panel: `<div class="dropdown"><div id="${dropdownId}" class="dropdown-content"><div class="reason-text">${escapeAttr(reasonText)}</div></div></div>`,
+                panel: `<div class="dropdown"><div id="${dropdownId}" class="dropdown-content"><div class="reason-text">${escapeHtml(reasonText)}</div></div></div>`,
             };
         }
 
@@ -8098,11 +8118,10 @@ def get_plan_renderer_js():
             return pbMoneyText(jsonData.currency_symbols[0], Number(value) * 100) || '';
         };
         // The text goes inside a double-quoted attribute, so escape it (a currency symbol could carry a quote)
-        const escape = pbEscapeHtml;
-        const parts = [escape(`Expected ${format(expected)}`)];
+        const parts = [escapeHtml(`Expected ${format(expected)}`)];
         for (const key of keys) {
             const label = (jsonData.scenario_names && jsonData.scenario_names[key]) || `PV${key}`;
-            parts.push(escape(`${label} ${format(row.scenarios[key][field])}`));
+            parts.push(escapeHtml(`${label} ${format(row.scenarios[key][field])}`));
         }
         // One scenario per line - &#10; is a line break inside a title attribute
         return ` title="${parts.join('&#10;')}"`;
@@ -8456,7 +8475,7 @@ def get_plan_renderer_js():
             }
             const buttonStyle = 'padding: 4px 10px; border-radius: 3px; font-size: 13px; border: 1px solid #ddd; cursor: pointer;';
             // A day with a saving session, free electricity or Axle event gets a dot: its bill may not match Predbat's pricing
-            const eventMark = (labels) => (labels && labels.length) ? ` <span style="color: #C08000;" title="${escapeAttr(labels.join(', ') + ' on this day: the bill may not show it the way Predbat priced it')}">&#9679;</span>` : '';
+            const eventMark = (labels) => (labels && labels.length) ? ` <span style="color: #C08000;" title="${escapeHtml(labels.join(', ') + ' on this day: the bill may not show it the way Predbat priced it')}">&#9679;</span>` : '';
             const dayEvents = window.historyDayEvents || {};
             let html = '';
             for (const day of days) {
@@ -8515,7 +8534,7 @@ def get_plan_renderer_js():
         const tile = (label, value, style) => `<div style="border: 1px solid #ccc; border-radius: 4px; padding: 6px 10px; font-size: 12px;">${label}<b style="display: block; font-size: 15px; ${style || ''}">${value}</b></div>`;
         let html = '<div class="billing-summary" style="display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 8px;">';
         html += tile('Predbat cost', money(summary.predbat_cost));
-        html += tile(`Billed (${escapeAttr(supplier)})`, money(summary.billed_cost));
+        html += tile(`Billed (${escapeHtml(supplier)})`, money(summary.billed_cost));
         if (summary.credits > 0 || summary.credits_pending > 0) {
             html += tile('Credits*', summary.credits > 0 ? money(-summary.credits) : 'pending');
         }
@@ -8987,6 +9006,22 @@ if (getDarkModePreference()) {
         display: flex;
         align-items: center;
         margin-left: 10px;
+    }
+
+    /* Export icon colour tells active export (stored capacity being sold) from freeze export
+       (solar surplus only) at a glance - the icon is identical for both otherwise (batpred#5125).
+       Both pairs are picked to stay legible against the light and dark page backgrounds. */
+    .export-active {
+        color: #0a8f3c;
+    }
+    .export-freeze {
+        color: #b06a00;
+    }
+    body.dark-mode .export-active {
+        color: #4ee08a;
+    }
+    body.dark-mode .export-freeze {
+        color: #ffb84d;
     }
 
     /* Flying bat animation */
@@ -10744,8 +10779,12 @@ def get_internals_js():
     """
     Return JavaScript for the internals page
     """
-    return """
+    return (
+        """
 <script>
+"""
+        + ESCAPE_HTML_JS
+        + """
 async function toggleThreadStack(headerElement) {
     const stackContainer = headerElement.nextElementSibling;
     const expandIcon = headerElement.querySelector('.expand-icon');
@@ -10900,11 +10939,6 @@ function renderTreeNodes(container, members, basePath) {
         }
     });
 }
-
-function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
 </script>
     """
+    )
