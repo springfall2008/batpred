@@ -339,15 +339,12 @@ class AdditionalLoad:
         """Convert wall-clock minutes from the plan origin into an aware local datetime."""
         midnight, _ = self.additional_load_time_origin()
         naive = midnight.replace(tzinfo=None) + timedelta(minutes=int(minutes))
-        local_tz = getattr(self, "local_tz", midnight.tzinfo)
-        if not hasattr(local_tz, "localize"):
-            return naive.replace(tzinfo=local_tz)
         try:
-            return local_tz.localize(naive, is_dst=None)
+            return self.local_tz.localize(naive, is_dst=None)
         except pytz.exceptions.AmbiguousTimeError:
-            return local_tz.localize(naive, is_dst=True)
+            return self.local_tz.localize(naive, is_dst=True)
         except pytz.exceptions.NonExistentTimeError:
-            return local_tz.normalize(local_tz.localize(naive, is_dst=False))
+            return self.local_tz.normalize(self.local_tz.localize(naive, is_dst=False))
 
     def additional_load_stamp_to_minutes(self, stamp):
         """
@@ -356,10 +353,9 @@ class AdditionalLoad:
         if stamp is None:
             return None
         midnight, _ = self.additional_load_time_origin()
-        local_tz = getattr(self, "local_tz", midnight.tzinfo)
         if str(stamp).isdigit():
             try:
-                stamp_datetime = datetime.fromtimestamp(int(stamp), tz=local_tz)
+                stamp_datetime = datetime.fromtimestamp(int(stamp), tz=self.local_tz)
             except (ValueError, TypeError, OverflowError):
                 return None
         else:
@@ -367,8 +363,8 @@ class AdditionalLoad:
         if stamp_datetime is None:
             return None
         try:
-            local = stamp_datetime.astimezone(local_tz)
-            midnight_local = midnight.astimezone(local_tz)
+            local = stamp_datetime.astimezone(self.local_tz)
+            midnight_local = midnight.astimezone(self.local_tz)
             return (local.date() - midnight_local.date()).days * 24 * 60 + local.hour * 60 + local.minute
         except (TypeError, ValueError):
             return None
@@ -488,13 +484,21 @@ class AdditionalLoad:
             forecast_items.append(load_item)
         return forecast_items
 
+    def additional_load_mode(self, load_item):
+        """
+        Return a load's scheduling mode in lower case, "fixed" unless it says otherwise.
+        """
+        return str(self.resolve_arg("mode", load_item.get("mode", "fixed"), "fixed")).lower()
+
     def additional_load_merge(self, load_item, args):
         """
         Return a copy of a YAML load with an API command's arguments applied over it.
         """
         merged = dict(load_item)
-        mode = str(self.resolve_arg("mode", args.get("mode", load_item.get("mode", "fixed")), "fixed")).lower()
-        if mode != "flexible":
+        if self.additional_load_mode(dict(load_item, **args)) != "flexible":
+            if self.additional_load_mode(load_item) == "flexible" and "end_time" not in args:
+                # A flexible entry's end_time is its done-by deadline, not the end of a fixed run
+                merged.pop("end_time", None)
             # A fixed override that sets only one of duration / end_time replaces the YAML's other one,
             # rather than leaving both set with the window and the slot count disagreeing.
             if "duration" in args and "end_time" not in args:
@@ -518,6 +522,17 @@ class AdditionalLoad:
         merged["_api_start_time"] = "start_time" in args
         return merged
 
+    def additional_load_run_continues(self, args, previous_args):
+        """
+        Return True when a re-sent flexible command is for the run its previous copy already started, rather than a new request.
+        """
+        if "start_time" in args and args["start_time"] != previous_args.get("start_time"):
+            return False
+        selected_start = self.additional_load_stamp_to_minutes(previous_args.get("_selected_start"))
+        run_end = self.additional_load_stamp_to_minutes(previous_args.get("_expires_at"))
+        _, minutes_now = self.additional_load_time_origin()
+        return selected_start is not None and run_end is not None and selected_start <= minutes_now < run_end
+
     def additional_load_anchor_command(self, name, args, previous_args=None):
         """
         Return a one-shot API command's arguments with _requested_start, the absolute start it is planned from.
@@ -527,17 +542,23 @@ class AdditionalLoad:
         else the next. A command's own start_time with a weekday ("Mon 13:00") picks that day's occurrence instead; a
         weekday inherited from the YAML entry is refused. A command
         re-sent while active without a start_time keeps the start it was first given.
+
+        A flexible command re-sent unchanged, or while its run is under way, keeps its deadline and selected start too.
+        One re-sent with other values before its run starts has both worked out again, so they fit what it now asks for.
         """
         args = dict(args)
         load_item = self.additional_load_api_item(name, args)
-        mode = str(self.resolve_arg("mode", load_item.get("mode", "fixed"), "fixed")).lower()
+        mode = self.additional_load_mode(load_item)
         if mode == "flexible":
             plain_args = {key: value for key, value in args.items() if not key.startswith("_")}
             previous_plain = {key: value for key, value in (previous_args or {}).items() if not key.startswith("_")}
-            if previous_args and ("start_time" not in args or plain_args == previous_plain):
+            frozen_start = None
+            if previous_args and (plain_args == previous_plain or self.additional_load_run_continues(args, previous_args)):
                 for key in self.additional_load_state_metadata_keys():
                     if key in previous_args:
                         args[key] = previous_args[key]
+            elif previous_args and "start_time" not in load_item:
+                frozen_start = self.additional_load_stamp_to_minutes(previous_args.get("_requested_start"))
             if self.additional_load_stamp_to_minutes(args.get("_requested_start")) is not None:
                 return args
             duration = self.get_additional_load_float(load_item, "duration", 0.0)
@@ -554,7 +575,12 @@ class AdditionalLoad:
                     self.log("Additional flexible load forecast {} starts at {}, beyond the {} hour plan; it cannot be selected before its frozen deadline".format(name, self.additional_load_minutes_to_iso(start_minutes), dp2(self.forecast_minutes / 60.0)))
             else:
                 # Resolve the requested daily window only on receipt; subsequent replans use this absolute anchor.
-                start_minutes, end_minutes = self.get_additional_load_window(dict(load_item, _source="yaml"), mode, duration, self.additional_load_now_slot())
+                minutes_now_slot = self.additional_load_now_slot()
+                start_minutes, end_minutes = self.get_additional_load_window(dict(load_item, _source="yaml"), mode, duration, minutes_now_slot if frozen_start is None else max(minutes_now_slot, frozen_start))
+                if frozen_start is not None:
+                    start_minutes = frozen_start
+                    if "end_time" not in load_item:
+                        end_minutes = frozen_start + self.forecast_minutes
             if start_minutes is not None:
                 args["_requested_start"] = self.additional_load_minutes_to_stamp(start_minutes)
             if end_minutes is not None:
@@ -605,6 +631,15 @@ class AdditionalLoad:
         name, args = self.additional_load_command_args(value)
         previous = next(((stored_name, stored_args) for stored_name, stored_args in self.additional_load_api_commands() if self.additional_load_names_match(stored_name, name)), None)
         previous_args = previous[1] if previous else None
+        load_item = self.additional_load_api_item(name, args)
+        if self.additional_load_mode(load_item) == "flexible":
+            start_minutes = self.get_additional_load_day_and_time(load_item, "start_time", allow_day=load_item["_api_start_time"])[1]
+            if "start_time" in load_item and start_minutes is None:
+                # Already warned about; stored, it would have no window to plan and never expire
+                return None
+            end_minutes = self.get_additional_load_time_minutes(load_item, "end_time")
+            if not self.additional_load_fits_window(name, start_minutes, end_minutes, self.get_additional_load_float(load_item, "duration", 0.0)):
+                return None
         if previous and str(previous[0]) != str(name):
             # api_select_update() replaces only a command with exactly the same name, so drop one that differs only in
             # case or punctuation; left in place it would win the safe-name check and the new command would be ignored
@@ -722,6 +757,17 @@ class AdditionalLoad:
             return duration_minutes
         span = (end_time_minutes - start_minutes) % (24 * 60)
         return span if span > 0 else 24 * 60
+
+    def additional_load_fits_window(self, name, start_minutes, end_minutes, duration):
+        """
+        Return True if a flexible load can run between its start_time and end_time, warning when it is too long to.
+        """
+        if start_minutes is None or end_minutes is None or self.additional_load_duration_minutes(duration) <= self.additional_load_window_span(start_minutes, end_minutes, 0):
+            return True
+        warning = "Warn: Flexible load forecast {} is off, its duration of {} hours does not fit between its start_time and end_time".format(name, dp2(duration))
+        self.log(warning)
+        self.record_status(warning, had_errors=True)
+        return False
 
     def additional_load_occurrence(self, start_minutes, end_minutes, minutes_now_slot, period=24 * 60):
         """
@@ -853,6 +899,28 @@ class AdditionalLoad:
             "_selected_start_minutes": selected_start,
         }
 
+    def additional_load_serve_yaml_window(self, name, start_minutes, end_minutes, profile):
+        """
+        Mark a flexible YAML entry's window as used by an API override of it that has just finished; returns True if it was.
+
+        Without this the entry would be selected again in the same window once the override is gone, running the load twice.
+        """
+        yaml_item = next((item for item in self.additional_load_yaml_items(report=False) if str(item.get("name", "")) == name), None)
+        if yaml_item is None or self.additional_load_mode(yaml_item) != "flexible":
+            return False
+        window_start, window_end = self.get_additional_load_window(yaml_item, "flexible", 0, start_minutes)
+        if window_start is None or window_start >= end_minutes:
+            return False
+        self.house_load_additional_flexible_selections[name] = {
+            "profile": profile,
+            "requested_start": self.additional_load_minutes_to_iso(window_start),
+            "requested_end": self.additional_load_minutes_to_iso(window_end),
+            "selected_start": self.additional_load_minutes_to_iso(start_minutes),
+            "selected_end": self.additional_load_minutes_to_iso(end_minutes),
+            "metadata": {},
+        }
+        return True
+
     def fetch_additional_load_forecast(self, selected_flexible=None):
         """
         Build per-minute additional load adjustments from named forecast config.
@@ -876,7 +944,7 @@ class AdditionalLoad:
                 continue
             name = str(name)
             entity_id = self.additional_load_entity_name(name)
-            mode = str(self.resolve_arg("mode", load_item.get("mode", "fixed"), "fixed")).lower()
+            mode = self.additional_load_mode(load_item)
             if mode not in ["fixed", "flexible"]:
                 self.log("Warn: Unsupported mode {} provided in house_load_additional_forecast {}".format(mode, name))
                 continue
@@ -912,6 +980,7 @@ class AdditionalLoad:
                     slot_energy,
                     weighting,
                 )
+                self.additional_load_fits_window(name, profile[0], profile[1], duration)
                 load_item.update(self.additional_load_yaml_selection(name, profile, selected_flexible.get(name), start_minutes, end_minutes, self.additional_load_duration_minutes(duration), minutes_now))
                 selected_profile = load_item.pop("_selection_profile", None)
                 if selected_profile is not None:
@@ -942,6 +1011,9 @@ class AdditionalLoad:
             if auto_expire and expires_minutes is not None:
                 self.update_additional_load_api_command_metadata(name, {"_expires_at": self.additional_load_minutes_to_stamp(expires_minutes)})
                 if expires_minutes <= minutes_now:
+                    ran = enabled and start_minutes is not None and (mode == "fixed" or selected_start_minutes is not None)
+                    if ran and self.additional_load_serve_yaml_window(name, start_minutes, end_minutes, (None, None, duration, energy_total, slot_energy, weighting)):
+                        yaml_flexible_names.add(name)
                     expired.append(name)
                     continue
 
@@ -1170,11 +1242,12 @@ class AdditionalLoad:
         self.publish_additional_load_forecasts()
         return True
 
-    def select_flexible_additional_loads(self, load_minutes_step, load_minutes_step10, pv_forecast_minute_step, pv_forecast_minute10_step, persist=True):
+    def select_flexible_additional_loads(self, load_minutes_step, load_minutes_step10, pv_forecast_minute_step, pv_forecast_minute10_step):
         """
         Select flexible additional load start times using full prediction metric impact.
 
-        With persist=False the selected profile is returned for a modelling pass without changing live forecast state.
+        Nothing live changes here: calculate_plan() commits the returned selection with apply_flexible_additional_loads()
+        once the load-aware pass has succeeded.
         """
         flexible_forecasts = {
             name: forecast
@@ -1281,8 +1354,6 @@ class AdditionalLoad:
         selected_forecast_adjust = {
             minute: dp4(selected_load_adjust.get(minute, 0.0) - previous_load_adjust.get(minute, 0.0)) for minute in selected_load_adjust.keys() | previous_load_adjust.keys() if selected_load_adjust.get(minute, 0.0) != previous_load_adjust.get(minute, 0.0)
         }
-        if persist:
-            self.apply_flexible_additional_loads(selected_flexible)
         return selection_changed, working_load_step, working_load_step10, selected_forecast_adjust, selected_flexible
 
     def score_flexible_additional_load_prediction(self, prediction, end_record=None):

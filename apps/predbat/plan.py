@@ -3037,7 +3037,7 @@ class Plan:
 
         if self.calculate_best and recompute:
             selection_committed = True
-            flexible_changed, load_minutes_step, load_minutes_step10, selected_load_adjust, selected_flexible = self.select_flexible_additional_loads(load_minutes_step, load_minutes_step10, pv_forecast_minute_step, pv_forecast_minute10_step, persist=False)
+            flexible_changed, load_minutes_step, load_minutes_step10, selected_load_adjust, selected_flexible = self.select_flexible_additional_loads(load_minutes_step, load_minutes_step10, pv_forecast_minute_step, pv_forecast_minute10_step)
             if flexible_changed:
                 load_minutes_step90 = self.add_additional_load_to_step_data(load_minutes_step90, selected_load_adjust, allow_negative=True)
                 self.recap_car_slots_for_site_import(load_minutes_step)

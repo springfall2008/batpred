@@ -459,9 +459,9 @@ Each candidate start time needs a prediction pass. A flexible load without an **
       energy: 1.2
 ```
 
-If this is enabled at 16:00, the example may start from 22:00 and must finish by 07:00. If **start_time** is omitted, it may start from now. If only **start_time** is given, that is the earliest allowed start today and the load is selected once within the remaining forecast horizon.
+If this is enabled at 16:00, the example may start from 22:00 and must finish by 07:00. If **start_time** is omitted, it may start from now. The **duration** must fit between **start_time** and **end_time**, otherwise the load stays off with a warning. If only **start_time** is given, that is the earliest allowed start today and the load is selected once within the remaining forecast horizon.
 
-While Predbat is running, a selected YAML window is retained across forecast refreshes, including fast updates that do not recompute the plan. A full replan may move it before its suggested start; once that start is reached, the selected duration, energy and weighting stay fixed for the remaining run. After the run finishes, a daily window occurrence remains served until its **end_time**, so it cannot be selected or triggered again inside the same window; the next daily occurrence then becomes eligible. Without an **end_time**, the complete forecast-horizon window remains served and another selection becomes eligible only after that horizon closes. This YAML selection state is runtime-only: restarting Predbat clears it, so an appliance-start automation should also check that the appliance is still ready before acting. Changing the YAML profile before its suggested start clears the selection; changing it after the run starts applies to the next occurrence. Disabling or removing the profile clears its saved selection.
+While Predbat is running, a selected YAML window is retained across forecast refreshes, including fast updates that do not recompute the plan. A full replan may move it before its suggested start; once that start is reached, the selected duration, energy and weighting stay fixed for the remaining run. After the run finishes, a daily window occurrence remains served until its **end_time**, so it cannot be selected or triggered again inside the same window; the next daily occurrence then becomes eligible. An API request of the same name that runs inside the window also uses it up. Without an **end_time**, the complete forecast-horizon window remains served and another selection becomes eligible only after that horizon closes. This YAML selection state is runtime-only: restarting Predbat clears it, so an appliance-start automation should also check that the appliance is still ready before acting. Changing the YAML profile before its suggested start clears the selection; changing it after the run starts applies to the next occurrence. Disabling or removing the profile clears its saved selection.
 
 Predbat publishes each named load as a binary sensor, for example **binary_sensor.predbat_load_forecast_delta_dishwasher**. Its **target_times** attribute shows the generated slots and **total_energy** their sum; fixed repeating loads include every day covered by the plan. Other attributes are **enabled**, **mode**, **energy**, **slot_energy**, **duration**, **weighting**, **load_mode**, **plan_interval_minutes**, **slots**, **source**, **auto_expire**, **expires_at**, **requested_start**, **requested_end**, **suggested_start**, **suggested_end**, **selection_reason**, **candidate_count**, **selected_metric**, **baseline_metric**, and **selection_locked**.
 
@@ -477,7 +477,7 @@ data:
   option: "dishwasher?start_time=20:00&duration=2.0&energy=1.2"
 ```
 
-For a flexible request, include `mode=flexible` and its deadline:
+For a flexible request, include `mode=flexible` and its deadline. A request whose **duration** does not fit between its **start_time** and **end_time** is refused, with a warning in the log:
 
 ```yaml
 action: select.select_option
@@ -487,7 +487,7 @@ data:
   option: "dishwasher?enabled=true&mode=flexible&end_time=07:00&duration=2.0&energy=1.2"
 ```
 
-For one-shot API forecasts, an omitted **start_time** is frozen when the request is received. Sending an active command again preserves that request time and any selected or locked window; delete it first to create a fresh window.
+For one-shot API forecasts, an omitted **start_time** is frozen when the request is received. Sending the same command again changes nothing. Sending a flexible request with other values before its run starts keeps that request time, but works out the deadline and suggested start again; once the run has started, its start stays fixed. Delete the forecast first to create a fresh window.
 
 ## PV calibration
 
