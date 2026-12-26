@@ -73,6 +73,10 @@ If you use the same Solcast account for other automations the total polls need t
 
 If you use the same Solcast account for other automations the poll frequency will need to be reduced to ensure the total polls is kept under your account daily poll limit or you will experience failures.
 
+If Solcast refuses a download with a 429 (rate limit) error, Predbat carries on using the last forecast it downloaded and tries again after about 30 minutes, then 1 hour, then every 2 hours, until a download succeeds.
+If Solcast's reply asks for a longer wait then Predbat waits for that long instead (up to 24 hours).
+Restarting Predbat clears the wait.
+
 If you have multiple PV arrays connected to hybrid inverters or you have AC-coupled inverters, then ensure your PV configuration in Solcast covers all arrays.
 
 If however, you have a mixed PV array setup with some PV that does not feed into the inverters that Predbat is managing

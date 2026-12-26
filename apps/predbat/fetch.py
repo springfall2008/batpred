@@ -84,6 +84,7 @@ from const import (
 )
 from predbat_metrics import metrics
 from futurerate import FutureRate
+from rate_band import RateBand
 from axle import fetch_axle_sessions, load_axle_slot, fetch_axle_active
 
 import ast
@@ -1670,7 +1671,7 @@ class Fetch:
             self.spot_rates_warned.add(key)
             self.log(message)
 
-    def fetch_spot_rates(self, entity_id):
+    def fetch_spot_rates(self, entity_id, band_out=None):
         """
         Fetch generic spot energy rates (import or export) from a Home Assistant sensor.
 
@@ -1687,7 +1688,11 @@ class Fetch:
         - from / to / rate           - rate is already in pence/cents, no scaling
         - valid_from / valid_to / value_inc_vat - already in pence/cents, no scaling
 
+        A slot may also carry low / high keys, in the same units as its price: the provider's own low and high
+        forecast for the slot. They are given to band_out when there is one (rate_band.py).
+
         :param entity_id: The entity_id of the sensor
+        :param band_out: optional RateBand, given the low/high range of any slots that carry one
         :return: dict of rate (pence/cents per kWh) keyed by minutes from midnight_utc, empty if nothing can be read
         """
         data_all = []
@@ -1710,6 +1715,8 @@ class Fetch:
         if data_all:
             rate_key, from_key, to_key, scale = rate_slot_keys(data_all[0])
             rate_data, _ = minute_data(data_all, self.forecast_days + 1, self.midnight_utc, rate_key, from_key, backwards=False, to_key=to_key, scale=scale)
+            if band_out is not None:
+                band_out.merge(RateBand.from_slots(data_all, self.forecast_days + 1, self.midnight_utc, rate_key, from_key, to_key, scale))
             if not rate_data:
                 self.spot_rates_warn_once(
                     "layout:" + str(entity_id),
@@ -1720,13 +1727,14 @@ class Fetch:
 
         return rate_data
 
-    def fetch_import_rates(self):
+    def fetch_import_rates(self, band_out=None):
         """
         Fetch the import rates from whichever rate source is configured.
 
         The rate source is the first of RATE_SOURCES that is set in apps.yaml, see rate_source(). Then the
         basic rates_import list is the fallback when that source gave no rates.
 
+        :param band_out: optional RateBand, given the low/high range the rate sensor's slots carry, if any
         :return: dict of import rates keyed by minutes from midnight_utc, empty if there are none
         """
         import_rates = {}
@@ -1742,14 +1750,14 @@ class Fetch:
             if "metric_spot_import" in self.args:
                 self.spot_rates_warn_once("both:import", "Warn: Both metric_octopus_import and metric_spot_import are set in apps.yaml, metric_octopus_import is used and metric_spot_import is ignored")
             entity_id = self.get_arg("metric_octopus_import", None, indirect=False)
-            import_rates = self.fetch_octopus_rates(entity_id, adjust_key="is_intelligent_adjusted", spot_arg="metric_spot_import")
+            import_rates = self.fetch_octopus_rates(entity_id, adjust_key="is_intelligent_adjusted", spot_arg="metric_spot_import", band_out=band_out)
             if not import_rates:
                 self.log("Error: metric_octopus_import is not set correctly in apps.yaml, or no energy rates can be read")
                 self.record_status(message="Error: metric_octopus_import not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
         elif source == "metric_spot_import":
             # Generic spot import rates (raw_today / raw_tomorrow), never seen by Agile / AgilePredict
             entity_id = self.get_arg("metric_spot_import", None, indirect=False)
-            import_rates = self.fetch_spot_rates(entity_id)
+            import_rates = self.fetch_spot_rates(entity_id, band_out=band_out)
             if not import_rates:
                 self.log("Error: metric_spot_import is not set correctly in apps.yaml, or no energy rates can be read")
                 self.record_status(message="Error: metric_spot_import not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
@@ -1778,13 +1786,14 @@ class Fetch:
 
         return import_rates
 
-    def fetch_export_rates(self):
+    def fetch_export_rates(self, band_out=None):
         """
         Fetch the export rates from whichever rate source is configured.
 
         The rate source is the first of RATE_SOURCES that is set in apps.yaml, see rate_source(). Then the
         basic rates_export list is the fallback when that source gave no rates.
 
+        :param band_out: optional RateBand, given the low/high range the rate sensor's slots carry, if any
         :return: dict of export rates keyed by minutes from midnight_utc, empty if there are none
         """
         export_rates = {}
@@ -1800,14 +1809,14 @@ class Fetch:
             if "metric_spot_export" in self.args:
                 self.spot_rates_warn_once("both:export", "Warn: Both metric_octopus_export and metric_spot_export are set in apps.yaml, metric_octopus_export is used and metric_spot_export is ignored")
             entity_id = self.get_arg("metric_octopus_export", None, indirect=False)
-            export_rates = self.fetch_octopus_rates(entity_id, spot_arg="metric_spot_export")
+            export_rates = self.fetch_octopus_rates(entity_id, spot_arg="metric_spot_export", band_out=band_out)
             if not export_rates:
                 self.log("Warning: metric_octopus_export is not set correctly in apps.yaml, or no energy rates can be read")
                 self.record_status(message="Error: metric_octopus_export not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
         elif source == "metric_spot_export":
             # Generic spot export rates (raw_today / raw_tomorrow), never seen by Agile / AgilePredict
             entity_id = self.get_arg("metric_spot_export", None, indirect=False)
-            export_rates = self.fetch_spot_rates(entity_id)
+            export_rates = self.fetch_spot_rates(entity_id, band_out=band_out)
             if not export_rates:
                 self.log("Warning: metric_spot_export is not set correctly in apps.yaml, or no energy rates can be read")
                 self.record_status(message="Error: metric_spot_export not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
@@ -1999,7 +2008,10 @@ class Fetch:
         m.data_age_days.set(self.load_minutes_age)
         m.data_age_required_days.set(max(self.max_days_previous - 1, 0))
 
-        import_rates = self.fetch_import_rates()
+        # The low/high range the rate sources give with their prices, if any (rate_band.py)
+        band_import = RateBand()
+        band_export = RateBand()
+        import_rates = self.fetch_import_rates(band_out=band_import)
 
         # Gas rates if set
         if "metric_octopus_gas" in self.args:
@@ -2063,7 +2075,7 @@ class Fetch:
                 self.update_pending = True
         octopus_surplus_changed = False
 
-        export_rates = self.fetch_export_rates()
+        export_rates = self.fetch_export_rates(band_out=band_export)
 
         # Fetch Axle sessions first so Octopus auto-join can skip saving sessions that overlap an Axle VPP session
         self.axle_sessions = fetch_axle_sessions(self)
@@ -2084,6 +2096,9 @@ class Fetch:
         self.future_energy_rates_import = PackedRates.pack(future_energy_rates_import)
         self.future_energy_rates_export = PackedRates.pack(future_energy_rates_export)
         del future_energy_rates_import, future_energy_rates_export
+        # The forecast only fills minutes the fetched rates have no price for, so only those take its range
+        band_import.merge(futurerate.band_import.without(import_rates))
+        band_export.merge(futurerate.band_export.without(export_rates))
 
         # Replicate and scan import rates
         if import_rates:
@@ -2156,6 +2171,8 @@ class Fetch:
         self.reprice_charger_schedule_slots()
         # Needs this cycle's dispatch decision and the final io_adjusted
         io_confirmed_changed = self.io_confirmed_credit_update(save=save)
+        # Likewise: a dispatch the supplier has withdrawn from under the plan in force
+        io_withdrawn_changed = self.io_dispatch_withdrawn_update(save=save)
 
         # Replicate and scan export rates
         if export_rates:
@@ -2186,6 +2203,9 @@ class Fetch:
             self.log("Warning: No export rate data provided")
             self.record_status(message="Error: No export rate data provided", had_errors=True)
         self.rate_export = export_rates
+        # Each range stays only on the minutes whose final rate is still the price it came with
+        self.rate_import_band = band_import.reconcile(self.rate_import, self.rate_import_replicated)
+        self.rate_export_band = band_export.reconcile(self.rate_export, self.rate_export_replicated)
         # Not for the tariff comparison, which fetches with save off and would log every tariff it tries
         if save:
             self.log_replay_rates()
@@ -2301,7 +2321,7 @@ class Fetch:
             self.load_inday_adjustment = 1.0
             self.load_inday_carry = 0.0
 
-        force_replan = dynamic_load_car_changed or octopus_surplus_changed or io_confirmed_changed
+        force_replan = dynamic_load_car_changed or octopus_surplus_changed or io_confirmed_changed or io_withdrawn_changed
         # Compare on the change-detection signature, not the raw slots, so the per-cycle re-clocking
         # of an in-progress dispatch (start advanced to now, energy scaled to remaining time) does not
         # force a replan every cycle while a slot is active - only genuine slot changes do

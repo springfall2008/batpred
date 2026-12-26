@@ -385,6 +385,9 @@ in kW per 5 minute slots to the end of the best plan for charting
 - predbat.load_power_best - Gives the current house load power in kW, attributes contain the predicted house load over time.
 with attributes of the average instantaneous house load power in kW in 5-minute slots to the end of the plan
 - predbat.pv_power_best - Gives the current PV power in kW, attributes contain the predicted PV power in kW per 5-minute slots to the end of the best plan for charting
+- predbat.pv_power_after_clipping_best - As predbat.pv_power_best, but the predicted PV power in the attributes has the solar that the plan expects to lose to the inverter or export limit taken off.
+The predicted PV power is the same as in predbat.pv_power_best whenever nothing is clipped, including when the battery can take the solar above the limit.
+The state is the current measured PV power, the same as predbat.pv_power_best, so use the attributes for the clipped forecast
 - predbat.soc_kw_best - Predicted final state of charge (in kWh) with attributes of the predicted SoC in 5-minute time slots to the end of the best plan, for charting
 - predbat.soc_kw_best_h1 - Single data point for the predicted state of charge in 1 hour (useful for calibration charts, predicted vs actual)
 - predbat.soc_kw_best_h8 - Single data point for the predicted state of charge in 8 hours (useful for calibration charts, predicted vs actual)
@@ -474,6 +477,13 @@ It stays on for the whole slot, whether the battery is being charged (from solar
 To tell whether the battery is actually being charged right now, test the `run_state` attribute of `predbat.status` instead (see above), e.g. `(state_attr('predbat.status', 'run_state') or '').startswith('Charging')`
 - binary_sensor.predbat_exporting - Set to 'on' when Predbat is executing an export, including Freeze Export.
 It is 'off' in read-only mode and during `Hold exporting`.
+  The `export_status` attribute says which sort of export Predbat is executing: 'target' for an active export, where the inverter is told
+  to discharge stored capacity down to a target SoC, 'freeze' for a freeze export, where only solar surplus is exported and the stored
+  capacity is held during an export slot, or 'none' when not exporting. The export icon shown next to the SoC in the Predbat Web Interface
+  is coloured from this - green for an active export, amber for a freeze export. A freeze applied outside an export slot by
+  [set_freeze_export_during_demand](customisation.md#freeze-export-during-demand) shows '[Freeze exporting]' in the status but leaves this sensor 'off' and
+  the attribute 'none', as it is not an export slot. 'Hold exporting' (an export slot already at its target, or a target export slot while
+  **switch.predbat_set_export_freeze_only** is On) is Demand mode with the battery held, so it is also 'off' and 'none'.
 - binary_sensor.predbat_force_export_slot - With export control enabled, this is 'on' for the whole planned export slot, including Freeze Export.
 It follows the plan, so it can stay 'on' in read-only mode or during `Hold exporting`.
 

@@ -179,6 +179,15 @@ test('failed initial configuration load reports unavailable analysis without a f
   assert.doesNotMatch(page.text(), /HTTP 503|unavailable|Loading configuration/)
 })
 
+test('each setting links to its history', async () => {
+  const page = configPage()
+  await page.respond(0, { items: [item] })
+  await page.respond(1, {})
+  const link = page.nodes().find(node => node.type === 'a')
+  assert.equal(link.props.href, './entity?entity_id=switch.active')
+  assert.equal(link.props.children, 'switch.active')
+})
+
 test('successful empty configuration differs from an unmatched filter', async () => {
   const page = configPage()
   await page.respond(0, { items: [] })

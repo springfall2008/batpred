@@ -4,7 +4,7 @@ import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 
-import { runTs } from './load-ts.mjs'
+import { fakeHooks, loadTs, nodes, runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
@@ -98,4 +98,104 @@ test('default page options come from the internal navigation links', () => {
   assert.equal(options.find(option => option.value === 'theme').label, 'Theme & UI')
   assert.ok(!values.includes('chat'), 'chat may be hidden from the menu, so it is never a start page')
   assert.equal(new Set(values).size, values.length)
+})
+
+test('the open phone menu holds focus, and closing it hands the page and focus back', () => {
+  const hooks = fakeHooks()
+  const focused = []
+  const element = name => ({ inert: false, focus() { focused.push(name) } })
+  const behind = [element('skip link'), element('header'), element('content')]
+  const listeners = new Map()
+  const wide = { matches: false, addEventListener: (type, listener) => listeners.set(type, listener), removeEventListener: type => listeners.delete(type) }
+  const document = {
+    documentElement: { style: { overflow: '' } },
+    querySelector: selector => element(selector),
+    querySelectorAll: () => behind
+  }
+  const window = {
+    matchMedia: () => wide,
+    // Only a capture listener on the window comes before the page's own Escape handlers
+    addEventListener: (type, listener, capture) => { if (capture) listeners.set(type, listener) },
+    removeEventListener: (type, _listener, capture) => { if (capture) listeners.delete(type) }
+  }
+  let stopped = 0
+  const press = key => listeners.get('keydown')({ key, stopPropagation() { stopped += 1 } })
+  const { default: Navigation } = loadTs(new URL('../src/components/AppNavigation.tsx', import.meta.url), {
+    URLSearchParams, document, window,
+    // flushSync renders before it returns
+    mocks: { react: hooks.react, 'react-dom': { flushSync: update => { update(); render() } }, '.png': {}, RestartDialog: { default: () => null } }
+  })
+  const render = () => {
+    hooks.begin()
+    const tree = Navigation({ currentPage: 'dash', collapsed: false, layout: 'horizontal', onCollapsedChange() {}, planStatus: 'ready', batterySoc: null, chatEnabled: false, version: '' })
+    hooks.flush()
+    return tree
+  }
+  const click = name => nodes(render()).find(node => node.props?.className === name).props.onClick()
+  const inert = () => behind.map(item => item.inert)
+
+  for (const close of [
+    () => press('Escape'),
+    () => listeners.get('change')(),
+    () => click('navigation-mobile-close'),
+    () => click('navigation-backdrop')
+  ]) {
+    focused.length = 0
+    click('mobile-menu-button')
+    render()
+    assert.deepEqual(inert(), [true, true, true])
+    assert.equal(document.documentElement.style.overflow, 'hidden')
+    press('a')
+    render()
+    assert.deepEqual(focused, ['.navigation-mobile-close'])
+    close()
+    render()
+    assert.deepEqual(inert(), [false, false, false])
+    assert.equal(document.documentElement.style.overflow, '')
+    assert.deepEqual(focused, ['.navigation-mobile-close', '.mobile-menu-button'])
+    assert.equal(listeners.size, 0)
+  }
+  // Escape belongs to the menu alone: the page behind may have a batch selection or a half-typed value to lose
+  assert.equal(stopped, 1)
+
+  // Restarting closes the menu before its dialog opens, so the dialog can hand focus back
+  focused.length = 0
+  click('mobile-menu-button')
+  const restart = nodes(render()).find(node => node.props?.className === 'navigation-item navigation-item-button')
+  restart.props.onClick({ currentTarget: { closest: () => assert.fail('the phone menu has no dropdown to close') } })
+  assert.deepEqual(inert(), [false, false, false])
+  assert.deepEqual(focused, ['.navigation-mobile-close', '.mobile-menu-button'])
+
+  // In the top bar the dropdown closes instead, after its heading has taken the focus
+  const steps = []
+  nodes(render()).find(node => node.props?.className === 'navigation-item navigation-item-button').props.onClick({
+    currentTarget: { closest: () => ({ querySelector: selector => ({ focus: () => steps.push(selector) }), removeAttribute: name => steps.push(name) }) }
+  })
+  assert.deepEqual(steps, ['summary', 'open'])
+
+  // The navigation handler runs straight after the link's own, and moves focus into the page
+  click('mobile-menu-button')
+  const link = nodes(render()).find(node => node.type === 'a' && node.props.href === './plan' && node.props.onClick)
+  assert.deepEqual(inert(), [true, true, true])
+  link.props.onClick()
+  assert.deepEqual(inert(), [false, false, false])
+})
+
+test('apps.yaml errors put a warning linked to Apps in the menu and on the phone top bar', () => {
+  const render = configErrors => {
+    const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
+    return nodes(loaded.default({ collapsed: false, layout: 'side', planStatus: 'ready', batterySoc: 50, socBoundaries: { low: 10, medium: 30 }, chatEnabled: false, version: '', configErrors }))
+  }
+  const warnings = tree => tree.filter(node => node.props?.className === 'navigation-config-warning')
+  assert.equal(warnings(render(0)).length, 0)
+  assert.equal(warnings(render(undefined)).length, 0)
+  const tree = render(2)
+  assert.equal(warnings(tree).length, 2)
+  for (const className of ['mobile-app-header', 'navigation-live-status']) {
+    const [parent] = tree.filter(node => node.props?.className === className)
+    const [warning] = warnings([parent.props.children].flat())
+    assert.equal(warning.props.href, './apps')
+    assert.equal(warning.props['aria-label'], 'apps.yaml has 2 errors')
+  }
+  assert.equal(warnings(render(1))[0].props['aria-label'], 'apps.yaml has 1 error')
 })

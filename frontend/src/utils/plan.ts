@@ -1,4 +1,11 @@
-import type { DebugSnapshot, Plan, PlanRow } from '../types/plan'
+import type { DebugSnapshot, Plan, PlanOverrides, PlanRow } from '../types/plan'
+
+/** For plans that can only be read. */
+export const EMPTY_OVERRIDES: PlanOverrides = {
+  manual_charge_times: [], manual_export_times: [], manual_freeze_charge_times: [],
+  manual_freeze_export_times: [], manual_demand_times: [], manual_import_rates: [],
+  manual_export_rates: [], manual_load_adjust: [], manual_soc: [], manual_soc_max: []
+}
 
 export type PlanView = 'plan' | 'yesterday' | 'baseline'
 
