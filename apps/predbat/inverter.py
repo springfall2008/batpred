@@ -479,6 +479,15 @@ class Inverter(BatteryCurve):
         self.current_charge_limit = None
         self.soc_kw = None
         self.soc_percent = None
+        self.soc_percent_reported = None  # the inverter's own reported SoC %, only when a soc_percent sensor is configured
+        # OUR addition (battery_soc_full_hysteresis feature): seeded None here for the same reason
+        # every other field in this method is - construction-time only, never reset again while the
+        # object persists. update_full_hysteresis() (called from update_status() each cycle) checks
+        # specifically for None to know this is the first read since process start and restores the
+        # last-persisted value only then; on every later cycle it computes forward from the previous
+        # value instead. Placing this anywhere refresh_config() or update_status() could re-seed it
+        # to None would silently break that restore-once behaviour every cycle.
+        self.full_hysteresis_active = None
         # battery_voltage is None, not a guessed default: get_arg() in update_status() already
         # supplies the real fallback (52.0) whenever the entity is absent, so nothing here is a
         # second source of truth for it - this seed is only "not read yet", and set_current_from_power()
@@ -1513,6 +1522,60 @@ class Inverter(BatteryCurve):
             self.base.set_state_wrapper(entity_id, state=value, attributes=attributes)
         return entity_id
 
+    def update_full_hysteresis(self):
+        """
+        Track whether THIS inverter has recently reached 100% SoC and has not yet dropped below the
+        configured battery_soc_full_hysteresis band. Some inverters clamp their real max charge current
+        to (near) zero for the whole of this band regardless of the target SoC requested - see
+        battery_soc_full_hysteresis in config.py/docs.
+
+        This is tracked per-inverter rather than against a fleet-wide combined SoC: in a multi-inverter
+        setup each inverter's own BMS clamps independently, so a fleet-average SoC could sit well inside
+        the safe range while one physical inverter has already hit its own 100% clamp (under-triggering
+        for that inverter), or the reverse (over-triggering on inverters that have not).
+
+        The active/inactive state must survive a restart (SoC does not reset to a known point when
+        Predbat restarts), so it is round-tripped as a per-inverter entry in a dict attribute on the
+        shared predbat.status sensor - read back here on first use, then re-published every cycle by
+        record_status() alongside the rest of that sensor's attributes.
+        """
+        hysteresis = self.base.battery_soc_full_hysteresis
+
+        if self.full_hysteresis_active is None:
+            # First read since this process started - restore whatever was last published for this
+            # inverter's id, defaulting to not-active if there is no prior state (e.g. first ever run)
+            # rather than assuming the worst.
+            restored_all = self.base.get_state_wrapper(self.base.prefix + ".status", attribute="battery_full_hysteresis_active", default={})
+            try:
+                self.full_hysteresis_active = bool(restored_all.get(str(self.id), False)) if isinstance(restored_all, dict) else False
+            except (AttributeError, TypeError):
+                self.full_hysteresis_active = False
+
+        if not hysteresis or self.soc_max <= 0:
+            self.full_hysteresis_active = False
+            return
+
+        # Precise float percent, not the integer-rounding calc_percent_limit() used for soc_percent
+        # elsewhere: hysteresis is configurable down to 0.5% steps, and rounding first would make
+        # anything finer than 1% meaningless and could shift the transition by up to 0.5% either way.
+        soc_percent_precise = self.soc_kw / self.soc_max * 100.0
+
+        # soc_kw is rounded to 3 decimals (dp3), so a soc_max carried at finer precision can leave a
+        # truly full battery a hair under 100.0 - allow for half a Wh of that. When the inverter reports
+        # its own SoC % that is what its BMS calls full, so 100 there counts too, whatever soc_max says.
+        full_tolerance_percent = (0.0005 / self.soc_max) * 100.0
+        reported_full = self.soc_percent_reported is not None and self.soc_percent_reported >= 100.0
+
+        if soc_percent_precise >= (100.0 - full_tolerance_percent) or reported_full:
+            if not self.full_hysteresis_active:
+                self.log("Inverter {} battery full hysteresis: SoC reached 100%, holding off charging until it drops below {}%".format(self.id, dp2(100.0 - hysteresis)))
+            self.full_hysteresis_active = True
+        elif soc_percent_precise <= (100.0 - hysteresis):
+            if self.full_hysteresis_active:
+                self.log("Inverter {} battery full hysteresis: SoC dropped to {}%, resuming normal charging".format(self.id, dp2(soc_percent_precise)))
+            self.full_hysteresis_active = False
+        # Else: SoC is inside the hysteresis band - leave the existing state alone either way
+
     def update_status(self, minutes_now, quiet=False):
         """
         Update the following with inverter status.
@@ -1573,14 +1636,17 @@ class Inverter(BatteryCurve):
         self.discharge_rate_now = max(self.discharge_rate_now * self.base.battery_rate_max_scaling_discharge, self.battery_rate_min)
 
         if "soc_percent" in self.base.args:
-            self.soc_kw = dp3(self.base.get_arg("soc_percent", default=0.0, index=self.id, required_unit="%") * self.soc_max / 100.0)
+            self.soc_percent_reported = self.base.get_arg("soc_percent", default=0.0, index=self.id, required_unit="%")
+            self.soc_kw = dp3(self.soc_percent_reported * self.soc_max / 100.0)
         else:
+            self.soc_percent_reported = None
             self.soc_kw = dp3(self.base.get_arg("soc_kw", default=0.0, index=self.id, required_unit="kWh") * self.battery_scaling)
 
         if self.soc_max <= 0.0:
             self.soc_percent = 0
         else:
             self.soc_percent = calc_percent_limit(self.soc_kw, self.soc_max)
+        self.update_full_hysteresis()
 
         # Battery power. Read with no default so a reading that is not there can be told apart from a
         # real 0W: an unconfigured or unavailable sensor still becomes 0W as it always has (with the

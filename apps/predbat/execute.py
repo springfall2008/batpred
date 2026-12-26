@@ -1005,6 +1005,7 @@ class Execute:
                             pv_window_kwh=pv_window_kwh,
                             low_power_pv_threshold_w=self.low_power_pv_threshold_w,
                             solar_full_rate=self.set_charge_low_power_solar_full_rate,
+                            full_hysteresis_active=bool(inverter.full_hysteresis_active),
                         )
                         new_charge_rate = int(new_charge_rate * MINUTE_WATT)
 
@@ -1827,6 +1828,27 @@ class Execute:
         self.inverter_needs_reset = False
         self.inverter_needs_reset_force = ""
 
+    def update_battery_full_hysteresis_aggregate(self):
+        """
+        The plan simulation models one combined virtual battery (see the fleet-wide aggregation in
+        fetch_inverter_data below), so it cannot track each inverter's hysteresis state individually
+        the way live control does (Inverter.update_full_hysteresis - each inverter's own BMS clamps
+        independently). Seed the simulation's initial condition as hysteresis-active if ANY inverter
+        currently is.
+
+        This seed is only a starting point: run_prediction() re-evaluates the latch from the combined
+        SoC on the first simulated minute, so it survives only while the combined SoC is still inside
+        the band (above 100% minus the setting). With one inverter full and another well below full
+        the combined SoC is below the floor, the seed is cleared, and the plan charges the combined
+        battery as normal - it can then be optimistic about charge the full inverter will not take.
+        That is a known limitation of the single-combined-battery model shared with the rest of the
+        codebase. Live control is unaffected, as it uses each inverter's own flag.
+
+        This is purely derived from the per-inverter flags (the source of truth, persisted individually
+        by each Inverter) - it is not itself restored from a sensor.
+        """
+        self.battery_full_hysteresis_active = any(inverter.full_hysteresis_active for inverter in self.inverters)
+
     def fetch_inverter_data(self, quick=False):
         """
         Fetch data about the inverters
@@ -2028,6 +2050,7 @@ class Execute:
         self.soc_percent = calc_percent_limit(self.soc_kw, self.soc_max)
         self.reserve_percent = calc_percent_limit(self.reserve, self.soc_max)
         self.reserve_current_percent = calc_percent_limit(self.reserve_current, self.soc_max)
+        self.update_battery_full_hysteresis_aggregate()
 
         if self.debug_enable:
             self.log(

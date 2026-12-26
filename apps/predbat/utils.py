@@ -3266,6 +3266,7 @@ def find_charge_rate(
     pv_window_kwh=0.0,
     low_power_pv_threshold_w=0.0,
     solar_full_rate=True,
+    full_hysteresis_active=False,
 ):
     """
     Find the lowest charge rate that fits the charge slow
@@ -3286,6 +3287,13 @@ def find_charge_rate(
 
     charge_rate_curve is the battery's charge ceiling by SoC percent for the window's temperature
     (battery_rate_grid.rate_grid_curve), as get_charge_rate_curve_cached() takes it.
+
+    full_hysteresis_active is True when the (per-inverter) battery has reached 100% SoC and has not yet dropped
+    below the configured battery_soc_full_hysteresis band. Some inverters clamp their real max charge current to
+    (near) zero for the whole of this band, so this holds the charge rate at zero. The floor is 0.0, not
+    battery_rate_min: that models a different quirk (an inverter that still trickles a little when commanded to 0).
+    This covers scheduled charging; the plan simulation's PV and export charging paths apply the same latch
+    themselves in prediction.py and prediction_kernel.cpp.
     """
     charge_rate_curve = tuple(charge_rate_curve) if charge_rate_curve else ()
     margin = charge_low_power_margin
@@ -3294,6 +3302,11 @@ def find_charge_rate(
     # Current charge rate
     if current_charge_rate is None:
         current_charge_rate = max_rate
+
+    if full_hysteresis_active:
+        if log_to:
+            log_to("Battery full hysteresis active: SoC recently reached 100%, holding charge current at zero until it drops through the hysteresis band")
+        return 0.0, 0.0
 
     # Real achieved max rate
     max_rate_real = get_charge_rate_curve_cached(round(soc, 1), max_rate, soc_max, max_rate, charge_rate_curve, battery_rate_min) * battery_rate_max_scaling
