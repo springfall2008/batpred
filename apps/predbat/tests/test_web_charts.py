@@ -457,7 +457,7 @@ def run_web_charts_tests(my_predbat):
             print("  ERROR: the Rates chart should not draw an export range when there is none")
             failed += 1
         # The tooltip and legend formatters are shared by every series, so they must format a [low, high] point too
-        if "Array.isArray(value) ? round2(value[0]) + ' - ' + round2(value[1])" not in rates_html or "last = last[0] + ' - ' + last[1]" not in rates_html:
+        if "Array.isArray(value) ? round2(value[0]) + ' - ' + round2(value[1])" not in rates_html or "last = low.at(-1) + ' - ' + last" not in rates_html:
             print("  ERROR: the Rates chart's tooltip and legend formatters should format a range point as low - high")
             failed += 1
 
