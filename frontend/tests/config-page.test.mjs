@@ -90,7 +90,7 @@ test('switch labels match the displayed boolean values for enabled and disabled 
   await page.respond(0, { items: [item, off] })
   await page.respond(1, {})
   const switches = page.nodes().filter(node => node.type === 'label' && node.props.className === 'switch-label')
-  assert.deepEqual(switches.map(node => node.props.children[1].props.children), ['true', 'false'])
+  assert.deepEqual(switches.map(node => node.props.children[1].props.children), ['On', 'Off'])
 })
 
 test('a blank or out-of-range number is not saved and the old value returns', async () => {

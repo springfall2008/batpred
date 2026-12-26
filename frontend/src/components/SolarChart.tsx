@@ -16,6 +16,7 @@ import {
 
 import type { SolarChartData } from '../types/charts'
 import { chartNowMarker } from '../utils/chartNowMarker'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { useStoredState } from '../hooks/useStoredState'
 import { latestValueAt, pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
@@ -290,6 +291,7 @@ export default function SolarChart({ data, timezone }: SolarChartProps) {
         scales: {
           x: {
             type: 'linear',
+            afterBuildTicks: roundTimeTicks(timezone),
             min: window.start,
             max: window.end,
             grid: { color: gridColour },

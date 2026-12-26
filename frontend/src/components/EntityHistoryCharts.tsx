@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { BarController, BarElement, CategoryScale, Chart, LinearScale, LineController, LineElement, PointElement, Tooltip, type ChartConfiguration, type Plugin } from 'chart.js'
 
 import { useThemeRevision } from '../hooks/useThemeRevision'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { formatDuration, type EntityHistoryData, type HistoryLine, type HistoryTimeline } from '../utils/entityHistory'
 
@@ -25,6 +26,7 @@ const formatTime = (value: unknown, timezone: string) => formatChartTimestamp(va
 function timeAxis({ start, end, timezone }: HistoryRange, text: string, grid: string) {
   return {
     type: 'linear' as const,
+    afterBuildTicks: roundTimeTicks(timezone),
     min: start,
     max: end,
     grid: { color: grid },
@@ -33,7 +35,8 @@ function timeAxis({ start, end, timezone }: HistoryRange, text: string, grid: st
       maxTicksLimit: 9,
       maxRotation: 0,
       autoSkipPadding: 12,
-      callback: (value: string | number) => formatChartTimestamp(value, { weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }, timezone)
+      // Midnight is just the day, which keeps a week's labels apart on a phone
+      callback: (value: string | number) => formatChartTimestamp(value, { weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }, timezone).replace(', 00:00', '')
     }
   }
 }

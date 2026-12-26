@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faRotate } from '@fortawesome/free-solid-svg-icons'
 
-import DiscoveryFields, { type JsonValue } from '../components/DiscoveryFields'
+import DiscoveryFields, { discoveryText, type JsonValue } from '../components/DiscoveryFields'
 
 import './DiscoveryPage.css'
 
@@ -60,7 +60,7 @@ export default function DiscoveryPage() {
       <div className="discovery-toolbar">
         <div>
           <strong>Schema {String(catalogue?.schema_version ?? '—')}</strong>
-          <span>Generated {String(catalogue?.generated ?? '—')}</span>
+          <span>Generated {discoveryText(catalogue?.generated as string | undefined)}</span>
         </div>
         <label><input type="checkbox" checked={raw} onChange={(event) => setRaw(event.target.checked)} /> Show raw values</label>
       </div>

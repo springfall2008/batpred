@@ -16,6 +16,7 @@ import {
 
 import type { InDayChartData, InDayChartSeries } from '../types/charts'
 import { chartNowMarker } from '../utils/chartNowMarker'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { latestValueAt, toChartPoints, type ChartPoint } from '../utils/batteryChart'
 import { finalValue, formatAdjustmentFactor, getInDayWindow } from '../utils/inDayChart'
@@ -177,6 +178,7 @@ export default function InDayChart({ data, timezone }: InDayChartProps) {
         scales: {
           x: {
             type: 'linear',
+            afterBuildTicks: roundTimeTicks(timezone),
             min: window.start,
             max: window.end,
             grid: { color: gridColour },

@@ -6,6 +6,7 @@ import { useStoredState } from '../hooks/useStoredState'
 import type { PredheatChartData } from '../types/charts'
 import { pointsInWindow } from '../utils/batteryChart'
 import { chartNowMarker } from '../utils/chartNowMarker'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { formatTwoDecimals } from '../utils/currency'
 import { gappedPoints, predheatLines, predheatWindow, type PredheatView } from '../utils/predheatChart'
@@ -78,7 +79,7 @@ export default function PredheatChart({ data, timezone }: { data: PredheatChartD
         interaction: { intersect: false, mode: 'nearest' },
         scales: {
           x: {
-            type: 'linear', min: window.start, max: window.end, grid: { color: grid },
+            type: 'linear', afterBuildTicks: roundTimeTicks(timezone), min: window.start, max: window.end, grid: { color: grid },
             ticks: { color: text, maxTicksLimit: 9, callback: (value) => formatChartTimestamp(value, { weekday: 'short', hour: '2-digit', minute: '2-digit' }, timezone) }
           },
           y: { display: mainDrawn, beginAtZero: cost, grid: { color: grid }, ticks: { color: text, callback: (value) => `${value}${suffix}` } },

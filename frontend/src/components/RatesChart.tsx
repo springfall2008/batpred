@@ -15,6 +15,7 @@ import {
 
 import type { RatesChartData, RatesChartSeries } from '../types/charts'
 import { chartPlanOverlay } from '../utils/chartPlanOverlay'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import type { Plan } from '../types/plan'
 import { useStoredState } from '../hooks/useStoredState'
@@ -204,6 +205,7 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
         scales: {
           x: {
             type: 'linear',
+            afterBuildTicks: roundTimeTicks(plan.timezone),
             min: window.start,
             max: window.end,
             grid: { color: gridColour },

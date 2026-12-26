@@ -16,10 +16,10 @@ test('vertical swipes on a chart are left to the page', () => {
 
 test('chart keyboard controls zoom, pan and reset and are removed on destroy', () => {
   const source = fs.readFileSync(new URL('../src/utils/chartZoom.ts', import.meta.url), 'utf8')
-  let plugin, handler
+  let plugin, handler, tableShown = false
   const Chart = { defaults: { events: [], plugins: {} }, register(...plugins) { plugin = plugins[1] } }
   runTs(source, {
-    require: name => name === 'chart.js' ? { Chart } : {}, document: { createElement }
+    require: name => name === 'chart.js' ? { Chart } : name === './chartTable' ? { toggleChartTable: () => { tableShown = !tableShown; return tableShown } } : {}, document: { createElement }
   })
   assert.equal(Chart.defaults.plugins.zoom.zoom.wheel.modifierKey, 'ctrl', 'a plain wheel is left to scroll the page')
   const calls = []
@@ -33,8 +33,12 @@ test('chart keyboard controls zoom, pan and reset and are removed on destroy', (
   assert.equal(container.children.length, 1, 'a rebuilt chart keeps the same buttons')
   Chart.getChart = target => target === canvas ? chart : undefined
   const buttons = container.children[0].children
-  assert.deepEqual(buttons.map(button => button.attributes['aria-label']), ['Zoom out', 'Zoom in', 'Reset zoom'])
-  buttons.forEach(button => button.click())
+  assert.deepEqual(buttons.map(button => button.attributes['aria-label']), ['Zoom out', 'Zoom in', 'Reset zoom', undefined])
+  buttons.slice(0, 3).forEach(button => button.click())
+  buttons[3].click()
+  assert.equal(buttons[3].textContent, 'Show as chart', 'the button offers the way back')
+  buttons[3].click()
+  assert.equal(buttons[3].textContent, 'Show as table')
   assert.deepEqual(calls.splice(0), [1 / 1.5, 1.5, 'reset'])
   for (const key of ['+', '-', 'ArrowLeft', 'ArrowRight', 'Home']) handler({ key, preventDefault: () => calls.push('prevented') })
   plugin.beforeDestroy(chart)

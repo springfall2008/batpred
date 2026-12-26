@@ -16,6 +16,7 @@ import {
 
 import { useStoredState } from '../hooks/useStoredState'
 import type { BatteryDegradationChartData } from '../types/charts'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
 
@@ -93,6 +94,7 @@ export default function BatteryDegradationChart({ data }: { data: BatteryDegrada
         scales: {
           x: {
             type: 'linear',
+            afterBuildTicks: roundTimeTicks('UTC', true),
             min: window.start,
             max: window.end,
             grid: { color: gridColour },

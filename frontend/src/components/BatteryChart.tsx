@@ -16,6 +16,7 @@ import {
 
 import type { BatteryChartData, BatteryChartSeries } from '../types/charts'
 import { chartPlanOverlay } from '../utils/chartPlanOverlay'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { formatPlanTime } from '../utils/planTime'
 import type { Plan } from '../types/plan'
@@ -346,6 +347,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
         scales: {
           x: {
             type: 'linear',
+            afterBuildTicks: roundTimeTicks(plan.timezone),
             min: window.start,
             max: window.end,
             grid: { color: gridColour },

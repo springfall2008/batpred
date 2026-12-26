@@ -16,6 +16,7 @@ import {
 
 import { useStoredState } from '../hooks/useStoredState'
 import type { MarginalCostsChartData } from '../types/charts'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
 import { formatRate } from '../utils/currency'
@@ -93,6 +94,7 @@ export default function MarginalCostsChart({ data, timezone }: { data: MarginalC
         scales: {
           x: {
             type: 'linear',
+            afterBuildTicks: roundTimeTicks(timezone),
             min: window.start,
             max: window.end,
             grid: { color: gridColour },

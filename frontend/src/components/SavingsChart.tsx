@@ -16,6 +16,7 @@ import {
 } from 'chart.js'
 
 import type { SavingsChartData, SavingsChartSeries } from '../types/charts'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { useStoredState } from '../hooks/useStoredState'
 import { pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
@@ -151,6 +152,7 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
         scales: {
           x: {
             type: 'linear',
+            afterBuildTicks: roundTimeTicks('UTC', true),
             min: window.start,
             max: window.end,
             grid: { color: gridColour },

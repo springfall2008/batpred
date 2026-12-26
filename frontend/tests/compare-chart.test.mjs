@@ -29,7 +29,7 @@ test('comparison canvases expose distinct accessible names and an image role', (
 test('the Actual line follows the theme and dates are read in UTC, in the tooltip too', () => {
   let config
   const chart = runTs(`${component}\nmodule.exports = ComparisonChart`, {
-    require, colours: ['#2563eb'], ACTUAL: 'actual', ACTUAL_NO_CAR: 'no car', useState: initial => [initial, () => {}], document: {},
+    require, colours: ['#2563eb'], ACTUAL: 'actual', ACTUAL_NO_CAR: 'no car', useState: initial => [initial, () => {}], document: {}, roundTimeTicks() {},
     getComputedStyle: () => ({ getPropertyValue: name => name === '--color-text' ? '#f8fafc' : '' }),
     Chart: class { constructor(_canvas, options) { config = options } destroy() {} },
     toChartPoints: series => Object.entries(series).map(([day, y]) => ({ x: Date.parse(day), y })),
@@ -46,7 +46,7 @@ test('the Actual line follows the theme and dates are read in UTC, in the toolti
 test('the legend lists every drawn series as a button that hides it', () => {
   let config, hidden = []
   const chart = runTs(`${component}\nmodule.exports = ComparisonChart`, {
-    require, colours: ['#2563eb', '#f59e0b'], ACTUAL: ' actual', ACTUAL_NO_CAR: ' actual_no_car', document: {},
+    require, colours: ['#2563eb', '#f59e0b'], ACTUAL: ' actual', ACTUAL_NO_CAR: ' actual_no_car', document: {}, roundTimeTicks() {},
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
     Chart: class { constructor(_canvas, options) { config = options } destroy() {} },
     toChartPoints: series => Object.entries(series).map(([day, y]) => ({ x: Date.parse(day), y })),

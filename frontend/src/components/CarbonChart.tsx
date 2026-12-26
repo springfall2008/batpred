@@ -15,6 +15,7 @@ import {
 
 import { useStoredState } from '../hooks/useStoredState'
 import type { CarbonChartData, TimestampSeries } from '../types/charts'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { latestValueAt as latestCostValue, pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
 import { getCostChartWindow } from '../utils/costChart'
@@ -91,7 +92,7 @@ export default function CarbonChart({ data, timezone }: { data: CarbonChartData;
         interaction: { intersect: false, mode: 'nearest' },
         scales: {
           x: {
-            type: 'linear', min: window.start, max: window.end, grid: { color: grid },
+            type: 'linear', afterBuildTicks: roundTimeTicks(timezone), min: window.start, max: window.end, grid: { color: grid },
             ticks: { color: text, maxTicksLimit: 9, callback: (value) => formatChartTimestamp(value, { weekday: 'short', hour: '2-digit', minute: '2-digit' }, timezone) }
           },
           y: { grid: { color: grid }, ticks: { color: text, callback: (value) => `${value} kg` }, title: { display: true, text: 'Household CO₂', color: text } },

@@ -19,6 +19,7 @@ import { EMPTY_OVERRIDES, type SocBoundaries } from '../utils/plan'
 import type { Plan } from '../types/plan'
 import { formatMajorCurrency } from '../utils/currency'
 import { toChartPoints, type ChartPoint } from '../utils/batteryChart'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { pollWhileVisible } from '../utils/polling'
 import { useThemeRevision } from '../hooks/useThemeRevision'
@@ -128,6 +129,7 @@ function ComparisonChart({ data, rolling = false }: { data: CompareData, rolling
         scales: {
           x: {
             type: 'linear',
+            afterBuildTicks: roundTimeTicks('UTC', true),
             grid: { color: gridColour },
             // Points are YYYY-MM-DD day keys, which parse as UTC midnight, so read the date back in UTC
             ticks: { color: textColour, callback: (tick) => formatChartTimestamp(tick, { day: 'numeric', month: 'short' }, 'UTC') }
