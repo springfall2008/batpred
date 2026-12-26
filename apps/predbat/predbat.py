@@ -756,9 +756,13 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.predbat_branch_warned = set()
         self.octopus_surplus = set()
         self.octopus_slots_planned = {}
+        self.octopus_slots_raw_planned = {}
         self.octopus_slots_held = {}
         self.octopus_slots_held_until = {}
         self.octopus_slots_held_charged = {}
+        self.octopus_drawn_seen = {}
+        self.octopus_surplus_period = None
+        self.octopus_surplus_skipped = set()
         self.octopus_slots_held_saved = {}
         self.dispatch_billing_warned = None
         self.battery_capacity_nominal = False

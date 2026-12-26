@@ -2106,10 +2106,9 @@ class Fetch:
             rate_import_base, self.rate_min_base, self.rate_max_base = self.rate_base_min_max(import_rates)
             self.rate_import_base = PackedRates.pack(rate_import_base)
             del rate_import_base
-            previous_surplus = self.octopus_surplus
-            self.octopus_surplus = self.octopus_surplus_minutes()
+            surplus_changed = self.octopus_surplus_refresh()
             # The rates can move without the slots moving (the car's SoC changes how many half hours it needs)
-            if save and self.octopus_surplus_changed(previous_surplus):
+            if save and surplus_changed:
                 self.log("Octopus Intelligent: dispatch minutes no car needs changed to {}".format(len(self.octopus_surplus)))
                 octopus_surplus_changed = True
             import_rates = self.dynamic_load_car_strip_feed_rates(import_rates)
@@ -2446,15 +2445,21 @@ class Fetch:
                 used.append(dict(slot, source=DISPATCH_SOURCE_CHARGER_SCHEDULE))
         return used
 
-    def car_planned_slot_entity(self, planned_entity_id_list, car_n, slot_entity_id):
+    def car_planned_slot_entity(self, car_n, slot_entity_id):
         """
         The sensor a car's planned dispatches are read from, where that is not its slot sensor.
 
         octopus_intelligent_slot supplies both the completed and the planned dispatches unless
-        octopus_intelligent_planned_slot names another sensor for the car. None when it does not, or
-        when it names the slot sensor itself - reading that twice would only repeat its dispatches.
+        octopus_intelligent_planned_slot names another sensor for the car. None when it does not, when it
+        names the slot sensor itself - reading that twice would only repeat its dispatches - or when
+        octopus_intelligent_slot_action_config supplies the slots, which leaves no sensor to read.
         """
-        if car_n >= len(planned_entity_id_list):
+        if "octopus_intelligent_slot_action_config" in self.args:
+            return None
+        planned_entity_id_list = self.get_arg("octopus_intelligent_planned_slot", default=None, indirect=False)
+        if planned_entity_id_list and not isinstance(planned_entity_id_list, list):
+            planned_entity_id_list = [planned_entity_id_list]
+        if not planned_entity_id_list or car_n >= len(planned_entity_id_list):
             return None
         planned_entity_id = planned_entity_id_list[car_n]
         if not planned_entity_id or not isinstance(planned_entity_id, str) or planned_entity_id.startswith("re:") or planned_entity_id == slot_entity_id:
@@ -2823,14 +2828,20 @@ class Fetch:
             car_postfix = "" if car_n == 0 else "_" + str(car_n)
             self.expose_config("car_charging_manual_soc_kwh" + car_postfix, dp3(self.car_charging_soc[car_n]))
 
+    def car_dispatch_list(self, entity_id, attribute):
+        """Read a dispatch list (planned_dispatches, completed_dispatches) under either spelling, snake_case or camelCase, from the HA cache.
+        An explicit empty list takes precedence over the other spelling."""
+        value = self.get_state_wrapper(entity_id=entity_id, attribute=attribute)
+        if not isinstance(value, list):
+            first, *rest = attribute.split("_")
+            value = self.get_state_wrapper(entity_id=entity_id, attribute=first + "".join(word.capitalize() for word in rest))
+        return value if isinstance(value, list) else None
+
     def car_dispatch_plan(self, entity_id):
         """Read either spelling from the HA cache. An explicit empty list takes precedence over the other spelling."""
         if self.get_state_wrapper(entity_id=entity_id) in ("unavailable", "unknown"):
             return None
-        planned = self.get_state_wrapper(entity_id=entity_id, attribute="planned_dispatches")
-        if not isinstance(planned, list):
-            planned = self.get_state_wrapper(entity_id=entity_id, attribute="plannedDispatches")
-        return planned if isinstance(planned, list) else None
+        return self.car_dispatch_list(entity_id, "planned_dispatches")
 
     def fetch_sensor_data_cars(self, save=True):
         """
@@ -2869,14 +2880,6 @@ class Fetch:
         else:
             entity_id_list = []
 
-        # A second sensor per car for the planned dispatches, where the one above only has a reliable
-        # record of the completed ones - see car_planned_slot_entity()
-        planned_entity_id_config = self.get_arg("octopus_intelligent_planned_slot", default=None, indirect=False)
-        if planned_entity_id_config and not isinstance(planned_entity_id_config, list):
-            planned_entity_id_list = [planned_entity_id_config]
-        else:
-            planned_entity_id_list = planned_entity_id_config or []
-
         # Cars whose charging plan came from Octopus Intelligent dispatch slots this cycle - used
         # below to decide which cars get a model-facing charge limit override (#4967)
         iog_slot_cars = []
@@ -2884,6 +2887,8 @@ class Fetch:
             # Read below once the dispatches are in; none without Octopus Intelligent slots. A compare.py run (save False)
             # keeps this cycle's, as the record is the same whatever the tariff
             self.octopus_cap_idle = None
+        # The slot sensor's own planned dispatches for a car whose planned dispatches come from another sensor
+        self.octopus_slots_raw_planned = {}
 
         if entity_id_list:
             # Process each car's intelligent slot configuration
@@ -2919,7 +2924,7 @@ class Fetch:
                         self.log("Warn: Unable to get data from {} for car {} - octopus_intelligent_slot may not be set correctly in apps.yaml".format(entity_id, car_n))
                         self.record_status(message="Error: octopus_intelligent_slot not set correctly in apps.yaml for car {}".format(car_n), had_errors=True)
 
-                    planned_entity_id = self.car_planned_slot_entity(planned_entity_id_list, car_n, entity_id)
+                    planned_entity_id = self.car_planned_slot_entity(car_n, entity_id)
                     if planned_entity_id:
                         # The slot sensor above keeps the record of what was dispatched, and so billed
                         # off-peak (#5413); the plan of what is still to come is taken from here instead.
@@ -2930,13 +2935,14 @@ class Fetch:
                             charger_planned = self.car_dispatch_plan(planned_entity_id)
                             planned_completed = self.get_state_wrapper(entity_id=planned_entity_id, attribute="completed_dispatches") or self.get_state_wrapper(entity_id=planned_entity_id, attribute="completedDispatches")
                             # Only once both reads have worked, so a failure leaves the slot sensor's plan whole
+                            self.octopus_slots_raw_planned[car_n] = planned or []
                             planned = charger_planned
                             planned_completed = planned_completed or []
                         except (ValueError, TypeError):
                             # planned still holds the slot sensor's own plan, so treat it as that below
+                            self.log("Warn: Unable to get data from {} for car {} - octopus_intelligent_planned_slot may not be set correctly in apps.yaml".format(planned_entity_id, car_n))
                             planned_entity_id = None
                             planned_completed = []
-                            self.log("Warn: Unable to get data from {} for car {} - octopus_intelligent_planned_slot may not be set correctly in apps.yaml".format(planned_entity_id_list[car_n], car_n))
                             self.record_status(message="Error: octopus_intelligent_planned_slot not set correctly in apps.yaml for car {}".format(car_n), had_errors=True)
 
                 # Octopus keeps returning the plan it made before Smart Control was switched off, but nothing will act

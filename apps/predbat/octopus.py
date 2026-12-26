@@ -5456,7 +5456,8 @@ class Octopus:
         Remember the half hour a planned Octopus Intelligent dispatch is running in, per car, so it keeps the
         dispatch rate once it has passed (see octopus_held_dispatches()).
 
-        Called once per cycle after dynamic_load_car_check(), so that a half hour in which the car was seen
+        Records octopus_drawn_seen[car] too, the half hour the car's own reading saw it drawing in, which
+        octopus_period_drawn() judges a dropped dispatch on. Called once per cycle after dynamic_load_car_check(), so that a half hour in which the car was seen
         in its dispatch but not charging is not kept - unless it charged earlier in the same half hour,
         which Octopus bills off-peak whole (see dynamic_load_car_strip_from()). Under the window rule the car
         is never cancelled (see dynamic_load_car_active()), so every half hour of a running dispatch is kept.
@@ -5503,7 +5504,14 @@ class Octopus:
             if running is not None:
                 source, end_minutes = running
                 held_until[period_start] = self.midnight_utc + timedelta(minutes=end_minutes)
-            if (running is not None or period_start in held) and self.octopus_car_charging_reading(car_n, period_minute, load=now is None) is True:
+            charging = self.octopus_car_charging_reading(car_n, period_minute, load=now is None) is True
+            if not self.octopus_dispatch_tail(held, period_minute, minute_exact) and self.octopus_car_charging_reading(car_n, period_minute, load=now is None, any_car=False) is True:
+                # Whether or not a dispatch is listed for it: Octopus bills a dispatch half hour off-peak whole once the car has drawn in it,
+                # and one the planned sensor dropped is judged on this (octopus_period_drawn()), on the car's own reading: another car's draw
+                # is not this car's, when car_n (the car being judged) has its own car_charging_now sensor. Not in the tail of the half hour before,
+                # where the sensor still shows the car that has stopped at the boundary as charging
+                self.octopus_drawn_seen[car_n] = period_start
+            if (running is not None or period_start in held) and charging:
                 held_charged.add(period_start)
             # A fetch that never reached this car is not an empty supplier response.
             if running is None and car_n in self.octopus_slots_planned and self.octopus_held_withdrawn(car_n, period_start, planned, minute_exact):
@@ -5578,19 +5586,21 @@ class Octopus:
             return False
         return self.octopus_car_charging_reading(car_n, period_minute, load=not poll) is False
 
-    def octopus_car_charging_reading(self, car_n, period_minute, load=True):
+    def octopus_car_charging_reading(self, car_n, period_minute, load=True, any_car=True):
         """
         Whether car_n is charging now in the half hour from period_minute: True (charging, or may be), False
         (not charging) or None (no evidence), from the evidence the dispatch check uses (see
         dynamic_load_car_evidence()):
-        - any car's car_charging_now sensor reading charging is charging;
+        - with any_car, any car's car_charging_now sensor reading charging is charging, as the car Octopus
+          drives may be on the other car's charger. Pass any_car False to judge only car_n's own evidence, as a
+          draw recorded for car_n's dropped dispatch must be (octopus_drawn_seen);
         - otherwise the car's own car_charging_now sensor, read live;
         - without one, for a car inside the CT clamp, the load over the last PREDICT_STEP minutes once that
           window lies inside the half hour (see dynamic_load_car_load_low()) - load that is not low may be the car.
           Only with load True: the 15 second poll passes False, as the window is the last cycle's and judging it
           again only repeats the sensor reads and the log.
         """
-        if self.dynamic_load_any_car_charging_now():
+        if any_car and self.dynamic_load_any_car_charging_now():
             return True
         if car_n in self.dynamic_load_car_sensors:
             return self.car_charging_now_reading(car_n)
@@ -5879,17 +5889,113 @@ class Octopus:
         """
         return (self.minutes_now // 30 + 1) * 30
 
-    def octopus_surplus_changed(self, previous):
+    def octopus_surplus_refresh(self):
+        """
+        Recompute octopus_surplus for this cycle and return whether it differs from the previous cycle's, so the plan must be
+        recomputed (octopus_surplus_changed()). The half hour it was computed in is kept for that comparison.
+        """
+        previous = self.octopus_surplus
+        previous_skipped = self.octopus_surplus_skipped
+        previous_period = self.octopus_surplus_period
+        self.octopus_surplus = self.octopus_surplus_minutes()
+        self.octopus_surplus_period = (self.minutes_now // 30) * 30
+        return self.octopus_surplus_changed(previous, previous_period, previous_skipped)
+
+    def octopus_surplus_changed(self, previous, previous_period=None, previous_skipped=None):
         """
         Whether this cycle's surplus differs from the previous cycle's, so the plan must be recomputed. Only the
         part of the previous surplus still ahead is compared, so time passing alone isn't a change.
+
+        The dispatches the planned sensor drops (octopus_surplus_skipped) are stripped from the current half hour while
+        that car has not drawn in it (octopus_period_drawn()), unless another filtered car has drawn in it and that car's own
+        dropped dispatch covers the half hour, so a draw seen later puts its dispatch rate back and the plan must follow. Those minutes are compared from the current half hour when previous was computed (previous_period,
+        its start minute) in this half hour or the one before: a draw first seen at the start of a half hour that the
+        previous cycle, just before it, had stripped is a change too.
         """
+        period = (self.minutes_now // 30) * 30
         start = self.octopus_surplus_from()
-        return {minute for minute in previous if minute >= start} != self.octopus_surplus
+        if {minute for minute in previous if minute >= start} != {minute for minute in self.octopus_surplus if minute >= start}:
+            return True
+        if previous_period not in (period, period - 30):
+            return False
+        return {minute for minute in (previous_skipped or ()) if minute >= period} != {minute for minute in self.octopus_surplus_skipped if minute >= period}
+
+    def octopus_skipped_dispatch_minutes(self):
+        """
+        Future dispatch minutes in the slot sensor's planned dispatches that the charger will not run in, for
+        a car whose charger Predbat drives with octopus_intelligent_planned_slot set (charger_control_filters_dispatches()).
+
+        The planned sensor leaves those dispatches out of octopus_slots, so nothing else puts the day rate back
+        on the minutes the rate feed marked at the dispatch rate. That car does not draw in them, so Octopus bills them
+        at the day rate (#4482). Rounded out to whole 30 minute rate periods, from the half hour after the
+        current one, or from the current one when that car has not drawn in it (octopus_period_drawn()). The current half hour
+        is put back at the dispatch rate when another filtered car has drawn in it too, but only where that car's own dropped
+        dispatch covers the half hour.
+        """
+        if not self.octopus_intelligent_charging or not any(self.octopus_slots_raw_planned.values()):
+            # With Predbat's Octopus Intelligent charging off it plans the car on the rates itself and its charger may run in a
+            # dispatch the planned sensor drops, so the car can still draw there and Octopus bill it off-peak
+            return set()
+        skipped_minutes = set()
+        run_minutes = set()
+        for car_n in range(min(self.num_cars, len(self.octopus_slots))):
+            for slot in self.octopus_slots[car_n]:
+                start_minutes, end_minutes, _, _, _ = self.decode_octopus_slot(car_n, slot, raw=True, boundaries_only=True)
+                if start_minutes != end_minutes:
+                    run_minutes.update(range(*round_out_to_period(start_minutes, end_minutes)))
+        filtered_cars = {
+            car_n
+            for component in (self.components.components.values() if self.components else [])
+            if component and getattr(component, "charger_control_active", False) and component.charger_control_released is None
+            for car_n in (assigned for assigned, _key, _handle in component.charger_control_assignments() if assigned is not None and assigned < self.num_cars)
+            if component.charger_control_filters_dispatches(car_n)
+        }
+        drawn_minutes = set()
+        period_minute = (self.minutes_now // 30) * 30
+        for car_n in filtered_cars:
+            drawn = self.octopus_period_drawn(car_n)
+            first_minute = self.octopus_surplus_from() if drawn else period_minute
+            for slot in self.octopus_slots_raw_planned.get(car_n, []):
+                try:
+                    start_minutes, end_minutes, _, _, _ = self.decode_octopus_slot(car_n, slot, raw=True, boundaries_only=True)
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    # The slot sensor's list is stored as read, so an entry fetch_sensor_data_cars() never validated is passed over
+                    # rather than ending the update cycle: its minutes just keep the rate they were given
+                    continue
+                if start_minutes != end_minutes:
+                    start_minutes, end_minutes = round_out_to_period(start_minutes, end_minutes)
+                    skipped_minutes.update(range(max(start_minutes, first_minute), end_minutes))
+                    if drawn:
+                        # Octopus bills the half hour off-peak whole once this car has drawn in it, for every filtered car's dropped dispatch over it, where this car's own dropped dispatch covers it
+                        drawn_minutes.update(range(max(start_minutes, period_minute), min(end_minutes, period_minute + 30)))
+        return skipped_minutes - run_minutes - drawn_minutes
+
+    def octopus_period_drawn(self, car_n):
+        """
+        Whether car_n has drawn power in the current half hour, which Octopus then bills off-peak whole, even
+        if it has stopped since: it is held as a running dispatch or was seen charging while held
+        (octopus_held_update()), the car itself is charging now (octopus_car_charging_reading() on its own reading, which
+        also reads the CT clamp load) outside the tail of the half hour before (octopus_dispatch_tail()), or it was seen
+        charging earlier in the half hour. Another car's draw does not count, when car_n (the car being judged) has its own car_charging_now sensor. A draw seen here is remembered for the rest
+        of the half hour in octopus_drawn_seen, as the 15 second poll's octopus_held_update() also does while
+        octopus_intelligent_dynamic is on, so a cycle that finds a draw the poll did not see records it too.
+        """
+        period_minute = (self.minutes_now // 30) * 30
+        period_start = self.midnight_utc + timedelta(minutes=period_minute)
+        held = self.octopus_slots_held.get(car_n, {})
+        if (
+            period_start in held
+            or period_start in self.octopus_slots_held_charged.get(car_n, set())
+            or (not self.octopus_dispatch_tail(held, period_minute) and ((car_n < len(self.car_charging_now) and self.car_charging_now[car_n]) or self.octopus_car_charging_reading(car_n, period_minute, any_car=False) is True))
+        ):
+            self.octopus_drawn_seen[car_n] = period_start
+        return self.octopus_drawn_seen.get(car_n) == period_start
 
     def octopus_surplus_minutes(self):
         """
-        Future Octopus Intelligent dispatch minutes no car can use, when octopus_intelligent_consider_full is on.
+        Future Octopus Intelligent dispatch minutes no car can use: with octopus_intelligent_consider_full on, those no car still
+        needs; with it on or off, those the planned sensor drops for a car whose charger Predbat filters
+        (octopus_skipped_dispatch_minutes()).
 
         load_octopus_slots() already ends each car's slots where the car reaches its limit, so a dispatch
         minute no car still needs is one no car will draw in, and Octopus only bills a dispatch cheap when
@@ -5903,11 +6009,18 @@ class Octopus:
         - every dispatch, for a car not modelled from its Octopus slots this cycle (e.g. ignored while unplugged).
 
         Rounded out to whole 30 minute rate periods, from the half hour after the current one (the car may have
-        charged earlier in it, making the whole period cheap) and outside the fixed window.
+        charged earlier in it, making the whole period cheap) and outside the fixed window. The dropped dispatches
+        start at the current half hour when that car has not drawn in it, unless another filtered car has drawn in it and that
+        car's own dropped dispatch covers the half hour.
         """
-        if not self.octopus_intelligent_consider_full or self.dispatch_billing_window():
+        if self.dispatch_billing_window():
             # Under the window rule a dispatch is billed off-peak whether the car draws in it or not
+            self.octopus_surplus_skipped = set()
             return set()
+        skipped_minutes = self.octopus_skipped_dispatch_minutes()
+        self.octopus_surplus_skipped = {minute for minute in skipped_minutes if not self.in_iog_fixed_window(minute)}
+        if not self.octopus_intelligent_consider_full:
+            return set(self.octopus_surplus_skipped)
         dispatch_minutes = set()
         usable_minutes = set()
         next_period = self.octopus_surplus_from()
@@ -5928,7 +6041,7 @@ class Octopus:
                 if slot.get("kwh", 0) > 0 or slot.get("kwh_cancelled", 0) > 0:
                     start_minutes, end_minutes = round_out_to_period(slot["start"], slot["end"])
                     usable_minutes.update(range(start_minutes, min(end_minutes, usable_until)))
-        return {minute for minute in dispatch_minutes - usable_minutes if not self.in_iog_fixed_window(minute)}
+        return {minute for minute in (dispatch_minutes - usable_minutes) | skipped_minutes if not self.in_iog_fixed_window(minute)}
 
     def octopus_strip_withdrawn_feed_rates(self, rates, save=True):
         """
@@ -6078,7 +6191,8 @@ class Octopus:
         nothing downstream sees the discount.
 
         A minute is set back to rate_max_base, and loses its io_adjusted marker, only when it is from now
-        onwards, outside the fixed 23:30-05:30 window (cheap by tariff, not by dispatch), covered by a
+        onwards (a surplus minute from the start of the current half hour, which is repriced whole as Octopus
+        bills it), outside the fixed 23:30-05:30 window (cheap by tariff, not by dispatch), covered by a
         cancelled car's dispatch and not covered by a dispatch of any car still trusted - the rates are
         shared by every car. The rest of a half hour a cancelled car was seen charging in is still trusted
         (see dynamic_load_car_strip_from()), whatever another cancelled car's dispatch covers.
