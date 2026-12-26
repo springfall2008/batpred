@@ -698,7 +698,12 @@ class CarChargerControl:
         return found
 
     def charger_control_should_charge(self, car_n, now):
-        """Is now inside one of the planned charging windows for this car, or an Octopus dispatch."""
+        """Is now inside one of the planned charging windows for this car, or an Octopus dispatch.
+
+        Never while the grid is down, as the car would be charged from the house battery.
+        """
+        if self.base.grid_down:
+            return False
         return in_car_plan_window(self.charger_control_windows.get(car_n, []), now) or self.charger_control_dispatch_active(car_n, now)
 
     def charger_control_dispatch_active(self, car_n, now):

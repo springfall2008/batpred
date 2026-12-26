@@ -312,8 +312,14 @@ PREDBAT_MODE_CONTROL_SOC = 1
 PREDBAT_MODE_CONTROL_CHARGE = 2
 PREDBAT_MODE_CONTROL_CHARGEDISCHARGE = 3
 
+# States of the optional grid_status entity that mean the grid is down, unless grid_status_off_grid is set.
+# Compared ignoring case, with spaces and hyphens as underscores (so "Off Grid" and "off-grid" match too).
+GRID_STATUS_OFF_GRID = ["off_grid", "off_grid_auto", "off_grid_manual", "islanded"]
+# Default minutes the grid must have been back before the plan is executed again (grid_restore_delay)
+GRID_RETURN_MINUTES = 5
+
 # The states a run can end in, as execute.py writes them to predbat.status. Each can be followed by its
-# qualifiers - ", Hold for car", " (Holiday)", " [Freeze exporting]", " [Alert]". A run that raised a
+# qualifiers - ", Hold for car", " (Holiday)", " [Freeze exporting]", " [Alert]", " [Off-grid]". A run that raised a
 # warning records its state after it in square brackets ("Warn: ... [Exporting]"), and the History view
 # only reads a trailing bracket as the run's state when it starts with one of RUN_STATE_NAMES, as warning
 # text can end in brackets of its own. execute.py uses these names rather than literals so the two can't

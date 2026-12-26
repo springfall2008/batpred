@@ -415,6 +415,11 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.control_monitor = ControlMonitor()
         self.marginal_time_offsets = list(MARGINAL_TIME_OFFSETS)  # Marginal cost window offsets (minutes), replaced by calculate_marginal_costs() from marginal_forecast_hours
         self.inverter_needs_reset = False
+        # The grid is down by the last grid_status reading, or has only just come back, and when it was first seen back
+        self.grid_down = False
+        self.grid_back_since = None
+        # True while the last execute_plan() held demand because the grid was down
+        self.off_grid = False
         self.inverter_needs_reset_force = ""
         self.inverters = []
         self.manual_charge_times = []
@@ -1946,6 +1951,31 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                     },
                 )
 
+    def notify_plan_executed(self):
+        """
+        Notify listeners that the plan has been executed (consumed by gateway, plugins, etc.).
+
+        With the grid down the plan was not executed, so no windows are passed on. The PredBat Hub keeps
+        its own copy to run by itself, and would otherwise carry on charging, freezing or exporting. That
+        holds while an inverter calibrates too, so it follows grid_down, not off_grid; read-only mode
+        still passes the plan on as before.
+        """
+        hold_plan = self.grid_down and not self.set_read_only
+        if self.plugin_system:
+            self.plugin_system.call_hooks(
+                "on_plan_executed",
+                charge_windows=[] if hold_plan else self.charge_window_best,
+                charge_limits=[] if hold_plan else self.charge_limit_best,
+                export_windows=[] if hold_plan else self.export_window_best,
+                export_limits=[] if hold_plan else self.export_limits_best,
+                charge_rate_w=int(self.battery_rate_max_charge * MINUTE_WATT),
+                discharge_rate_w=int(self.battery_rate_max_discharge * MINUTE_WATT),
+                soc_max=self.soc_max,
+                reserve=self.reserve,
+                best_soc_min=self.best_soc_min,
+                timezone=str(self.local_tz),
+            )
+
     def _post_run_bookkeeping(self, status, status_extra, scheduled, recompute):
         """
         Post-run bookkeeping shared by every successful update cycle: plugin hooks, iBoost model
@@ -1954,21 +1984,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         memory cleanup.
         """
 
-        # Notify listeners that plan has been executed (consumed by gateway, plugins, etc.)
-        if self.plugin_system:
-            self.plugin_system.call_hooks(
-                "on_plan_executed",
-                charge_windows=self.charge_window_best,
-                charge_limits=self.charge_limit_best,
-                export_windows=self.export_window_best,
-                export_limits=self.export_limits_best,
-                charge_rate_w=int(self.battery_rate_max_charge * MINUTE_WATT),
-                discharge_rate_w=int(self.battery_rate_max_discharge * MINUTE_WATT),
-                soc_max=self.soc_max,
-                reserve=self.reserve,
-                best_soc_min=self.best_soc_min,
-                timezone=str(self.local_tz),
-            )
+        self.notify_plan_executed()
 
         # iBoost solar diverter model update state, only on 5 minute intervals
         if self.iboost_enable and scheduled:

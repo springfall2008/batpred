@@ -51,9 +51,10 @@ class FakeBase:
     smart_control_off_slots = Fetch.smart_control_off_slots
 
     def __init__(self):
-        """Not read only unless a test says so."""
+        """Not read only, and the grid up, unless a test says so."""
         self.set_read_only = False
         self.set_read_only_axle = False
+        self.grid_down = False
         self.num_cars = 1
         # car_n -> True while that car's Octopus Smart Control switch is off
         self.smart_control_off = {}
@@ -248,6 +249,20 @@ def test_empty_plan_stops():
     _plan(component, 0, [])
     run_async(component.charger_control_tick(_now()))
     assert component.commands == [("a", "off", 0)], component.commands
+
+
+def test_grid_down_stops_and_resumes():
+    """No car is charged from the house battery while the grid is down, and the plan is followed again afterwards."""
+    component = FakeComponent([FakeCharger("a")])
+    _plan(component, 0, [("06-01 01:00:00", "06-01 02:00:00")])
+    run_async(component.charger_control_tick(_now()))
+    component.base.grid_down = True
+    run_async(component.charger_control_tick(_now()))
+    run_async(component.charger_control_tick(_now()))
+    assert component.commands == [("a", "on", 0), ("a", "off", 0)], component.commands
+    component.base.grid_down = False
+    run_async(component.charger_control_tick(_now()))
+    assert component.commands[-1] == ("a", "on", 0), component.commands
 
 
 def test_each_charger_follows_its_own_car():
@@ -2312,6 +2327,7 @@ def run_car_charger_control_tests(my_predbat=None):
     test_no_plan_sends_nothing()
     test_on_inside_window_off_outside()
     test_empty_plan_stops()
+    test_grid_down_stops_and_resumes()
     test_each_charger_follows_its_own_car()
     test_car_whose_plan_is_not_published_yet_is_left_alone()
     test_charger_without_a_car_is_left_alone()
