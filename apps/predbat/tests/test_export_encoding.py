@@ -200,7 +200,7 @@ def test_export_limit_dumps_as_plain_yaml():
     failed = 0
     limits = [pack_export_limit(EXPORT_MODE_TARGET, 47, 0.7), pack_export_limit(EXPORT_MODE_FREEZE), pack_export_limit(EXPORT_MODE_IDLE)]
     document = io.StringIO()
-    dump_debug_yaml({"export_limits_best": export_limits_to_stored(limits)}, document)
+    dump_debug_yaml({"export_limits_best": export_limits_to_stored(limits)}, document, None)
     document = document.getvalue()
     if "!!python" in document:
         print("ERROR: the dump carries a Python object tag:\n{}".format(document))

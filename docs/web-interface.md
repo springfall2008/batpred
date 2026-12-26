@@ -56,7 +56,8 @@ These flow paths are representative of the configured connections; individual en
 
 In the classic interface, the Debug panel provides easy access to a number of files that are useful in diagnosing a problem and are usually required if you raise a [Predbat GitHub issue](https://github.com/springfall2008/batpred/issues):
 
-- **Download apps.yaml** - provides a link to download your [apps.yaml file](apps-yaml.md). This is useful to identify issues with your Predbat configuration
+- **Download apps.yaml** - provides a link to download your [apps.yaml file](apps-yaml.md). This is useful to identify issues with your Predbat configuration.
+  It asks whether to include real credentials: **OK** downloads the unmasked file and **Cancel** the masked one. Only attach the masked file to an issue, as the unmasked file holds your real passwords and tokens
 - **Create predbat_debug.yaml** - downloads `predbat_debug.yaml.txt` with your Predbat Home Assistant configuration, all input settings and all output data, including the current HTML plan and the `best_*` entities.
   Developers can use this file to reproduce bugs and diagnose configuration issues. Predbat redacts confidential information such as Solcast and GECloud API keys.
 - **Download predbat.log** - provides a link to download the current [Predbat logfile](output-data.md#predbat-logfile) which contains progress and any error messages that occur whilst Predbat is running

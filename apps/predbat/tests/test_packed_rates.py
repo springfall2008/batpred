@@ -214,10 +214,10 @@ def test_packed_rates(my_predbat):
     # --- Test 9: a debug dump writes a packed series exactly as the dict ---
     for series in (_series(0, 50), dict(PackedRates.from_descending(49, [float(minute) for minute in range(49, -1, -1)]))):
         as_dict = io.StringIO()
-        dump_debug_yaml({"rates": series}, as_dict)
+        dump_debug_yaml({"rates": series}, as_dict, None)
         as_packed = io.StringIO()
         packed = PackedRates.pack(series) if list(series) == sorted(series) else PackedRates.from_descending(49, list(series.values()))
-        dump_debug_yaml({"rates": packed}, as_packed)
+        dump_debug_yaml({"rates": packed}, as_packed, None)
         if not isinstance(packed, PackedRates) or as_packed.getvalue() != as_dict.getvalue():
             print("ERROR: test 9: the debug dump of a packed series differs from the dict's:\n{}\nagainst\n{}".format(as_packed.getvalue()[:300], as_dict.getvalue()[:300]))
             failed = True
@@ -226,9 +226,9 @@ def test_packed_rates(my_predbat):
         # representer keeps it a plain map rather than a !!python/object tag
         for path, wrap in (("direct", lambda value: {"nested": value}), ("yaml.dump", lambda value: {"nested": value, "other": {1, 2}})):
             nested_as_dict = io.StringIO()
-            dump_debug_yaml({"rates": wrap(series)}, nested_as_dict)
+            dump_debug_yaml({"rates": wrap(series)}, nested_as_dict, None)
             nested_as_packed = io.StringIO()
-            dump_debug_yaml({"rates": wrap(packed)}, nested_as_packed)
+            dump_debug_yaml({"rates": wrap(packed)}, nested_as_packed, None)
             if nested_as_packed.getvalue() != nested_as_dict.getvalue() or "!!python" in nested_as_packed.getvalue():
                 print("ERROR: test 9: the {} debug dump of a nested packed series differs from the dict's:\n{}\nagainst\n{}".format(path, nested_as_packed.getvalue()[:300], nested_as_dict.getvalue()[:300]))
                 failed = True

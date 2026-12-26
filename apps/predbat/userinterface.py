@@ -22,6 +22,7 @@ import os
 from datetime import timedelta
 from utils import get_override_time_from_string, mask_secret_args, is_debug_excluded_key, export_limits_from_stored, export_limits_to_stored, is_secret_key, SECRET_MASK, RepeatLogGate, MinuteArray, PackedRates
 import array
+from utils import redact_log_line
 import functools
 import io
 import itertools
@@ -311,10 +312,30 @@ class DebugYamlDumper(yaml.Dumper):
     ("found duplicate anchor"). Sharing the counter keeps every anchor in the stream unique.
     """
 
-    def __init__(self, stream, anchor_ids=None, **kwargs):
-        """anchor_ids is the shared itertools.count(); without one this is a plain yaml.Dumper"""
+    def __init__(self, stream, anchor_ids=None, secret_pattern=None, **kwargs):
+        """Configure shared anchor numbering and optional scalar redaction for diagnostic output."""
         super().__init__(stream, **kwargs)
         self.anchor_ids = anchor_ids
+        self.secret_pattern = secret_pattern
+
+    def represent_scalar(self, tag, value, style=None):
+        """Redact scalar contents before YAML quoting, escaping or wrapping can hide a match."""
+        redact = redact_log_line if tag == "tag:yaml.org,2002:str" else redact_whole_scalar
+        redacted = redact(value, self.secret_pattern)
+        if redacted == value:
+            return super().represent_scalar(tag, value, style)
+        node = super().represent_scalar("tag:yaml.org,2002:str", redacted, style)
+        if redact is redact_whole_scalar:
+            node.unredacted = (tag, value)
+        return node
+
+    def represent_mapping(self, tag, mapping, flow_style=None):
+        """Keep non-string keys as they were, as redact_debug_value() does: they are indexes, not credentials."""
+        node = super().represent_mapping(tag, mapping, flow_style)
+        for key_node, _ in node.value:
+            if hasattr(key_node, "unredacted"):
+                key_node.tag, key_node.value = key_node.unredacted
+        return node
 
     def generate_anchor(self, node):
         """Name the next anchor from the shared counter rather than this dumper's own"""
@@ -569,7 +590,71 @@ def write_debug_value(key, value, stream):
     return True
 
 
-def dump_debug_yaml(debug, stream):
+def redact_whole_scalar(text, secret_pattern):
+    """
+    Redact the YAML text of a non-string scalar only when all of it is a secret.
+
+    A number that merely contains a short secret (10240 with a PIN of 1024) must stay a number, or a replay of
+    the dump would do arithmetic on a string.
+    """
+    if secret_pattern and text in secret_pattern[1]:
+        return redact_log_line(text, secret_pattern)
+    return text
+
+
+def redact_debug_value(value, secret_pattern, active=None):
+    """
+    Return value with secret_pattern matches redacted from every string inside it, dict keys included.
+
+    Containers are copied only where something inside them changed, so the large numeric series in a dump
+    are walked but never duplicated. Any other type is returned untouched, and DebugYamlDumper redacts what
+    yaml.dump writes for it. A container that holds itself is returned untouched at the repeat, as
+    dump_debug_yaml() hands a cycle to yaml.dump and DebugYamlDumper redacts it there.
+    """
+    kind = type(value)
+    if kind is str:
+        redacted = redact_log_line(value, secret_pattern)
+        return value if redacted == value else redacted
+    if kind is bool or kind is int or value is None:
+        # A secret can be written as a bare scalar (an all-digit account number); floats are skipped, as the
+        # dump holds millions of them and none is a credential
+        text = debug_yaml_scalar(value)
+        redacted = redact_whole_scalar(text, secret_pattern)
+        return value if redacted == text else redacted
+    if kind is not dict and kind is not list and kind is not tuple:
+        return value
+    # ids of the containers on the path from the top, so a cycle stops instead of recursing until RecursionError
+    active = set() if active is None else active
+    if id(value) in active:
+        return value
+    active.add(id(value))
+    try:
+        # The copy is started only at the first change, so an unchanged container is never duplicated
+        result = None
+        if kind is dict:
+            for index, (key, item) in enumerate(value.items()):
+                # An int key is left alone: it is an index (a minute, a car), and a short PIN would rewrite one in every series
+                new_key = redact_debug_value(key, secret_pattern, active) if type(key) is str else key
+                new_item = redact_debug_value(item, secret_pattern, active)
+                if result is None and (new_key is not key or new_item is not item):
+                    result = dict(itertools.islice(value.items(), index))
+                if result is not None:
+                    result[new_key] = new_item
+            return value if result is None else result
+        for index, item in enumerate(value):
+            new_item = redact_debug_value(item, secret_pattern, active)
+            if result is None and new_item is not item:
+                result = list(value[:index])
+            if result is not None:
+                result.append(new_item)
+        if result is None:
+            return value
+        return result if kind is list else tuple(result)
+    finally:
+        active.discard(id(value))
+
+
+def dump_debug_yaml(debug, stream, secret_pattern):
     """
     Write the debug dict to stream as one YAML document, one top-level key at a time.
 
@@ -587,10 +672,15 @@ def dump_debug_yaml(debug, stream):
 
     A packed rate series (PackedRates) is written as the minute -> rate dict it stands for, by either path, so the
     dump reads exactly as it did when those series were dicts.
+
+    secret_pattern has no default, so a caller cannot forget it and write an unredacted dump; None means nothing to redact.
     """
-    dumper = functools.partial(DebugYamlDumper, anchor_ids=itertools.count(1))
+    dumper = functools.partial(DebugYamlDumper, anchor_ids=itertools.count(1), secret_pattern=secret_pattern)
     for key in sorted(debug):
         value = debug[key]
+        if secret_pattern:
+            # The direct writer below does not go through DebugYamlDumper, so redact its strings first
+            value = redact_debug_value(value, secret_pattern)
         if not write_debug_value(key, value, stream):
             yaml.dump({key: value}, stream, Dumper=dumper)
 
@@ -1551,14 +1641,16 @@ class UserInterface:
             except Exception as e:
                 self.log("Warn: Failed to add the discovery catalogue to the debug dump: {}".format(e))
 
+        # The same cached pattern log() uses, so the dump and the log redact exactly the same values
+        secret_pattern = self._log_secret_pattern()
         if write_file:
             with open(filename, "w") as file:
-                dump_debug_yaml(debug, file)
+                dump_debug_yaml(debug, file, secret_pattern)
             self.log("Wrote debug yaml to {}".format(filename_p))
         else:
             # Return the debug yaml as a string
             text = io.StringIO()
-            dump_debug_yaml(debug, text)
+            dump_debug_yaml(debug, text, secret_pattern)
             return text.getvalue()
 
     def create_entity_list(self):
