@@ -1113,7 +1113,10 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
             grid = soc < target
             self._charged_since_hold = self._charged_since_hold or grid
             if in_band and not grid:
-                # At the target: a hold like any other in the band, until Predbat closes the window
+                # At the target: 80 with grid charging off, or 100 for a target _settable_reserve rounds up. This lasts only
+                # while the SOC is at the target. There is no deadband, so any drop below it charges again on the next call
+                # and the SIGNAL_HOLD_TOP_UP_PERCENT band is never reached: that keeps the battery close to the level the
+                # plan predicts, at the cost of more commands as the reserve moves between 80 and 100.
                 reserve, band_grid = self._settable_reserve(target, soc, kind="target:{}".format(target))
                 return {"export_rule": "pv_only", "grid_charging": bool(band_grid), "reserve": reserve, "mode": "backup"}
             # A charge, or a hold at a reserve Tesla honours, ends any hold in the band before it
@@ -1930,7 +1933,9 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         Assistant tesla_fleet integration exposes backup_reserve_percent as a 0-100 number over the same
         api.backup call), so a 100% charge target is accepted rather than rejected - there is no persistent
         failure/retry loop. A value in 81-99 is accepted too but stored as 80, the reply saying "Max Backup
-        Reserve: 80%" (firmware 26.42.2, GH#7025), so callers map those first (see SIGNAL_MAX_SETTABLE_RESERVE).
+        Reserve: 80%" (firmware 26.42.2, GH#7025). Nothing is mapped here: the charge and hold paths of the schedule do it
+        first (see SIGNAL_MAX_SETTABLE_RESERVE), but a value set by hand on the backup_reserve entity (number_event)
+        and a real-rate export target (evaluate_schedule) are sent as asked, so 81-99 from those is stored as 80.
         """
         percent = int(percent)
         return await self._apply_command("backup_reserve", percent, lambda: self._command("backup", {"backup_reserve_percent": percent}), force=force)

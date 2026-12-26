@@ -1687,12 +1687,14 @@ def test_teslemetry_real_rate_reserve_hold_in_the_band_uses_the_same_rule():
 
 def test_teslemetry_real_rate_charge_target_in_the_band_charges_on_a_full_reserve():
     """A real-rate charge to 90% is driven by a 100% reserve, as Tesla snaps 90 to 80 and the charge would stop there
-    (GH#7025). At the target it holds by the same rule as any other hold in the band; targets Tesla honours go as asked."""
+    (GH#7025). At the target it drops to 80, and any fall below the target charges again, without the 3% a hold allows;
+    targets Tesla honours go as asked."""
     api = _tbc_api(charge={"start_time": "02:00:00", "end_time": "05:00:00", "soc": 90, "enable": 1})
     api.tbc_control = False
     assert api.evaluate_schedule(3 * 60, 50) == {"export_rule": "pv_only", "grid_charging": True, "reserve": 100, "mode": "backup"}
     assert api.evaluate_schedule(3 * 60, 89.9)["reserve"] == 100
     assert api.evaluate_schedule(3 * 60, 90) == {"export_rule": "pv_only", "grid_charging": False, "reserve": 80, "mode": "backup"}
+    assert api.evaluate_schedule(3 * 60, 89.9) == {"export_rule": "pv_only", "grid_charging": True, "reserve": 100, "mode": "backup"}, "just below the target it charges again"
     for target in (60, 80, 100):
         api.schedule["charge"]["soc"] = target
         assert api.evaluate_schedule(3 * 60, 50)["reserve"] == target
