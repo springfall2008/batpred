@@ -4483,12 +4483,17 @@ class Plan:
         replan when the slot comes round sees the same battery as now, so it would not put the slot
         back either.
 
+        So is a charge in the current slot. Solar that already fills the battery makes it look dead, and on
+        a dull day no later replan puts it back, as each sees the same sunny forecast - so the slot being
+        executed is the last chance to hedge. Future ones are still dropped, which keeps the plan free of
+        charges that do nothing; each gets its own chance when it comes round.
+
         Runs after the pre-clip scoring snapshot (see calculate_plan), so plan selection still
         compares plans as optimised (#4403). Manual windows are preserved. Later removals are
         compared against the running baseline, so an earlier accepted removal cannot make a later
         one look free.
 
-        A window covering the current minute is trialled like any other - it is the slot being
+        A window covering the current minute is still trialled - it is the slot being
         executed right now, so a dead one left in place is precisely the spurious command that
         reaches the inverter. This does not reopen #4402: that regression came from writing back a
         window change scored on optimise_export's adjusted metric (commitment bonus and tie-break
@@ -4544,9 +4549,10 @@ class Plan:
                     else:
                         moves_soc = (soc_start - soc_with) > soc_eps and (soc_without - soc_with) > soc_eps
 
-                if trial < baseline - eps or moves_soc:
-                    # The slot changes the nominal outcome, so it is a trade-off rather than dead -
-                    # only drop it if the blended plan does not pay for it
+                current_charge = typ == "charge" and window["start"] <= self.minutes_now
+                if trial < baseline - eps or moves_soc or current_charge:
+                    # The slot changes the nominal outcome, or is the last chance to hedge, so it is a
+                    # trade-off rather than dead - only drop it if the blended plan does not pay for it
                     blended_trial = self.run_prediction_metric(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, end_record=self.end_record)[0]
                     if blended_baseline is None:
                         limits[window_n] = limit

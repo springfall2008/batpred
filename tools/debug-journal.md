@@ -652,6 +652,7 @@ Grep for the named symbol rather than trusting a line number.
 
 - Under `days_previous_auto` the forecast is `compute_load_forecast_history()`; `days_previous_weight` drives only the legacy path (GH#5198).
 - The hedge is PV10's `load_scaling10`, blended by `pv_metric10_weight`/`pv_metric90_weight` (0.15 each); Load ML has no band.
+- **A cheap charge slot is dropped on a sunny forecast and never comes back on a dull day** — `prune_dead_plan_slots()` drops slots that change nothing in nominal, and each replan sees the same forecast, so it drops them again. A charge in the current slot is judged on the blended metric for this reason. Merging identical export windows only moves the PV10 floor; it is not a real loss.
 
 ### iBoost (`plan.py`)
 

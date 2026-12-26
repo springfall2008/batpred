@@ -41,6 +41,7 @@ def run_prune_dead_slots_tests(my_predbat):
     failed |= test_prune_reuses_blended_baseline_after_kept_hedge(my_predbat)
     failed |= test_prune_logs_trade_off_removal_distinctly(my_predbat)
     failed |= test_prune_keeps_charge_that_charges_in_its_window(my_predbat)
+    failed |= test_prune_keeps_current_charge_hedge(my_predbat)
     failed |= test_prune_drops_hold_that_only_charges_in_pv10(my_predbat)
     failed |= test_prune_judges_slot_moving_soc_in_window_as_trade_off(my_predbat)
     failed |= test_prune_drops_slot_moving_trivial_soc_as_dead(my_predbat)
@@ -703,6 +704,42 @@ def test_prune_keeps_charge_that_charges_in_its_window(my_predbat):
     if my_predbat.charge_limit_best[0] != 5.0:
         print("ERROR: Charge that charges in its own window was pruned as dead although the blended metric got worse, limit is {}".format(my_predbat.charge_limit_best[0]))
         failed = True
+
+    if not failed:
+        print("PASS")
+    return failed
+
+
+def test_prune_keeps_current_charge_hedge(my_predbat):
+    """A charge that does nothing in nominal, because the solar already fills the battery, is dropped while
+    it is still to come but judged on the blend once it is the current slot. The replan cannot put it back
+    later - it sees the same sunny forecast - so the slot being executed now is the last chance to hedge"""
+    print("**** test_prune_keeps_current_charge_hedge ****")
+    failed = False
+    # minutes_now is 720: (window, blended metric without the slot, expected limit)
+    cases = [
+        ("current slot the blend pays for", make_window(705, 735), 102.0, 9.5),
+        ("slot starting now the blend pays for", make_window(720, 750), 102.0, 9.5),
+        ("current slot the blend does not pay for", make_window(705, 735), 100.0, 0),
+        ("future slot the blend pays for", make_window(725, 755), 102.0, 0),
+    ]
+    for name, window, blended_without, expected in cases:
+        setup(my_predbat)
+        my_predbat.charge_window_best = [window]
+        my_predbat.charge_limit_best = [9.5]
+        blended = {((9.5,), ()): 100.0, ((0,), ()): blended_without}
+        # Solar takes the battery up the same with or without the slot
+        soc = {((9.5,), ()): {0: 4.4, 5: 4.5, 15: 4.7, 30: 5.3, 35: 5.4}, ((0,), ()): {0: 4.4, 5: 4.5, 15: 4.7, 30: 5.3, 35: 5.4}}
+        install_metric_stub(my_predbat, {}, default=100.0, blended=blended, soc=soc)
+
+        try:
+            my_predbat.prune_dead_plan_slots()
+        finally:
+            restore_metric(my_predbat)
+
+        if my_predbat.charge_limit_best[0] != expected:
+            print("ERROR: {} should leave limit {}, got {}".format(name, expected, my_predbat.charge_limit_best[0]))
+            failed = True
 
     if not failed:
         print("PASS")
