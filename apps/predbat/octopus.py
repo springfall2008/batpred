@@ -345,6 +345,21 @@ OCTOPUS_SLOT_MIN_MINUTES = 5  # Shorter dispatches are only low rate where the c
 OCTOPUS_CAP_LAG_MINUTES = 2 * PREDICT_STEP  # The minutes before a car charging reading (or no reading) count towards the daily cap too, and so do the latest ones (#6252)
 OCTOPUS_CAP_BRIDGE_MINUTES = PREDICT_STEP  # Two "not charging" readings this close are one stretch of the record of the time no car charged in, across a plan cycle
 OCTOPUS_CAP_KEEP_DAYS = 2  # That record is kept this long, past the start of the previous midday-to-midday period
+# Why dispatch_off_peak_refusal() turns a dispatch down for the off-peak rate
+OFF_PEAK_REFUSED_MANUAL = "manual"  # A bump charge or boost, billed at the normal rate
+OFF_PEAK_REFUSED_CHARGER_SCHEDULE = "charger_schedule"  # The charger's own schedule, not an Octopus dispatch
+OFF_PEAK_REFUSED_SHORT = "short"  # Too short to trust (dispatch_too_short())
+OFF_PEAK_REFUSED_AWAY = "away"  # Still to come, and reported away from home
+OFF_PEAK_REFUSED_NOT_CHARGED = "not_charged"  # Over, reported away, and Smart Control was not running a charge in it (#6364)
+OCTOPUS_SMART_PERIOD_SECONDS = 30 * 60  # The Smart Control state is recorded per half hour, as Octopus lists completed dispatches (#6364)
+OCTOPUS_SMART_BRIDGE_SECONDS = 10 * 60  # Two readings of it this close watched it all the time between them: longer than a plan run holds up the 15 second poll
+OCTOPUS_SMART_UNSEEN_SECONDS = 2 * 60  # A dispatch the state was watched for all of bar this, one refresh of its sensor, was watched throughout
+# The Smart Control states that say what the device was doing, so a reading of one counts as watching it. Any other
+# (set-up, test charge, lost connection, or one Octopus adds later) is not recorded, so dispatches it covers are priced
+# as before rather than refused
+OCTOPUS_SMART_WATCHED_STATES = ("SMART_CONTROL_IN_PROGRESS", "SMART_CONTROL_CAPABLE", "SMART_CONTROL_NOT_AVAILABLE", "SMART_CONTROL_OFF", "BOOSTING")
+OCTOPUS_SMART_STALE_SECONDS = 5 * 60  # The component's state read longer ago than this, two missed 2 minute polls, is one kept from before a failed query
+OCTOPUS_SMART_KEEP_DAYS = 6  # That record is kept this long, longer than the 5 days completed dispatches are kept for
 
 # Per-device settings read from the Octopus intelligent settings query. Kept as a list so a poll
 # whose settings query fails can carry the previous values forward rather than dropping the device.
@@ -3442,6 +3457,9 @@ class OctopusAPI(ComponentBase):
                         if not found:
                             completed.append(dispatch)
                 current_state = self.dispatch_current_state(dispatch_result, IntelligentdeviceID)
+                # When the state was last read from Octopus: a failed query keeps the last known state, and this keeps
+                # its time, so the Smart Control record can tell a fresh reading from a stale one (#6364)
+                current_state_time = self.intelligent_devices.get(IntelligentdeviceID, {}).get("current_state_time")
                 if not dispatch_result or dispatch_result.get("flexPlannedDispatches") is None:
                     # The dispatch query failed (e.g. rate limited), or Octopus answered it without the planned
                     # dispatches: an error on that field (KT-CT-4340, "Unable to fetch planned dispatches") comes
@@ -3456,6 +3474,7 @@ class OctopusAPI(ComponentBase):
                         self.log("Warn: OctopusAPI: Dispatch fetch failed for intelligent device {}, reusing the last known planned dispatches".format(IntelligentdeviceID))
                 else:
                     planned = self.planned_dispatches_for_state(IntelligentdeviceID, planned, current_state)
+                    current_state_time = self.now_utc_exact.strftime(TIME_FORMAT)
 
                 # Sort by start time
                 planned = sorted([x for x in planned if x.get("start")], key=lambda x: parse_date_time(x.get("start")))
@@ -3464,7 +3483,7 @@ class OctopusAPI(ComponentBase):
                 # Prune completed dispatches for results older than 5 days
                 completed = [x for x in completed if x.get("start") and parse_date_time(x.get("start")) > self.now_utc_exact - timedelta(days=5)]
                 # Store results
-                result = {**intelligent_device, **device_setting_result, "current_state": current_state, "planned_dispatches": planned, "completed_dispatches": completed}
+                result = {**intelligent_device, **device_setting_result, "current_state": current_state, "current_state_time": current_state_time, "planned_dispatches": planned, "completed_dispatches": completed}
                 results[IntelligentdeviceID] = result
         return results
 
@@ -4292,6 +4311,13 @@ class Octopus:
         A held half hour (octopus_held_dispatches()) is exempt: it passed this test when it was seen running,
         and the one in progress only runs to now, so it can be any length.
 
+        Octopus also lists charging the car does away from home as completed dispatches, labelled AWAY or
+        UNABLE_TO_IDENTIFY like a relabelled home dispatch, and that charging does not make the home meter
+        cheap (#6364). So a completed dispatch reported anywhere but AT_HOME is only off-peak if Octopus's
+        Smart Control was running a charge in it (octopus_smart_control_ran()): a home dispatch shows
+        SMART_CONTROL_IN_PROGRESS, a charge away from home SMART_CONTROL_NOT_AVAILABLE, and with Smart
+        Control switched off SMART_CONTROL_OFF. Unless the state was watched for (nearly) all of it the exemption stands.
+
         :param car_n: Car the dispatch belongs to
         :param source: Dispatch source, e.g. smart-charge, bump-charge, BOOST or charger-schedule
         :param location: Dispatch location label - AT_HOME, AWAY, UNABLE_TO_IDENTIFY or blank
@@ -4300,17 +4326,202 @@ class Octopus:
         :param held: True for a held half hour from octopus_held_dispatches()
         :return: True if the dispatch is eligible for the off-peak rate
         """
+        return self.dispatch_off_peak_refusal(car_n, source, location, start_minutes, end_minutes, held) is None
+
+    def dispatch_off_peak_refusal(self, car_n, source, location, start_minutes, end_minutes, held=False):
+        """
+        Why a dispatch is not eligible for the off-peak rate, as one of the OFF_PEAK_REFUSED_* reasons, or None when it
+        is. The test itself is described in dispatch_billed_off_peak(); the reason lets the slot log say why.
+        """
         # Ignore bump-charge slots as their cost won't change
         if source in OCTOPUS_MANUAL_DISPATCH_SOURCES:
-            return False
+            return OFF_PEAK_REFUSED_MANUAL
         # A charger's own schedule on a tariff with no dispatch rate: car load only, never a cheap slot
         if source == DISPATCH_SOURCE_CHARGER_SCHEDULE:
-            return False
+            return OFF_PEAK_REFUSED_CHARGER_SCHEDULE
         if not held and self.dispatch_too_short(car_n, start_minutes, end_minutes):
+            return OFF_PEAK_REFUSED_SHORT
+        if end_minutes > self.minutes_now:
+            return None if not location or location == "AT_HOME" else OFF_PEAK_REFUSED_AWAY
+        if held or not location or location == "AT_HOME":
+            return None
+        if self.octopus_smart_control_ran(car_n, start_minutes, end_minutes) is False:
+            return OFF_PEAK_REFUSED_NOT_CHARGED
+        return None
+
+    def octopus_smart_period(self, when):
+        """
+        The half hour a time falls in, as the epoch second it starts at, as octopus_smart_seen records smart charges.
+        """
+        return int(when.timestamp() // OCTOPUS_SMART_PERIOD_SECONDS * OCTOPUS_SMART_PERIOD_SECONDS)
+
+    def octopus_smart_state(self, entity_id, now=None):
+        """
+        Octopus's Smart Control state for the car whose dispatches come from entity_id (its octopus_intelligent_slot),
+        e.g. SMART_CONTROL_IN_PROGRESS, or None when it cannot be read or is not one of OCTOPUS_SMART_WATCHED_STATES.
+
+        Predbat's own Octopus component carries it as the current_state attribute of that sensor, with the time it was
+        read in current_state_time. A failed dispatch query keeps the last known state, so given now, a state read more
+        than OCTOPUS_SMART_STALE_SECONDS before it is None: a stale SMART_CONTROL_NOT_AVAILABLE must not count as
+        watching a smart charge that ran meanwhile.
+
+        The Octopus Energy integration has a sensor of its own for it, named after the dispatching sensor:
+        binary_sensor.octopus_energy_<device_id>_intelligent_dispatching has sensor.octopus_energy_<device_id>_intelligent_state
+        (the integration's "Current State" sensor), and binary_sensor.octopus_energy_intelligent_dispatching has
+        sensor.octopus_energy_intelligent_state.
+        """
+        if not entity_id or not isinstance(entity_id, str) or entity_id.startswith("re:"):
+            return None
+        state = self.get_state_wrapper(entity_id=entity_id, attribute="current_state")
+        if state and now is not None:
+            read_at = self.get_state_wrapper(entity_id=entity_id, attribute="current_state_time")
+            if read_at:
+                try:
+                    if (now - strptime_aware(read_at, TIME_FORMAT)).total_seconds() > OCTOPUS_SMART_STALE_SECONDS:
+                        return None
+                except (ValueError, TypeError):
+                    return None
+        if not state:
+            match = re.match(r"^binary_sensor\.(octopus_energy(?:_.+)?)_intelligent_dispatching$", entity_id)
+            if match:
+                state = self.get_state_wrapper(entity_id="sensor.{}_intelligent_state".format(match.group(1)))
+        if not isinstance(state, str) or state.upper() not in OCTOPUS_SMART_WATCHED_STATES:
+            return None
+        return state.upper()
+
+    def octopus_smart_merge(self, spans):
+        """
+        The stretches of time the Smart Control state was watched for, as sorted [start, end] epoch seconds, with any
+        two closer than OCTOPUS_SMART_BRIDGE_SECONDS joined into one.
+        """
+        merged = []
+        for start, end in sorted(spans):
+            if merged and start - merged[-1][1] <= OCTOPUS_SMART_BRIDGE_SECONDS:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        return merged
+
+    def octopus_smart_record(self, car_n, entity_id, now):
+        """
+        Add a reading of Octopus's Smart Control state for car_n at now to octopus_smart_seen, which holds per car:
+        - charging: the half hours a reading showed a smart charge in progress in;
+        - seen: the stretches of time the state was watched for (see octopus_smart_merge()).
+        Called every cycle and from the 15 second poll.
+
+        Completed dispatches arrive an hour or more after they ran, so the state has to be recorded as it happens for
+        octopus_smart_control_ran() to judge them. Kept for OCTOPUS_SMART_KEEP_DAYS, longer than Octopus lists them for.
+
+        :return: True when this reading is the first to show a smart charge in its half hour, so it is worth saving now
+        """
+        state = self.octopus_smart_state(entity_id, now)
+        if state is None:
             return False
-        if end_minutes <= self.minutes_now:
-            return True
-        return not location or location == "AT_HOME"
+        when = int(now.timestamp())
+        record = self.octopus_smart_seen.setdefault(car_n, {"charging": set(), "seen": []})
+        started = False
+        if state == OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS:
+            period = self.octopus_smart_period(now)
+            started = period not in record["charging"]
+            record["charging"].add(period)
+        oldest = when - OCTOPUS_SMART_KEEP_DAYS * 24 * 60 * 60
+        record["charging"] = {period for period in record["charging"] if period >= oldest}
+        record["seen"] = [span for span in self.octopus_smart_merge(record["seen"] + [[when, when]]) if span[1] >= oldest]
+        return started
+
+    def octopus_smart_poll(self, now=None):
+        """
+        Called from the 15 second loop between plan cycles: read each car's Smart Control state into
+        octopus_smart_seen (see octopus_smart_record()), so a short smart charge between two cycles is not missed.
+        A smart charge seen in a new half hour is saved at once, not at the next cycle, so a restart cannot lose it.
+        """
+        now = now if now is not None else datetime.now(timezone.utc)
+        started = False
+        for car_n, entity_id in self.octopus_smart_entities.items():
+            started |= self.octopus_smart_record(car_n, entity_id, now)
+        if started:
+            self.octopus_smart_save()
+
+    def octopus_smart_control_ran(self, car_n, start_minutes, end_minutes):
+        """
+        Whether Octopus's Smart Control was running a charge for car_n in a past dispatch: True when it showed
+        SMART_CONTROL_IN_PROGRESS in any half hour the dispatch touches; False when it did not, and the state was
+        watched for all of the dispatch bar OCTOPUS_SMART_UNSEEN_SECONDS; and None otherwise, when there is no evidence
+        either way (Predbat not running for part of it, no state sensor).
+
+        :param car_n: Car the dispatch belongs to
+        :param start_minutes: Dispatch start in minutes from midnight
+        :param end_minutes: Dispatch end in minutes from midnight
+        """
+        record = self.octopus_smart_seen.get(car_n)
+        if not record or self.midnight_utc is None or end_minutes <= start_minutes:
+            return None
+        start = self.midnight_utc + timedelta(minutes=start_minutes)
+        start_ts = start.timestamp()
+        end_ts = (self.midnight_utc + timedelta(minutes=end_minutes)).timestamp()
+        period = self.octopus_smart_period(start)
+        while period < end_ts:
+            if period in record["charging"]:
+                return True
+            period += OCTOPUS_SMART_PERIOD_SECONDS
+        watched = sum(max(0, min(span_end, end_ts) - max(span_start, start_ts)) for span_start, span_end in record["seen"])
+        # Some of it must have been watched: a dispatch no longer than the allowance is otherwise "watched" from nothing
+        return False if watched > 0 and end_ts - start_ts - watched <= OCTOPUS_SMART_UNSEEN_SECONDS else None
+
+    def octopus_smart_state_saved(self):
+        """
+        octopus_smart_seen in a form storage can hold: per car, the half hours a smart charge was seen in and the
+        stretches of time the state was watched for, oldest first.
+        """
+        return {str(car_n): {"charging": sorted(record["charging"]), "seen": [list(span) for span in record["seen"]]} for car_n, record in sorted(self.octopus_smart_seen.items()) if record["charging"] or record["seen"]}
+
+    def octopus_smart_save(self):
+        """
+        Save octopus_smart_seen to storage when it has changed since the last save, so a restart does not forget
+        which half hours Smart Control ran a charge in before Octopus lists them as completed.
+        """
+        state = self.octopus_smart_state_saved()
+        if state == self.octopus_smart_saved:
+            return
+        storage = self.components.get_component("storage") if self.components else None
+        if not storage:
+            return
+        try:
+            expiry = datetime.now(timezone.utc) + timedelta(days=OCTOPUS_SMART_KEEP_DAYS)
+            if run_async(storage.save("predbat", "octopus_smart_control", {"cars": state}, format="json", expiry=expiry)):
+                self.octopus_smart_saved = state
+            else:
+                self.log("Warn: Octopus Intelligent: failed to save the record of the Smart Control state")
+        except Exception as e:
+            self.log("Warn: Octopus Intelligent: failed to save the record of the Smart Control state: {}".format(e))
+
+    def octopus_smart_load(self):
+        """
+        Restore octopus_smart_seen, saved by octopus_smart_save(), at start up.
+        """
+        storage = self.components.get_component("storage") if self.components else None
+        if not storage:
+            return
+        try:
+            data = run_async(storage.load("predbat", "octopus_smart_control"))
+        except Exception as e:
+            self.log("Warn: Octopus Intelligent: failed to load the record of the Smart Control state: {}".format(e))
+            return
+        cars = data.get("cars") if isinstance(data, dict) else None
+        if not isinstance(cars, dict):
+            return
+        for key, entry in cars.items():
+            try:
+                car_n = int(key)
+                charging = {int(period) for period in entry.get("charging", [])}
+                seen = [[int(start), int(end)] for start, end in entry.get("seen", [])]
+            except (ValueError, TypeError, AttributeError):
+                continue
+            if charging or seen:
+                record = self.octopus_smart_seen.setdefault(car_n, {"charging": set(), "seen": []})
+                record["charging"] |= charging
+                record["seen"] = self.octopus_smart_merge(record["seen"] + seen)
+        self.octopus_smart_saved = self.octopus_smart_state_saved()
 
     def dispatch_too_short(self, car_n, start_minutes, end_minutes):
         """
@@ -5304,7 +5515,8 @@ class Octopus:
 
                 # Off-peak eligibility (source, location and the completed-dispatch exemption for
                 # issue #4946) is shared with load_octopus_slots() so the two cap counters agree.
-                if self.dispatch_billed_off_peak(slot_car, source, location, dispatch_start, dispatch_end, held):
+                refusal = self.dispatch_off_peak_refusal(slot_car, source, location, dispatch_start, dispatch_end, held)
+                if refusal is None:
                     # Round slots to 30 minute boundary
                     # Floor the start (round down) and ceiling the end (round up)
                     # This ensures any partial overlap with a 30-min slot marks the entire slot as off-peak
@@ -5370,12 +5582,18 @@ class Octopus:
                                     self.time_abs_str(start_minutes), self.time_abs_str(end_minutes), dp2(assumed_price), dp2(kwh), location, source, octopus_slot_low_rate
                                 )
                             )
-                elif slot_car == car_n and source not in OCTOPUS_MANUAL_DISPATCH_SOURCES and source != DISPATCH_SOURCE_CHARGER_SCHEDULE and not held and dispatch_start > -24 * 60 and self.dispatch_too_short(car_n, dispatch_start, dispatch_end):
+                elif slot_car == car_n and refusal == OFF_PEAK_REFUSED_SHORT and dispatch_start > -24 * 60:
                     # Only a dispatch Octopus bills off-peak can be turned down for being short; a charger's own
                     # schedule or a bump charge never was low rate, so this reason would mislead
                     slot_lines.append(
                         "Octopus: Intelligent slot at {}-{} is under {} minutes and car {} has not been seen charging in it, not treated as low rate".format(
                             self.time_abs_str(dispatch_start), self.time_abs_str(dispatch_end), OCTOPUS_SLOT_MIN_MINUTES, car_n
+                        )
+                    )
+                elif slot_car == car_n and refusal == OFF_PEAK_REFUSED_NOT_CHARGED and dispatch_start > -24 * 60:
+                    slot_lines.append(
+                        "Octopus: Intelligent slot at {}-{} is reported {} and Smart Control was not running a charge for car {} in it, so it was not charged at home: not treated as low rate".format(
+                            self.time_abs_str(dispatch_start), self.time_abs_str(dispatch_end), location, car_n
                         )
                     )
 
