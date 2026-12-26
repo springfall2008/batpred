@@ -2266,11 +2266,13 @@ def test_flexible_yaml_selection_profile_invalidation(my_predbat):
     my_predbat.args["house_load_additional_forecast"] = [item]
     my_predbat.fetch_additional_load_forecast(selected_flexible={"dishwasher": {"_selected_start_minutes": 600}})
     item.update(energy=2.0, duration=3.0, weighting="2,1")
-    set_additional_load_test_clock(my_predbat, 630)
+    my_predbat.args["plan_interval_minutes"] = 60
+    my_predbat.plan_interval_minutes = 60
+    set_additional_load_test_clock(my_predbat, 645)
     adjust, forecasts = my_predbat.fetch_additional_load_forecast()
     forecast = forecasts["dishwasher"]
     assert forecast["selection_locked"] and forecast["energy"] == 1.2 and forecast["duration"] == 2.0 and forecast["weighting"] is None, forecast
-    assert abs(sum(adjust.values()) / my_predbat.plan_interval_minutes - 0.9) < 0.0001, adjust
+    assert abs(sum(adjust.values()) / my_predbat.plan_interval_minutes - 1.2) < 0.0001, adjust
     return 0
 
 
