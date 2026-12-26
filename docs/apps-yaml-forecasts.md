@@ -369,6 +369,17 @@ For appliances where you know the total cycle energy, use **energy** in kWh. Pre
 
 With a 15-minute plan interval this adds 0.15kWh to each of the eight slots from 20:00 to 22:00, for a total of 1.2kWh.
 
+**Avoid counting the dishwasher twice.** If **load_today** includes the dishwasher, the historical or ML forecast may already include some of its usual consumption.
+If you forecast every cycle separately, add the dishwasher's daily kWh sensor to [**load_exclude_energy**](apps-yaml.md#excluding-other-loads) alongside **house_load_additional_forecast** in `apps.yaml`:
+
+```yaml
+  load_exclude_energy:
+    dishwasher: sensor.dishwasher_energy_today
+```
+
+Predbat then removes the measured energy from the history it uses for forecasting, even if you ran the dishwasher at a different time. The plan still adds 1.2kWh from 20:00 to 22:00.
+If you're only adding an extra cycle on top of your usual use, leave the usual cycles in the history.
+
 For advanced cases, use **slot_energy** when you want to set the kWh for each Predbat plan slot directly:
 
 ```yaml
