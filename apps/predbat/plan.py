@@ -828,9 +828,10 @@ class Plan:
         outside the fixed off-peak window, where a dispatch never changes the rate. Only a withdrawal the
         incumbent charges in counts, so a dispatch that is merely re-planned elsewhere does not cost the plan
         its hysteresis. The minutes count from midnight, so last cycle's are moved onto this cycle's midnight
-        first. With save False (compare.py) nothing is compared and the state is not advanced.
+        first. With save False (compare.py), or on a cycle whose import rates did not load (so no minute is marked
+        at all), nothing is compared and the state is not advanced.
         """
-        if not save:
+        if not save or not self.rate_import:
             return False
         current = {minute for minute, marked in (self.io_adjusted or {}).items() if marked}
         previous = self.io_dispatch_minutes_prev

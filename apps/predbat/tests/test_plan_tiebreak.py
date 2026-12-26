@@ -123,11 +123,12 @@ def _forced_replace_tests(my_predbat, failures):
 
 def _withdrawn_dispatch_tests(my_predbat, failures):
     """io_dispatch_withdrawn_update: a dispatch the supplier withdraws from under a charge the plan holds forces the next replan."""
-    saved = {name: getattr(my_predbat, name) for name in ("io_adjusted", "io_dispatch_minutes_prev", "plan_replace_forced", "plan_valid", "minutes_now", "midnight_utc", "charge_window_best", "charge_limit_best")}
+    saved = {name: getattr(my_predbat, name) for name in ("io_adjusted", "rate_import", "io_dispatch_minutes_prev", "plan_replace_forced", "plan_valid", "minutes_now", "midnight_utc", "charge_window_best", "charge_limit_best")}
 
-    def cycle(minutes_now, dispatch, save=True):
-        """One fetch at minutes_now with the dispatch minutes given as (start, end) runs."""
+    def cycle(minutes_now, dispatch, save=True, rates=True):
+        """One fetch at minutes_now with the dispatch minutes given as (start, end) runs, and no import rates if rates is False."""
         my_predbat.minutes_now = minutes_now
+        my_predbat.rate_import = {minute: 39.05 for minute in range(0, 2880)} if rates else {}
         my_predbat.io_adjusted = {minute: True for start, end in dispatch for minute in range(start, end)}
         return my_predbat.io_dispatch_withdrawn_update(save=save)
 
@@ -181,6 +182,14 @@ def _withdrawn_dispatch_tests(my_predbat, failures):
         remembered = my_predbat.io_dispatch_minutes_prev
         _check(cycle(898, [(870, 900)], save=False) is False and not my_predbat.plan_replace_forced and my_predbat.io_dispatch_minutes_prev is remembered, "a comparison run leaves the state alone", failures)
         _check(cycle(898, [(870, 900)]) is True and my_predbat.plan_replace_forced, "and the live cycle after it still sees the withdrawal", failures)
+
+        # A cycle whose import rates did not load marks no dispatch at all, which is not a withdrawal (#6813)
+        restart([{"start": 870, "end": 930}], [10.0])
+        cycle(885, [(870, 930)])
+        _check(cycle(890, [], rates=False) is False and not my_predbat.plan_replace_forced, "a cycle with no import rates is not read as a withdrawal", failures)
+        _check(cycle(895, [(870, 930)]) is False and not my_predbat.plan_replace_forced, "the dispatch still listed once the rates return does not force a replan", failures)
+        cycle(895, [], rates=False)
+        _check(cycle(898, [(870, 900)]) is True and my_predbat.plan_replace_forced, "a dispatch shortened while the rates were missing is seen once they return", failures)
 
         # Over midnight the minutes are counted from a new midnight: 06:00-06:30 was 1800-1830 and is now 360-390
         midnight = my_predbat.midnight_utc
