@@ -451,7 +451,7 @@ The Discovery view shows the catalogue of inverters, meters and other devices Pr
 
 #### Browse View
 
-The Browse view gives a simple file system browser to enable you to view any of the configuration, output and code files in the directory that Predbat is installed in.
+The Browse view gives a simple file system browser to enable you to view any of the configuration, output and code files in the directory that Predbat is installed in. In the modern interface the folder list starts closed on a phone; the button beside the path opens it.
 
 You can navigate around subfolders and view files, but not make any changes using the Browse view.
 

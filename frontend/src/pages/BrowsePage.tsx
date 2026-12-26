@@ -132,7 +132,7 @@ export default function BrowsePage() {
 
       {error && <div className="browse-page-error" role="alert">Unable to load files: {error}</div>}
 
-      <div ref={managerRef}>
+      <div ref={managerRef} className="browse-manager">
       <FileManager
         files={files}
         isLoading={loading}
@@ -142,6 +142,7 @@ export default function BrowsePage() {
         fontFamily="inherit"
         className="browse-file-manager"
         collapsibleNav
+        defaultNavExpanded={!window.matchMedia('(max-width: 680px)').matches}
         enableFilePreview
         filePreviewComponent={(file) => <FilePreview key={file.path} file={file} />}
         onFolderChange={changeFolder}

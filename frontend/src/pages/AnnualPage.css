@@ -75,7 +75,7 @@
 
 @media (max-width: 700px) {
   .annual-header nav { width: 100%; }
-  .annual-header nav a { flex: 1; }
+  .annual-header nav a { flex: 1; padding-inline: 0.5rem; }
   .annual-field { grid-template-columns: minmax(0, 1fr) minmax(0, 9rem); }
   .annual-field:has(> select) { grid-template-columns: minmax(0, 1fr); }
   .annual-actions .button { flex: 1 1 auto; }

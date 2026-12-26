@@ -39,6 +39,8 @@
   font-size: 0.8rem;
 }
 
+.browse-manager { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+
 .browse-file-manager {
   /* Fill the space under the header instead of guessing its height. */
   flex: 1 1 0;
@@ -108,6 +110,10 @@
   .app-content > main:has(> .browse-page) {
     padding: 1rem 0.75rem;
   }
+
+  /* Room for the names when the folder list is opened; the library sets its width inline */
+  .browse-file-manager .navigation-pane.open { width: 45% !important; }
+  .browse-file-manager .navigation-pane.open ~ .folders-preview { width: 55% !important; }
 
   .browse-file-manager .files.list .files-header {
     display: grid;
