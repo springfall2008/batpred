@@ -6283,7 +6283,7 @@ chart.render();
 
         try:
             loaded = pyyaml.safe_load(text)
-        except pyyaml.YAMLError:
+        except (pyyaml.YAMLError, ValueError):  # ValueError: a date that does not exist, such as 2026-02-30
             return text
         return text if isinstance(loaded, (str, dict, list)) else DoubleQuotedScalarString(text)
 

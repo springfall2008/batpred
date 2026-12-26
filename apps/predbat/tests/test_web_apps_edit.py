@@ -854,6 +854,7 @@ def run_web_apps_edit_tests(my_predbat):
             ({"soc_max": "sensor.gone"}, "soc_max", "9.5", "entity", 9.5),
             ({"solcast_sites": [2211]}, "solcast_sites[0]", "0123", "numerical", ["0123"]),
             ({"web_password": "old"}, "web_password", "1234", "string", "1234"),
+            ({"web_password": "old"}, "web_password", "2026-02-30", "string", "2026-02-30"),
             ({"car_charging_planned_response": ["maybe"]}, "car_charging_planned_response[0]", "yes", "string", ["yes"]),
             ({"battery_charge_power_curve": {99: "fast", 98: 0.5}}, "battery_charge_power_curve.99", None, "delete", {98: 0.5}),
             ({"battery_temperature_charge_curve": {-10: "cold", 5: 0.5}}, "battery_temperature_charge_curve.-10", "0.2", "string", {-10: 0.2, 5: 0.5}),
