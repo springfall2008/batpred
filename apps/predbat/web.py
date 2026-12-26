@@ -6544,12 +6544,15 @@ chart.render();
         # Same entries, with the same string ids, as the comparison itself ran on (#5472)
         compare_list, problems = check_compare_list(self.get_arg("compare_list", []))
         tariffs = []
+        failed_run = False
         for configured in compare_list:
             tariff_id = configured["id"]
             result = self.base.comparison.get_comparison(tariff_id) if self.base.comparison else {}
             metric_history = {}
             cost_at_1am = {}
             entity_id = result.get("entity_id")
+            # Published without figures: the comparison ran, but this tariff failed
+            failed_run = failed_run or bool(entity_id and "metric" not in result)
             if entity_id:
                 entity_history = self.get_history_wrapper(entity_id, 28, required=False)
                 metric_history = history_attribute(entity_history, state_key="metric", attributes=True, daily=True, pounds=True)
@@ -6569,9 +6572,9 @@ chart.render();
                     "id": tariff_id,
                     "name": configured["name"],
                     "date": date,
-                    "true_cost": dp2(result.get("metric", 0) / 100) if result else None,
-                    "cost": dp2(result.get("cost", 0) / 100) if result else None,
-                    "cost10": dp2(result.get("cost10", 0) / 100) if result else None,
+                    "true_cost": dp2(result["metric"] / 100) if "metric" in result else None,
+                    "cost": dp2(result["cost"] / 100) if "cost" in result else None,
+                    "cost10": dp2(result["cost10"] / 100) if "cost10" in result else None,
                     "average7": dp2(average / 100) if average is not None else None,
                     "average_days": average_days,
                     "export_kwh": result.get("export_kwh"),
@@ -6590,7 +6593,8 @@ chart.render();
         return {
             "active": self.get_arg("compare_active", False),
             "configured": bool(tariffs),
-            "ready": any(tariff["date"] for tariff in tariffs),
+            # A failed tariff has no date, but it and its history are still shown when every tariff failed
+            "ready": failed_run or any(tariff["date"] for tariff in tariffs),
             "generated_at": self.now_utc.strftime(TIME_FORMAT),
             "currency_symbol": self.currency_symbols[0],
             "currency_code": self.currency_code,
