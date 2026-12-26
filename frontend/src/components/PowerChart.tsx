@@ -10,16 +10,16 @@ import {
   PointElement,
   Tooltip,
   type ChartConfiguration,
-  type ChartDataset,
-  type Plugin
+  type ChartDataset
 } from 'chart.js'
 
 import type { PowerChartData } from '../types/charts'
+import { chartPlanOverlay } from '../utils/chartPlanOverlay'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import type { Plan } from '../types/plan'
 import { useStoredState } from '../hooks/useStoredState'
 import { formatPlanAction, pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
-import { cumulativeEnergyToPower, getPowerChartWindow, gridPowerPeaks } from '../utils/powerChart'
+import { clippedSolar, cumulativeEnergyToPower, getPowerChartWindow, gridPowerPeaks } from '../utils/powerChart'
 
 import './BatteryChart.css'
 
@@ -30,7 +30,7 @@ type PowerChartProps = {
   plan: Plan
 }
 
-type PowerSeriesKey = 'battery' | 'solar' | 'grid' | 'load' | 'iboost'
+type PowerSeriesKey = 'battery' | 'solar' | 'clipped' | 'grid' | 'load' | 'iboost'
 
 type PowerLegendItem = {
   key: PowerSeriesKey
@@ -43,6 +43,11 @@ const legendItems: PowerLegendItem[] = [
     key: 'solar',
     label: 'Solar generation',
     colour: 'var(--color-flow-solar)'
+  },
+  {
+    key: 'clipped',
+    label: 'Solar after clipping',
+    colour: '#c2410c'
   },
   {
     key: 'load',
@@ -87,76 +92,15 @@ function maximum(points: ChartPoint[]): number | null {
   return points.length ? Math.max(...points.map((point) => point.y)) : null
 }
 
-function makePowerOverlayPlugin(
-  plan: Plan,
-  start: number,
-  end: number,
-  now: number,
-  nowColour: string,
-  zeroColour: string
-): Plugin<'line'> {
-  return {
-    id: 'predbat-power-overlays',
-    beforeDatasetsDraw(chart) {
-      const { ctx, chartArea, scales } = chart
-      const nowPixel = scales.x.getPixelForValue(now)
-
-      ctx.save()
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.07)'
-      ctx.fillRect(chartArea.left, chartArea.top, nowPixel - chartArea.left, chartArea.bottom - chartArea.top)
-
-      plan.rows.forEach((row, index) => {
-        const rowStart = Date.parse(row.time)
-        const nextStart = plan.rows[index + 1] ? Date.parse(plan.rows[index + 1].time) : rowStart + 30 * 60 * 1000
-        const bandStart = Math.max(rowStart, start)
-        const bandEnd = Math.min(nextStart, end)
-        const state = row.state.toLowerCase()
-
-        if (bandEnd <= bandStart || (!state.includes('chrg') && !state.includes('charge') && !state.includes('exp'))) {
-          return
-        }
-
-        ctx.fillStyle = state.includes('exp') ? 'rgba(124, 58, 237, 0.08)' : 'rgba(37, 99, 235, 0.08)'
-        const left = scales.x.getPixelForValue(bandStart)
-        const right = scales.x.getPixelForValue(bandEnd)
-        ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top)
-      })
-      ctx.restore()
-    },
-    afterDatasetsDraw(chart) {
-      const { ctx, chartArea, scales } = chart
-      const zero = scales.y.getPixelForValue(0)
-      const nowPixel = scales.x.getPixelForValue(now)
-
-      ctx.save()
-      ctx.strokeStyle = zeroColour
-      ctx.lineWidth = 1.5
-      ctx.beginPath()
-      ctx.moveTo(chartArea.left, zero)
-      ctx.lineTo(chartArea.right, zero)
-      ctx.stroke()
-
-      ctx.strokeStyle = nowColour
-      ctx.setLineDash([5, 4])
-      ctx.beginPath()
-      ctx.moveTo(nowPixel, chartArea.top)
-      ctx.lineTo(nowPixel, chartArea.bottom)
-      ctx.stroke()
-      ctx.setLineDash([])
-      ctx.fillStyle = nowColour
-      ctx.font = '600 11px sans-serif'
-      ctx.fillText('Now', nowPixel + 5, chartArea.top + 13)
-      ctx.restore()
-    }
-  }
-}
-
 function powerDirection(key: PowerSeriesKey, value: number): string {
   if (key === 'battery') {
     return value < 0 ? 'charging' : value > 0 ? 'discharging' : 'idle'
   }
   if (key === 'grid') {
     return value > 0 ? 'importing' : value < 0 ? 'exporting' : 'idle'
+  }
+  if (key === 'clipped') {
+    return 'left after clipping'
   }
   if (key === 'solar') {
     return 'generating'
@@ -167,27 +111,34 @@ function powerDirection(key: PowerSeriesKey, value: number): string {
   return 'water heating'
 }
 
-/** Render Predbat's optimised power forecast with explicit flow direction. */
+/** Render today's actual power and Predbat's optimised forecast with explicit flow direction. */
 export default function PowerChart({ data, plan }: PowerChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [forecastHours, setForecastHours] = useStoredState<number>('predbat-chart-power-range', 24, [12, 24, 48])
   const themeRevision = useThemeRevision()
   const generatedAt = Date.parse(data.generated_at)
+  const actual = useMemo(() => ({
+    battery: toChartPoints(data.actual?.battery ?? {}),
+    solar: toChartPoints(data.actual?.solar ?? {}),
+    grid: toChartPoints(data.actual?.grid ?? {}),
+    load: toChartPoints(data.actual?.load ?? {})
+  }), [data.actual])
+  const hasActual = Object.values(actual).some((series) => series.length > 0)
   const window = useMemo(
-    () => getPowerChartWindow(data.generated_at, forecastHours),
-    [data.generated_at, forecastHours]
+    () => getPowerChartWindow(data.generated_at, forecastHours, Object.values(actual)),
+    [data.generated_at, forecastHours, actual]
   )
 
   const points = useMemo(() => ({
     battery: pointsInWindow(toChartPoints(data.series.battery), window),
     solar: pointsInWindow(toChartPoints(data.series.solar), window),
+    clipped: pointsInWindow(toChartPoints(clippedSolar(data.series)), window),
     grid: pointsInWindow(toChartPoints(data.series.grid), window),
     load: pointsInWindow(toChartPoints(data.series.load), window),
     iboost: pointsInWindow(cumulativeEnergyToPower(data.series.iboost_energy), window)
   }), [data.series, window])
-  const hasIBoost = points.iboost.some((point) => point.y > 0)
+  const visibleItems = useMemo(() => legendItems.filter((item) => (item.key !== 'iboost' || points.iboost.some((point) => point.y > 0)) && (item.key !== 'clipped' || points.clipped.length > 0)), [points])
   const gridPeaks = gridPowerPeaks(points.grid)
-
 
   useEffect(() => {
     if (!canvasRef.current) {
@@ -197,6 +148,7 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
     const styles = getComputedStyle(document.documentElement)
     const colours: Record<PowerSeriesKey, string> = {
       solar: styles.getPropertyValue('--color-flow-solar').trim() || '#f59e0b',
+      clipped: '#c2410c',
       load: styles.getPropertyValue('--color-flow-home').trim() || '#16a34a',
       battery: styles.getPropertyValue('--color-flow-battery').trim() || '#2563eb',
       grid: styles.getPropertyValue('--color-flow-grid').trim() || '#6b7280',
@@ -205,13 +157,16 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
     const textColour = styles.getPropertyValue('--color-text-secondary').trim() || '#4b5563'
     const gridColour = styles.getPropertyValue('--color-border').trim() || '#e5e7eb'
     const nowColour = styles.getPropertyValue('--color-warning').trim() || '#f59e0b'
-    const visibleItems = legendItems.filter((item) => item.key !== 'iboost' || hasIBoost)
 
-    const datasets: ChartDataset<'line', ChartPoint[]>[] = visibleItems.map((item) => ({
-      label: item.label,
-      data: item.key === 'grid'
-        ? points.grid.map((point) => ({ ...point, y: -point.y }))
-        : points[item.key],
+    // Each actual line leads into its forecast in the same colour; the shading before now tells them apart
+    const lines = visibleItems.flatMap((item) => {
+      const measured = item.key === 'clipped' || item.key === 'iboost' ? [] : actual[item.key]
+      const forecast = { item, label: hasActual ? `${item.label} forecast` : item.label, data: points[item.key] }
+      return measured.length ? [{ item, label: item.label, data: measured }, forecast] : [forecast]
+    })
+    const datasets: ChartDataset<'line', ChartPoint[]>[] = lines.map(({ item, label, data }) => ({
+      label,
+      data: item.key === 'grid' ? data.map((point) => ({ ...point, y: -point.y })) : data,
       borderColor: colours[item.key],
       backgroundColor: colours[item.key],
       borderWidth: item.key === 'solar' || item.key === 'load' ? 3 : 2,
@@ -222,7 +177,7 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
     const configuration: ChartConfiguration<'line', ChartPoint[]> = {
       type: 'line',
       data: { datasets },
-      plugins: [makePowerOverlayPlugin(plan, window.start, window.end, generatedAt, nowColour, textColour)],
+      plugins: chartPlanOverlay(plan, { ...window, now: generatedAt, nowColour, zeroColour: textColour }),
       options: {
         animation: false,
         responsive: true,
@@ -272,7 +227,7 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
                 }, plan.timezone)
               },
               label(item) {
-                const key = visibleItems[item.datasetIndex]?.key ?? 'load'
+                const key = lines[item.datasetIndex]?.item.key ?? 'load'
                 const value = Number(item.parsed.y)
                 return `${item.dataset.label}: ${Math.abs(value).toFixed(2)} kW · ${powerDirection(key, value)}`
               },
@@ -289,14 +244,14 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
 
     const chart = new Chart(canvasRef.current, configuration)
     return () => chart.destroy()
-  }, [data, generatedAt, hasIBoost, plan, points, themeRevision, window])
+  }, [actual, generatedAt, hasActual, plan, points, themeRevision, visibleItems, window])
 
   return (
     <section className="battery-chart-card" aria-labelledby="power-chart-heading">
       <div className="battery-chart-header">
         <div>
           <h2 id="power-chart-heading">Power</h2>
-          <p>Predbat's optimised forecast for generation, demand and energy flow.</p>
+          <p>{hasActual ? "Actual power since midnight, then Predbat's optimised forecast." : "Predbat's optimised forecast for generation, demand and energy flow."}</p>
         </div>
 
         <div className="battery-chart-range" aria-label="Forecast range">
@@ -315,20 +270,18 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
       </div>
 
       <div className="battery-chart-summary">
-        <div><span>Peak solar</span><strong>{formatPower(maximum(points.solar))}</strong></div>
-        <div><span>Peak home demand</span><strong>{formatPower(maximum(points.load))}</strong></div>
-        <div><span>Peak grid import</span><strong>{formatPower(gridPeaks.import)}</strong></div>
-        <div><span>Peak grid export</span><strong>{formatPower(gridPeaks.export)}</strong></div>
+        <div><span>Peak solar</span><strong>{formatPower(maximum(points.solar))}</strong><small>Forecast</small></div>
+        <div><span>Peak home demand</span><strong>{formatPower(maximum(points.load))}</strong><small>Forecast</small></div>
+        <div><span>Peak grid import</span><strong>{formatPower(gridPeaks.import)}</strong><small>Forecast</small></div>
+        <div><span>Peak grid export</span><strong>{formatPower(gridPeaks.export)}</strong><small>Forecast</small></div>
       </div>
 
       <div className="battery-chart-legend" aria-label="Chart series">
-        {legendItems
-          .filter((item) => item.key !== 'iboost' || hasIBoost)
-          .map((item) => <PowerLegendItem item={item} key={item.key} />)}
+        {visibleItems.map((item) => <PowerLegendItem item={item} key={item.key} />)}
       </div>
 
       <div className="battery-chart-canvas">
-        <canvas ref={canvasRef} role="img" aria-label="Predicted solar, home, battery and grid power" />
+        <canvas ref={canvasRef} role="img" aria-label={`${hasActual ? 'Actual and predicted' : 'Predicted'} solar, home, battery and grid power`} />
       </div>
 
       <div className="battery-chart-band-key" aria-label="Plan action shading">

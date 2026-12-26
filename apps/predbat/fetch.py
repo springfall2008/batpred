@@ -44,6 +44,8 @@ from utils import (
 )
 from battery_rate_grid import clean_rate_grid_samples, combine_rate_grid, fit_rate_grid, manual_rate_grid, merge_rate_grid_samples, rate_grid_table
 from battery_curve import charge_day
+from car_bindings import hand_wired_note
+from heating_load import normalise_setting
 from const import (
     MINUTE_WATT,
     PREDICT_STEP,
@@ -82,6 +84,7 @@ from const import (
 )
 from predbat_metrics import metrics
 from futurerate import FutureRate
+from rate_band import RateBand
 from axle import fetch_axle_sessions, load_axle_slot, fetch_axle_active
 
 import ast
@@ -93,6 +96,9 @@ import re
 BATTERY_TEMPERATURE_HISTORY_DAYS = 2
 # A battery temperature history reading exactly 0 for this long is taken as a dead sensor (GH#6193)
 BATTERY_TEMPERATURE_STUCK_MINUTES = 24 * 60
+
+# The settings that say a car is there to plan for (Fetch.count_wired_car())
+CAR_WIRING_SETTINGS = ("car_charging_planned", "car_charging_now", "octopus_intelligent_slot")
 
 # Car state that changes at run time and that the plan reads (the rest is configuration, which a debug yaml holds)
 REPLAY_CAR_FIELDS = (
@@ -279,19 +285,27 @@ class Fetch:
             return 1.0
         return (24 * 60 - minutes_now) / (24 * 60)
 
-    def inday_adjustment_at(self, minute_absolute, scale_today):
+    def inday_adjustment_at(self, minute_absolute, scale_today, carry=0.0, minutes_now=0):
         """
         In-day load adjustment factor to apply at a given minute from midnight today.
 
-        Today keeps the factor in full. Tomorrow it decays on exactly the curve load_today_comparison() will
-        use when it seeds tomorrow's factor from today's final value, so the plan agrees with what Predbat
-        will actually apply a few hours later - resetting to 1.0 at midnight instead left tonight's overnight
-        charge sized against a forecast Predbat was about to correct (batpred#4732). Beyond tomorrow there is
-        no measurement left to carry and the factor is neutral.
+        Today's factor blends what today has measured with what yesterday left behind. carry is yesterday's part
+        (its final factor less 1, before any limit), and it fades: a slot later today only gets the weight yesterday will still have
+        when that slot arrives, not the weight it has at minutes_now. The measured part applies to today in full.
+
+        Tomorrow the factor decays on exactly the curve load_today_comparison() will use when it seeds tomorrow's
+        factor from today's final value, so the plan agrees with what Predbat will actually apply a few hours
+        later - resetting to 1.0 at midnight instead left tonight's overnight charge sized against a forecast
+        Predbat was about to correct (batpred#4732). It starts from the factor now, not the faded one at the end
+        of today: carrying the faded one into tomorrow was tried and was no better. Beyond tomorrow there is no
+        measurement left to carry and the factor is neutral.
         """
         day_offset = minute_absolute // (24 * 60)
         if day_offset <= 0:
-            return scale_today
+            if not carry:
+                return scale_today
+            faded = scale_today + carry * (self.inday_yesterday_weight(minute_absolute) - self.inday_yesterday_weight(minutes_now))
+            return min(max(faded, 0.5), 2.0)
         if day_offset > 1:
             return 1.0
         return 1.0 + (scale_today - 1.0) * self.inday_yesterday_weight(minute_absolute % (24 * 60))
@@ -314,9 +328,12 @@ class Fetch:
         flip=False,
         load_adjust=None,
         load_baseline=None,
+        scale_today_carry=0.0,
     ):
         """
         Create cached step data for historical array
+
+        scale_today_carry is the part of scale_today that came from yesterday, which fades through today
         """
         if load_baseline is None:
             load_baseline = {}
@@ -337,7 +354,7 @@ class Fetch:
 
             # Carry the in-day adjustment over midnight on the decay curve load_today_comparison() will
             # apply tomorrow, rather than resetting it to 1.0 (batpred#4732)
-            scale_slot = self.inday_adjustment_at(minute_absolute, scale_today)
+            scale_slot = self.inday_adjustment_at(minute_absolute, scale_today, scale_today_carry, minutes_now)
 
             if type_load and not forward:
                 if self.load_forecast_only:
@@ -1552,10 +1569,11 @@ class Fetch:
                 return None if value is None else repr(float(value))
 
             self.log(
-                "Replay input: state soc_kw {} soc_max {} inday {} cost_today {} load_today {} import_today {} export_today {} pv_today {} charge_rate_now {} discharge_rate_now {} battery_temperature {} iboost_today {} load_forecast_only {}".format(
+                "Replay input: state soc_kw {} soc_max {} inday {} inday_carry {} cost_today {} load_today {} import_today {} export_today {} pv_today {} charge_rate_now {} discharge_rate_now {} battery_temperature {} iboost_today {} load_forecast_only {}".format(
                     exact(self.soc_kw),
                     exact(self.soc_max),
                     exact(self.load_inday_adjustment),
+                    exact(self.load_inday_carry),
                     exact(self.cost_today_sofar),
                     exact(self.load_minutes_now),
                     exact(self.import_today_now),
@@ -1653,7 +1671,7 @@ class Fetch:
             self.spot_rates_warned.add(key)
             self.log(message)
 
-    def fetch_spot_rates(self, entity_id):
+    def fetch_spot_rates(self, entity_id, band_out=None):
         """
         Fetch generic spot energy rates (import or export) from a Home Assistant sensor.
 
@@ -1670,7 +1688,11 @@ class Fetch:
         - from / to / rate           - rate is already in pence/cents, no scaling
         - valid_from / valid_to / value_inc_vat - already in pence/cents, no scaling
 
+        A slot may also carry low / high keys, in the same units as its price: the provider's own low and high
+        forecast for the slot. They are given to band_out when there is one (rate_band.py).
+
         :param entity_id: The entity_id of the sensor
+        :param band_out: optional RateBand, given the low/high range of any slots that carry one
         :return: dict of rate (pence/cents per kWh) keyed by minutes from midnight_utc, empty if nothing can be read
         """
         data_all = []
@@ -1693,6 +1715,8 @@ class Fetch:
         if data_all:
             rate_key, from_key, to_key, scale = rate_slot_keys(data_all[0])
             rate_data, _ = minute_data(data_all, self.forecast_days + 1, self.midnight_utc, rate_key, from_key, backwards=False, to_key=to_key, scale=scale)
+            if band_out is not None:
+                band_out.merge(RateBand.from_slots(data_all, self.forecast_days + 1, self.midnight_utc, rate_key, from_key, to_key, scale))
             if not rate_data:
                 self.spot_rates_warn_once(
                     "layout:" + str(entity_id),
@@ -1703,13 +1727,14 @@ class Fetch:
 
         return rate_data
 
-    def fetch_import_rates(self):
+    def fetch_import_rates(self, band_out=None):
         """
         Fetch the import rates from whichever rate source is configured.
 
         The rate source is the first of RATE_SOURCES that is set in apps.yaml, see rate_source(). Then the
         basic rates_import list is the fallback when that source gave no rates.
 
+        :param band_out: optional RateBand, given the low/high range the rate sensor's slots carry, if any
         :return: dict of import rates keyed by minutes from midnight_utc, empty if there are none
         """
         import_rates = {}
@@ -1725,14 +1750,14 @@ class Fetch:
             if "metric_spot_import" in self.args:
                 self.spot_rates_warn_once("both:import", "Warn: Both metric_octopus_import and metric_spot_import are set in apps.yaml, metric_octopus_import is used and metric_spot_import is ignored")
             entity_id = self.get_arg("metric_octopus_import", None, indirect=False)
-            import_rates = self.fetch_octopus_rates(entity_id, adjust_key="is_intelligent_adjusted", spot_arg="metric_spot_import")
+            import_rates = self.fetch_octopus_rates(entity_id, adjust_key="is_intelligent_adjusted", spot_arg="metric_spot_import", band_out=band_out)
             if not import_rates:
                 self.log("Error: metric_octopus_import is not set correctly in apps.yaml, or no energy rates can be read")
                 self.record_status(message="Error: metric_octopus_import not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
         elif source == "metric_spot_import":
             # Generic spot import rates (raw_today / raw_tomorrow), never seen by Agile / AgilePredict
             entity_id = self.get_arg("metric_spot_import", None, indirect=False)
-            import_rates = self.fetch_spot_rates(entity_id)
+            import_rates = self.fetch_spot_rates(entity_id, band_out=band_out)
             if not import_rates:
                 self.log("Error: metric_spot_import is not set correctly in apps.yaml, or no energy rates can be read")
                 self.record_status(message="Error: metric_spot_import not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
@@ -1761,13 +1786,14 @@ class Fetch:
 
         return import_rates
 
-    def fetch_export_rates(self):
+    def fetch_export_rates(self, band_out=None):
         """
         Fetch the export rates from whichever rate source is configured.
 
         The rate source is the first of RATE_SOURCES that is set in apps.yaml, see rate_source(). Then the
         basic rates_export list is the fallback when that source gave no rates.
 
+        :param band_out: optional RateBand, given the low/high range the rate sensor's slots carry, if any
         :return: dict of export rates keyed by minutes from midnight_utc, empty if there are none
         """
         export_rates = {}
@@ -1783,14 +1809,14 @@ class Fetch:
             if "metric_spot_export" in self.args:
                 self.spot_rates_warn_once("both:export", "Warn: Both metric_octopus_export and metric_spot_export are set in apps.yaml, metric_octopus_export is used and metric_spot_export is ignored")
             entity_id = self.get_arg("metric_octopus_export", None, indirect=False)
-            export_rates = self.fetch_octopus_rates(entity_id, spot_arg="metric_spot_export")
+            export_rates = self.fetch_octopus_rates(entity_id, spot_arg="metric_spot_export", band_out=band_out)
             if not export_rates:
                 self.log("Warning: metric_octopus_export is not set correctly in apps.yaml, or no energy rates can be read")
                 self.record_status(message="Error: metric_octopus_export not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
         elif source == "metric_spot_export":
             # Generic spot export rates (raw_today / raw_tomorrow), never seen by Agile / AgilePredict
             entity_id = self.get_arg("metric_spot_export", None, indirect=False)
-            export_rates = self.fetch_spot_rates(entity_id)
+            export_rates = self.fetch_spot_rates(entity_id, band_out=band_out)
             if not export_rates:
                 self.log("Warning: metric_spot_export is not set correctly in apps.yaml, or no energy rates can be read")
                 self.record_status(message="Error: metric_spot_export not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
@@ -1840,6 +1866,7 @@ class Fetch:
         self.low_rates = []
         self.low_rates_tariff = []
         self.high_export_rates = []
+        self.export_blocked_minutes = set()
         self.octopus_slots = [[] for _ in range(self.num_cars)]
         # The clock has advanced even if a missing load source aborts this fetch before the car slots.
         self.octopus_slots_planned = {}
@@ -1981,7 +2008,10 @@ class Fetch:
         m.data_age_days.set(self.load_minutes_age)
         m.data_age_required_days.set(max(self.max_days_previous - 1, 0))
 
-        import_rates = self.fetch_import_rates()
+        # The low/high range the rate sources give with their prices, if any (rate_band.py)
+        band_import = RateBand()
+        band_export = RateBand()
+        import_rates = self.fetch_import_rates(band_out=band_import)
 
         # Gas rates if set
         if "metric_octopus_gas" in self.args:
@@ -2045,7 +2075,7 @@ class Fetch:
                 self.update_pending = True
         octopus_surplus_changed = False
 
-        export_rates = self.fetch_export_rates()
+        export_rates = self.fetch_export_rates(band_out=band_export)
 
         # Fetch Axle sessions first so Octopus auto-join can skip saving sessions that overlap an Axle VPP session
         self.axle_sessions = fetch_axle_sessions(self)
@@ -2066,6 +2096,9 @@ class Fetch:
         self.future_energy_rates_import = PackedRates.pack(future_energy_rates_import)
         self.future_energy_rates_export = PackedRates.pack(future_energy_rates_export)
         del future_energy_rates_import, future_energy_rates_export
+        # The forecast only fills minutes the fetched rates have no price for, so only those take its range
+        band_import.merge(futurerate.band_import.without(import_rates))
+        band_export.merge(futurerate.band_export.without(export_rates))
 
         # Replicate and scan import rates
         if import_rates:
@@ -2168,6 +2201,9 @@ class Fetch:
             self.log("Warning: No export rate data provided")
             self.record_status(message="Error: No export rate data provided", had_errors=True)
         self.rate_export = export_rates
+        # Each range stays only on the minutes whose final rate is still the price it came with
+        self.rate_import_band = band_import.reconcile(self.rate_import, self.rate_import_replicated)
+        self.rate_export_band = band_export.reconcile(self.rate_export, self.rate_export_replicated)
         # Not for the tariff comparison, which fetches with save off and would log every tariff it tries
         if save:
             self.log_replay_rates()
@@ -2189,6 +2225,9 @@ class Fetch:
         if self.rate_export:
             lowest, highest = self.scan_export_windows(alt_rates=self.rate_import)
             self.log("High export rate found rates in range {}{} to {}{}, {} export candidate window(s) for the optimiser".format(lowest, curr, highest, curr, len(self.high_export_rates)))
+            # Not for the tariff comparison, which fetches with save off
+            if save:
+                self.log_export_blocked()
 
         # Find charging windows
         if self.rate_import:
@@ -2268,12 +2307,17 @@ class Fetch:
 
         if save:
             self.log_replay_load_forecast()
+            try:
+                self.publish_heating_adjustment()
+            except Exception as e:
+                self.log("Warn: Heating load: failed to publish the adjustment: {}".format(e))
 
         # Load today vs actual
         if self.load_minutes:
             self.load_inday_adjustment = self.load_today_comparison(self.load_minutes, self.load_forecast, self.car_charging_energy, self.import_today, self.minutes_now, save=save)
         else:
             self.load_inday_adjustment = 1.0
+            self.load_inday_carry = 0.0
 
         force_replan = dynamic_load_car_changed or octopus_surplus_changed or io_confirmed_changed
         # Compare on the change-detection signature, not the raw slots, so the per-cycle re-clocking
@@ -2433,6 +2477,17 @@ class Fetch:
                 return False
             return is_entity_id(value) if entity else True
         return value is not None and not entity
+
+    def car_soc_percent(self, car_n):
+        """
+        The level car car_n's car_charging_soc gives, in percent, or 0 when it has none.
+
+        As in car_arg_configured(), a single value is car 0's, not every car's. An API override applies to its own car, with or without an entry.
+        """
+        overridden = any((override.get("index") or 0) == car_n for override in self.get_manual_api("car_charging_soc"))
+        if not overridden and not self.car_arg_configured("car_charging_soc", car_n):
+            return 0.0
+        return self.get_arg("car_charging_soc", 0.0, index=car_n)
 
     def car_manual_soc_config(self):
         """
@@ -2799,7 +2854,7 @@ class Fetch:
             if car_n < len(self.car_charging_manual_soc) and self.car_charging_manual_soc[car_n]:
                 self.car_charging_soc[car_n] = self.car_manual_soc_kwh(car_n)
             else:
-                self.car_charging_soc[car_n] = (self.get_arg("car_charging_soc", 0.0, index=car_n) * self.car_charging_battery_size[car_n]) / 100.0
+                self.car_charging_soc[car_n] = (self.car_soc_percent(car_n) * self.car_charging_battery_size[car_n]) / 100.0
 
         # Get octopus intelligent slot configuration - could be single value or list for multiple cars
         entity_id_config = self.get_arg("octopus_intelligent_slot", indirect=False)
@@ -2934,7 +2989,7 @@ class Fetch:
                     self.car_charging_battery_size[car_n] = size
                     # Recalculate car SoC now that battery size has been updated from Octopus data
                     if car_n < len(self.car_charging_manual_soc) and not self.car_charging_manual_soc[car_n]:
-                        self.car_charging_soc[car_n] = (self.get_arg("car_charging_soc", 0.0, index=car_n) * self.car_charging_battery_size[car_n]) / 100.0
+                        self.car_charging_soc[car_n] = (self.car_soc_percent(car_n) * self.car_charging_battery_size[car_n]) / 100.0
                     elif car_n < len(self.car_charging_manual_soc):
                         # Clamped again to Octopus's battery size, which can be larger than the configured one
                         self.car_charging_soc[car_n] = self.car_manual_soc_kwh(car_n)
@@ -4098,16 +4153,69 @@ class Fetch:
         high_export_rates_tariff is the tariff's own high-rate windows, at or above rate_export_cost_threshold,
         and drives the high_rate_export sensors - publishing the tariff's cheapest band as the next high rate
         would be wrong. In automatic mode the threshold is then ratcheted to the cheapest high-rate window.
+        With set_export_block_cheap_import on, the optimiser's candidates are scanned from
+        export_rates_without_cheap_import(), so no export is offered where the slot's own import price
+        would refill the battery at a profit (#3325); the tariff windows and sensors are unchanged.
         Returns the lowest and highest average of the high-rate windows.
         """
         self.high_export_rates_tariff, lowest, highest = self.rate_scan_window(self.rate_export, 5, self.rate_export_cost_threshold, True, alt_rates=alt_rates)
-        if self.rate_export_candidate_threshold < self.rate_export_cost_threshold:
-            self.high_export_rates, _, _ = self.rate_scan_window(self.rate_export, 5, self.rate_export_candidate_threshold, True, alt_rates=alt_rates)
+        candidate_rates = self.export_rates_without_cheap_import()
+        if self.rate_export_candidate_threshold < self.rate_export_cost_threshold or self.export_blocked_minutes:
+            # The tariff scan above is reused only when it was made on the same rates at the same threshold
+            candidate_threshold = min(self.rate_export_candidate_threshold, self.rate_export_cost_threshold)
+            self.high_export_rates, _, _ = self.rate_scan_window(candidate_rates, 5, candidate_threshold, True, alt_rates=alt_rates)
         else:
             self.high_export_rates = self.high_export_rates_tariff
         if self.rate_high_threshold == 0 and lowest <= self.rate_export_max:
             self.rate_export_cost_threshold = lowest
         return lowest, highest
+
+    def export_rates_without_cheap_import(self):
+        """
+        The export rates the optimiser may plan a forced export in, under set_export_block_cheap_import (#3325)
+
+        With the switch off, or nothing blocked, this is rate_export itself, and export_blocked_minutes is empty.
+        With it on, each minute where buying at that minute's import rate and selling at its export rate is a
+        profit after losses (loss_adjusted_export_rate() above loss_adjusted_import_rate(), the rates the plan's
+        debug view shows) blocks its whole 5-minute step, the grid find_charge_window() reads the rates on, so no
+        window can straddle a blocked minute. The blocked minutes are left out of the map returned and recorded
+        in export_blocked_minutes. The import rate is the one the plan uses, so an Intelligent Octopus slot counts
+        when the plan prices it cheap. A minute missing from the map ends a window in find_charge_window(), so a
+        window crossing a blocked slot is split around it. Exporting stored energy in a slot where import costs
+        more than export pays stays allowed. Manual export and manual freeze export slots are left alone.
+        """
+        self.export_blocked_minutes = set()
+        if not self.set_export_block_cheap_import:
+            return self.rate_export
+
+        manual_slots = set(self.manual_export_times + self.manual_freeze_export_times)
+        interval = self.plan_interval_minutes
+        blocked_steps = set()
+        for minute, export_rate in self.rate_export.items():
+            import_rate = self.rate_import.get(minute, None)
+            if import_rate is None or (minute - minute % interval) in manual_slots:
+                continue
+            if self.loss_adjusted_export_rate(export_rate) > self.loss_adjusted_import_rate(import_rate):
+                blocked_steps.add(minute - minute % 5)
+        if not blocked_steps:
+            return self.rate_export
+
+        self.export_blocked_minutes = {minute for minute in self.rate_export if (minute - minute % 5) in blocked_steps}
+        return {minute: rate for minute, rate in self.rate_export.items() if minute not in self.export_blocked_minutes}
+
+    def log_export_blocked(self):
+        """Log the periods from now on that set_export_block_cheap_import blocked, as ranges."""
+        runs = [run for run in self.minute_runs(self.minutes_now, self.minutes_now + self.forecast_minutes, self.export_blocked_minutes) if run[2]]
+        if runs:
+            self.log("Export blocked where import is cheaper than export after losses: {}".format(", ".join("{} - {}".format(self.time_abs_str(start), self.time_abs_str(end)) for start, end, _ in runs)))
+
+    def loss_adjusted_import_rate(self, rate):
+        """What a kWh bought at this import rate costs once stored and used from the battery: losses in, plus the cycle cost."""
+        return rate / self.battery_loss / self.inverter_loss + self.metric_battery_cycle
+
+    def loss_adjusted_export_rate(self, rate):
+        """What a kWh taken from the battery earns at this export rate: losses out, less the cycle cost."""
+        return rate * self.battery_loss_discharge * self.inverter_loss - self.metric_battery_cycle
 
     def rate_scan_window(self, rates, rate_low_min_window, threshold_rate, find_high, return_raw=False, alt_rates=None, pv_light_dark=None, start_minute=0):
         """
@@ -4602,7 +4710,7 @@ class Fetch:
                 if cap > 0:
                     self.car_charging_max_rate_held[car_n] = cap
             self.car_charging_max_rate_saved = {str(car_n): cap for car_n, cap in self.car_charging_max_rate_held.items()}
-        num_cars = min(self.get_arg("num_cars", 1), PREDBAT_MAX_CARS)
+        num_cars = min(self.get_arg("num_cars", 0), PREDBAT_MAX_CARS)
         self.car_charging_max_rate = [self.car_max_rate_cap(car_n) for car_n in range(max(num_cars, 1))]
 
     def battery_rate_grid_update(self, inverter, discharge):
@@ -4990,6 +5098,24 @@ class Fetch:
         min_buckets = LOAD_FORECAST_RECORDED_MIN_MINUTES // PREDICT_STEP
         return {state: totals[state] / counts[state] for state in totals if counts[state] >= min_buckets}
 
+    def load_history_day_weight(self, day_dow, history_dow, days_back):
+        """
+        Weight a past day's load has in the weighted-bucket forecast of a day, before any holiday matching.
+
+        Args:
+            day_dow, history_dow: weekday (0 Monday - 6 Sunday) of the day forecast and of the past day
+            days_back: how many days before the day forecast the past day is
+        """
+        if history_dow == day_dow:
+            weekday_factor = 1.0
+        elif (history_dow >= 5) == (day_dow >= 5):
+            # Both weekend or both weekday
+            weekday_factor = 0.7
+        else:
+            weekday_factor = 0.5
+        # Age: 0.9 for yesterday, reducing by 0.03 per day down to a floor of 0.1
+        return weekday_factor * max(0.1, 0.9 - (days_back - 1) * 0.03)
+
     def compute_load_forecast_history(self, now_utc):
         """
         Build a forward load estimate from all available history (up to LOAD_FORECAST_HISTORY_MAX_DAYS days)
@@ -5023,6 +5149,9 @@ class Fetch:
         established install is unaffected. Today's elapsed slots read today's own load, which keeps the in-day
         adjustment neutral rather than letting it scale up a forecast that is already built from today.
 
+        In a home heated by electricity each day is then moved with its outside temperature, today's elapsed slots
+        included so that the in-day adjustment does not count the cold a second time (see heating_load.py).
+
         Returns a cumulative-from-midnight kWh dict (same format as the ML load forecast), or {} if no data.
         """
         if not self.load_minutes:
@@ -5046,17 +5175,8 @@ class Fetch:
         day_age_weight = {}
         for d in range(1, num_days + 1):
             hist_dow = (now_utc - timedelta(days=d)).weekday()
-            if hist_dow == today_dow:
-                weekday_factor = 1.0
-            elif (hist_dow >= 5) == (today_dow >= 5):
-                # Both weekend or both weekday
-                weekday_factor = 0.7
-            else:
-                weekday_factor = 0.5
-            # Age: 0.9 for yesterday (d=1), reducing by 0.03 per day down to a floor of 0.1
-            age_factor = max(0.1, 0.9 - (d - 1) * 0.03)
-            day_age_weight[d] = age_factor
-            day_static_weight[d] = weekday_factor * age_factor
+            day_age_weight[d] = self.load_history_day_weight(today_dow, today_dow, d)
+            day_static_weight[d] = self.load_history_day_weight(today_dow, hist_dow, d)
 
         # Build the per-step (5-minute) weighted-average estimate, keyed by minute-from-midnight, across the
         # whole horizon from midnight today through the end of the plan so the resulting array is genuinely
@@ -5068,6 +5188,7 @@ class Fetch:
         average_slots = 0
         recorded_average = None  # built on first use - only slots no previous day covers need it
         base_step = self.base_load * PREDICT_STEP / 60.0
+        history_weights = {d: 0.0 for d in range(1, num_days + 1)}  # how much each day counts in the slots outside holidays
         for minute_absolute in range(0, horizon_end, PREDICT_STEP):
             tod = minute_absolute % (24 * 60)  # time of day of this slot
             # Holiday state of the day this slot falls on, not of today. holiday_days_left counts whole days
@@ -5078,6 +5199,8 @@ class Fetch:
             match_weight = 0.0
             all_total = 0.0
             all_weight = 0.0
+            match_days = []
+            all_days = []
             for d in range(1, num_days + 1):
                 # Sample d whole days ago at this slot's time of day. Counting in whole days from today keeps
                 # each day distinct and handles midnight crossings (the slot may be tomorrow or later).
@@ -5088,10 +5211,16 @@ class Fetch:
                 sample, holiday_active = bucket
                 all_total += sample * day_static_weight[d]
                 all_weight += day_static_weight[d]
+                all_days.append(d)
                 if holiday_active == slot_holiday:
                     weight = day_age_weight[d] if slot_holiday else day_static_weight[d]
                     match_total += sample * weight
                     match_weight += weight
+                    match_days.append(d)
+            if not slot_holiday:
+                # As the forecast below does, fall back to every day when none was outside a holiday
+                for d in match_days or all_days:
+                    history_weights[d] += day_static_weight[d]
             if all_weight == 0 and tod <= self.minutes_now:
                 # No previous day recorded this time of day, but today already has (new install, batpred#5548).
                 # A time of day still ahead of us today would be a future minute, so it is never read.
@@ -5136,6 +5265,9 @@ class Fetch:
             return {}
         if today_slots or average_slots:
             self.log("Load forecast: no previous-day history for some times of day, {} slots filled from today's load at the same time and {} from the average of all recorded load".format(today_slots, average_slots))
+
+        # Move each day with its outside temperature in homes heated by electricity
+        per_step = self.heating_correct_forecast(now_utc, per_step, history_weights, num_days, holiday_minutes, max_holiday_index)
 
         # Convert per-step kWh buckets into a cumulative-from-midnight dict, filling every minute by linear
         # interpolation across each 5-minute span so get_from_incrementing(..., backwards=False) reproduces
@@ -5363,6 +5495,25 @@ class Fetch:
             self.log("Site import limit configured: {:.0f} W".format(limit_w))
         return limit_w / MINUTE_WATT
 
+    def count_wired_car(self):
+        """
+        Set num_cars to 1 when nothing has set it and a setting a car is planned from names a sensor.
+
+        A missing num_cars is no car. The integrations that find cars raise it themselves, but one wired in apps.yaml has
+        nothing to count it: often a sensor the shipped re: patterns matched (a Zappi, or an Octopus Intelligent slot).
+        A pattern that has matched nothing is no car. Run every cycle, as an integration can wire a car after start up.
+        """
+        if self.args.get("num_cars") is not None:
+            return
+        for setting in CAR_WIRING_SETTINGS:
+            value = self.args.get(setting)
+            for entry in value if isinstance(value, list) else [value]:
+                if is_entity_id(entry) and not entry.startswith("re:"):
+                    # setdefault, as an integration may be setting it on its own thread
+                    self.args.setdefault("num_cars", 1)
+                    self.log("Info: num_cars is not set in apps.yaml, counting one car as {} is set to {}".format(setting, entry))
+                    return
+
     def fetch_config_options(self):
         """
         Fetch all the configuration options
@@ -5373,7 +5524,8 @@ class Fetch:
         self.previous_status = self.get_state_wrapper(self.prefix + ".status")
         forecast_hours = max(self.get_arg("forecast_hours", 48), 24)
 
-        self.num_cars = self.get_arg("num_cars", 1)
+        self.count_wired_car()
+        self.num_cars = self.get_arg("num_cars", 0)
         if self.num_cars > PREDBAT_MAX_CARS:
             self.log("Warn: num_cars {} exceeds the {} cars Predbat supports - clamping to {}".format(self.num_cars, PREDBAT_MAX_CARS, PREDBAT_MAX_CARS))
             self.record_status("Warn: num_cars {} clamped to the maximum of {} supported cars".format(self.num_cars, PREDBAT_MAX_CARS), had_errors=True)
@@ -5386,6 +5538,7 @@ class Fetch:
         # Days previous
         self.holiday_days_left = self.get_arg("holiday_days_left")
         self.holiday_load_scaling = self.get_arg("holiday_load_scaling", 0.7)
+        self.heat_pump = normalise_setting(self.get_arg("heat_pump", "auto"))
         self.load_forecast_only = self.get_arg("load_forecast_only", False)
 
         self.days_previous = self.get_arg("days_previous", [7])
@@ -5530,6 +5683,7 @@ class Fetch:
         self.get_car_charging_planned()
         self.dynamic_load_car_check_config()
         self.load_inday_adjustment = 1.0
+        self.load_inday_carry = 0.0
 
         self.combine_rate_threshold = self.get_arg("combine_rate_threshold")
         self.combine_export_slots = self.get_arg("combine_export_slots")
@@ -5564,6 +5718,7 @@ class Fetch:
         self.set_status_notify = self.get_arg("set_status_notify")
         self.set_inverter_notify = self.get_arg("set_inverter_notify")
         self.set_export_freeze_only = self.get_arg("set_export_freeze_only")
+        self.set_export_block_cheap_import = self.get_arg("set_export_block_cheap_import")
         self.set_discharge_during_charge = self.get_arg("set_discharge_during_charge")
         self.set_freeze_export_during_demand = self.get_arg("set_freeze_export_during_demand")
         self.export_more_solar = self.get_arg("export_more_solar")
@@ -5600,7 +5755,6 @@ class Fetch:
         self.log("Predbat mode is set to {}".format(self.predbat_mode))
 
         self.calculate_export_oncharge = self.get_arg("calculate_export_oncharge")
-        self.calculate_export_on_pv = self.get_arg("calculate_export_on_pv")
         self.calculate_second_pass = self.get_arg("calculate_second_pass")
         self.prediction_kernel_enable = self.get_arg("prediction_kernel_enable", True)
         self.calculate_inday_adjustment = self.get_arg("calculate_inday_adjustment")
@@ -5733,6 +5887,8 @@ class Fetch:
           usually written - the shipped templates have one - and one that matched nothing removed nothing, so it
           is no load to move.
         - Replaced but nothing judged dropped: the usual "auto-discovery wins" note.
+        - When the discovery coordinator kept entries for cars wired by hand, those are read by place, so an entry
+          before them must be replaced with the discovered sensor and never deleted, and both messages say so.
         - Otherwise, more entries than num_cars means some are no car's and are only removed while
           car_charging_hold is on. A second charger for one car lands here too, so that is information.
 
@@ -5755,8 +5911,28 @@ class Fetch:
         replaced = "car_charging_energy" in (getattr(self, "apps_yaml_overridden", None) or set())
         dropped = [entry for entry in entries if named(entry) and entry not in live] if replaced else []
         extra = [entry for entry in entries[self.num_cars :] if named(entry)]
+        coordinator = getattr(getattr(self, "components", None), "coordinator", None)
+        chargers = coordinator.hand_wired_after("car_charging_energy") if coordinator and replaced else None
+        # (the entry in a discovered charger's place, that charger's own sensor)
+        swaps = [(old, new) for old, new in zip(raw[:chargers], live) if old in dropped] if chargers and isinstance(raw, list) else []
         message = None
-        if dropped:
+        if swaps:
+            one = len(dropped) == 1
+            others = [entry for entry in dropped if entry not in [old for old, _ in swaps]]
+            message = (
+                "Warn: apps.yaml lists {} in car_charging_energy but auto-discovery has replaced the list with {}, so {} no longer removed from the load history when car_charging_hold is on. "
+                "Do not delete {}, as your later entries for the cars you wired up by hand are kept by their place in the list: in apps.yaml put {}. "
+                "If {} another load (a heat pump or hot water tank, say), also add it to load_exclude_energy{}".format(
+                    dropped,
+                    live,
+                    "it is" if one else "they are",
+                    "it" if len(swaps) == 1 else "them",
+                    " and ".join("{} in place of {}".format(new, old) for old, new in swaps),
+                    "it is" if len(swaps) == 1 else "either is" if len(swaps) == 2 else "any is",
+                    ". {} can be deleted, or moved to load_exclude_energy if it is another load".format(others) if others else "",
+                )
+            )
+        elif dropped:
             one = len(dropped) == 1
             message = (
                 "Warn: apps.yaml lists {} in car_charging_energy but auto-discovery has replaced the list with {}, so {} no longer removed from the load history when car_charging_hold is on. "
@@ -5766,7 +5942,11 @@ class Fetch:
             )
         elif replaced:
             # Nothing judged dropped, so the usual note ComponentBase leaves to this check
-            message = "Note: apps.yaml sets 'car_charging_energy: {}' but auto-discovery is using '{}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message".format(raw, live)
+            message = (
+                hand_wired_note("car_charging_energy", chargers)
+                if chargers is not None
+                else "Note: apps.yaml sets 'car_charging_energy: {}' but auto-discovery is using '{}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message".format(raw, live)
+            )
         elif extra:
             message = (
                 "Info: apps.yaml lists {} car_charging_energy entries but num_cars is {}, so {} {} not used for any car, only removed from the load history while car_charging_hold is on. "

@@ -1,3 +1,4 @@
+import MarginalHeatmap from './MarginalHeatmap'
 import Popup from './Popup'
 import { useThemeRevision } from '../hooks/useThemeRevision'
 import { useEffect, useMemo, useRef } from 'react'
@@ -34,9 +35,9 @@ export default function MarginalCostsChart({ data, timezone }: { data: MarginalC
   const now = Date.parse(data.generated_at)
   const window = useMemo(() => ({
     start: now - (rangeHours - 12) * 60 * 60 * 1000,
-    end: now + 12 * 60 * 60 * 1000
-  }), [now, rangeHours])
-
+    // marginal_forecast_hours can take the forecast past the default 12 hours
+    end: Math.max(now + 12 * 60 * 60 * 1000, ...data.levels.flatMap((level) => toChartPoints(level.series).map((point) => point.x)))
+  }), [data, now, rangeHours])
 
   useEffect(() => {
     if (!canvasRef.current) return
@@ -162,6 +163,8 @@ export default function MarginalCostsChart({ data, timezone }: { data: MarginalC
       <div className="battery-chart-canvas">
         <canvas ref={canvasRef} role="img" aria-label="Historical and forecast marginal energy costs" />
       </div>
+
+      <MarginalHeatmap data={data} />
     </section>
   )
 }

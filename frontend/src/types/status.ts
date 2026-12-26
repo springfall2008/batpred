@@ -13,6 +13,10 @@ export type PredbatStatus = {
 
   status: string
   detail: string
+  /** Extra information about the status, such as the traceback of an error. */
+  debug?: string
+  /** False when Predbat isn't running normally, null while it is still starting. */
+  healthy?: boolean | null
 
   last_updated: string | null
   last_started: string | null
