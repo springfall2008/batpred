@@ -110,6 +110,8 @@ from const import (
 STARTUP_GRACE_MINUTES = 15  # /api/status: how long after a start Predbat may go without finishing a run before it counts as unhealthy
 CURVE_EVIDENCE_DAYS = 90  # Curves page: evidence segments up to this old are drawn on the grids
 CURVE_TEMPERATURE_MARGIN = 5  # Curves page: the grids are drawn this many degrees either side of the evidence
+RATES_CHART_IMPORT_COLOR = "#008FFB"  # Rates chart: the Import line and its forecast range (ApexCharts' first default colour)
+RATES_CHART_EXPORT_COLOR = "#00E396"  # Rates chart: the Export line and its forecast range (ApexCharts' second default colour)
 PLOTLY_GL3D_URL = "https://cdn.jsdelivr.net/npm/plotly.js-gl3d-dist-min@2.35.2/plotly-gl3d.min.js"  # loaded on the Curves page only
 PREDHEAT_CHARTS = ("PredHeat", "PredHeatCost", "PredHeatCalibration")  # Charts menu pages drawn from PredHeat's own entities, listed only while PredHeat is on
 from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
@@ -2587,8 +2589,9 @@ class WebInterface(ComponentBase):
                     results[start] = sub
         return results
 
-    def get_entity_results(self, entity):
-        results = self.base.dashboard_values.get(entity, {}).get("attributes", {}).get("results", {})
+    def get_entity_results(self, entity, attribute="results"):
+        """The time series a published entity carries in attribute (results unless given), empty if none."""
+        results = self.base.dashboard_values.get(entity, {}).get("attributes", {}).get(attribute, {})
         return results
 
     def get_header(self, title, refresh=0, codemirror=False):
@@ -2759,7 +2762,9 @@ var options = {
         text += "        }\n"
         text += "        var units = [{}];\n".format(units_array)
         text += "        var unit = units[seriesIndex] !== undefined ? units[seriesIndex] : '{}';\n".format(yaxis_name)
-        text += "        var rounded = (Math.round((value + Number.EPSILON) * 100) / 100).toFixed(2);\n"
+        text += "        var round2 = function(v) { return (Math.round((v + Number.EPSILON) * 100) / 100).toFixed(2); };\n"
+        text += "        // A rangeArea point is [low, high]\n"
+        text += "        var rounded = Array.isArray(value) ? round2(value[0]) + ' - ' + round2(value[1]) : round2(value);\n"
         text += "        return unit ? rounded + ' ' + unit : rounded;\n"
         text += "      }\n"
         text += "    }\n"
@@ -2820,6 +2825,11 @@ var options = {
         text += "        var last = opts.w.globals.series[opts.seriesIndex].at(-1);\n"
         text += "        if (last === null || typeof last === 'undefined') {\n"
         text += "            return seriesName;\n"
+        text += "        }\n"
+        text += "        // globals.series holds only the high end of a rangeArea series\n"
+        text += "        var low = (opts.w.globals.seriesRangeStart || [])[opts.seriesIndex];\n"
+        text += "        if (Array.isArray(low) && low.length) {\n"
+        text += "            last = low.at(-1) + ' - ' + last;\n"
         text += "        }\n"
         text += "        return [last, ' ', unit, ' <br> ', seriesName]\n"
         text += "    }\n"
@@ -4683,6 +4693,9 @@ chart.render();
             "import": rates_with_current_value(self.prefix + ".rates"),
             "export": rates_with_current_value(self.prefix + ".rates_export"),
             "gas": self.get_entity_results(self.prefix + ".rates_gas"),
+            # time -> [low, high] where the rate source gave a range with its prices (empty when none did)
+            "import_range": self.get_entity_results(self.prefix + ".rates", "results_range"),
+            "export_range": self.get_entity_results(self.prefix + ".rates_export", "results_range"),
             "actual_hourly": prune_today(hourly_history, self.now_utc, self.midnight_utc, prune=False, prune_future=False),
             "actual_today": prune_today(today_history, self.now_utc, self.midnight_utc, prune=False, prune_future=False),
         }
@@ -5177,12 +5190,18 @@ chart.render();
             rates_data = self.get_rates_chart_data()
             rates_series = rates_data["series"]
             series_data = [
-                {"name": "Import", "data": rates_series["import"], "opacity": "1.0", "stroke_width": "3", "stroke_curve": "stepline"},
-                {"name": "Export", "data": rates_series["export"], "opacity": "0.2", "stroke_width": "2", "stroke_curve": "stepline", "chart_type": "area"},
+                {"name": "Import", "data": rates_series["import"], "opacity": "1.0", "stroke_width": "3", "stroke_curve": "stepline", "color": RATES_CHART_IMPORT_COLOR},
+                {"name": "Export", "data": rates_series["export"], "opacity": "0.2", "stroke_width": "2", "stroke_curve": "stepline", "chart_type": "area", "color": RATES_CHART_EXPORT_COLOR},
                 {"name": "Gas", "data": rates_series["gas"], "opacity": "0.2", "stroke_width": "2", "stroke_curve": "stepline", "chart_type": "area"},
                 {"name": "Hourly {}/kWh".format(self.currency_symbols[1]), "data": rates_series["actual_hourly"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "stepline"},
                 {"name": "Today {}/kWh".format(self.currency_symbols[1]), "data": rates_series["actual_today"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "stepline"},
             ]
+            # The low/high range a rate source forecast around its prices, shaded behind the rate it belongs to, in
+            # its line's colour. The lines set theirs explicitly: render_chart skips an empty series, so palette
+            # positions would shift when there are no import rates
+            for name, key, color in (("Import forecast range", "import_range", RATES_CHART_IMPORT_COLOR), ("Export forecast range", "export_range", RATES_CHART_EXPORT_COLOR)):
+                if rates_series[key]:
+                    series_data.append({"name": name, "data": rates_series[key], "opacity": "0.15", "stroke_width": "0", "stroke_curve": "stepline", "chart_type": "rangeArea", "color": color})
             text += self.render_chart(series_data, self.currency_symbols[1], "Energy Rates", now_str)
         elif chart == "InDay":
             inday_series = self.get_inday_chart_data()["series"]

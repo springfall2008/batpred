@@ -440,7 +440,7 @@ class HAHistory(ComponentBase):
                     self.history_checked[entity_id] = checked_time.timestamp()
             return
 
-        FILTER_ATTRIBUTES = ["friendly_name", "unit_of_measurement", "icon", "device_class", "results", "state_class", "entity_id"]
+        FILTER_ATTRIBUTES = ["friendly_name", "unit_of_measurement", "icon", "device_class", "results", "results_range", "state_class", "entity_id"]
         FILTER_ENTRIES = ["last_changed", "entity_id"]
 
         # Filter useless data from history data
@@ -1481,7 +1481,7 @@ class HAInterface(ComponentBase):
             data = {"state": state}
             if attributes:
                 data["attributes"] = attributes
-                data["unrecorded_attributes"] = ["results"]
+                data["unrecorded_attributes"] = ["results", "results_range"]
             self.api_call("/api/states/{}".format(entity_id), data, post=True)
             self.update_state(entity_id)
 
