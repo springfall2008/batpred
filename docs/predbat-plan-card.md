@@ -142,6 +142,9 @@ If the amount of solar clipping predicted to occur in that slot is more than 0.1
 This is ML load prediction's forecast when **load_ml_source** is on, or the automatic forecast from past days (**days_previous_auto**), plus any sensors set in **load_forecast**, such as PredAI or PredHeat.
 If there is more than one, they are shown separated by commas. The [heat pump forecast](heat-pump-forecast.md) is not included here as it is added directly to **Load kWh**
 
+- **Heat pump kWh** - (Only shown in the web interface's plan view, if **switch.predbat_plan_debug** is turned on and the [heat pump forecast](heat-pump-forecast.md) is enabled), shows how much of **Load kWh** is the heat pump forecast.
+It is in brackets when the forecast is read-only (`heat_pump_forecast_shadow`), as it is then not included in **Load kWh**. This column is not in the `html` attribute of `predbat.plan_html`, so other cards that read it are not affected
+
 - **Car kWh** - The total predicted car charging for the half-hour slot. This column will only be shown if *num_cars* is 1 or more.<BR>
 If the car is planned to be charged in that slot then the kWh will be coloured Yellow, otherwise, it will be White.
 

@@ -44,6 +44,7 @@ export type PlanRow = {
   // Grid export energy in this slot (kWh)
   export_kwh?: number
   extra_load?: string
+  heat_pump_load?: number
   show_limit?: string
 
   car_charging?: number
@@ -126,6 +127,8 @@ export type Plan = {
   // Battery cycle cost per kWh, in the minor currency unit
   metric_battery_cycle?: number
   num_cars: number
+  // False while the heat pump forecast is read-only, so load_forecast does not include it
+  heat_pump_in_load?: boolean
   iboost_enable?: boolean
   carbon_enable?: boolean
   car_charging_from_battery: boolean
@@ -142,6 +145,7 @@ export type Plan = {
     soc_percent: number
     clipped?: number
     extra_load?: number
+    heat_pump_load?: number
     car_charging?: number
     iboost?: number
     carbon_intensity?: number

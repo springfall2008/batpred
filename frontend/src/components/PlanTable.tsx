@@ -1288,6 +1288,10 @@ export default function PlanTable({
 
   const showExtraLoad = debugEnabled && rows.some((row) => row.extra_load !== undefined)
 
+  // In brackets while the heat pump forecast is read-only, as Load does not include it then
+  const showHeatPump = debugEnabled && rows.some((row) => row.heat_pump_load !== undefined)
+  const formatHeatPump = (kwh?: number) => !kwh ? '—' : plan.heat_pump_in_load === false ? `(${kwh.toFixed(2)})` : kwh.toFixed(2)
+
   const showCarbon = plan.carbon_enable === true
 
   // Billing columns appear on a History view only once the supplier's half-hourly bill is attached
@@ -1296,7 +1300,7 @@ export default function PlanTable({
   const rowSnapshots = rows.map((row) => debugSnapshotAt(debugSnapshots, row.time))
   const showSnapshots = rowSnapshots.some(Boolean)
 
-  const columnCount = 10 + (showSnapshots ? 1 : 0) + (showCar ? 1 : 0) + (showIBoost ? 1 : 0) + (debugEnabled ? 1 : 0) + (showExtraLoad ? 1 : 0) + (showBilling ? 2 : 0) + (showCarbon ? 2 : 0)
+  const columnCount = 10 + (showSnapshots ? 1 : 0) + (showCar ? 1 : 0) + (showIBoost ? 1 : 0) + (debugEnabled ? 1 : 0) + (showExtraLoad ? 1 : 0) + (showHeatPump ? 1 : 0) + (showBilling ? 2 : 0) + (showCarbon ? 2 : 0)
 
   const [openOverrideTime, setOpenOverrideTime] = useState<string | null>(null)
 
@@ -1470,7 +1474,7 @@ export default function PlanTable({
   const scrollRef = useRef<HTMLDivElement>(null)
 
   // Columns in table order, so Compact can hide the rest; the totals row's first cell spans Time to Export
-  const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : []), ...(showSnapshots ? ['snapshot'] : [])]
+  const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showHeatPump ? ['heat-pump'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : []), ...(showSnapshots ? ['snapshot'] : [])]
   const compactColumns = new Set(['time', 'action', 'import', 'export', 'soc', 'cost', 'billed', 'total'])
   const compactCss = compact
     ? columnKeys.flatMap((key, index) => compactColumns.has(key) ? [] : [
@@ -1768,6 +1772,15 @@ export default function PlanTable({
                   <ColumnHeading
                     label="XLoad"
                     help="The load forecasts that feed into Load: ML load prediction or the automatic forecast from past days, plus any load_forecast sensors such as PredAI or PredHeat, in kWh."
+                  />
+                </th>
+              )}
+
+              {showHeatPump && (
+                <th>
+                  <ColumnHeading
+                    label="Heat pump"
+                    help="The heat pump forecast for this plan slot, already included in Load, in kWh. In brackets when the forecast is read-only, so not included."
                   />
                 </th>
               )}
@@ -2256,6 +2269,10 @@ export default function PlanTable({
                       <td className="plan-number plan-debug-column">{row.extra_load || '—'}</td>
                     )}
 
+                    {showHeatPump && (
+                      <td className="plan-number plan-debug-column">{formatHeatPump(row.heat_pump_load)}</td>
+                    )}
+
                     {showCar && (
                       <td
                         className={[
@@ -2446,6 +2463,7 @@ export default function PlanTable({
                 <td>{plan.totals.load_forecast.toFixed(2)}</td>
                 {debugEnabled && <td>{(plan.totals.clipped ?? 0).toFixed(2)}</td>}
                 {showExtraLoad && <td>{(plan.totals.extra_load ?? 0).toFixed(2)}</td>}
+                {showHeatPump && <td>{formatHeatPump(plan.totals.heat_pump_load)}</td>}
                 {showCar && <td>{(plan.totals.car_charging ?? 0).toFixed(2)}</td>}
                 {showIBoost && <td>{(plan.totals.iboost ?? 0) > 0 ? (plan.totals.iboost ?? 0).toFixed(2) : '—'}</td>}
                 <td>—</td>

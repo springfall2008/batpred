@@ -27,6 +27,7 @@ from heat_pump_component import (
     local_offset,
     parse_forecast_results,
 )
+from prediction import Prediction
 from tests.test_infra import make_test_storage
 from utils import heat_pump_exclude_ids, heat_pump_forecast_applied, heat_pump_meters
 
@@ -498,6 +499,40 @@ def _test_runs_at_new_day(my_predbat):
     return failed
 
 
+def _test_plan_column(my_predbat):
+    """output.py: the live plan's JSON holds each slot's heat pump energy, and the HTML that third-party cards read does not change."""
+    failed = 0
+    step = {minute: 0.05 for minute in range(0, my_predbat.forecast_minutes + 30, 5)}
+    none = {minute: 0.0 for minute in step}
+    my_predbat.plan_debug = True
+    my_predbat.prediction = Prediction(my_predbat, none, none, step, step)
+    my_predbat.charge_limit_best, my_predbat.charge_window_best, my_predbat.export_window_best, my_predbat.export_limits_best = [], [], [], []
+    my_predbat.run_prediction([], [], [], [], False, end_record=my_predbat.end_record, save="best")
+
+    def plan(forecast, applied, publish=True):
+        """The HTML and JSON plan with this heat pump forecast."""
+        my_predbat.heat_pump_plan_forecast = forecast
+        my_predbat.heat_pump_plan_applied = applied
+        return my_predbat.publish_html_plan(none, none, step, step, my_predbat.end_record, publish=publish)
+
+    now = my_predbat.minutes_now
+    # 0.01 kWh a minute from now on, 0.3 kWh a half hour
+    forecast = {minute: max(0, minute - now) * 0.01 for minute in range(0, now + my_predbat.forecast_minutes + 60)}
+    html_off, raw_off = plan({}, False)
+    html_on, raw_on = plan(forecast, True)
+    html_shadow, raw_shadow = plan(forecast, False)
+    _, raw_unpublished = plan(forecast, True, publish=False)
+
+    failed = _check(failed, html_on == html_off and html_shadow == html_off, "the HTML plan should be the same with and without the heat pump forecast")
+    failed = _check(failed, "heat_pump_in_load" not in raw_off and not any("heat_pump_load" in row for row in raw_off["rows"]), "with no forecast the JSON should have no heat pump fields")
+    failed = _check(failed, not any("heat_pump_load" in row for row in raw_unpublished["rows"]), "plans other than the live one should have no heat pump fields")
+    failed = _check(failed, raw_on["heat_pump_in_load"] is True and raw_shadow["heat_pump_in_load"] is False, "the JSON should say whether the load includes the forecast")
+    values = [row["heat_pump_load"] for row in raw_on["rows"]]
+    failed = _check(failed, len(values) > 4 and all(abs(value - 0.3) < 0.011 for value in values[1:-1]), "each half hour should hold 0.3 kWh, got {}".format(values[:5]))
+    failed = _check(failed, abs(raw_on["totals"]["heat_pump_load"] - sum(values)) < 0.2, "the total should be the slots' sum, got {} against {}".format(raw_on["totals"]["heat_pump_load"], sum(values)))
+    return failed
+
+
 def _test_fetch_wiring(my_predbat):
     """fetch.py: the meter is excluded only while the forecast is on, and the published forecast is read back rebased to now and added with the named loads."""
     failed = 0
@@ -516,6 +551,7 @@ def _test_fetch_wiring(my_predbat):
         my_predbat.args["heat_pump_forecast_shadow"] = True
         failed = _check(failed, my_predbat.load_exclude_entities() == [], "in read-only mode the meter must stay in the load")
         failed = _check(failed, my_predbat.fetch_heat_pump_forecast() == {}, "in read-only mode nothing should be added")
+        failed = _check(failed, my_predbat.heat_pump_plan_forecast == {}, "with no forecast published there should be nothing for the plan's column")
         my_predbat.args["heat_pump_forecast_shadow"] = False
         failed = _check(failed, my_predbat.load_exclude_entities() == [METER], "with the forecast on the meter should be excluded, got {}".format(my_predbat.load_exclude_entities()))
         my_predbat.args["load_exclude_energy"] = {"hot_tub": "sensor.hot_tub_energy", "heat_pump": METER}
@@ -527,6 +563,15 @@ def _test_fetch_wiring(my_predbat):
         my_predbat.ha_interface.dummy_items["sensor.predbat_heat_pump_forecast"] = {"state": 1.0, "results": results}
         forecast = my_predbat.fetch_heat_pump_forecast()
         failed = _check(failed, forecast.get(my_predbat.minutes_now) == 0.0 and forecast.get(0) == 0.0, "the forecast should be zero up to now")
+        failed = _check(failed, my_predbat.heat_pump_plan_forecast == forecast and my_predbat.heat_pump_plan_applied, "the plan's column should show the forecast, as part of the load")
+        my_predbat.args["heat_pump_forecast_shadow"] = True
+        failed = _check(failed, my_predbat.fetch_heat_pump_forecast() == {}, "in read-only mode a published forecast should still not be added")
+        failed = _check(failed, my_predbat.heat_pump_plan_forecast == forecast and not my_predbat.heat_pump_plan_applied, "in read-only mode the plan's column should still show the forecast, as not part of the load")
+        my_predbat.args["heat_pump_forecast_enable"] = False
+        my_predbat.fetch_heat_pump_forecast()
+        failed = _check(failed, my_predbat.heat_pump_plan_forecast == {}, "turning the forecast off should clear the plan's column")
+        my_predbat.args["heat_pump_forecast_enable"] = True
+        my_predbat.args["heat_pump_forecast_shadow"] = False
         later = forecast.get(my_predbat.minutes_now + 60)
         failed = _check(failed, later is not None and abs(later - 1.2) < 0.05, "an hour later should hold about 1.2 kWh, got {}".format(later))
 
@@ -576,6 +621,7 @@ def run_heat_pump_component_tests(my_predbat):
         ("hourly_targets", lambda: _test_hourly_targets(my_predbat)),
         ("runs_at_new_day", lambda: _test_runs_at_new_day(my_predbat)),
         ("fetch_wiring", lambda: _test_fetch_wiring(my_predbat)),
+        ("plan_column", lambda: _test_plan_column(my_predbat)),
     ):
         print("  Running heat_pump_component {}...".format(name))
         result = test()

@@ -878,3 +878,23 @@ test('plans without billing keep the table unchanged', () => {
   assert.doesNotMatch(html, /plan-billed|>Billed<|>Diff</)
   assert.equal([...html.match(/<tr class="plan-totals-row">(.*?)<\/tr>/)[1].matchAll(/<td/g)].length, 7)
 })
+
+test('heat pump forecast has its own debug column, in brackets while it is read-only', () => {
+  const heatPumpPlan = {
+    ...plan,
+    heat_pump_in_load: true,
+    rows: [{ ...row, heat_pump_load: 0.27 }, { ...row, time: '2099-01-01T12:30:00Z', heat_pump_load: 0 }],
+    totals: { ...plan.totals, heat_pump_load: 3.1 }
+  }
+  const applied = renderPlanTable(true, heatPumpPlan)
+  assert.match(applied, /Heat pump/)
+  assert.match(applied, />0\.27</)
+  assert.match(applied, />3\.10</)
+
+  const readOnly = renderPlanTable(true, { ...heatPumpPlan, heat_pump_in_load: false })
+  assert.match(readOnly, />\(0\.27\)</)
+  assert.match(readOnly, />\(3\.10\)</)
+
+  assert.doesNotMatch(renderPlanTable(false, heatPumpPlan), /Heat pump/)
+  assert.doesNotMatch(renderPlanTable(true), /Heat pump/)
+})

@@ -5328,15 +5328,21 @@ class Fetch:
         The heat-pump forecast (#6157) from sensor.<prefix>_heat_pump_forecast, as minute data from midnight, or {} when it
         is off or read-only (heat_pump_forecast_shadow), when the plan is left as it would be without it.
 
+        What was read is kept in heat_pump_plan_forecast for the plan's heat pump column, in read-only mode too, with
+        heat_pump_plan_applied saying whether the plan's load includes it.
+
         The heat pump's meter is taken out of the load history while this is on, so its energy so far today is not in
         the load; the forecast is rebased to zero at the current minute so it holds none either.
         """
         applied, meters = self.heat_pump_settings()
-        if not applied or not meters:
+        self.heat_pump_plan_applied = applied
+        self.heat_pump_plan_forecast = {}
+        if not meters or not self.get_arg("heat_pump_forecast_enable", False):
             return {}
         results = self.get_state_wrapper("sensor." + self.prefix + "_heat_pump_forecast", attribute="results")
         if not isinstance(results, dict) or not results:
-            self.log("Warn: Heat pump forecast is enabled but sensor.{}_heat_pump_forecast has no forecast yet".format(self.prefix))
+            if applied:
+                self.log("Warn: Heat pump forecast is enabled but sensor.{}_heat_pump_forecast has no forecast yet".format(self.prefix))
             return {}
         data_array = [{"energy": value, "last_updated": key} for key, value in results.items()]
         forecast, _ = minute_data(
@@ -5355,6 +5361,9 @@ class Fetch:
             return {}
         start = forecast.get(self.minutes_now, 0)
         forecast = {minute: (max(0.0, value - start) if minute >= self.minutes_now else 0.0) for minute, value in forecast.items()}
+        self.heat_pump_plan_forecast = forecast
+        if not applied:
+            return {}
         self.log("Loaded the heat pump forecast; {}kWh for the rest of today".format(dp1(forecast.get(24 * 60 - PREDICT_STEP, 0))))
         return forecast
 

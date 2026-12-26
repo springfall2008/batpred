@@ -7521,6 +7521,7 @@ def get_plan_renderer_js():
                 load: 'Predicted house electricity consumption for this slot, from historical data.',
                 clip: "Solar energy predicted to be lost - the inverter can't handle all the PV generated, or an export limit is set.",
                 xload: 'Load forecasts feeding into Load kWh: ML load prediction or the automatic forecast from past days, plus any load_forecast sensors (e.g. PredAI, PredHeat).',
+                heatpump: 'Heat pump forecast for this slot, already included in Load kWh. In brackets when the forecast is read-only, so not included.',
                 car: 'Predicted car charging energy for this slot.',
                 iboost: 'Energy planned for the solar diverter (iBoost, MyEnergi Eddi, etc) this slot.',
                 soc: 'Estimated battery state of charge at the start of this slot.',
@@ -7542,6 +7543,10 @@ def get_plan_renderer_js():
             // Billing columns appear on a History view only once the supplier's half-hourly bill is attached
             const hasBilling = jsonData.rows.some(r => r.billed !== undefined);
 
+            // Heat pump forecast: in brackets while it is read-only, as Load kWh does not include it then
+            const showHeatPump = showDebug && jsonData.rows.some(r => r.heat_pump_load !== undefined);
+            const heatPumpText = kwh => !kwh ? '&#9866;' : (jsonData.heat_pump_in_load === false ? `(${kwh})` : `${kwh}`);
+
             // Render header
             html += '<tr>';
             html += th('time', 'Time');
@@ -7556,6 +7561,9 @@ def get_plan_renderer_js():
             }
             if (showDebug && jsonData.rows.some(r => r.extra_load !== undefined)) {
                 html += th('xload', 'XLoad kWh');
+            }
+            if (showHeatPump) {
+                html += th('heatpump', 'Heat pump kWh');
             }
             if (jsonData.num_cars > 0) {
                 html += th('car', 'Car kWh');
@@ -7703,6 +7711,11 @@ def get_plan_renderer_js():
                     html += `<td id=extra bgcolor=${row.extra_color || '#FFFFFF'}>${xloadVal}</td>`;
                 }
 
+                // Heat pump forecast (if debug and exists)
+                if (showHeatPump) {
+                    html += `<td id=heatpump bgcolor=#FFFFFF>${heatPumpText(row.heat_pump_load)}</td>`;
+                }
+
                 // Car charging (conditional)
                 if (jsonData.num_cars > 0) {
                     // A slot dynamic load cancelled (car not charging) still shows its kWh, with a "?"
@@ -7830,6 +7843,11 @@ def get_plan_renderer_js():
                 // XLoad (if debug and exists)
                 if (showDebug && totals.extra_load !== undefined) {
                     html += `<td bgcolor=#FFFFFF><b>${totals.extra_load}</b></td>`;
+                }
+
+                // Heat pump forecast (if debug and exists)
+                if (showHeatPump) {
+                    html += `<td bgcolor=#FFFFFF><b>${heatPumpText(totals.heat_pump_load)}</b></td>`;
                 }
 
                 // Car charging (if enabled)

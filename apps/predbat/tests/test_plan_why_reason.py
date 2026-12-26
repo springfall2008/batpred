@@ -898,7 +898,7 @@ def run_test_plan_why_reason(my_predbat):
     header_start = renderer_js.index("const COLUMN_HEADER_HELP")
     header_block_end = renderer_js.index("function th(key", header_start)
     header_help_block = renderer_js[header_start:header_block_end]
-    for key in ["time", "import", "export", "state", "limit", "pv", "load", "clip", "xload", "car", "iboost", "soc", "cost", "total", "co2_rate", "co2_total"]:
+    for key in ["time", "import", "export", "state", "limit", "pv", "load", "clip", "xload", "heatpump", "car", "iboost", "soc", "cost", "total", "co2_rate", "co2_total"]:
         if "{}:".format(key) not in header_help_block:
             print("ERROR: COLUMN_HEADER_HELP is missing an entry for '{}'".format(key))
             failed = True

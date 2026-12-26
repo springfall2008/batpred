@@ -1509,6 +1509,9 @@ class Output:
         pv_total = 0
         load_total = 0
         xload_total = 0
+        # The heat pump forecast (#6157) goes in the live plan's JSON only: the HTML's columns are counted by third-party cards
+        heat_pump_forecast = self.heat_pump_plan_forecast if publish else {}
+        heat_pump_total = 0
         car_total = 0
         raw_plan = {}
         raw_plan["rows"] = []
@@ -1558,6 +1561,9 @@ class Output:
         raw_plan["end_record"] = end_record
         raw_plan["end_plan"] = end_plan
         raw_plan["num_cars"] = self.num_cars
+        if heat_pump_forecast:
+            # False in read-only mode, when the forecast is shown but is not part of the load
+            raw_plan["heat_pump_in_load"] = self.heat_pump_plan_applied
         raw_plan["iboost_enable"] = self.iboost_enable
         raw_plan["carbon_enable"] = self.carbon_enable
         raw_plan["manual_load_value"] = self.get_arg("manual_load_value", 0.5)
@@ -2282,6 +2288,10 @@ class Output:
                 json_row["extra_load"] = raw_extra_forecast
                 json_row["extra_load_total"] = dp2(raw_extra_forecast_total)
                 json_row["extra_color"] = extra_color
+            if heat_pump_forecast:
+                heat_pump_load = sum(self.get_from_incrementing(heat_pump_forecast, self.minutes_now + offset, backwards=False) for offset in range(minute_relative_start, minute_relative_slot_end))
+                heat_pump_total += heat_pump_load
+                json_row["heat_pump_load"] = dp2(heat_pump_load)
             if self.num_cars > 0:
                 json_row["car_charging"] = car_charging_kwh
                 if car_charging_cancelled > 0.0:
@@ -2357,6 +2367,8 @@ class Output:
         totals["clipped"] = dp2(clipped_amount_end)
         if self.load_forecast:
             totals["extra_load"] = dp2(xload_total)
+        if heat_pump_forecast:
+            totals["heat_pump_load"] = dp2(heat_pump_total)
         if self.num_cars > 0:
             totals["car_charging"] = dp2(car_total)
         totals["soc_percent"] = soc_percent_end
