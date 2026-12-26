@@ -8414,8 +8414,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     data[ROOT_YAML_KEY][config_key] = converted_value
 
                     # The log's own redaction only knows the values already in use, not this new one
-                    log_value = SECRET_MASK if is_secret_key(config_key) else converted_value
-                    self.log(f"Setting {config_key} = {log_value}")
+                    self.log(f"Setting {config_key} = {mask_secret_args({config_key: converted_value})[config_key]}")
 
                 except ValueError as e:
                     return web.json_response({"success": False, "message": f"Invalid {field_type} value for {config_key}: {str(e)}"}, status=400)
