@@ -86,7 +86,7 @@ from datetime import datetime, timedelta, timezone
 from axle import fetch_axle_active
 from bindings import SUMMED_SETTINGS, WRITTEN_TUNING, slot_value
 from component_base import ComponentBase, writes
-from coordinator import inverter_record
+from coordinator import charger_record, inverter_record
 from mock_base import MockBase as SharedMockBase
 from oauth_mixin import OAuthMixin, TOKEN_REFRESH_THRESHOLD
 from predbat_metrics import record_api_call
@@ -272,12 +272,15 @@ SIGENERGY_HISTORY_NODES = [
 # showed import 6.48 = TO_LOAD 2.43 + battery charge 1.33 + 2.72 kWh that the charger's own meter
 # recorded. But grid import and the live load power (MQTT derives it as pv + battery - grid) both
 # include the charger, so it is added back: load history then agrees with them, and
-# car_charging_energy (bound to TO_EVAC by bind_car_charging_energy()) subtracts the car exactly once.
+# car_charging_energy (TO_EVAC, from the charger's discovery record, _ev_chargers()) subtracts the car exactly once.
 # TO_LOAD leaves the DC charger (TO_EVDC) out too. On a DC-charger site two overnight car charges balanced
 # only with TO_EVDC as its own branch: import 17.99 + battery discharge 0.15 = 18.14 kWh against TO_LOAD 4.78
 # + TO_EVDC 12.92 + battery charge 0.44 = 18.14, and 41.31 + 0.21 = 41.52 against 15.11 + 26.24 + 0.18 = 41.53.
 # It is added for the same reason, and subtracted through the DC charger's dc_ev_charge_lifetime.
 SIGENERGY_LOAD_NODES = ("TO_LOAD", "TO_EVAC", "TO_EVDC")
+
+# The EV chargers a system can have: (its lifetime node, the kind in its discovery device_id, the sensor of its lifetime energy)
+SIGENERGY_EV_CHARGERS = (("TO_EVAC", "evac", "ac_ev_charge_lifetime"), ("TO_EVDC", "evdc", "dc_ev_charge_lifetime"))
 
 # Lifetime kWh a PV source (FROM_SOLAR or FROM_THIRD_PARTY_INV) must have produced to count as
 # fitted. Keeps a few stray Wh of native PV on an AC-coupled install (seen: 0.08kWh) from reading
@@ -595,7 +598,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         self.system_status = {}   # systemId → latest systemStatus dict
         self.daily_summary = {}   # systemId → latest summary dict
         self.history_totals = {}  # systemId → {sankey node id: lifetime kWh total}
-        self.car_energy_entities = None  # EV charger lifetime entities car_charging_energy was last bound to (None until first checked)
+        self.ev_chargers_logged = None  # The last line _log_ev_chargers() logged
         self.mqtt_period_raw = {}  # systemId → merged raw 'period' fields (MQTT only sends fields that changed)
         self.current_mode = {}    # systemId → energyStorageOperationMode int
         self.last_contended_by = {}  # systemId → mode name of the controller that last displaced Predbat
@@ -2956,13 +2959,19 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         One record per system, in automatic_config()'s order, keyed by the system's first inverter (or
         AIO) serial with every inverter's serial in serials when there is more than one. The system id is
         not secret, so it is reported in hardware_ids beside the serial and stays readable, as do the
-        entity ids built from it. A system detect_ac_coupled() has found to be AC coupled - third-party PV,
+        entity ids built from it. The system's entity slug (_system_slug(), the last 12 characters of the id,
+        lowercased, as every predbat_sigenergy_<system>_* entity carries it) is its account id, so a slot
+        configured by hand with those entities is taken over (match_account_ids in automatic_config()).
+        A system detect_ac_coupled() has found to be AC coupled - third-party PV,
         no native PV - is battery only; otherwise it is a hybrid with solar and battery.
 
         hybrid is the inverse of detect_ac_coupled(): False when AC coupled, True when the lifetime totals
         show native PV, left out while undecided (no totals, or no PV yet). The totals are read before the
         report is filed each cycle, so it is set from the first report once they exist. The discovery
         coordinator sets inverter_hybrid from it; Sigenergy no longer writes that switch itself.
+
+        Each EV charger with recorded energy (_ev_chargers()) is a chargers record of its own, with its lifetime energy.
+        It serves no car, as Sigenergy does not say whether one is plugged in.
 
         Never reported: the system name and the API credentials.
 
@@ -2989,13 +2998,15 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
                     flags=["third_party_gen"],
                     extra_entities=self._discovery_extra_entities(system_id),
                     hardware_ids=hardware_ids,
+                    account_ids={"system": self._system_slug(system_id)},
                     info={"vendor": "Sigenergy"},
                     ratings=self._discovery_ratings(system_id),
                     entities=self._discovery_entities(system_id),
                     hybrid=None if ac_coupled is None else not ac_coupled,
                 )
             )
-        return {"automatic": self.automatic, "inverters": inverters}
+        chargers = [charger_record(device_id, connection="cloud", entities={"car_charging_energy": {"entity_id": entity_id, "access": "r", "domain": "sensor", "unit": "kWh"}}) for device_id, entity_id in self._ev_chargers()]
+        return {"automatic": self.automatic, "automatic_chargers": False, "inverters": inverters, "chargers": chargers}
 
     async def automatic_config(self):
         """Hand the Sigenergy systems to the discovery coordinator, which configures them from build_discovery()'s records.
@@ -3003,25 +3014,31 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         Sigenergy writes no inverter binding itself: it opts in keeping the user's apps.yaml export_limit and
         battery_min_soc (SIGENERGY_KEEP_USER_SETTINGS), as the previous configuration bound them with overwrite=False, and
         the coordinator binds what each record names - the third-party PV lifetime through its extra_entities. Inverter
-        slots configured by hand in apps.yaml keep their place. No match_account_ids: no record carries an account id.
+        slots configured by hand in apps.yaml keep their place, except one whose entities name a system's slug as a whole word
+        (match_account_ids: the record's account id is that slug), which is the old automatic configuration saved into apps.yaml
+        and is taken over rather than counted twice.
 
-        Once opted in it binds car_charging_energy (bind_car_charging_energy(), the car stays with the integration until
-        the coordinator gives out car slots) and logs any system still undecided between hybrid and AC coupled.
+        Once opted in it opts in the EV chargers too and logs any system still undecided between
+        hybrid and AC coupled.
 
         Returns True once opted in, so run() stops asking; False with automatic off or no system yet (run() has already
         returned False then), or when there is no coordinator (logged once). Never raises.
         """
         if not self.automatic or not self.systems:
             return False
-        if not self.allow_automatic_config(keep_user_settings=SIGENERGY_KEEP_USER_SETTINGS):
+        if not self.allow_automatic_config(keep_user_settings=SIGENERGY_KEEP_USER_SETTINGS, match_account_ids=True):
             if not self.automatic_unavailable_warned:
                 self.automatic_unavailable_warned = True
                 self.log("Warn: SigenergyAPI: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
+                self.log("Warn: SigenergyAPI: automatic configuration needs the discovery coordinator, which is not available - no charger is configured")
             return False
         self.log("SigenergyAPI: discovery configures {} system(s) from this component's report".format(len(self.systems)))
         # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
         self.refresh_discovery()
-        self.bind_car_charging_energy()
+        # The user's own car_charging_energy is kept while no other integration's charger replaces it. Kept by the value it
+        # resolved to, as templates/sigenergy_cloud.yaml sets a pattern for other makes of charger: one that matches nothing
+        # would otherwise leave the Sigen charger's energy, which load_today includes, in the load history
+        self.allow_automatic_charger_config(keep_resolved_user_settings=("car_charging_energy",))
         await self.log_undecided_hybrid()
         return True
 
@@ -3031,7 +3048,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         Pure: it writes nothing. {} with no system. pv_today is every system's native PV lifetime followed by every
         system's third-party one, as before. SIGENERGY_KEEP_USER_SETTINGS, inverter_limit_charge and
         inverter_limit_discharge were bound with overwrite=False, the rest with set_arg. car_charging_energy is not here:
-        the integration still binds it.
+        it comes from the charger records (_ev_chargers()).
         """
         system_ids = list(self.systems.keys())
         if not system_ids:
@@ -3115,12 +3132,12 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
     def _check_manual_sigenergy_slots(self, warnings, discovered, args):
         """Warn about each slot configured by hand as a Sigenergy inverter beside the systems discovery configures.
 
-        Discovery takes over a hand-written slot only when its entities name a serial of the record (bindings._matches()),
-        and no Sigenergy entity does: the Modbus template (templates/sigenergy_sigenstor.yaml, inverter_type SIG) names
-        its own integration's entities, and Sigenergy Cloud's are named by the system id's slug. Such a slot may be the
-        same system, counted twice and driven twice until it is removed from apps.yaml; the previous automatic
-        configuration overwrote it. Never taken over (maintainer, 8 Dec 2026). Keep this warning when the rest of the
-        checker is retired.
+        Discovery takes over a hand-written slot whose entities name a serial of the record or the system's slug as a whole
+        word (bindings._matches(): the slug is the record's account id), so one naming Sigenergy Cloud's own
+        predbat_sigenergy_<system>_* entities is taken over and not warned about here. A slot still here names neither: the
+        Modbus template (templates/sigenergy_sigenstor.yaml, inverter_type SIG) names its own integration's entities. Such a
+        slot may be the same system, counted twice and driven twice until it is removed from apps.yaml. Keep this warning
+        when the rest of the checker is retired.
         """
         types = args.get("inverter_type")
         for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):
@@ -3197,47 +3214,53 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
             self._log_check_once("SigenergyAPI: discovery configuration matches the previous automatic configuration")
         return warnings
 
-    def bind_car_charging_energy(self):
-        """Bind car_charging_energy to the EV charger lifetimes of each system whose charger has recorded energy.
+    def _ev_chargers(self):
+        """(device_id, lifetime energy sensor) of each EV charger that has recorded energy, a system's AC charger before its DC one.
 
-        A Sigen EV AC charger (TO_EVAC) binds ac_ev_charge_lifetime and a DC charger (TO_EVDC) binds
-        dc_ev_charge_lifetime; load_lifetime holds both (SIGENERGY_LOAD_NODES), so each is subtracted once.
-
-        Called by automatic_config() and again whenever a history refresh lands, because the first run
-        can see a restored cache from before the charger was read or a failed fetch. Only a total
-        above 0 counts: whether the API omits a charger node on a system with no such charger or returns
-        it at 0 is not established, and a permanently-zero sensor would read as a charger that is never
-        used, which stops the car_charging_threshold heuristic covering any charger Predbat cannot read.
-        A fitted charger that has never charged has nothing to subtract yet; it is bound once its first
-        charge reaches the totals, and its recorder history then covers that charge too. The lifetime
-        totals only grow, so the set of chargers never shrinks. A list is right here:
-        minute_data_import_export() sums however many entities it is given. The user's own
-        car_charging_energy, such as a charger integration's, is kept (overwrite=False).
+        load_lifetime holds both chargers (SIGENERGY_LOAD_NODES), so each is subtracted once. Only a total above 0 counts:
+        whether the API omits a charger node on a system with no such charger or returns it at 0 is not established, and a
+        permanently-zero sensor would read as a charger that is never used, which stops the car_charging_threshold heuristic
+        covering any charger Predbat cannot read. A fitted charger that has never charged has nothing to subtract yet; it is
+        reported once its first charge reaches the totals, and its recorder history then covers that charge too. The totals
+        only grow, so a charger once handed to the coordinator stays while its system does: a restart with no totals yet must
+        not take it away.
         """
-        entities = []
+        chargers = []
         for sid in self.systems:
+            slug = self._system_slug(sid)
             totals = self.history_totals.get(sid, {})
-            for node_id, node_slug in (("TO_EVAC", "ac_ev_charge_lifetime"), ("TO_EVDC", "dc_ev_charge_lifetime")):
-                if _safe_float(totals.get(node_id, 0)) > 0:
-                    entities.append("sensor.{}_sigenergy_{}_{}".format(self.prefix, self._system_slug(sid), node_slug))
-        if entities == self.car_energy_entities:
+            for node_id, kind, leaf in SIGENERGY_EV_CHARGERS:
+                device_id = "sigenergy:{}:{}".format(kind, slug)
+                if _safe_float(totals.get(node_id, 0)) > 0 or self.discovery_charger_car(device_id) is not None:
+                    chargers.append((device_id, "sensor.{}_sigenergy_{}_{}".format(self.prefix, slug, leaf)))
+        return chargers
+
+    def _log_ev_chargers(self):
+        """Log whether car_charging_energy lists the EV chargers, when that changes. run() calls this each cycle, after the report is filed.
+
+        Not before the first car plan is out: during start up the next charger integration to join can still replace a
+        value the user wrote. Nor while the coordinator's car pass is failing, which it says itself: the list is not yet what it will be.
+        """
+        if not self.automatic_config_done or self.base.car_plan_published is None or self.discovery_car_pass_failed():
             return
-        self.car_energy_entities = entities
-        user_value = (getattr(self.base, "args_from_apps_yaml", None) or {}).get("car_charging_energy")
+        entities = [entity_id for _, entity_id in self._ev_chargers()]
+        live = self.get_arg("car_charging_energy", None, indirect=False)
+        listed = live if isinstance(live, list) else [live]
+        missing = [entity_id for entity_id in entities if entity_id not in listed]
+        line = None
         if not entities:
-            if user_value is None:
-                self.log("SigenergyAPI: no EV charger energy in the lifetime history yet, so car_charging_energy is left unset")
-            return
-        self.set_arg_auto("car_charging_energy", entities, overwrite=False)
-        if user_value is not None and user_value != entities:
-            # set_arg_auto() kept the user's own entry, but load_today now includes the Sigen charger(s)
-            self.log(
-                "SigenergyAPI: {} EV charger(s) found, but car_charging_energy is set in apps.yaml so it is kept. load_today includes these chargers, so add {} to your car_charging_energy list or their charging stays in the load history.".format(
-                    len(entities), ", ".join(entities)
-                )
+            if not any(listed):
+                line = "SigenergyAPI: no EV charger energy in the lifetime history yet, so car_charging_energy is left unset"
+        elif not missing:
+            line = "SigenergyAPI: {} EV charger(s) found, car_charging_energy mapped to their lifetime energy. It only affects the plan once car_charging_hold is enabled.".format(len(entities))
+        elif self.apps_yaml_value("car_charging_energy") is not None:
+            line = "SigenergyAPI: {} EV charger(s) found, but car_charging_energy is set in apps.yaml so it is kept. load_today includes these chargers, so add {} to your car_charging_energy list or their charging stays in the load history.".format(
+                len(entities), ", ".join(missing)
             )
-        else:
-            self.log("SigenergyAPI: {} EV charger(s) found, car_charging_energy mapped to their lifetime energy. It only affects the plan once car_charging_hold is enabled.".format(len(entities)))
+        # Otherwise something else has written over the list since
+        if line and line != self.ev_chargers_logged:
+            self.ev_chargers_logged = line
+            self.log(line)
 
     # -----------------------------------------------------------------------
     # Controls
@@ -4269,11 +4292,6 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
                 await self._save_cache("daily_summary", self.daily_summary)
             if history_updated:
                 await self._save_cache("history_totals", self.history_totals)
-                # automatic_config() binds car_charging_energy once, when it opts in (normally the first run),
-                # which can see a history_totals cache from before an AC charger recorded energy (or from
-                # before TO_EVAC was read), or a failed first fetch, so re-check the binding on fresh totals
-                if self.automatic and not first:
-                    self.bind_car_charging_energy()
 
         # Publish entities
         if first or seconds % SIGENERGY_POLL_INTERVAL == 0:
@@ -4286,7 +4304,9 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
 
         # Filed every cycle that reaches here, outside the first-only block above, so a report that
         # failed to file is retried. refresh_discovery() owns the compare/retry/guard loop and never raises.
+        # An EV charger whose first charge has just reached the history totals is added here
         self.refresh_discovery()
+        self._log_ev_chargers()
 
         # Apply controls
         # Treat an active Axle event as read-only: Axle is driving the battery, so Predbat

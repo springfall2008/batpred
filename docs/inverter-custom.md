@@ -150,6 +150,19 @@ If however, you want the service to be called on each Predbat run then you shoul
       repeat: True
 ```
 
+With more than one inverter, each inverter keeps its own record of what it last called, so a service is called once per inverter, even when the calls are identical (e.g. a stop for each inverter).
+If one script controls every inverter, give it a per-inverter value so it only changes the inverter that is calling it.
+Otherwise each inverter's call is applied to all of them, and because an inverter only calls again when its own call changes, whichever inverter changed most recently sets the mode of every inverter.
+Unlike the list of services above, which calls several services in turn, a list value for a key such as `inverter_id` or `entity_id` is resolved per inverter (the first entry for inverter 0, the second for inverter 1), e.g.
+
+```yaml
+  charge_stop_service:
+    - service: script.my_charge_stop
+      inverter_id:
+        - "0"
+        - "1"
+```
+
 #### charge_start_service
 
 Called to start a charge
@@ -185,6 +198,9 @@ The default options passed in are:
 - device_id - as defined in `apps.yaml` by **device_id**
 - target_soc - The SoC to discharge to
 - power - The discharge power Predbat has set for this cycle, in watts: read back from **discharge_rate_percent** or a **discharge_rate** entity. With `output_charge_control: "power"` and neither set (a plain number in **discharge_rate** does not count), it is the rate Predbat last set, provided **discharge_start_service** or **discharge_freeze_service** sends `{power}` (the maximum, after any inverter limit, until Predbat sets one after a restart)
+
+When Predbat changes the start or end time of the export window it waits 30 seconds before calling **discharge_start_service**.
+If your services do their own sequencing you can shorten or remove this wait with [discharge_window_service_write_delay](#discharge_window_service_write_delay).
 
 #### discharge_freeze_service
 
@@ -288,7 +304,7 @@ Optional, defaults to False. When True, the inverter has a GivEnergy-style Eco o
 
 ### has_idle_time
 
-When True, the inverter has an idle time register which must be set to the start and end times for Eco mode.  **idle_start_time** and **idle_end_time** must be configured in `apps.yaml` to the appropriate inverter controls. No built-in inverter type uses it: a GivEnergy EMS used to, through its discharge slot 1, but that slot must stay 00:00-23:59.
+When True, the inverter has an idle time register which must be set to the start and end times for Eco mode.  **idle_start_time** and **idle_end_time** must be configured in `apps.yaml` to the appropriate inverter controls. No built-in inverter type uses it: a GivEnergy EMS used to, through its discharge slot 1, but that slot must stay 00:00-23:59. If you name that slot as **idle_start_time** and **idle_end_time** on an inverter of type `GEE`, Predbat keeps it at 00:00-23:59 while it is in control and not read only.
 
 ### has_time_window
 
@@ -353,6 +369,21 @@ Defines the units of the SoC setting (currently not used), it defaults to "%".
 ### write_and_poll_sleep
 
 Sets the number of seconds between polls of inverter settings.
+
+### discharge_window_service_write_delay
+
+Optional, defaults to 30. The number of seconds Predbat waits after it has rewritten the start or end time of the export (discharge) window, before it changes the inverter mode
+and calls **discharge_start_service**. The wait gives GivTCP time to apply the new window, and you will see `Sleeping (workaround) 30 seconds as start/end of discharge window was just adjusted` in the log while it happens.
+
+If you control the inverter through the [Service API](#service-api) with your own scripts, which do their own sequencing and settling, you can set this lower, or to 0 to skip the wait, so that
+**discharge_start_service** is called as soon as the window has been written. Add it to the `inverter:` block in `apps.yaml`, alongside the other options there:
+
+```yaml
+  inverter:
+    discharge_window_service_write_delay: 0
+```
+
+Leave it at the default for GivEnergy inverters controlled through GivTCP.
 
 ### rate_step_percent_of_capacity
 

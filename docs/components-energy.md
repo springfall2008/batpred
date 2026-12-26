@@ -299,10 +299,12 @@ See the [Weather Alert](apps-yaml-advanced.md#weather-alert-system) for more det
 
 Fetches temperature forecasts from the Open-Meteo API to provide accurate temperature predictions for the next 48+ hours.
 This temperature data is used by the ML Load Prediction component to improve load forecasting accuracy, especially for homes with electric heating or air conditioning systems.
+Without ML Load Prediction it is used to move the load forecast with the temperature in homes heated by electricity, see [electric heating](customisation.md#electric-heating).
 
 ### When to enable (temperature)
 
 - You are using ML Load Prediction and want improved accuracy
+- Your home is heated by electricity, such as with a heat pump. Setting **select.predbat_heat_pump** to **yes** switches it on for you, unless you set `temperature_enable: false`
 - Your energy consumption is significantly affected by temperature (heating/cooling)
 - You want temperature forecasts available for other automations
 
@@ -320,7 +322,7 @@ This temperature data is used by the ML Load Prediction component to improve loa
 
 | Option | Type | Required | Default | Config Key | Description |
 | ------ | ---- | -------- | ------- | ---------- | ----------- |
-| `temperature_enable` | Boolean | Yes | false | `temperature_enable` | Set to `true` to enable temperature forecasts |
+| `temperature_enable` | Boolean | No | Follows the heat pump setting | `temperature_enable` | Set to `true` to enable temperature forecasts, or `false` to never fetch them. When not set they are fetched only while **select.predbat_heat_pump** is **yes** |
 | `temperature_url` | String | No | Open-Meteo API URL | `temperature_url` | API URL with LATITUDE/LONGITUDE placeholders |
 | `temperature_latitude` | Float | No | Uses zone.home | `temperature_latitude` | Latitude for temperature forecast location |
 | `temperature_longitude` | Float | No | Uses zone.home | `temperature_longitude` | Longitude for temperature forecast location |

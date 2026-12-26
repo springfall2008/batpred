@@ -66,6 +66,7 @@ from utils import (
     migrate_octopus_url,
 )
 from component_base import ComponentBase, new_http_session
+from rate_band import RateBand
 from billing import BillingReader, billing_slot_key, saving_session_rate
 import copy
 from saving_baseline import SAVING_BASELINE_MODULE, SAVING_BASELINE_NAME, SavingBaseline, assumed_session_value_pence, expected_reward_pence, predicted_session_net, session_credit_pence
@@ -5413,7 +5414,7 @@ class Octopus:
         """
         if minute_exact is None:
             minute_exact = self.dynamic_load_car_minute(self.now_utc_real)
-        for slot in planned:
+        for slot in planned or []:
             start_minutes, end_minutes, _, source, location = self.decode_octopus_slot(car_n, slot, raw=True)
             if start_minutes == end_minutes or not self.dispatch_billed_off_peak(car_n, source, location, start_minutes, end_minutes):
                 continue
@@ -5494,13 +5495,18 @@ class Octopus:
                 continue
             planned = self.octopus_slots_planned.get(car_n, [])
             running = self.octopus_planned_running(car_n, planned, minute_exact)
+            # As in dynamic_load_car_poll, an old plan cannot establish a new half hour (#6876).
+            # An unlisted smart charge can still be seen from the live device state.
+            if running is not None and period_minute > self.minutes_now:
+                continue
             source = None
             if running is not None:
                 source, end_minutes = running
                 held_until[period_start] = self.midnight_utc + timedelta(minutes=end_minutes)
             if (running is not None or period_start in held) and self.octopus_car_charging_reading(car_n, period_minute, load=now is None) is True:
                 held_charged.add(period_start)
-            if running is None and self.octopus_held_withdrawn(car_n, period_start, planned, minute_exact):
+            # A fetch that never reached this car is not an empty supplier response.
+            if running is None and car_n in self.octopus_slots_planned and self.octopus_held_withdrawn(car_n, period_start, planned, minute_exact):
                 self.log("Octopus Intelligent: car {} dispatch was withdrawn before the car charged in it, no longer keeping the dispatch rate for the half hour from {}".format(car_n, self.time_abs_str(period_minute)))
                 held.pop(period_start, None)
                 held_until.pop(period_start, None)
@@ -5544,6 +5550,9 @@ class Octopus:
         minute_exact is the minute to judge it at on the exact clock, from the 15 second poll; None for this cycle's.
         Reads state only, so octopus_held_dispatches() can leave the half hour out in the same cycle.
         """
+        # Both the fetch and the monitor ask this. Only a readable plan can show that a dispatch disappeared.
+        if planned is None:
+            return False
         poll = minute_exact is not None
         until = self.octopus_slots_held_until.get(car_n, {}).get(period_start)
         if until is None or period_start not in self.octopus_slots_held.get(car_n, {}):
@@ -5645,7 +5654,7 @@ class Octopus:
         entity_id = self.get_arg("octopus_intelligent_slot", None, index=car_n, indirect=False)
         if not entity_id or not isinstance(entity_id, str) or entity_id.startswith("re:"):
             return False
-        return self.get_state_wrapper(entity_id=entity_id, attribute="current_state") == OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS
+        return self.get_state_wrapper(entity_id=entity_id, attribute="current_state") == OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS and self.get_state_wrapper(entity_id=entity_id) not in ("unavailable", "unknown")
 
     def octopus_held_state(self):
         """
@@ -5823,7 +5832,7 @@ class Octopus:
             if start_minutes != end_minutes and source != DISPATCH_SOURCE_CHARGER_SCHEDULE:
                 covered.append(round_out_to_period(start_minutes, end_minutes))
         planned_spans = []
-        for slot in planned:
+        for slot in planned or []:
             start_minutes, end_minutes, _, source, _ = self.decode_octopus_slot(car_n, slot, raw=True, boundaries_only=True)
             if start_minutes != end_minutes and source != DISPATCH_SOURCE_CHARGER_SCHEDULE:
                 planned_spans.append((start_minutes, end_minutes))
@@ -6116,7 +6125,7 @@ class Octopus:
         self.dynamic_load_car_stripped = stripped
         return rates
 
-    def fetch_octopus_rates(self, entity_id, adjust_key=None, spot_arg=None):
+    def fetch_octopus_rates(self, entity_id, adjust_key=None, spot_arg=None, band_out=None):
         """
         Fetch the Octopus rates from the sensor
 
@@ -6126,6 +6135,7 @@ class Octopus:
         :param spot_arg: The metric_spot_xxx apps.yaml name that replaces this call's metric_octopus_xxx setting for sensors
             that supply raw_today / raw_tomorrow. When given and the rates came from those attributes a one-off
             deprecation warning is logged
+        :param band_out: optional RateBand, given the low/high range of any slots that carry one (rate_band.py)
         """
         data_all = []
         rate_data = {}
@@ -6180,6 +6190,8 @@ class Octopus:
         if data_all:
             rate_key, from_key, to_key, scale = rate_slot_keys(data_all[0])
             rate_data, io_adjusted = minute_data(data_all, self.forecast_days + 1, self.midnight_utc, rate_key, from_key, backwards=False, to_key=to_key, adjust_key=adjust_key, scale=scale)
+            if band_out is not None:
+                band_out.merge(RateBand.from_slots(data_all, self.forecast_days + 1, self.midnight_utc, rate_key, from_key, to_key, scale))
             # A fetch without adjust_key has no markers to give, so it must not wipe the ones an earlier
             # import fetch found (#5286)
             if adjust_key:

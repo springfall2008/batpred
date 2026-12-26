@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { test } from 'node:test'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const source = fs.readFileSync(new URL('../src/components/houseSettings.ts', import.meta.url), 'utf8')
-const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
-const module = { exports: {} }
-vm.runInNewContext(compiled, { module, exports: module.exports })
-const { housePointFromPointer, DEFAULT_HOUSE_POSITIONS, HOUSE_VARIANTS, activeHousePositions, availableHouseVariants } = module.exports
+const { housePointFromPointer, DEFAULT_HOUSE_POSITIONS, HOUSE_VARIANTS, activeHousePositions, availableHouseVariants } = runTs(source)
 
 test('pointer coordinates map to the same image-relative point for wide and tall previews', () => {
   for (const bounds of [{ left: 10, top: 20, width: 800, height: 400 }, { left: 30, top: 40, width: 300, height: 700 }]) {
