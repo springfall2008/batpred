@@ -273,6 +273,7 @@ from tests.test_battery_full_hysteresis import (
     test_dashboard_display_reflects_hysteresis_band,
     test_record_status_keeps_persisted_latch_for_unread_inverter,
     test_battery_full_hysteresis_aggregate,
+    test_battery_full_hysteresis_seed_cleared_below_band,
     test_battery_soc_full_hysteresis_config_registered,
 )
 from tests.test_manual_api import run_test_manual_api
@@ -1047,6 +1048,7 @@ def main():
         ("battery_full_hysteresis_dashboard", test_dashboard_display_reflects_hysteresis_band, "Battery full hysteresis: dashboard display follows the simulation's latch, gated on the feature being enabled", False),
         ("battery_full_hysteresis_unread_inverter", test_record_status_keeps_persisted_latch_for_unread_inverter, "Battery full hysteresis: an unread inverter keeps its persisted latch in the status sensor", False),
         ("battery_full_hysteresis_aggregate", test_battery_full_hysteresis_aggregate, "Battery full hysteresis: the simulation seed is active if any inverter is", False),
+        ("battery_full_hysteresis_seed_cleared", test_battery_full_hysteresis_seed_cleared_below_band, "Battery full hysteresis: a fleet seed is cleared at minute 0 when the combined SoC is below the band", False),
         ("battery_full_hysteresis_config_registered", test_battery_soc_full_hysteresis_config_registered, "Battery full hysteresis: config.py entry is registered so get_arg() returns a real default, not None", False),
         ("rate_grid_ceiling", test_rate_grid_ceiling, "Rate grid ceiling is absolute on every path", False),
         ("battery_rate_grid", run_battery_rate_grid_tests, "Battery rate grids: manual grid, isotonic fit, lookup", False),

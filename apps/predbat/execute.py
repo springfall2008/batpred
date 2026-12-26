@@ -1814,13 +1814,18 @@ class Execute:
     def update_battery_full_hysteresis_aggregate(self):
         """
         The plan simulation models one combined virtual battery (see the fleet-wide aggregation in
-        fetch_inverter_data below), so it cannot track each inverter's hysteresis state individually the
-        way live control now does (Inverter.update_full_hysteresis - each inverter's own BMS clamps
-        independently). As a conservative seed for the simulation's initial condition, treat the fleet as
-        hysteresis-active if ANY inverter currently is: this avoids the simulation planning a charge that
-        has already been proven impossible on at least one physical inverter, at the cost of being overly
-        cautious about the others - a known limitation of the single-combined-battery model shared with
-        the rest of the codebase, not something this setting can fully resolve on its own.
+        fetch_inverter_data below), so it cannot track each inverter's hysteresis state individually
+        the way live control does (Inverter.update_full_hysteresis - each inverter's own BMS clamps
+        independently). Seed the simulation's initial condition as hysteresis-active if ANY inverter
+        currently is.
+
+        This seed is only a starting point: run_prediction() re-evaluates the latch from the combined
+        SoC on the first simulated minute, so it survives only while the combined SoC is still inside
+        the band (above 100% minus the setting). With one inverter full and another well below full
+        the combined SoC is below the floor, the seed is cleared, and the plan charges the combined
+        battery as normal - it can then be optimistic about charge the full inverter will not take.
+        That is a known limitation of the single-combined-battery model shared with the rest of the
+        codebase. Live control is unaffected, as it uses each inverter's own flag.
 
         This is purely derived from the per-inverter flags (the source of truth, persisted individually
         by each Inverter) - it is not itself restored from a sensor.

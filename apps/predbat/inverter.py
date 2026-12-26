@@ -479,6 +479,7 @@ class Inverter(BatteryCurve):
         self.current_charge_limit = None
         self.soc_kw = None
         self.soc_percent = None
+        self.soc_percent_reported = None  # the inverter's own reported SoC %, only when a soc_percent sensor is configured
         # OUR addition (battery_soc_full_hysteresis feature): seeded None here for the same reason
         # every other field in this method is - construction-time only, never reset again while the
         # object persists. update_full_hysteresis() (called from update_status() each cycle) checks
@@ -1559,7 +1560,13 @@ class Inverter(BatteryCurve):
         # anything finer than 1% meaningless and could shift the transition by up to 0.5% either way.
         soc_percent_precise = self.soc_kw / self.soc_max * 100.0
 
-        if soc_percent_precise >= 100.0:
+        # soc_kw is rounded to 3 decimals (dp3), so a soc_max carried at finer precision can leave a
+        # truly full battery a hair under 100.0 - allow for half a Wh of that. When the inverter reports
+        # its own SoC % that is what its BMS calls full, so 100 there counts too, whatever soc_max says.
+        full_tolerance_percent = (0.0005 / self.soc_max) * 100.0
+        reported_full = self.soc_percent_reported is not None and self.soc_percent_reported >= 100.0
+
+        if soc_percent_precise >= (100.0 - full_tolerance_percent) or reported_full:
             if not self.full_hysteresis_active:
                 self.log("Inverter {} battery full hysteresis: SoC reached 100%, holding off charging until it drops below {}%".format(self.id, dp2(100.0 - hysteresis)))
             self.full_hysteresis_active = True
@@ -1629,8 +1636,10 @@ class Inverter(BatteryCurve):
         self.discharge_rate_now = max(self.discharge_rate_now * self.base.battery_rate_max_scaling_discharge, self.battery_rate_min)
 
         if "soc_percent" in self.base.args:
-            self.soc_kw = dp3(self.base.get_arg("soc_percent", default=0.0, index=self.id, required_unit="%") * self.soc_max / 100.0)
+            self.soc_percent_reported = self.base.get_arg("soc_percent", default=0.0, index=self.id, required_unit="%")
+            self.soc_kw = dp3(self.soc_percent_reported * self.soc_max / 100.0)
         else:
+            self.soc_percent_reported = None
             self.soc_kw = dp3(self.base.get_arg("soc_kw", default=0.0, index=self.id, required_unit="kWh") * self.battery_scaling)
 
         if self.soc_max <= 0.0:

@@ -25,7 +25,7 @@ Every test that mutates the shared my_predbat/ha_interface fixture restores what
 finally block, since the test runner passes the same fixture instance to every test in sequence.
 """
 
-from utils import find_charge_rate
+from utils import find_charge_rate, dp3
 from const import MINUTE_WATT
 from types import SimpleNamespace
 from inverter import Inverter
@@ -162,6 +162,35 @@ def test_inverter_full_hysteresis_state_machine(my_predbat):
         inv.soc_kw = 9.951  # 99.51% - above a 99.5% floor -> should stay active
         inv.update_full_hysteresis()
         failed |= check("0.5% band: 99.51% is above a 99.5% floor", True)
+
+        # The inverter's own reported 100% counts as full even when soc_max sits above the capacity it
+        # reports (soc_kw = 97% of a too-large soc_max here), otherwise the setting would silently do nothing
+        my_predbat.battery_soc_full_hysteresis = 3.0
+        inv.full_hysteresis_active = False
+        inv.soc_max = 10.0
+        inv.soc_kw = 9.75
+        inv.soc_percent_reported = None
+        inv.update_full_hysteresis()
+        failed |= check("97.5% with no reported percent is not full", False)
+        inv.soc_percent_reported = 100.0
+        inv.update_full_hysteresis()
+        failed |= check("reported 100% latches although soc_kw/soc_max is 97.5%", True)
+        inv.soc_percent_reported = 99.0
+        inv.soc_kw = 9.7
+        inv.update_full_hysteresis()
+        failed |= check("reported 99%, computed 97%: clears at the floor", False)
+        inv.soc_percent_reported = None
+
+        # soc_kw is rounded to 3 decimals, so a soc_max at finer precision must still latch when truly full
+        inv.full_hysteresis_active = False
+        inv.soc_max = 9.5664
+        inv.soc_kw = dp3(9.5664)  # 9.566, 0.4Wh under soc_max
+        inv.update_full_hysteresis()
+        failed |= check("full battery with a soc_max finer than 3 decimals", True)
+        inv.full_hysteresis_active = False
+        inv.soc_kw = 9.565  # 1.4Wh under: genuinely not full
+        inv.update_full_hysteresis()
+        failed |= check("1.4Wh under soc_max is not full", False)
     finally:
         my_predbat.battery_soc_full_hysteresis = original_hysteresis
 
@@ -337,6 +366,61 @@ def test_battery_full_hysteresis_kernel_parity(my_predbat):
         final_soc = result[5]
         if abs(final_soc - starting_soc) > 1e-6:
             print("**** ERROR: expected soc to stay at its starting point ({}, within the hysteresis band) with hysteresis active and battery_rate_min=0, got {} - the clamp may not be suppressing charge ****".format(starting_soc, final_soc))
+            failed = 1
+    finally:
+        my_predbat.battery_soc_full_hysteresis = 0
+        my_predbat.battery_full_hysteresis_active = False
+        my_predbat.prediction_kernel_enable = True
+
+    return failed
+
+
+def test_battery_full_hysteresis_seed_cleared_below_band(my_predbat):
+    """
+    The plan models ONE combined battery, so the fleet-wide seed (any inverter latched) is re-evaluated
+    from the combined SoC on the first simulated minute. With one inverter full and the other low, the
+    combined SoC is well below the floor, so the seed is cleared at minute 0 and the plan charges normally
+    (live control still clamps the full inverter). Python and the C++ kernel must agree on that, and the
+    plan must really charge, not stay clamped.
+    """
+    import os as _os
+
+    from prediction_kernel import load_kernel
+    from prediction import Prediction
+    from tests.test_kernel_parity import dual_run, make_step_data
+    from tests.test_infra import reset_inverter, reset_rates
+    from const import PV_SCENARIO_NOMINAL
+
+    lib = load_kernel(print)
+    if not lib:
+        if _os.environ.get("PREDBAT_KERNEL_REQUIRED") == "1":
+            print("**** ERROR: kernel required (PREDBAT_KERNEL_REQUIRED=1) but not available ****")
+            return 1
+        print("Kernel not available in this environment - skipping seed-cleared parity check")
+        return 0
+
+    failed = 0
+    try:
+        reset_inverter(my_predbat)
+        reset_rates(my_predbat, 10.0, 5.0)
+        my_predbat.battery_rate_max_export = my_predbat.battery_rate_max_discharge
+        my_predbat.battery_soc_full_hysteresis = 3.0
+        my_predbat.battery_full_hysteresis_active = True  # one inverter latched full...
+        my_predbat.soc_kw = my_predbat.soc_max * 0.6  # ...but the combined battery is at 60%
+        starting_soc = my_predbat.soc_kw
+        pv_step, pv10_step, load_step, load10_step = make_step_data(my_predbat, pv_kw=0.0, load_kw=0.0)
+        charge_window = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + my_predbat.forecast_minutes, "average": 10.0}]
+        charge_limit = [my_predbat.soc_max]
+        end_record = my_predbat.forecast_minutes
+
+        failed |= dual_run("battery_full_hysteresis_seed_cleared", my_predbat, pv_step, pv10_step, load_step, load10_step, charge_limit, charge_window, [], [], PV_SCENARIO_NOMINAL, end_record)
+
+        my_predbat.prediction_kernel_enable = False
+        prediction = Prediction(my_predbat, pv_step, pv10_step, load_step, load10_step)
+        result = prediction.run_prediction(charge_limit, charge_window, [], [], PV_SCENARIO_NOMINAL, end_record, save=None, cache=False)
+        final_soc = result[5]
+        if final_soc <= starting_soc + 1.0:
+            print("**** ERROR: the seed should be cleared at minute 0 when the combined SoC is 60% (below the 97% floor) so the plan charges, soc stayed {} -> {} ****".format(starting_soc, final_soc))
             failed = 1
     finally:
         my_predbat.battery_soc_full_hysteresis = 0
