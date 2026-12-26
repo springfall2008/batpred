@@ -34,6 +34,9 @@ Covers:
     to the new id, a compare_list entry with no id usable in an entity id doesn't wipe
     every stored result, and two ids that slug alike publish once with a warning rather
     than merging into one history (#5133)
+  - compare_standing_charge: off by default, and when on adds each tariff's own (or the live) daily
+    standing charge to its costs and metric, so it counts towards the best tariff, and to its
+    plan table at midnight as in the normal plan (#5452)
 """
 
 import copy
@@ -46,6 +49,8 @@ from unittest.mock import MagicMock, patch
 from compare import Compare, check_compare_list, valid_compare_list, COMPARE_HARDWARE_STATE, COMPARE_PLAN_STATE, COMPARE_RESTORED_STATE, COMPARE_RESTORED_COPIES
 from const import MINUTE_WATT, RATE_SOURCES
 from fetch import Fetch
+from prediction import Prediction
+from tests.test_plan_why_reason import _setup_baseline
 
 
 class _FakePredbat:
@@ -216,7 +221,7 @@ def test_run_all_contains_failed_tariff(my_predbat):
     comparison.fetch_config = lambda tariff: None
     comparison.recompute_iboost = lambda: None
     comparison.recompute_car_charging = lambda slots: None
-    comparison.run_scenario = lambda end_record: {"cost": 9.0, "metric": 9.0, "soc": 1.0, "date": "2026-12-25 00:00:00"}
+    comparison.run_scenario = lambda end_record, standing_charge=None: {"cost": 9.0, "metric": 9.0, "soc": 1.0, "date": "2026-12-25 00:00:00"}
     comparison.save_yaml = lambda: None
     comparison.dashboard_item = lambda entity_id, state, attributes: published.update({entity_id: (state, attributes.get("best"))})
     my_predbat_record_status = my_predbat.record_status
@@ -469,10 +474,162 @@ def test_compare_rate_sources(my_predbat):
     return failed
 
 
+def test_compare_standing_charge(my_predbat):
+    """compare_standing_charge adds each tariff's daily standing charge to its cost and metric, and is off by default (#5452)."""
+    failed = 0
+    # Same energy cost for every tariff, so only the standing charge can separate them
+    scenario = {"cost": 200.0, "cost10": 240.0, "metric": 210.0, "metric_real": 190.0, "import_kwh": 8.0}
+    sensor = "sensor.test_other_standing_charge"
+
+    comparison = Compare.__new__(Compare)
+    comparison.pb = my_predbat
+    logs = []
+    comparison.log = logs.append
+    comparison.currency_symbols = my_predbat.currency_symbols
+    comparison.fetch_config = lambda tariff: None
+    comparison.fetch_rates = lambda *args: False
+    comparison.recompute_iboost = lambda: None
+    comparison.recompute_car_charging = lambda slots: None
+    plan_charges = []
+    comparison.run_scenario = lambda end_record, standing_charge=None: plan_charges.append(standing_charge) or dict(scenario)
+
+    def run(entry):
+        """Run one compare_list entry and return its result."""
+        return comparison.run_single(dict(entry, id="t", name="T"), {}, {}, 24 * 60, fetch_sensor=False)
+
+    # run_single() changes the live instance and leaves restoring it to run_all(), so put it back here
+    saved = {name: getattr(my_predbat, name) for name in COMPARE_RESTORED_STATE + ("metric_standing_charge",)}
+    saved_args = my_predbat.args.copy()
+    saved_items = my_predbat.ha_interface.dummy_items.copy()
+    try:
+        my_predbat.metric_standing_charge = 50.0
+        my_predbat.ha_interface.dummy_items[sensor] = "0.75"
+
+        # Off, whether left out or set to False: the result is exactly the scenario's
+        for option in (None, False):
+            my_predbat.args.pop("compare_standing_charge", None)
+            if option is not None:
+                my_predbat.args["compare_standing_charge"] = option
+            result = run({"metric_standing_charge": 1.10})
+            if any(result[item] != scenario[item] for item in scenario) or "standing_charge" in result or plan_charges[-1] is not None:
+                print("ERROR: compare_standing_charge {} should leave the result alone, got {}".format(option, result))
+                failed += 1
+
+        # On: (compare_list entry, expected pence per day, whether a warning is expected)
+        my_predbat.args["compare_standing_charge"] = True
+        cases = (
+            ({}, 50.0, False),
+            ({"metric_standing_charge": None}, 50.0, False),
+            ({"metric_standing_charge": 1.10}, 110.0, False),
+            ({"metric_standing_charge": 0}, 0.0, False),
+            ({"metric_standing_charge": "0.25"}, 25.0, False),
+            ({"metric_standing_charge": sensor}, 75.0, False),
+            ({"metric_standing_charge": "sensor.test_no_such_charge"}, 50.0, True),
+            ({"metric_standing_charge": "cheap"}, 50.0, True),
+            ({"metric_standing_charge": float("nan")}, 50.0, True),
+        )
+        for entry, expected, expect_warning in cases:
+            logs.clear()
+            result = run(entry)
+            for item in ("cost", "cost10", "metric", "metric_real"):
+                if abs(result[item] - scenario[item] - expected) > 0.001:
+                    print("ERROR: {} should add {}p to {} {}, got {}".format(entry, expected, item, scenario[item], result[item]))
+                    failed += 1
+            if result.get("standing_charge") != expected or result["import_kwh"] != scenario["import_kwh"]:
+                print("ERROR: {} should report a standing charge of {}p and leave the energy alone, got {}".format(entry, expected, result))
+                failed += 1
+            if abs(plan_charges[-1] - expected) > 0.001:
+                print("ERROR: {} should give the plan table a standing charge of {}p, got {}".format(entry, expected, plan_charges[-1]))
+                failed += 1
+            if any("Warn: Compare tariff t metric_standing_charge" in line for line in logs) != expect_warning:
+                print("ERROR: {} should {}log a warning, got {}".format(entry, "" if expect_warning else "not ", logs))
+                failed += 1
+
+        # The standing charge decides the best tariff when the energy costs the same
+        results = {"dear": run({"metric_standing_charge": 1.10}), "cheap": run({"metric_standing_charge": 0.25}), "current": run({})}
+        comparison.select_best([{"id": tariff_id} for tariff_id in results], results)
+        best = [tariff_id for tariff_id in results if results[tariff_id]["best"]]
+        if best != ["cheap"]:
+            print("ERROR: the tariff with the lowest standing charge should be best, got {}".format(best))
+            failed += 1
+
+        # add_standing_charge() relies on the metric moving by exactly what is added to both costs
+        blank = (0, 0, 0, 0, 0, 0, 0)
+        before, _ = my_predbat.compute_metric(24 * 60, 5.0, 3.0, 200.0, 240.0, 0, *blank)
+        after, _ = my_predbat.compute_metric(24 * 60, 5.0, 3.0, 310.0, 350.0, 0, *blank)
+        if abs(after - before - 110.0) > 0.001:
+            print("ERROR: 110p on cost and cost10 should move the metric by 110p, got {} to {}".format(before, after))
+            failed += 1
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+        # In place: components hold a reference to args
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        my_predbat.ha_interface.dummy_items.clear()
+        my_predbat.ha_interface.dummy_items.update(saved_items)
+
+    if not failed:
+        print("PASS: compare_standing_charge includes each tariff's standing charge only when it is on")
+    return failed
+
+
+def test_compare_plan_standing_charge(my_predbat):
+    """A tariff's plan table takes the standing charge at midnight, exactly as the normal plan's does, and only when it is included (#5452)."""
+    failed = 0
+    end_record = 24 * 60
+    standing_charge = 110.0
+    pv_step, load_step = _setup_baseline(my_predbat)
+    my_predbat.charge_window_best = []
+    my_predbat.charge_limit_best = []
+    my_predbat.export_window_best = []
+    my_predbat.export_limits_best = []
+
+    comparison = Compare.__new__(Compare)
+    comparison.pb = my_predbat
+
+    def normal_plan(charge):
+        """The plan table the normal plan would show with this live standing charge."""
+        my_predbat.metric_standing_charge = charge
+        my_predbat.prediction = Prediction(my_predbat, pv_step, pv_step, load_step, load_step)
+        my_predbat.run_prediction([], [], [], [], False, end_record=end_record, save="best")
+        return my_predbat.publish_html_plan(pv_step, pv_step, load_step, load_step, end_record, publish=False)
+
+    # The plan is fixed above, so only the predictions and the plan table run for real
+    with patch.object(my_predbat, "calculate_plan"):
+        # A comparison run at midnight (the default) has its midnight in the first row, at any other time it is part way down
+        for minutes_now in (0, 12 * 60):
+            my_predbat.minutes_now = minutes_now
+            for charge in (standing_charge, None):
+                expected_html, expected = normal_plan(charge or 0)
+                # The live standing charge must not reach the tariff's plan
+                my_predbat.metric_standing_charge = 50.0
+                my_predbat.prediction = Prediction(my_predbat, pv_step, pv_step, load_step, load_step)
+                result = comparison.run_scenario(end_record, charge)
+                costs = [(row["slot_minute"], row["cost_change"], row["total_cost"]) for row in result["raw"]["rows"]]
+                expected_costs = [(row["slot_minute"], row["cost_change"], row["total_cost"]) for row in expected["rows"]]
+                if costs != expected_costs or result["raw"]["totals"] != expected["totals"]:
+                    print("ERROR: at minute {} with standing charge {} the plan's costs should be {} total {}, got {} total {}".format(minutes_now, charge, expected_costs, expected["totals"], costs, result["raw"]["totals"]))
+                    failed += 1
+                if result["html"] != expected_html:
+                    print("ERROR: at minute {} with standing charge {} the plan HTML differs from the normal plan's".format(minutes_now, charge))
+                    failed += 1
+                # The end of the plan table and the Cost column above it are the same figure, once run_single() adds the charge
+                comparison.add_standing_charge(result, charge or 0)
+                if abs(result["raw"]["totals"]["total_cost"] * 100 - result["cost"]) > 1.0:
+                    print("ERROR: at minute {} with standing charge {} the plan ends on {} but the cost is {}p".format(minutes_now, charge, result["raw"]["totals"]["total_cost"], result["cost"]))
+                    failed += 1
+
+    if not failed:
+        print("PASS: a tariff's plan table includes its standing charge at midnight, as the normal plan does")
+    return failed
+
+
 def test_compare(my_predbat):
     """Run all compare unit tests."""
     failed = 0
     print("**** Running compare tests ****\n")
+    failed += test_compare_standing_charge(my_predbat)
     failed += test_run_all_restores_state(my_predbat)
     failed += test_plan_state_covered(my_predbat)
     failed += test_run_all_keeps_pending_replan(my_predbat)
@@ -829,7 +986,7 @@ def test_compare(my_predbat):
     cmp.apply_hardware_overrides = lambda tariff, pb: None
     cmp.fetch_rates = lambda tariff, base_import, base_export, *args: "existing"
     cmp.recompute_car_charging = lambda slots: None
-    cmp.run_scenario = lambda end_record: {"cost": 0, "metric": 0}
+    cmp.run_scenario = lambda end_record, standing_charge=None: {"cost": 0, "metric": 0}
 
     cmp.run_single({"name": "test_tariff", "id": "test"}, {}, {}, 48 * 60, fetch_sensor=False)
 
@@ -870,7 +1027,7 @@ def test_compare(my_predbat):
     cmp.apply_hardware_overrides = lambda tariff, pb: None
     cmp.fetch_rates = lambda tariff, base_import, base_export, *args: "existing"
     cmp.recompute_car_charging = lambda slots: None
-    cmp.run_scenario = lambda end_record: {"cost": 0, "metric": 0}
+    cmp.run_scenario = lambda end_record, standing_charge=None: {"cost": 0, "metric": 0}
 
     tariff_plan_calls.clear()
     cmp.run_single({"name": "test_tariff2", "id": "test2"}, {}, {}, 48 * 60, fetch_sensor=False)
@@ -1759,7 +1916,7 @@ def test_compare(my_predbat):
     cmp.apply_hardware_overrides = lambda tariff, pb: None
     cmp.fetch_rates = lambda tariff, base_import, base_export, *args: True
     cmp.recompute_car_charging = lambda slots: None
-    cmp.run_scenario = lambda end_record: {"cost": 0, "metric": 0}
+    cmp.run_scenario = lambda end_record, standing_charge=None: {"cost": 0, "metric": 0}
     result = cmp.run_single({"name": "T", "id": "t"}, {}, {}, 48 * 60, fetch_sensor=True)
     if sensor_calls != [False] or result.get("existing_tariff") is not True or result.get("name") != "T":
         t40_errors.append("fetch_sensor=True should fetch sensors once and report the tariff, got {} / {}".format(sensor_calls, result))
@@ -1789,7 +1946,7 @@ def test_compare(my_predbat):
         cmp.apply_hardware_overrides = lambda tariff, pb: None
         cmp.fetch_rates = lambda *args: True
         cmp.recompute_car_charging = lambda slots: None
-        cmp.run_scenario = lambda end_record: {"cost": 0, "metric": 0}
+        cmp.run_scenario = lambda end_record, standing_charge=None: {"cost": 0, "metric": 0}
         setattr(pb if step == "fetch_sensor_data" else cmp, step, raising_fetch_rates)
         try:
             result = cmp.run_single({"name": "T", "id": "t"}, {}, {}, 48 * 60, fetch_sensor=True)
@@ -2286,6 +2443,9 @@ def test_compare(my_predbat):
         failed += 1
     else:
         print("PASS T57: a numeric or padded id keeps its stored result under the id run_all() uses")
+
+    # Last, as it sets up a real prediction on the shared instance
+    failed += test_compare_plan_standing_charge(my_predbat)
 
     if failed:
         print("**** compare tests FAILED: {} errors ****\n".format(failed))

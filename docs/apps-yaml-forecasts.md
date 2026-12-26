@@ -313,6 +313,8 @@ Note that gas rates are only required if you have a gas boiler, and an iBoost, a
 
 You can configure in `apps.yaml` a **compare_list** section to define a list of Energy tariffs for Predbat to compare based on your predicted load and solar generation.
 
+Set **compare_standing_charge** to `True` to [include standing charges](compare.md#including-standing-charges) in the comparison; the default is `False`.
+
 See the [Predbat Compare feature](compare.md) for details of how to define the tariffs to be compared.
 
 ## Load Forecast

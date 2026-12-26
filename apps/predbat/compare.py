@@ -17,7 +17,7 @@ import os
 import math
 import re
 from datetime import datetime
-from const import MINUTE_WATT
+from const import MINUTE_WATT, PREDICT_STEP
 from utils import dp0, dp2, rate_source
 from axle import load_axle_slot
 import yaml
@@ -573,7 +573,63 @@ class Compare:
             except (ValueError, TypeError):
                 self.log("Warn: Compare tariff {} override_inverter_limit_kw value '{}' is not numeric, skipping".format(tariff.get("id", ""), tariff["override_inverter_limit_kw"]))
 
-    def run_scenario(self, end_record):
+    def tariff_standing_charge(self, tariff):
+        """
+        The daily standing charge in pence to include in this tariff's result, or None when compare_standing_charge is off.
+
+        A tariff's own metric_standing_charge takes the same values as the apps.yaml item of that name: a figure in
+        pounds (major currency unit) per day, or a sensor holding one. Without a usable one, the live standing charge is used.
+        """
+        my_predbat = self.pb
+        if not my_predbat.get_arg("compare_standing_charge", False):
+            return None
+
+        value = tariff.get("metric_standing_charge", None)
+        if value is not None:
+            # Read as a number first: a quoted figure ('0.50') has a dot in it, which resolve_arg() would take for an entity id
+            for resolve in (lambda: value, lambda: my_predbat.resolve_arg("metric_standing_charge", value)):
+                try:
+                    standing_charge = float(resolve())
+                except (ValueError, TypeError):
+                    continue
+                if math.isfinite(standing_charge):
+                    return standing_charge * 100.0
+            self.log("Warn: Compare tariff {} metric_standing_charge value '{}' is not numeric, using your current standing charge".format(tariff.get("id", ""), value))
+        return my_predbat.metric_standing_charge
+
+    def add_standing_charge(self, result_data, standing_charge):
+        """
+        Add one day's standing charge in pence to a scenario's result, as the comparison covers 24 hours.
+
+        Done on the result rather than inside the prediction, so that the PV10 cost and the metric get it too. The metric is
+        a weighted average of the costs with weights that sum to 1, so it moves by exactly the same amount.
+        """
+        for item in ("cost", "cost10", "metric", "metric_real"):
+            result_data[item] = dp2(result_data[item] + standing_charge)
+        result_data["standing_charge"] = dp2(standing_charge)
+
+    def plan_costs_with_standing_charge(self, plan_costs, standing_charge):
+        """
+        A copy of the plan's running cost (minutes from now to pence) with the standing charge in pence added at each midnight.
+
+        run_prediction() leaves it out for a comparison, so this adds it where that does for the normal plan: each figure is
+        the cost at the start of its step, so the charge first shows in the step after midnight.
+        """
+        minutes_now = self.pb.minutes_now
+        total = 0
+        result = {}
+        for minute in sorted(plan_costs):
+            result[minute] = plan_costs[minute] + total
+            if (minute + minutes_now) % (24 * 60) < PREDICT_STEP:
+                total += standing_charge
+        return result
+
+    def run_scenario(self, end_record, standing_charge=None):
+        """
+        Plan and cost the tariff now installed on the instance, and return its result.
+
+        A standing_charge in pence per day is included in the plan table only: add_standing_charge() adds it to the costs.
+        """
         my_predbat = self.pb
 
         pv_step = my_predbat.pv_forecast_minute_step
@@ -600,7 +656,11 @@ class Compare:
 
         # Subtract the start metric from the end metric to avoid credit for the current battery level re-based on the new tariff
         metric = metric_end - metric_start
+        plan_costs = my_predbat.predict_metric_best
+        if standing_charge:
+            my_predbat.predict_metric_best = self.plan_costs_with_standing_charge(plan_costs, standing_charge)
         html, raw_plan = my_predbat.publish_html_plan(pv_step, pv10_step, load_step, load10_step, end_record, publish=False)
+        my_predbat.predict_metric_best = plan_costs
 
         result_data = {
             "cost": dp2(cost),
@@ -699,7 +759,11 @@ class Compare:
         self.recompute_car_charging(car_charging_slots)
 
         self.log("Running scenario for tariff: {}".format(name))
-        result_data = self.run_scenario(end_record)
+        standing_charge = self.tariff_standing_charge(tariff)
+        result_data = self.run_scenario(end_record, standing_charge)
+        if standing_charge is not None:
+            self.add_standing_charge(result_data, standing_charge)
+            self.log("Compare, tariff {} includes a standing charge of {}{} per day".format(tariff_id, result_data["standing_charge"], self.currency_symbols[1]))
         result_data["existing_tariff"] = existing_tariff
         result_data["name"] = name
         self.log("Scenario complete for tariff: {}, cost {}{}, metric {}{}".format(name, result_data["cost"], self.currency_symbols[1], result_data["metric"], self.currency_symbols[1]))

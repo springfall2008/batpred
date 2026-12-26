@@ -1274,7 +1274,7 @@ def _billed_result(predbat, end_record, pv_step):
     that has nothing to do with money actually billed.
 
     This ALWAYS runs with ``save=None`` (``run_prediction()``'s default) and must
-    keep doing so: ``save="best"`` (or ``"compare"``/``"yesterday"``) switches on
+    keep doing so: ``save="best"`` (or ``"yesterday"``, but not ``"compare"``) switches on
     ``enable_standing_charge`` inside ``prediction.py`` (see ``_capture_plan()``,
     which needs a save="best" run for an unrelated reason and re-runs the prediction
     from scratch rather than reusing this one, precisely to keep that flag off here).
