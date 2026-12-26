@@ -56,6 +56,7 @@ class _FakePredbat:
 
     def __init__(self):
         """Initialise stub with representative hardware defaults."""
+        self.currency_scale = 1.0
         self.soc_kw = 5.0
         self.soc_max = 10.0
         self.battery_rate_max_charge = 3.0 * 1000 / MINUTE_WATT
@@ -467,6 +468,60 @@ def test_compare_rate_sources(my_predbat):
     if not failed:
         print("PASS compare rate sources: each tariff side uses the first rate source set, metric_spot_* included")
     return failed
+
+
+def test_compare_currency_precision():
+    """Compare equivalent tariffs and scenario metrics at the same economic precision."""
+    cmp, pb = _make_compare()
+    pb.minutes_now = 0
+    pb.forecast_minutes = 60
+    pb.rate_export_cost_threshold = 99
+    pb.rate_export_max = 15.0
+    pb.rate_scan = lambda rates, print=True: None
+    pb.rate_scan_export = lambda rates, print=True: None
+    pb.rate_min_forward_calc = lambda rates: {}
+    pb.rate_min_forward = {}
+    pb.rate_export_max_forward_calc = lambda rates: {}
+    pb.rate_export_max_forward = {}
+    pb.rate_minmax = lambda rates: (0, 0, 0, 0, 0)
+    pb.rate_export_min_base = None
+    pb.rate_replicate = lambda rates, io_adjusted=None, is_import=True, **kwargs: (dict(rates), {})
+    pb.set_rate_thresholds = lambda: None
+    pb.rate_scan_window = lambda rates, *args: ([], 0, 0)
+    pb.scan_export_windows = lambda alt_rates=None: (0, 0)
+    pb.find_low_rate_windows = lambda: None
+    pb.basic_rates = lambda info, *args, **kwargs: {minute: info[0]["rate"] for minute in range(60)}
+    for scale in (1, 8.5, 29):
+        pb.currency_scale = scale
+        import_base = {minute: 5.23 * scale for minute in range(60)}
+        export_base = {minute: 8.23 * scale for minute in range(60)}
+        cases = (
+            ("identical", 5.23 * scale, 8.23 * scale, True),
+            ("import noise", 5.2314 * scale, 8.23 * scale, True),
+            ("export noise", 5.23 * scale, 8.2314 * scale, True),
+            ("import difference", 5.23 * scale + 1, 8.23 * scale, False),
+            ("export difference", 5.23 * scale, 8.23 * scale + 1, False),
+        )
+        for label, import_rate, export_rate, expected in cases:
+            tariff = {"id": "currency", "rates_import": [{"rate": import_rate}], "rates_export": [{"rate": export_rate}]}
+            got = cmp.fetch_rates(tariff, import_base, export_base, {})
+            assert got is expected, "currency compare fetch {} scale {}: {}".format(label, scale, got)
+        assert cmp.is_live_published({0: 5.2314 * scale}, {0: 5.23 * scale}), "currency compare live noise scale {}".format(scale)
+        assert not cmp.is_live_published({0: 5.23 * scale + 1}, {0: 5.23 * scale}), "currency compare live difference scale {}".format(scale)
+
+        pb.pv_forecast_minute_step = pb.pv_forecast_minute10_step = {}
+        pb.load_minutes_step = pb.load_minutes_step10 = {}
+        pb.charge_limit_best = pb.charge_window_best = pb.export_window_best = pb.export_limits_best = []
+        pb.now_utc = MagicMock()
+        pb.calculate_plan = MagicMock()
+        pb.run_prediction = MagicMock(return_value=(0, 0, 0, 0, 5, 5, 0, 0, 0, 0, 0))
+        pb.compute_metric = MagicMock(side_effect=[(0, 0), (10.1334 * scale, 0)])
+        pb.publish_html_plan = MagicMock(return_value=("", {}))
+        result = cmp.run_scenario(60)
+        assert abs(result["metric"] / scale - 10.13) < 1e-8, "currency compare metric scale {}: {}".format(scale, result["metric"])
+        assert result["soc"] == 5, "currency compare physical SoC changed"
+
+    print("PASS: currency compare precision")
 
 
 def test_compare(my_predbat):
@@ -2287,6 +2342,7 @@ def test_compare(my_predbat):
     else:
         print("PASS T57: a numeric or padded id keeps its stored result under the id run_all() uses")
 
+    test_compare_currency_precision()
     if failed:
         print("**** compare tests FAILED: {} errors ****\n".format(failed))
     else:
