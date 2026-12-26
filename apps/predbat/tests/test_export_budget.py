@@ -265,7 +265,8 @@ def test_replay_skips_counter_glitch():
 
 # Hand-computed cases on a lossless, non-hybrid battery (6 kW, 0.5 kWh per 5 minute step).
 # Each row: name, soc_kw, seed (bucket, pv_share), pv_kw by minute range, load_kw, charge windows (start, end, limit),
-# export windows (start, end), end_record, and the expected (export_kwh, final_soc) per mode.
+# export windows (start, end, packed limit - default 0, 99 is a freeze), end_record, and the expected (export_kwh, final_soc)
+# per mode. Optional: cap (kWh), export_limit (kW) and freeze_rate (kW leaked in a freeze export).
 BUDGET_CASES = [
     # Grid-charged night then an evening export: pv_origin may only sell the 1 kWh PV part, pv_equivalent the 3 kWh bucket
     {"name": "origin_night_charge", "soc": 2.0, "seed": (3.0, 0.5), "pv": [], "load": 0.0, "charge": [(0, 120, 10.0)], "export": [(180, 240)], "end": 240, "expect": {0: (6.0, 4.0), 1: (1.0, 9.0), 2: (3.0, 7.0)}},
@@ -286,6 +287,14 @@ BUDGET_CASES = [
     {"name": "origin_cap_seed", "soc": 10.0, "seed": (3.0, 1.0), "cap": 4.0, "pv": [], "load": 0.0, "charge": [], "export": [(0, 120)], "end": 120, "expect": {0: (10.0, 0.0), 1: (4.0, 6.0), 2: (3.0, 7.0)}},
     # PV stores 6 kWh, then an export: only the 4 kWh cap of it counts as PV
     {"name": "origin_cap_pv_charge", "soc": 0.0, "seed": (0.0, 0.0), "cap": 4.0, "pv": [(0, 60, 6.0)], "load": 0.0, "charge": [], "export": [(60, 120)], "end": 120, "expect": {0: (6.0, 0.0), 1: (4.0, 2.0), 2: (4.0, 2.0)}},
+    # A binding 4 kW export limit with 2.4 kW of PV: the forced export backs the battery off to 1.6 kW rather than clip PV,
+    # so when the 0.5 kWh budget stops the battery all 2.4 kWh of PV is still exported with it
+    {"name": "export_limit_binding", "soc": 10.0, "seed": (0.5, 0.05), "export_limit": 4.0, "pv": [(0, 60, 2.4)], "load": 0.0, "charge": [], "export": [(0, 60)], "end": 60, "expect": {0: (4.0, 8.4), 1: (2.9, 9.5), 2: (2.9, 9.5)}},
+    # No seed, as in the annual and What If projections: the 2 kWh stored at the start counts as grid, PV charged during the
+    # run is still exportable
+    {"name": "unseeded_pv_charge", "soc": 2.0, "seed": None, "pv": [(0, 60, 2.4)], "load": 0.0, "charge": [], "export": [(60, 120)], "end": 120, "expect": {0: (4.4, 0.0), 1: (2.4, 2.0), 2: (2.4, 2.0)}},
+    # A freeze export that leaks 1.2 kW can't be capped, but it uses up the budget: of the 2 kWh allowed, 0.8 is left to force export
+    {"name": "freeze_residual_drains_budget", "soc": 10.0, "seed": (2.0, 0.2), "freeze_rate": 1.2, "pv": [], "load": 0.0, "charge": [], "export": [(0, 60, 99.0), (60, 120)], "end": 120, "expect": {0: (7.2, 2.8), 1: (2.0, 8.0), 2: (2.0, 8.0)}},
 ]
 
 
@@ -301,7 +310,9 @@ def setup_budget_case(my_predbat, case):
     my_predbat.battery_loss = 1.0
     my_predbat.battery_loss_discharge = 1.0
     my_predbat.inverter_limit = 20 / 60.0
-    my_predbat.export_limit = 20 / 60.0
+    my_predbat.export_limit = case.get("export_limit", 20) / 60.0
+    my_predbat.set_export_freeze = "freeze_rate" in case
+    my_predbat.inverter_freeze_export_discharge_rate = case.get("freeze_rate", 0.0) / 60.0
     for attr in ("battery_rate_max_charge", "battery_rate_max_discharge", "battery_rate_max_export", "battery_rate_max_charge_dc", "charge_rate_now", "discharge_rate_now"):
         setattr(my_predbat, attr, 6 / 60.0)
     my_predbat.battery_rate_max_scaling = 1.0
@@ -319,8 +330,8 @@ def setup_budget_case(my_predbat, case):
         load_step[minute] = case["load"] / 12.0
     charge_window = [{"start": minutes_now + start, "end": minutes_now + end, "average": 10.0} for start, end, _ in case["charge"]]
     charge_limit = [limit for _, _, limit in case["charge"]]
-    export_window = [{"start": minutes_now + start, "end": minutes_now + end, "average": 50.0} for start, end in case["export"]]
-    export_limits = [unpack_export_limit(0.0) for _ in case["export"]]
+    export_window = [{"start": minutes_now + start, "end": minutes_now + end, "average": 50.0} for start, end, *_ in case["export"]]
+    export_limits = [unpack_export_limit(limit[0] if limit else 0.0) for _, _, *limit in case["export"]]
     return {"pv_step": pv_step, "load_step": load_step, "charge_limit": charge_limit, "charge_window": charge_window, "export_window": export_window, "export_limits": export_limits, "end_record": case["end"]}
 
 

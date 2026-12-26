@@ -2985,10 +2985,8 @@ class Plan:
 
                     # Export slot clipping. With the export energy budget on, the run above was a saving (Python) run
                     # so clipping can see what the budget allows at the start of each window
-                    budget_clip = {}
-                    if self.export_budget_mode:
-                        budget_clip = {"budget_exportable": self.prediction.predict_export_budget_start}
-                    self.export_window_best, self.export_limits_best = self.clip_export_slots(self.minutes_now, self.predict_soc, self.export_window_best, self.export_limits_best, record_export_windows, PREDICT_STEP, **budget_clip)
+                    budget_exportable = self.prediction.predict_export_budget_start if self.export_budget_mode else None
+                    self.export_window_best, self.export_limits_best = self.clip_export_slots(self.minutes_now, self.predict_soc, self.export_window_best, self.export_limits_best, record_export_windows, PREDICT_STEP, budget_exportable=budget_exportable)
 
                     # Filter out the windows we disabled during clipping
                     self.export_limits_best, self.export_window_best = self.discard_unused_export_slots(self.export_limits_best, self.export_window_best)

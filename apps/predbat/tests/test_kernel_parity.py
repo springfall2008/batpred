@@ -1288,7 +1288,7 @@ def run_export_budget_parity_tests(my_predbat):
                     args["charge_limit"],
                     args["charge_window"],
                     args["export_window"],
-                    [0.0 for _ in args["export_window"]],
+                    args["export_limits"],
                     scenario,
                     args["end_record"],
                     pv90_step=pv90,

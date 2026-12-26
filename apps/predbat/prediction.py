@@ -33,7 +33,7 @@ from utils import (
     pack_export_limit,
 )
 from car_cancel import cancelled_mask, step_reverted
-from export_budget import EXPORT_BUDGET_OFF, EXPORT_BUDGET_PV_EQUIVALENT, export_budget_battery_export_allowed, export_budget_house_from_battery, export_budget_seed_pv_part, export_budget_update
+from export_budget import EXPORT_BUDGET_PV_EQUIVALENT, export_budget_battery_export_allowed, export_budget_house_from_battery, export_budget_seed_pv_part, export_budget_update
 from prediction_batch import EXPORT_FLOOR_SCENARIOS, PredictionBatch, export_end_soc_from_series, floor_export_limits, prediction_cache_key
 from battery_rate_grid import rate_grid_curve
 from prediction_kernel import create_kernel_context, kernel_supported, release_export_limit_buffers, run_prediction_kernel
@@ -170,9 +170,9 @@ class Prediction(PredictionBatch):
             self.car_energy_reported_load = base.car_energy_reported_load
             self.reserve = base.reserve
             self.metric_standing_charge = base.metric_standing_charge
-            self.export_budget_mode = getattr(base, "export_budget_mode", EXPORT_BUDGET_OFF)
-            self.export_budget_cap_kwh = getattr(base, "export_budget_cap_kwh", 0.0)
-            self.export_budget_seed = getattr(base, "export_budget_seed", None)
+            self.export_budget_mode = base.export_budget_mode
+            self.export_budget_cap_kwh = base.export_budget_cap_kwh
+            self.export_budget_seed = base.export_budget_seed
             self.set_charge_freeze = base.set_charge_freeze
             self.set_reserve_enable = base.set_reserve_enable
             self.set_export_freeze = base.set_export_freeze
@@ -1513,7 +1513,10 @@ class Prediction(PredictionBatch):
                 clipped_today += pv_ac_before - pv_ac
 
             # Export energy budget - in a forced export step the battery may only export what the budget allows;
-            # whatever serves on-site load is never capped
+            # whatever serves on-site load is never capped. The forced export branch has already backed the battery
+            # off to fit PV under export_limit, so the clip above cuts no PV while the battery discharges and the cap
+            # has none to give back. A freeze export's residual discharge is the inverter's own doing: it can't be
+            # capped, but it drains the budget below.
             budget_house_frac = 1.0
             if budget_mode and save:
                 # Stored energy the battery may export from the start of this step (clip_export_slots' target floor)

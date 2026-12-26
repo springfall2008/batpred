@@ -947,10 +947,9 @@ def create_kernel_context(pred, static_cache=None):
         ctx.has_rate_gas = 1 if pred.rate_gas else 0
         ctx.has_iboost_plan = 1 if pred.iboost_plan else 0
         ctx.export_charge_slot_minutes = pred.export_charge_slot_minutes
-        ctx.export_budget_mode = int(getattr(pred, "export_budget_mode", 0) or 0)
-        budget_cap = getattr(pred, "export_budget_cap_kwh", 0.0) or 0.0
-        ctx.export_budget_cap = budget_cap if budget_cap > 0 else pred.soc_max
-        budget_seed = getattr(pred, "export_budget_seed", None) if ctx.export_budget_mode else None
+        ctx.export_budget_mode = pred.export_budget_mode
+        ctx.export_budget_cap = pred.export_budget_cap_kwh if pred.export_budget_cap_kwh > 0 else pred.soc_max
+        budget_seed = pred.export_budget_seed if ctx.export_budget_mode else None
         ctx.export_budget_seed_bucket, ctx.export_budget_seed_pv_share = budget_seed if budget_seed else (0.0, 0.0)
 
         handle = lib.pk_context_create(ctypes.byref(ctx))
