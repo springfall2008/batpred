@@ -20,6 +20,7 @@ Alertfeed
 allclose
 allinone
 alphaess
+alphaesscloud
 am2
 anker
 ANMF
@@ -145,6 +146,7 @@ corruptplans
 cprofile
 cpuset
 CREAT
+creatingwake
 creds
 crosscharge
 ctrdis
@@ -215,6 +217,7 @@ dwindow
 Dykstra
 Dykstra's
 eauth
+EBUSY
 echargingpile
 ECONNRESET
 ecosmart
@@ -257,6 +260,7 @@ entrez
 eonnext
 epod
 epvtoday
+EROFS
 errno
 esac
 ESSAPI
@@ -362,7 +366,9 @@ hainterface
 halfhourly
 haléř
 hanchu
+hanchucloud
 hanchuess
+Hanchus
 hanres
 HAOS
 harvi
@@ -403,6 +409,7 @@ importtime
 inday
 Indevolt
 indra
+indrav2h
 initfail
 inteless
 INTELLI

@@ -4,10 +4,13 @@
 Used by .github/workflows/contribution-terms.yml, which records the result as the
 contribution-terms commit status on the PR's head commit. A PR passes when its description
 has the contribution terms checkbox ticked. The repository owner (who is the Licensor, and
-whose account the triage bot opens PRs under) and bot accounts are exempt.
+whose account the triage bot opens PRs under) and bot accounts are exempt. When the box is
+missing altogether, it also gives the comment the workflow posts to ask the author for it.
 
 Usage: contribution_terms.py <pull request JSON file> <repository owner>
-Prints {"state": "success" | "pending", "description": "..."} as JSON.
+       contribution_terms.py --marker
+Prints {"state": "success" | "pending", "description": "...", "comment": "..." | null} as JSON,
+or the marker that starts the comment.
 
 The PR description is untrusted input: it is only ever read from the JSON file here, never
 passed through a shell.
@@ -24,6 +27,29 @@ TERMS_PHRASE = "I agree that this contribution is made under clause 8 of the Pre
 
 # The full checkbox line, as the PR template has it, for a PR opened without the template
 CHECKBOX_LINE = "- [ ] I agree that this contribution is made under clause 8 of the Predbat licence (License.md), and that it is my own work or I have the right to submit it."
+
+# Starts the comment that asks for a missing box, so the workflow can see it has already asked
+COMMENT_MARKER = "<!-- predbat-contribution-terms -->"
+
+# {mention} is a comma and the PR author's @login, or empty
+COMMENT = (
+    COMMENT_MARKER
+    + """
+Thanks for the pull request{mention}! Its description is missing the contribution terms checkbox, and the PR can't be merged until the terms are accepted. They are in clause 8 of the [Predbat licence](https://github.com/springfall2008/batpred/blob/main/License.md).
+
+Please read the terms and, if you agree, edit the PR description, paste this at the end and save it:
+
+```text
+## Contribution terms
+
+"""
+    + CHECKBOX_LINE
+    + """
+```
+
+Then tick the box in the description yourself, or change `[ ]` to `[x]` before you save. Only a box in the PR description counts, not one in a comment. The `contribution-terms` check then updates on its own, with no need to push anything.
+"""
+)
 
 # GitHub caps a commit status description at 140 characters
 MAX_DESCRIPTION = 140
@@ -97,14 +123,29 @@ def decide(pr, owner):
     return state, description[:MAX_DESCRIPTION]
 
 
+def comment_for(pr, owner):
+    """Return the comment asking the author of `pr` to add the terms checkbox, or None if there is nothing to ask.
+
+    Only a missing box needs the comment: an unticked one is already in front of the author. A closed
+    PR gets none, because editing an old description also runs the workflow.
+    """
+    if pr.get("state") != "open" or decide(pr, owner)[0] == "success" or find_checkbox(pr.get("body")) is not None:
+        return None
+    login = (pr.get("user") or {}).get("login")
+    return COMMENT.format(mention=f", @{login}" if login else "")
+
+
 def main(argv):
-    """Read the PR JSON file named in argv and print the verdict as JSON."""
+    """Read the PR JSON file named in argv and print the verdict as JSON, or print the comment marker."""
+    if argv[1:] == ["--marker"]:
+        print(COMMENT_MARKER)
+        return
     if len(argv) != 3:
-        sys.exit("usage: contribution_terms.py <pull request JSON file> <repository owner>")
+        sys.exit("usage: contribution_terms.py <pull request JSON file> <repository owner> | --marker")
     with open(argv[1], encoding="utf-8") as handle:
         pr = json.load(handle)
     state, description = decide(pr, argv[2])
-    print(json.dumps({"state": state, "description": description}))
+    print(json.dumps({"state": state, "description": description, "comment": comment_for(pr, argv[2])}))
 
 
 if __name__ == "__main__":

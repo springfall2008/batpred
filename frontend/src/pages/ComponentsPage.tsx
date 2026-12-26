@@ -5,6 +5,9 @@ import { faCircleInfo, faPen, faRotate, faServer } from '@fortawesome/free-solid
 
 import ComponentDiscovery from '../components/ComponentDiscovery'
 import ComponentEditor from '../components/ComponentEditor'
+import ComponentEntities from '../components/ComponentEntities'
+import { pollWhileVisible } from '../utils/polling'
+import { withSessionStorage } from '../utils/uiNavigation'
 
 import './ComponentsPage.css'
 
@@ -41,13 +44,14 @@ const STATUS_LABELS: Record<ComponentStatus, string> = {
 /** Show component health, edit each component's settings and show what it discovered. */
 export default function ComponentsPage() {
   const [components, setComponents] = useState<ComponentInfo[]>([])
-  const [showDisabled, setShowDisabled] = useState(() => sessionStorage.getItem('showDisabledComponents') === 'true')
+  const [showDisabled, setShowDisabled] = useState(() => withSessionStorage((storage) => storage.getItem('showDisabledComponents') === 'true', false))
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [restarting, setRestarting] = useState('')
   const [notice, setNotice] = useState('')
   const [editing, setEditing] = useState<ComponentInfo | null>(null)
   const [discovering, setDiscovering] = useState<ComponentInfo | null>(null)
+  const [listing, setListing] = useState<ComponentInfo | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -66,13 +70,12 @@ export default function ComponentsPage() {
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- initial API load
     load()
-    const timer = window.setInterval(load, 60000)
-    return () => window.clearInterval(timer)
+    return pollWhileVisible(load, 60000)
   }, [load])
 
   function updateShowDisabled(checked: boolean) {
     setShowDisabled(checked)
-    sessionStorage.setItem('showDisabledComponents', String(checked))
+    withSessionStorage((storage) => storage.setItem('showDisabledComponents', String(checked)), undefined)
   }
 
   async function restart(component: ComponentInfo) {
@@ -93,6 +96,7 @@ export default function ComponentsPage() {
 
   const closeEditor = useCallback(() => setEditing(null), [])
   const closeDiscovery = useCallback(() => setDiscovering(null), [])
+  const closeEntities = useCallback(() => setListing(null), [])
 
   function saved(message: string) {
     setEditing(null)
@@ -164,7 +168,16 @@ export default function ComponentsPage() {
               <dl className="component-meta">
                 <div><dt>Last updated</dt><dd>{component.last_updated || 'Never'}</dd></div>
                 {component.error_count !== null && <div><dt>Errors</dt><dd className={component.error_count ? 'is-error' : ''}>{component.error_count}</dd></div>}
-                {component.entity_count !== null && <div><dt>Entities</dt><dd>{component.entity_count}</dd></div>}
+                {component.entity_count !== null && (
+                  <div>
+                    <dt>Entities</dt>
+                    <dd>
+                      {component.event_filter && component.entity_count > 0 ? (
+                        <button type="button" aria-label={`${component.entity_count}: show the entities of ${component.name}`} onClick={() => setListing(component)}>{component.entity_count}</button>
+                      ) : component.entity_count}
+                    </dd>
+                  </div>
+                )}
               </dl>
 
               {component.error && <p className="component-error-detail">{component.error}</p>}
@@ -196,6 +209,7 @@ export default function ComponentsPage() {
 
       {editing && <ComponentEditor componentId={editing.id} componentName={editing.name} onClose={closeEditor} onSaved={saved} />}
       {discovering && <ComponentDiscovery componentId={discovering.id} componentName={discovering.name} onClose={closeDiscovery} />}
+      {listing?.event_filter && <ComponentEntities componentName={listing.name} eventFilter={listing.event_filter} onClose={closeEntities} />}
     </section>
   )
 }

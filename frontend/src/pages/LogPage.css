@@ -1,7 +1,7 @@
 .app-content > main:has(> .log-page) {
   display: flex;
   max-width: none;
-  height: 100dvh;
+  height: var(--page-height);
   min-height: 0;
   margin-block: 0;
   padding: 1.5rem clamp(0.75rem, 2vw, 2rem);
@@ -80,7 +80,7 @@
 }
 
 .log-filter button.is-active {
-  background: color-mix(in srgb, var(--color-current) 12%, var(--color-surface));
+  background: color-mix(in srgb, var(--color-current) 8%, var(--color-surface));
 }
 
 .log-page-toolbar {
@@ -176,15 +176,8 @@
   color: #94a3b8;
 }
 
-@media (min-width: 701px) {
-  .app-shell.navigation-horizontal .app-content > main:has(> .log-page) {
-    height: calc(100dvh - 56px);
-  }
-}
-
 @media (max-width: 700px) {
   .app-content > main:has(> .log-page) {
-    height: calc(100dvh - var(--mobile-app-header-height, 52px));
     padding: 1rem 0.75rem;
   }
 }

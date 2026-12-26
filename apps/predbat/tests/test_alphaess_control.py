@@ -1494,7 +1494,7 @@ def test_alphaess_periodic_reserve_reaches_the_idle_discharge_entry():
 
     Before the fix, the idle discharge filler hard-coded chargeLimit to 10 regardless of
     schedule["reserve"], so an entitled system's reserve never left Predbat's memory:
-    INVERTER_DEF sets has_reserve_soc True and automatic_config maps reserve, so Predbat
+    INVERTER_DEF sets has_reserve_soc True and the discovery record binds reserve, so Predbat
     believed it set a floor the inverter never received. chargeLimit on the idle entry is
     the only field this path has to carry a standing floor - there is no separate batUseCap
     on the periodic pair.
@@ -1767,8 +1767,8 @@ def test_alphaess_unbind_latches_and_removes_the_serial():
     if "AL70" in client.device_list:
         print(f"ERROR: unbound serial still in device_list: {client.device_list}")
         failed = True
-    if not any("num_inverters" in message or "apps.yaml" in message for message in client.log_messages):
-        print(f"ERROR: no warning that auto-config args now point at a dead system: {client.log_messages}")
+    if not any("remove it from apps.yaml" in message for message in client.log_messages):
+        print(f"ERROR: no line saying what happens to the unbound system's configuration: {client.log_messages}")
         failed = True
     # A second turn-on must not call the API again. AssertionError as a side_effect would
     # be swallowed by _request's own transport-failure retry loop (it catches Exception),

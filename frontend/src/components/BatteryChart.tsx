@@ -11,11 +11,11 @@ import {
   PointElement,
   Tooltip,
   type ChartConfiguration,
-  type ChartDataset,
-  type Plugin
+  type ChartDataset
 } from 'chart.js'
 
 import type { BatteryChartData, BatteryChartSeries } from '../types/charts'
+import { chartPlanOverlay } from '../utils/chartPlanOverlay'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { formatPlanTime } from '../utils/planTime'
 import type { Plan } from '../types/plan'
@@ -138,6 +138,18 @@ const comparisonOptions: Array<LegendItem & { key: ComparisonKey }> = [
   }
 ]
 
+// Unlike the kWh lines' colours, so a battery is not mistaken for one of them. They repeat above four inverters.
+const inverterColours = ['#16a34a', '#db2777', '#0d9488', '#a16207']
+
+function inverterItem(id: number, index: number): LegendItem {
+  return {
+    key: `inverter-${id}`,
+    label: `Inverter ${id} SOC`,
+    description: `The measured state of charge of inverter ${id}'s own battery, as a percentage on the right-hand axis.`,
+    colour: inverterColours[index % inverterColours.length]
+  }
+}
+
 function LegendHelpItem({ item, square = false }: { item: LegendItem; square?: boolean }) {
   return (
     <span
@@ -166,87 +178,12 @@ function latestValue(points: ChartPoint[], at: number): number | null {
   }, null)
 }
 
-function makeChartOverlayPlugin(
-  plan: Plan,
-  start: number,
-  end: number,
-  now: number,
-  predictionEnd: number | null,
-  textColour: string
-): Plugin<'line'> {
-  return {
-    id: 'predbat-chart-overlays',
-    beforeDatasetsDraw(chart) {
-      const { ctx, chartArea, scales } = chart
-      const rows = plan.rows
-
-      ctx.save()
-
-      // Distinguish history from the forecast without obscuring the Actual line.
-      const nowPixel = Math.min(Math.max(scales.x.getPixelForValue(now), chartArea.left), chartArea.right)
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.07)'
-      ctx.fillRect(chartArea.left, chartArea.top, nowPixel - chartArea.left, chartArea.bottom - chartArea.top)
-
-      rows.forEach((row, index) => {
-        const rowStart = Date.parse(row.time)
-        const nextStart = rows[index + 1] ? Date.parse(rows[index + 1].time) : rowStart + 30 * 60 * 1000
-        const bandStart = Math.max(rowStart, start)
-        const bandEnd = Math.min(nextStart, end)
-
-        if (bandEnd <= bandStart) {
-          return
-        }
-
-        const state = row.state.toLowerCase()
-        if (!state.includes('chrg') && !state.includes('charge') && !state.includes('exp')) {
-          return
-        }
-
-        ctx.fillStyle = state.includes('exp') ? 'rgba(124, 58, 237, 0.08)' : 'rgba(37, 99, 235, 0.08)'
-        const left = scales.x.getPixelForValue(bandStart)
-        const right = scales.x.getPixelForValue(bandEnd)
-        ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top)
-      })
-      ctx.restore()
-    },
-    afterDatasetsDraw(chart) {
-      const { ctx, chartArea, scales } = chart
-
-      function drawTimeMarker(timestamp: number, label: string, colour: string, alignRight = false) {
-        if (timestamp < start || timestamp > end) {
-          return
-        }
-
-        const x = scales.x.getPixelForValue(timestamp)
-        ctx.save()
-        ctx.strokeStyle = colour
-        ctx.lineWidth = 1.5
-        ctx.setLineDash([5, 4])
-        ctx.beginPath()
-        ctx.moveTo(x, chartArea.top)
-        ctx.lineTo(x, chartArea.bottom)
-        ctx.stroke()
-        ctx.setLineDash([])
-        ctx.fillStyle = colour
-        ctx.font = '600 11px sans-serif'
-        ctx.textAlign = alignRight ? 'right' : 'left'
-        ctx.fillText(label, x + (alignRight ? -5 : 5), chartArea.top + 13)
-        ctx.restore()
-      }
-
-      drawTimeMarker(now, 'Now', textColour)
-      if (predictionEnd !== null) {
-        drawTimeMarker(predictionEnd, 'Prediction ends', '#64748b', true)
-      }
-    }
-  }
-}
-
 /** Render the interactive battery history and forecast chart. */
 export default function BatteryChart({ data, plan }: BatteryChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [forecastHours, setForecastHours] = useStoredState<number>('predbat-chart-battery-range', 24, [12, 24, 48])
   const [comparisons, setComparisons] = useState<Set<ComparisonKey>>(new Set())
+  const [shownInverters, setShownInverters] = useState<Set<number>>(new Set())
   const themeRevision = useThemeRevision()
 
   const generatedAt = Date.parse(data.generated_at)
@@ -282,6 +219,13 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
     charge_limit_base: hasSeriesData(data.series.charge_limit_base, window, true),
     record: predictionEnd !== null && predictionEnd >= window.start && predictionEnd <= window.end
   }), [data.series, predictionEnd, window])
+
+  const inverters = useMemo(() => (data.inverters ?? []).map(({ id, data: soc }, index) => ({
+    id,
+    item: inverterItem(id, index),
+    points: pointsInWindow(toChartPoints(soc), window)
+  })), [data.inverters, window])
+  const drawnInverters = useMemo(() => inverters.filter(({ id }) => shownInverters.has(id)), [inverters, shownInverters])
 
   function unavailableReason(key: ComparisonKey): string {
     if (key === 'charge_limit_base') {
@@ -369,19 +313,28 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
       })
     })
 
+    drawnInverters.forEach(({ item, points }) => {
+      datasets.push({
+        label: item.label,
+        data: points,
+        borderColor: item.colour,
+        backgroundColor: item.colour,
+        borderWidth: 2,
+        pointRadius: 0,
+        cubicInterpolationMode: 'monotone',
+        yAxisID: 'yPercent'
+      })
+    })
+
     const configuration: ChartConfiguration<'line', ChartPoint[]> = {
       type: 'line',
       data: { datasets },
-      plugins: [
-        makeChartOverlayPlugin(
-          plan,
-          window.start,
-          window.end,
-          generatedAt,
-          comparisons.has('record') && comparisonAvailability.record ? predictionEnd : null,
-          nowColour
-        )
-      ],
+      plugins: chartPlanOverlay(plan, {
+        ...window,
+        now: generatedAt,
+        nowColour,
+        predictionEnd: comparisons.has('record') && comparisonAvailability.record ? predictionEnd : null
+      }),
       options: {
         animation: false,
         responsive: true,
@@ -417,6 +370,14 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
                 return `${value} kWh`
               }
             }
+          },
+          yPercent: {
+            display: drawnInverters.length > 0,
+            position: 'right',
+            min: 0,
+            max: 100,
+            grid: { drawOnChartArea: false },
+            ticks: { color: textColour, callback: (value) => `${value}%` }
           }
         },
         plugins: {
@@ -436,6 +397,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
               },
               label(item) {
                 const value = Number(item.parsed.y)
+                if (item.dataset.yAxisID === 'yPercent') return `${item.dataset.label}: ${Math.round(value)}%`
                 const percentage = data.soc_max > 0 ? ` · ${Math.round((value / data.soc_max) * 100)}%` : ''
                 return `${item.dataset.label}: ${value.toFixed(2)} kWh${percentage}`
               },
@@ -451,7 +413,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
 
     const chart = new Chart(canvasRef.current, configuration)
     return () => chart.destroy()
-  }, [actualPoints, comparisonAvailability, comparisons, data, generatedAt, optimizedPoints, plan, predictionEnd, themeRevision, window])
+  }, [actualPoints, comparisonAvailability, comparisons, data, drawnInverters, generatedAt, optimizedPoints, plan, predictionEnd, themeRevision, window])
 
   function toggleComparison(key: ComparisonKey) {
     setComparisons((currentComparisons) => {
@@ -462,6 +424,14 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
         nextComparisons.add(key)
       }
       return nextComparisons
+    })
+  }
+
+  function toggleInverter(id: number) {
+    setShownInverters((current) => {
+      const next = new Set(current)
+      if (!next.delete(id)) next.add(id)
+      return next
     })
   }
 
@@ -516,6 +486,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
         {comparisonOptions
           .filter(({ key }) => comparisons.has(key) && comparisonAvailability[key])
           .map((item) => <LegendHelpItem item={item} key={item.key} />)}
+        {drawnInverters.map(({ item }) => <LegendHelpItem item={item} key={item.key} />)}
       </div>
 
       <div className="battery-chart-canvas">
@@ -545,6 +516,20 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
           ))}
         </div>
       </details>
+
+      {inverters.length > 0 && (
+        <details className="battery-chart-comparisons">
+          <summary>Show each inverter</summary>
+          <div>
+            {inverters.map(({ id, item }) => (
+              <label key={id} title={item.description}>
+                <input type="checkbox" checked={shownInverters.has(id)} onChange={() => toggleInverter(id)} />
+                <span>{item.label}</span>
+              </label>
+            ))}
+          </div>
+        </details>
+      )}
 
       <div className="battery-chart-band-key" aria-label="Plan action shading">
         <LegendHelpItem
