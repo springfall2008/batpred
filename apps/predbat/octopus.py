@@ -3301,6 +3301,7 @@ class OctopusAPI(ComponentBase):
         Get the intelligent dispatches/device
         """
         results = {}
+        fresh = True
         if device_id:
             self.log("OctopusAPI: Fetching intelligent dispatches for device {}".format(device_id))
             device_result = await self.async_graphql_query(intelligent_device_query.format(account_id=account_id), "get-intelligent-devices", ignore_errors=True)
@@ -3316,6 +3317,7 @@ class OctopusAPI(ComponentBase):
 
             devices = self.live_ev_devices(device_result)
             self.intelligent_device_list_failed = devices is None
+            fresh = devices is not None
             if devices is None:
                 if not self.intelligent_devices:
                     # The devices query failed with no device known to refresh. Returning {} here would be
@@ -3453,11 +3455,15 @@ class OctopusAPI(ComponentBase):
                     # slots and dispatch rates until the next poll, and the change requested a replan without them.
                     # Planned dispatches are never pruned, so drop any that have ended since, and re-trim the one
                     # in progress so the energy delivered since the last poll is not counted again.
+                    fresh = False
                     planned = self.cached_planned_dispatches(IntelligentdeviceID)
                     if planned:
                         self.log("Warn: OctopusAPI: Dispatch fetch failed for intelligent device {}, reusing the last known planned dispatches".format(IntelligentdeviceID))
                 else:
+                    reported = bool(planned)
                     planned = self.planned_dispatches_for_state(IntelligentdeviceID, planned, current_state)
+                    if planned and not reported:
+                        fresh = False
 
                 # Sort by start time
                 planned = sorted([x for x in planned if x.get("start")], key=lambda x: parse_date_time(x.get("start")))
@@ -3468,6 +3474,8 @@ class OctopusAPI(ComponentBase):
                 # Store results
                 result = {**intelligent_device, **device_setting_result, "current_state": current_state, "planned_dispatches": planned, "completed_dispatches": completed}
                 results[IntelligentdeviceID] = result
+        # Cached slots still inform the ordinary plan. A higher charge request needs a live poll.
+        self.dispatch_poll_time = self.now_utc_exact if fresh and results else None
         return results
 
     def live_ev_devices(self, device_result):
@@ -5862,6 +5870,44 @@ class Octopus:
                 end = min(end, self.midnight_utc + timedelta(minutes=planned_start))
             dispatches.append({"start": period_start.strftime(TIME_FORMAT), "end": end.strftime(TIME_FORMAT), "source": held[period_start], "location": "AT_HOME", "held": True})
         return dispatches
+
+    def is_iog_import_sensor(self, entity_id):
+        """Identify Intelligent Go from the active rate sensor rather than an unrelated account."""
+        if not is_entity_id(entity_id):
+            return False
+        if self.get_arg("octopus_intelligent_planned_slot", None, indirect=False) or "octopus_intelligent_slot_action_config" in self.args:
+            return False
+        entities = self.get_arg("octopus_intelligent_slot", None, indirect=False)
+        entities = entities if isinstance(entities, list) else [entities]
+        selected = [entity for entity in entities[: self.num_cars] if entity]
+        if not selected or not all(is_entity_id(entity) for entity in selected):
+            return False
+        kraken = self.components.get_component("kraken") if self.components else None
+        if kraken and any(kraken.dispatch_sensor_id(device) in selected for device in kraken.intelligent_devices):
+            return False
+        direct = self.components.get_component("octopus") if self.components else None
+        if direct and entity_id == direct.get_entity_name("sensor", "import_rates"):
+            known = {direct.get_entity_name("binary_sensor", "intelligent_dispatch", index=direct.device_id_to_index_suffix(device)) for device in direct.intelligent_devices}
+            if not set(selected) <= known:
+                return False
+            poll = getattr(direct, "dispatch_poll_time", None)
+            if not poll or not self.now_utc_real or not timedelta(0) <= self.now_utc_real - poll <= timedelta(minutes=2 * PREDICT_STEP):
+                return False
+        tariff = self.get_state_wrapper(entity_id, attribute="tariff") or self.get_state_wrapper(entity_id, attribute="tariff_code")
+        return isinstance(tariff, str) and OctopusAPI.is_intelligent_go_tariff(tariff)
+
+    def planned_dispatch_periods(self):
+        """Return the half hours covered by a readable supplier plan, before checking the final price."""
+        periods = set()
+        for car_n, slots in (self.octopus_slots_planned or {}).items():
+            if self.dynamic_load_car_effective.get(car_n, False):
+                continue  # The confirmed half hour can stay cheap after this car has stopped.
+            for slot in slots or []:
+                start, end, _, source, location = self.decode_octopus_slot(car_n, slot, raw=True)
+                if end > max(start, self.minutes_now) and self.dispatch_billed_off_peak(car_n, source, location, start, end):
+                    first, last = round_out_to_period(start, end)
+                    periods.update(range(max(first // 30, self.minutes_now // 30), min(last // 30, (self.minutes_now + self.forecast_minutes + 29) // 30)))
+        return periods
 
     def in_iog_fixed_window(self, minute):
         """

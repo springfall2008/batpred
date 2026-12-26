@@ -5001,6 +5001,9 @@ class Plan:
             self.update_target_values()
 
             if name:
+                # Named debug plans use this run's saved rates, unlike a historical render.
+                if prediction is None and self.dispatch_full_rate_minutes:
+                    prediction = self.prediction
                 html_data, json_data = self.publish_html_plan(pv_forecast_minute_step, pv_forecast_minute10_step, load_minutes_step, load_minutes_step10, end_record, publish=False, prediction=prediction)
                 open(name + "_10.html", "w").write(html_data)
 

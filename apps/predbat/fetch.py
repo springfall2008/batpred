@@ -1757,6 +1757,40 @@ class Fetch:
             updated = self.override_session_rates(rates, tariff, minutes, overrides, "rates_import_override", self.manual_import_rates, True)
             self.edf_dispatch_base_rates = PackedRates.pack({**tariff, **updated})
 
+    def build_dispatch_full_rate_minutes(self, import_entity):
+        """Select effective, additional discounts after dispatch, session and override processing."""
+        if not self.set_charge_low_power or self.get_arg("charge_low_power_dispatch_full_rate", False, indirect=False) is not True or not self.io_adjusted:
+            return {}
+        edf_rates = self.edf_dispatch_base_rates
+        if edf_rates is not None:
+            kraken = self.components.get_component("kraken") if self.components else None
+            entities = self.get_arg("octopus_intelligent_slot", None, indirect=False)
+            entities = entities if isinstance(entities, list) else [entities]
+            if not kraken or not kraken.dispatch_schedules_fresh({entity for entity in entities[: self.num_cars] if entity}, self.now_utc_real):
+                return {}
+        elif not self.is_iog_import_sensor(import_entity):
+            return {}
+
+        # A rate feed can outlive the dispatch. Only use billable periods still
+        # covered by the current plan, never a held or completed slot alone.
+        periods = self.planned_dispatch_periods()
+        eligible = {}
+        for minute, adjusted in self.io_adjusted.items():
+            if not adjusted or minute // 30 not in periods or minute in self.rate_import_saving_minutes or self.rate_import_replicated.get(minute) in ("manual", "user", "increment"):
+                continue
+            rate = self.rate_import.get(minute)
+            if type(rate) not in (int, float) or not math.isfinite(rate):
+                continue
+            if edf_rates is None:
+                if self.in_iog_fixed_window(minute):
+                    continue
+            else:
+                tariff_rate = edf_rates.get(minute)
+                if type(tariff_rate) not in (int, float) or not math.isfinite(tariff_rate) or rate >= tariff_rate:
+                    continue
+            eligible[minute] = True
+        return eligible
+
     def fetch_import_rates(self, band_out=None):
         """
         Fetch the import rates from whichever rate source is configured.
@@ -1769,6 +1803,7 @@ class Fetch:
         """
         import_rates = {}
         self.edf_dispatch_base_rates = None
+        self.dispatch_import_entity = None
         source = rate_source(self.args, "import")
 
         if source == "rates_import_octopus_url":
@@ -1782,6 +1817,8 @@ class Fetch:
                 self.spot_rates_warn_once("both:import", "Warn: Both metric_octopus_import and metric_spot_import are set in apps.yaml, metric_octopus_import is used and metric_spot_import is ignored")
             entity_id = self.get_arg("metric_octopus_import", None, indirect=False)
             import_rates = self.fetch_octopus_rates(entity_id, adjust_key="is_intelligent_adjusted", spot_arg="metric_spot_import", band_out=band_out)
+            if import_rates:
+                self.dispatch_import_entity = entity_id
             if import_rates and not any(self.io_adjusted.values()) and self.is_native_edf_dispatch_tariff(entity_id):
                 # Kraken publishes its tariff and dispatches separately. Capture only supplied
                 # tariff minutes before replication, dispatch overlays and other adjustments.
@@ -2202,6 +2239,7 @@ class Fetch:
             self.record_status(message="Error: No import rate data provided", had_errors=True)
         # Atomic publish: readers (e.g. async components) never see a half-built or transiently-empty rate_import during rebuild.
         self.rate_import = import_rates
+        self.dispatch_full_rate_minutes = self.build_dispatch_full_rate_minutes(self.dispatch_import_entity)
         # A charger's own schedule is costed at the tariff, which the car slots were built too early to know
         self.reprice_charger_schedule_slots()
         # Needs this cycle's dispatch decision and the final io_adjusted

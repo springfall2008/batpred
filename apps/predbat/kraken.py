@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 from component_base import ComponentBase
 from billing import BillingReader
-from const import TIME_FORMAT
+from const import RUN_EVERY, TIME_FORMAT
 from utils import (
     filter_payment_method,
     Backoff,
@@ -1582,24 +1582,38 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         cached lists and its old timestamp even when another device refreshed.
         """
         fetched = False
+        failed = False
         for device_id, device in self.intelligent_devices.items():
             data = await self.async_graphql_query(
                 KRAKEN_DISPATCHES_QUERY.format(account_number=self.account_id, device_id=device_id),
                 "dispatches",
             )
             if data is None:
+                failed = True
                 continue
             fetched = True
             device["dispatches_fetched_at"] = datetime.now(timezone.utc).isoformat()
             device["planned_dispatches"] = self._normalize_dispatches(data.get("flexPlannedDispatches"), completed=False)
             new_completed = self._normalize_dispatches(data.get("completedDispatches"), completed=True)
             device["completed_dispatches"] = self._merge_completed_dispatches(device.get("completed_dispatches", []), new_completed)
+        self.dispatch_poll_failed = failed
         return fetched
 
     def dispatch_sensor_id(self, device_id):
         """Return the entity used to publish a SmartFlex device's dispatches."""
         suffix = self._device_index_suffix(device_id)
         return self.get_entity_name("binary_sensor", "intelligent_dispatch_" + suffix if suffix else "intelligent_dispatch")
+
+    def dispatch_schedules_fresh(self, entities, now):
+        """Check that every selected device has a recent successful dispatch poll."""
+        if getattr(self, "dispatch_poll_failed", False) or now is None or now.utcoffset() is None:
+            return False
+        fresh = set()
+        for device_id, device in self.intelligent_devices.items():
+            updated = self._parse_dispatch_dt(device.get("dispatches_fetched_at"))
+            if updated is not None and updated.utcoffset() is not None and timedelta(0) <= now - updated <= timedelta(minutes=RUN_EVERY + KRAKEN_DISPATCH_REFRESH_MINUTES):
+                fresh.add(self.dispatch_sensor_id(device_id))
+        return bool(entities and entities <= fresh)
 
     def _publish_dispatch_sensors(self):
         """Publish an intelligent_dispatch binary_sensor per device and wire octopus_intelligent_slot.

@@ -3295,6 +3295,7 @@ def find_charge_rate(
     pv_window_kwh=0.0,
     low_power_pv_threshold_w=0.0,
     solar_full_rate=True,
+    dispatch_full_rate=False,
 ):
     """
     Find the lowest charge rate that fits the charge slow
@@ -3313,6 +3314,8 @@ def find_charge_rate(
     throttling, while on a normal tariff the exported surplus has to be bought back later. Defaults to
     True, the behaviour of #4373.
 
+    dispatch_full_rate bypasses the low-power search for an eligible additional dispatch minute.
+
     charge_rate_curve is the battery's charge ceiling by SoC percent for the window's temperature
     (battery_rate_grid.rate_grid_curve), as get_charge_rate_curve_cached() takes it.
     """
@@ -3329,6 +3332,10 @@ def find_charge_rate(
 
     min_battery_rate = max(400, int(round(battery_rate_min * MINUTE_WATT)))
     if set_charge_low_power:
+        if dispatch_full_rate:
+            if log_to:
+                log_to("Low power mode: extra discounted dispatch, using maximum charge rate")
+            return max_rate, max_rate_real
         minutes_left = window["end"] - minutes_now - margin
         abs_minutes_left = window["end"] - minutes_now
 

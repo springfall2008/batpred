@@ -468,6 +468,7 @@ from tests.test_hypervolt import test_hypervolt
 from tests.test_car_charger_control import run_car_charger_control_tests
 from tests.test_car_cancel import run_car_cancel_tests
 from tests.test_edf_dispatch_cancel import run_edf_dispatch_cancel_tests
+from tests.test_dispatch_full_rate import run_dispatch_full_rate_tests
 from tests.test_component_base import test_component_base_all
 from tests.test_components import test_components_all
 from tests.test_openblas_env import test_openblas_env
@@ -1220,6 +1221,7 @@ def main():
         ("car_charger_control", run_car_charger_control_tests, "Shared Predbat-led EV charger control tests", False),
         ("car_cancel", run_car_cancel_tests, "Cancel a car slot for export tests", False),
         ("edf_dispatch_cancel", run_edf_dispatch_cancel_tests, "EDF dispatch cancellation and tariff provenance tests", False),
+        ("dispatch_full_rate", run_dispatch_full_rate_tests, "Full-rate charging during extra dispatch minutes", False),
         # myenergi Zappi and Eddi unit tests
         ("myenergi", test_myenergi, "myenergi Zappi and Eddi comprehensive tests (normalisation, transports, publishing, auto-config, controls)", False),
         ("wallbox", test_wallbox, "Wallbox EV charger tests (transport, normalisation, publishing, auto-config, controls, plan-led charging)", False),
