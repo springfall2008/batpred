@@ -520,10 +520,11 @@ def test_editable_secret_and_raw_value_helpers(my_predbat):
     # recurse, everything else passes through untouched.
     calls = []
 
-    def resolving_resolve_arg(arg, value, indirect=False, quiet=False):
+    def resolving_resolve_arg(arg, value, indirect=False, quiet=False, extra_args=None):
         calls.append((arg, value, indirect, quiet))
         return "RESOLVED<{}>".format(value)
 
+    w.args = {}
     w.base = SimpleNamespace(resolve_arg=resolving_resolve_arg)
     if w.resolve_value_raw("task6_arg", "abc{def}") != "RESOLVED<abc{def}>":
         print("ERROR: a braced string should be resolved")
@@ -544,7 +545,7 @@ def test_editable_secret_and_raw_value_helpers(my_predbat):
         print("ERROR: non-string scalars should pass through")
         failed = True
     # A resolver that declines (None) leaves the original string in place.
-    w.base = SimpleNamespace(resolve_arg=lambda arg, value, indirect=False, quiet=False: None)
+    w.base = SimpleNamespace(resolve_arg=lambda arg, value, indirect=False, quiet=False, extra_args=None: None)
     if w.resolve_value_raw("task6_arg", "abc{def}") != "abc{def}":
         print("ERROR: a declining resolver should leave the value alone")
         failed = True
@@ -2149,6 +2150,18 @@ def test_web_page_handlers(my_predbat):
         if "./entity?entity_id=" not in text:
             print(f"  ERROR: a $-attribute entity value should link to the entity page: {text[:200]}")
             failed = True
+        text = web_iface.render_type("task6_entity", "sensor.task6_thing$one$two", "")
+        if './entity?entity_id=sensor.task6_thing"' not in text:
+            print(f"  ERROR: a second $ in an entity value should not break the page: {text[:200]}")
+            failed = True
+        saved_resolve = web_iface.base.resolve_arg
+        for resolved, expected in (("sensor.task6_thing", "./entity?entity_id=sensor.task6_thing"), ([1, 2], "<table>"), (7, "7")):
+            web_iface.base.resolve_arg = lambda *args, resolved=resolved, **kwargs: resolved
+            text = web_iface.render_type("task6_braced", "{task6}", "")
+            if expected not in text:
+                print(f"  ERROR: a template that resolves to {resolved} should render as that value: {text[:200]}")
+                failed = True
+        web_iface.base.resolve_arg = saved_resolve
         web_iface.get_state_wrapper = saved_gsw
 
         # html_debug_apps: the masked download, the fail-closed guard on malformed YAML, and masked=0

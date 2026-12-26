@@ -141,6 +141,11 @@ test('overview passes the plan time zone to both next action times', () => {
   assert.match(source, /formatActionTime\(actions.next.endsAt, plan.timezone\)/)
 })
 
+test('Overview uses a generic heat-pump card title', () => {
+  assert.match(source, /connector="heatPump"[\s\S]*title="Heat pump"/)
+  assert.doesNotMatch(source, /title="ASHP"/)
+})
+
 test('the overview polls its CSS alignment controls only in development', () => {
   // A wall display shows this page all day; production relies on the ResizeObserver alone.
   assert.match(source, /import\.meta\.env\.DEV \? window\.setInterval\(updatePaths, 250\)/)

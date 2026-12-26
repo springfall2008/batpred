@@ -15,7 +15,7 @@ from tests.test_web_modern_ui import run_web_modern_ui_tests
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from web import WebInterface, is_data_numerical
-from web_helper import get_plan_renderer_js
+from web_helper import get_plan_renderer_js, get_header_html
 
 
 def make_web(my_predbat):
@@ -81,8 +81,10 @@ def run_web_functions_tests(my_predbat):
     def set_charging(on):
         set_entity(my_predbat, charging_entity, state="on" if on else "off")
 
-    def set_exporting(on):
-        set_entity(my_predbat, exporting_entity, state="on" if on else "off")
+    # export_status values are spelt out as literals rather than imported from const: they are published on
+    # an HA entity, so a user automation reading them breaks if they are renamed, constant or not (#5125)
+    def set_exporting(on, export_status="none"):
+        set_entity(my_predbat, exporting_entity, state="on" if on else "off", export_status=export_status)
 
     original_dashboard_index = my_predbat.dashboard_index
 
@@ -164,6 +166,62 @@ def run_web_functions_tests(my_predbat):
     if "transmission-tower-export" in result:
         print(f"  ERROR: unexpected export icon when not exporting, got: {result}")
         failed += 1
+
+    # -------------------------------------------------------------------------
+    # Active export (stored capacity being sold) and freeze export (solar surplus only) rendered the
+    # identical black icon, so one was easily mistaken for the other (issue #5125)
+    print("Test: active export marks the export icon as active")
+    set_exporting(True, "target")
+    result = web.get_battery_status_icon()
+    if "export-active" not in result:
+        print(f"  ERROR: expected export-active class for active export, got: {result}")
+        failed += 1
+    if "export-freeze" in result:
+        print(f"  ERROR: unexpected export-freeze class for active export, got: {result}")
+        failed += 1
+    if "Active export" not in result:
+        print(f"  ERROR: expected an 'Active export' tooltip, got: {result}")
+        failed += 1
+
+    # -------------------------------------------------------------------------
+    print("Test: freeze export marks the export icon as freeze")
+    set_exporting(True, "freeze")
+    result = web.get_battery_status_icon()
+    if "export-freeze" not in result:
+        print(f"  ERROR: expected export-freeze class for freeze export, got: {result}")
+        failed += 1
+    if "export-active" in result:
+        print(f"  ERROR: unexpected export-active class for freeze export, got: {result}")
+        failed += 1
+    if "Freeze export" not in result:
+        print(f"  ERROR: expected a 'Freeze export' tooltip, got: {result}")
+        failed += 1
+
+    # -------------------------------------------------------------------------
+    # An install that has not published the attribute yet (older state, or a restart before the first
+    # execute) must keep the plain icon rather than being mislabelled as one kind of export or the other
+    print("Test: exporting with no published status keeps the plain export icon")
+    set_entity(my_predbat, exporting_entity, state="on")
+    result = web.get_battery_status_icon()
+    if "transmission-tower-export" not in result:
+        print(f"  ERROR: expected the export icon with no status published, got: {result}")
+        failed += 1
+    if ("export-active" in result) or ("export-freeze" in result):
+        print(f"  ERROR: expected no export status class with no status published, got: {result}")
+        failed += 1
+
+    # -------------------------------------------------------------------------
+    # The classes above only colour anything if the page stylesheet defines them
+    print("Test: header stylesheet defines the export icon colours for light and dark mode")
+    header_html = get_header_html("Test", False, "./dash", {}, "1.0", result)
+    # Compare whole lines: the light mode selector is also the tail of the dark mode one
+    header_lines = [line.strip() for line in header_html.splitlines()]
+    for css_rule in [".export-active {", ".export-freeze {", "body.dark-mode .export-active {", "body.dark-mode .export-freeze {"]:
+        if css_rule not in header_lines:
+            print(f"  ERROR: expected the header stylesheet to define '{css_rule}'")
+            failed += 1
+
+    set_exporting(False)
 
     # -------------------------------------------------------------------------
     print("Test: 30% SOC rounds to nearest 10 (battery-30)")
@@ -460,6 +518,34 @@ def run_compare_empty_state_tests(my_predbat, web):
     except KeyError as e:
         print(f"  ERROR: Compare page raised KeyError {e} for a stored result with no entity_id")
         failed += 1
+    finally:
+        my_predbat.comparison = original_comparison
+
+    # -------------------------------------------------------------------------
+    print("Test: a tariff whose rates could not be fetched has no figures on either Compare page")
+
+    class _FailedComparison:
+        """Stand-in for Compare holding the entry run_all() keeps for a tariff that failed."""
+
+        def get_comparison(self, tariff_id):
+            """Return the name and entity_id only, with no cost, metric or date."""
+            return {"name": "Failed tariff", "best": False, "entity_id": "predbat.compare_tariff_failed"}
+
+    my_predbat.comparison = _FailedComparison()
+    my_predbat.args["compare_list"] = [{"id": "failed", "name": "Failed tariff"}]
+    try:
+        text = asyncio.run(web.html_compare(None)).text
+        if "Failed tariff" not in text:
+            print("  ERROR: expected the failed tariff to still be listed on the classic Compare page")
+            failed += 1
+        data = web.get_compare_data()
+        if not data["ready"]:
+            print("  ERROR: the modern Compare page should show the tariffs when they all failed, not say that no comparison has run")
+            failed += 1
+        tariff = data["tariffs"][0]
+        if [tariff[key] for key in ("true_cost", "cost", "cost10")] != [None, None, None]:
+            print(f"  ERROR: a failed tariff should have no costs, rather than 0, got {tariff}")
+            failed += 1
     finally:
         my_predbat.comparison = original_comparison
 

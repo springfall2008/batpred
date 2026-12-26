@@ -11,13 +11,14 @@ const require = createRequire(import.meta.url)
 const source = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
 
 // Runs App with real hook state, fake timers and a fake fetch, so tests don't depend on hook order.
-function mount(respond, page = 'dash') {
+function mount(respond, page = 'dash', search = '') {
   const state = []
   const refs = []
   const effects = []
   const timers = new Map()
   let stateIndex = 0
   let refIndex = 0
+  const document = { hidden: false, documentElement: { dataset: {} }, addEventListener() {}, removeEventListener() {} }
   const component = name => Object.assign(() => null, { displayName: name })
   const react = {
     useState(initial) {
@@ -32,12 +33,12 @@ function mount(respond, page = 'dash') {
   const exported = runTs(source, {
     URLSearchParams, AbortSignal, console: { error() {} },
     window: {
-      location: { pathname: '/ui/', search: '' },
+      location: { pathname: '/ui/', search },
       setInterval(callback, delay) { timers.set(delay, [...(timers.get(delay) ?? []), callback]); return delay }, clearInterval() {},
       setTimeout() {}, clearTimeout() {}, addEventListener() {}, removeEventListener() {}
     },
     localStorage: { getItem: () => null, setItem() {} },
-    document: { hidden: false, documentElement: { dataset: {} }, addEventListener() {}, removeEventListener() {} },
+    document,
     fetch: async url => ({ ok: true, json: async () => respond(url.slice(url.lastIndexOf('/') + 1)) }),
     require(name) {
       if (name === 'react') return react
@@ -49,14 +50,16 @@ function mount(respond, page = 'dash') {
       if (name.includes('dataFreshness')) return { snapshotState: () => 'unavailable' }
       if (name.includes('uiNavigation')) return { navigatePlanPage() {}, reloadOnChunkError: load => load, resolvePage: () => page }
       if (name.includes('defaultPage')) return { LAST_PAGE: 'last', defaultPageStorageKey: () => 'default', lastPageStorageKey: () => 'last', readPageSetting: (_key, _allowed, fallback) => fallback, resolveStartPage: page => page, shouldRememberPage: () => false, writePageSetting() {} }
-      if (name.endsWith('/AppNavigation')) return { __esModule: true, default: component(name), defaultPageOptions: [] }
+      if (name.endsWith('/AppNavigation')) return { __esModule: true, default: component(name), defaultPageOptions: [{ value: 'plan', label: 'Plan' }] }
       if (name.includes('planData')) return { planDataQuery: () => '', resolvePlanData: (response, cached) => response.unchanged ? cached : response.plan ? response : null }
       return { __esModule: true, default: component(name), PlanDescription: component('PlanDescription') }
     }
   })
   const settle = () => new Promise(resolve => setImmediate(resolve))
   const app = {
+    document,
     render() { stateIndex = 0; refIndex = 0; return exported.default() },
+    runEffects() { for (const effect of effects.splice(0)) effect() },
     async tick(delay) { for (const callback of timers.get(delay)) callback(); await settle() },
     async start() { app.render(); for (const effect of effects.splice(0)) effect(); await settle(); return app.render() }
   }
@@ -169,4 +172,18 @@ test('only the known pages open without dashboard data', async () => {
   assert.ok(nodes(log).some(node => node.type?.displayName === 'Lazy'))
   // The page name comes from the address bar, so it can match a name every object has
   assert.match(text(await mount(offline, 'constructor').start()), /Unable to load Predbat data/)
+})
+
+test('each page names itself in the browser tab, including one a plugin adds', async () => {
+  const title = async (page, search) => {
+    const app = mount(name => name === 'status' ? { ...status, plugin_pages: [{ id: 'my-page', title: 'My page' }] } : noPlan(name), page, search)
+    await app.start()
+    app.runEffects()
+    return app.document.title
+  }
+  assert.equal(await title('plan'), 'Plan | Predbat')
+  assert.equal(await title('chat'), 'Chat | Predbat')
+  assert.equal(await title('plugin', '?id=my-page'), 'My page | Predbat')
+  assert.equal(await title('plugin', '?id=gone'), 'Predbat')
+  assert.equal(await title('unknown'), 'Predbat')
 })

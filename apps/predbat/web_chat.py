@@ -28,6 +28,7 @@ from ruamel.yaml import YAML
 
 from chat import AgentNotReadyError, ChatBusyError, PROVIDER_DEFAULT_URLS, PROVIDER_SETUP_HINTS, PROVIDERS, conversation_model_for, default_model_for, default_url_for, normalise_system_context
 from utils import ROOT_YAML_KEY, SECRET_MASK, YAML_DUMP_WIDTH, write_apps_yaml
+from web_escape import ESCAPE_HTML_JS
 
 SSE_POLL_SECONDS = 0.1
 SSE_HEARTBEAT_SECONDS = 15
@@ -662,9 +663,14 @@ class WebChat:
         keys_by_name = {entry["original_name"]: providers.get(entry["original_name"]) for entry in cleaned}
         for name in [name for name in list(providers.keys()) if name not in [entry["original_name"] for entry in cleaned]]:
             del providers[name]
+        # Every old name goes before any new one is written, as one provider can take another's old name
+        for entry in cleaned:
+            if entry["original_name"] != entry["name"]:
+                providers.pop(entry["original_name"], None)
 
         for entry in cleaned:
-            existing = keys_by_name.get(entry["original_name"])
+            # Taken once: a new provider can reuse the name of one being renamed
+            existing = keys_by_name.pop(entry["original_name"], None)
             target = existing if isinstance(existing, dict) else {}
             target["type"] = entry["type"]
             target["url"] = entry["url"]
@@ -684,8 +690,6 @@ class WebChat:
                 target["api_key"] = entry["api_key"]
             else:
                 target.pop("api_key", None)
-            if entry["original_name"] != entry["name"]:
-                providers.pop(entry["original_name"], None)
             providers[entry["name"]] = target
 
         try:
@@ -2289,13 +2293,7 @@ def get_chat_script():
     (`\\n`, `\\s`, `\\d`, ...) that must reach the browser unchanged, and a non-raw Python string
     would silently turn `\\n` into an actual newline byte, corrupting the regex it sits inside.
     """
-    return r"""
-function escapeHtml(text) {
-    return String(text === null || text === undefined ? '' : text).replace(/[&<>"']/g, function (character) {
-        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character];
-    });
-}
-
+    return ESCAPE_HTML_JS + r"""
 // Escape first, then transform. Model output and conversation titles are both untrusted text -
 // a title is derived from whatever the user or the model wrote - so nothing reaches innerHTML
 // before it has been through escapeHtml.

@@ -31,6 +31,7 @@ const AnnualPage = lazy(reloadOnChunkError(() => import('./pages/AnnualPage')))
 const ChatPage = lazy(reloadOnChunkError(() => import('./pages/ChatPage')))
 const AppsPage = lazy(reloadOnChunkError(() => import('./pages/AppsPage')))
 const EntitiesPage = lazy(reloadOnChunkError(() => import('./pages/EntitiesPage')))
+const EntityHistoryPage = lazy(reloadOnChunkError(() => import('./pages/EntityHistoryPage')))
 const DiscoveryPage = lazy(reloadOnChunkError(() => import('./pages/DiscoveryPage')))
 const CardsPage = lazy(reloadOnChunkError(() => import('./pages/CardsPage')))
 const OverviewPage = lazy(reloadOnChunkError(() => import('./pages/OverviewPage')))
@@ -587,6 +588,13 @@ function App() {
     </div>
   ) : null
 
+  const pageLabel = currentPage === 'plugin'
+    ? pluginPages.find((page) => page.id === new URLSearchParams(window.location.search).get('id'))?.title
+    : currentPage === 'chat' ? 'Chat' : defaultPageOptions.find((option) => option.value === currentPage)?.label
+  useEffect(() => {
+    document.title = pageLabel ? `${pageLabel} | Predbat` : 'Predbat'
+  }, [pageLabel])
+
   const statusCard = statusData && (
     <StatusCard
       status={statusData.status}
@@ -669,7 +677,8 @@ function App() {
     annual: <AnnualPage />,
     chat: <ChatPage />,
     apps: <AppsPage />,
-    entity: <EntitiesPage />,
+    // The entity list, or one entity's history when the address names it
+    entity: new URLSearchParams(window.location.search).get('entity_id') ? <EntityHistoryPage /> : <EntitiesPage />,
     plugin: <PluginPage pages={pluginPages} />
   }
 

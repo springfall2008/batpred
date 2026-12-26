@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { flushSync } from 'react-dom'
 
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 
@@ -318,21 +319,47 @@ export default function AppNavigation({
     }, 4500)
   }
 
+  // Flushed, so the page is usable again before the same click moves focus into it or opens a dialog
+  const closeDrawer = () => flushSync(() => setMobileOpen(false))
+
   /*
-   * Prevent the page underneath scrolling while the
-   * mobile navigation drawer is open.
+   * While the mobile navigation drawer is open, the page underneath
+   * can't scroll or take focus. Closing the drawer hands focus back
+   * to the menu button.
    */
   useEffect(() => {
     if (!mobileOpen) {
       return
     }
 
-    const originalOverflow = document.body.style.overflow
+    // The root, not the body: below 700px index.css sets overflow on the root, and the browser then ignores the body's
+    const root = document.documentElement
+    const originalOverflow = root.style.overflow
 
-    document.body.style.overflow = 'hidden'
+    root.style.overflow = 'hidden'
+
+    const behind = document.querySelectorAll<HTMLElement>('.skip-link, .mobile-app-header, .app-content')
+    behind.forEach((element) => { element.inert = true })
+    document.querySelector<HTMLElement>('.navigation-mobile-close')?.focus()
+
+    const close = () => setMobileOpen(false)
+    // First in line and stopped here, or the same Escape would also end a batch selection or close a box on the page behind
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.stopPropagation()
+      close()
+    }
+    // The drawer only exists below this width (AppNavigation.css), so a wider window would leave the page stuck
+    const wide = window.matchMedia('(min-width: 1080px)')
+    window.addEventListener('keydown', closeOnEscape, true)
+    wide.addEventListener('change', close)
 
     return () => {
-      document.body.style.overflow = originalOverflow
+      window.removeEventListener('keydown', closeOnEscape, true)
+      wide.removeEventListener('change', close)
+      root.style.overflow = originalOverflow
+      behind.forEach((element) => { element.inert = false })
+      document.querySelector<HTMLElement>('.mobile-menu-button')?.focus()
     }
   }, [mobileOpen])
 
@@ -383,7 +410,7 @@ export default function AppNavigation({
           type="button"
           className="navigation-backdrop"
           aria-label="Close navigation"
-          onClick={() => setMobileOpen(false)}
+          onClick={closeDrawer}
         />
       )}
 
@@ -467,7 +494,7 @@ export default function AppNavigation({
             type="button"
             className="navigation-mobile-close"
             aria-label="Close navigation"
-            onClick={() => setMobileOpen(false)}
+            onClick={closeDrawer}
           >
             <FontAwesomeIcon icon={faXmark} />
           </button>
@@ -519,8 +546,13 @@ export default function AppNavigation({
                         title={collapsed && layout === 'side' ? item.label : undefined}
                         onClick={(event) => {
                           // A link closes the top-bar dropdown by leaving the page; this button has to close it itself.
-                          if (layout === 'horizontal' && !mobileOpen) event.currentTarget.closest('details')?.removeAttribute('open')
-                          setMobileOpen(false)
+                          if (layout === 'horizontal' && !mobileOpen) {
+                            const menu = event.currentTarget.closest('details')
+                            // The dialog hands focus back to what had it, and this button is about to be hidden
+                            menu?.querySelector('summary')?.focus()
+                            menu?.removeAttribute('open')
+                          }
+                          closeDrawer()
                           setRestartOpen(true)
                         }}
                       >
@@ -548,7 +580,7 @@ export default function AppNavigation({
                         .filter(Boolean)
                         .join(' ')}
                       title={collapsed && layout === 'side' ? item.label : undefined}
-                      onClick={() => setMobileOpen(false)}
+                      onClick={closeDrawer}
                     >
                       <span className="navigation-item-icon">
                         <FontAwesomeIcon icon={item.icon} />

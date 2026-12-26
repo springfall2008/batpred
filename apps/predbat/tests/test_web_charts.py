@@ -421,7 +421,7 @@ def run_web_charts_tests(my_predbat):
         forecast_stamp = my_predbat.now_utc.strftime("%Y-%m-%dT%H:%M:%S%z")
         my_predbat.currency_symbols = ["€", "c"]
         my_predbat.dashboard_values = {
-            my_predbat.prefix + ".rates": {"state": 21.5, "attributes": {"results": {forecast_stamp: 21.5}}},
+            my_predbat.prefix + ".rates": {"state": 21.5, "attributes": {"results": {forecast_stamp: 21.5}, "results_range": {forecast_stamp: [19.25, 24.75]}}},
             my_predbat.prefix + ".rates_export": {"state": 12.0, "attributes": {"results": {forecast_stamp: 12.0}}},
             my_predbat.prefix + ".rates_gas": {"attributes": {"results": {forecast_stamp: 7.25}}},
         }
@@ -443,6 +443,22 @@ def run_web_charts_tests(my_predbat):
             failed += 1
         if rates_data["currency_symbol"] != "€" or rates_data["currency_unit"] != "c":
             print(f"  ERROR: rates chart currency metadata is incorrect: {rates_data}")
+            failed += 1
+        # A forecast low/high range (#6721): in the JSON, and shaded on the Rates chart only for the side that has one
+        if rates_data["series"]["import_range"].get(forecast_stamp) != [19.25, 24.75] or rates_data["series"]["export_range"] != {}:
+            print(f"  ERROR: forecast range missing or wrong in rates chart JSON: {rates_data['series']}")
+            failed += 1
+        my_predbat.dashboard_values[my_predbat.prefix + ".soc_kw_best"] = {"attributes": {"results": {forecast_stamp: 5.0}}}
+        rates_html = web.get_chart("Rates")
+        if "name: 'Import forecast range'" not in rates_html or "type: 'rangeArea'" not in rates_html or "y: [19.25, 24.75]" not in rates_html:
+            print("  ERROR: the Rates chart should shade the import forecast range")
+            failed += 1
+        if "Export forecast range" in rates_html:
+            print("  ERROR: the Rates chart should not draw an export range when there is none")
+            failed += 1
+        # The tooltip and legend formatters are shared by every series, so they must format a [low, high] point too
+        if "Array.isArray(value) ? round2(value[0]) + ' - ' + round2(value[1])" not in rates_html or "last = low.at(-1) + ' - ' + last" not in rates_html:
+            print("  ERROR: the Rates chart's tooltip and legend formatters should format a range point as low - high")
             failed += 1
 
         # The live rate at now goes in time order, not after the last future slot: a point out of order makes the

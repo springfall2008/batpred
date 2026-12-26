@@ -735,11 +735,11 @@ def test_fetch_rate_sources(my_predbat):
 
         print("*** Test 7: the Octopus fetches name their metric_spot replacement (drives the deprecation warning) and import keeps its adjusted markers")
         _, made, _, _ = run("import", {"metric_octopus_import": "sensor.o"}, everything)
-        if made != [("octopus", ("sensor.o",))] or seen_kwargs.get("octopus") != {"adjust_key": "is_intelligent_adjusted", "spot_arg": "metric_spot_import"}:
+        if made != [("octopus", ("sensor.o",))] or seen_kwargs.get("octopus") != {"adjust_key": "is_intelligent_adjusted", "spot_arg": "metric_spot_import", "band_out": None}:
             print("ERROR: Test 7 unexpected Octopus import call {} {}".format(made, seen_kwargs.get("octopus")))
             failed = True
         _, made, _, _ = run("export", {"metric_octopus_export": "sensor.o"}, everything)
-        if made != [("octopus", ("sensor.o",))] or seen_kwargs.get("octopus") != {"spot_arg": "metric_spot_export"}:
+        if made != [("octopus", ("sensor.o",))] or seen_kwargs.get("octopus") != {"spot_arg": "metric_spot_export", "band_out": None}:
             print("ERROR: Test 7 unexpected Octopus export call {} {}".format(made, seen_kwargs.get("octopus")))
             failed = True
     finally:

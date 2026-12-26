@@ -64,7 +64,7 @@ test('app and navigation connect fast navigation and lazy chart loading', () => 
   // A chunk that still fails after the reload must not unmount the whole app.
   assert.match(app, /<div className="app-content"><PageLoadBoundary page=\{currentPage\}>\{content\}<\/PageLoadBoundary><\/div>/)
   // Every lazy page reloads once for a chunk from an older build
-  assert.equal((app.match(/= lazy\(reloadOnChunkError\(/g) ?? []).length, 18)
+  assert.equal((app.match(/= lazy\(reloadOnChunkError\(/g) ?? []).length, 19)
   assert.doesNotMatch(app, /lazy\(\(\) =>/)
   assert.match(app, /static getDerivedStateFromError\(\)/)
   assert.match(app, /resolvePage\(window\.location\.pathname, window\.location\.search, initialDefaultPage\)/)
