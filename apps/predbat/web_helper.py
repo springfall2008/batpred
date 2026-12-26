@@ -38,8 +38,11 @@ def json_for_script(value):
 def js_str(value):
     """
     Return value as text that is safe to write between single quotes inside a <script> block, see json_for_script().
+
+    Line ends are escaped too, as a raw one inside the quotes is a syntax error that stops the whole script.
     """
-    return str(value).replace("\\", "\\\\").replace("'", "\\'").replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    text = str(value).replace("\\", "\\\\").replace("'", "\\'").replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return text.replace("\n", "\\n").replace("\r", "\\r").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
 
 def get_page_refresh_js(refresh_seconds):

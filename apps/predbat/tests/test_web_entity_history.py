@@ -27,8 +27,11 @@ from web_chat import get_chat_script
 from web_escape import ESCAPE_HTML_JS
 from web_metrics_dashboard import get_metrics_dashboard_body
 
-# Closes a script block, an attribute value and a JavaScript string, then adds an element that runs script
-MARKUP = "</script>\"'><img src=x onerror=injected()>&amp;"
+# Closes a script block, an attribute value and a JavaScript string, then adds an element that runs script. The newline
+# would end a JavaScript string as well
+MARKUP = "</script>\"'><img src=x onerror=injected()>&amp;\nend"
+# The same text as it has to appear between single quotes in a script
+MARKUP_IN_SCRIPT = MARKUP.replace("'", "\\'").replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026").replace("\n", "\\n")
 
 STATES = {
     "sensor.markup": {"state": MARKUP, "attributes": {"friendly_name": "Markup", "note": MARKUP, MARKUP: 1}},
@@ -177,8 +180,7 @@ def run_entity_page_escaping_tests(my_predbat, check):
         check("hidden inputs", hidden, {entity_id})
         check("shown as text", entity_id in "".join(page.text), True)
     toggles = [attrs["onclick"] for tag, attrs in read_page(("entity_id", "switch." + MARKUP)).elements if "toggleEntitySwitch" in str(attrs.get("onclick"))]
-    in_script = MARKUP.replace("'", "\\'").replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
-    check("toggle's handler", toggles, [f"toggleEntitySwitch(this, 'switch.{in_script}', 7)"])
+    check("toggle's handler", toggles, [f"toggleEntitySwitch(this, 'switch.{MARKUP_IN_SCRIPT}', 7)"])
 
     print("Test: so do several entities, and an attribute name from the address")
     page = read_page(("entity_id", MARKUP), ("entity_id", "sensor.power"), ("entity_attribute", ""), ("entity_attribute", MARKUP))
@@ -196,7 +198,7 @@ def run_entity_page_escaping_tests(my_predbat, check):
         check("attribute checkboxes", boxes, [(None, "toggleEntityAttribute(0, '')", True)] + [(name, handler, name == "note") for name in sorted([MARKUP, "note"])])
     check("CSV values", page.json_after("var csvData = ")["rows"][0][1:], [MARKUP, MARKUP])
     timelines = [script for script in page.scripts if "type: 'rangeBar'" in script]
-    check("timeline chart", [(script.count("onerror=injected()") > 0, script.rstrip().endswith("chart.render();")) for script in timelines], [(True, True)])
+    check("timeline chart", [(f"label: '{MARKUP_IN_SCRIPT}'\n" in script, script.rstrip().endswith("chart.render();")) for script in timelines], [(True, True)])
 
 
 def run_script_json_tests(my_predbat, check):
@@ -206,6 +208,7 @@ def run_script_json_tests(my_predbat, check):
         text = web_helper.json_for_script(value)
         check(f"JSON for {value}", (json.loads(text), [character for character in "<>&" if character in text]), (value, []))
     check("string", web_helper.js_str("a\\b'<c>&"), "a\\\\b\\'\\u003cc\\u003e\\u0026")
+    check("line ends", web_helper.js_str("a\nb\rc\u2028d\u2029e"), "a\\nb\\rc\\u2028d\\u2029e")
 
     print("Test: the plan and metrics pages keep their data inside their scripts")
     web = make_web(my_predbat, [])
