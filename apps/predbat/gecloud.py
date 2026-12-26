@@ -3469,6 +3469,32 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin, EMSLoadReset):
         known = [uuid for uuid in self.evc_device_list if self.evc_device.get(uuid, {}).get("serial_number", None)]
         return sorted(known, key=lambda uuid: str(self.evc_device[uuid]["serial_number"]))
 
+    def price_poll_seconds(self):
+        """Allow for GE Cloud charger control cadence."""
+        return CHARGER_TICK_MINUTES * 60
+
+    def price_snapshot(self, uuid):
+        """Require recent charger telemetry and a state accepting start-charge."""
+        polled = self.evc_status_polled_at.get(uuid)
+        if not polled or (self.now_utc_exact - polled).total_seconds() > self.price_poll_seconds() or not self.evc_status_current(uuid):
+            return None
+        status = evc_status_key(self.evc_device[uuid].get("status"))
+        if status not in ("preparing", "connected", "plugged_in", "suspendedev", "charging"):
+            return None
+        return dict(start=status in ("preparing", "connected", "plugged_in"), active=status in ("charging", "suspendedev"), busy=status == "charging")
+
+    @writes
+    async def price_start(self, uuid):
+        """Ask GE Cloud to open the transaction."""
+        await self.charger_control_send(uuid, True, 0)
+
+    @writes
+    async def price_restore(self, uuid, prior):
+        """Stop the transaction we started, even if the status poll is delayed."""
+        if evc_status_key(self.evc_device[uuid].get("status")) not in EVC_EMPTY_STATUSES:
+            await self.charger_control_send(uuid, False, 0)
+        return True
+
     def charger_control_chargers(self):
         """The chargers to drive, in serial order - see controlled_evc_devices()."""
         return [(uuid, uuid) for uuid in self.controlled_evc_devices()]

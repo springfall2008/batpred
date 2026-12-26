@@ -1092,5 +1092,6 @@ When it configures the inverters, it also clears `givtcp_rest` and turns off `ge
 | `gateway_live_display_binding` | - | No | - | `gateway_live_display_binding` | Set by Predbat.com; leave unset |
 | `gateway_evc_automatic` | Boolean | No | false | `gateway_evc_automatic` | Add an EV charger connected to the Predbat Gateway as a car, alongside any other chargers Predbat adds; see [the Gateway's OCPP EV charger, titled "GivEnergy Gateway OCPP EV charger"](ev-chargers.md#givenergy-gateway-ocpp-ev-charger) |
 | `gateway_evc_control` | Boolean | No | false | `gateway_evc_control` | Let Predbat start and stop that charger (needs `gateway_evc_automatic`) |
+| `gateway_price_boost_pence` | Number | No | Disabled | `gateway_price_boost_pence` | Maximum import price in p/kWh for [price-triggered Boost](ev-chargers.md#price-triggered-boost-for-intelligent-octopus-go). Use an unquoted number, such as `4`. Requires `gateway_evc_automatic: true` and `gateway_evc_control: false`. |
 
 ---
