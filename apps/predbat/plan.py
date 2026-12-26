@@ -4454,6 +4454,27 @@ class Plan:
                 },
             )
 
+    def charge_hedges_in_window(self, window_n, limit, off_value, start_minute, end_minute):
+        """
+        True when charge slot window_n, set to limit, really charges the battery in the pv10 or pv90 scenario.
+
+        The SoC must rise across the window (start_minute to end_minute from now) and end higher than it does
+        with the slot at off_value. A slot that only holds the battery, or slows its discharge, does not count.
+        Leaves the slot at off_value.
+        """
+        charge_eps = 0.01
+        scenarios = [PV_SCENARIO_PV10] + ([PV_SCENARIO_PV90] if self.pv_metric90_weight > 0 else [])
+        for scenario in scenarios:
+            soc = []
+            for value in (limit, off_value):
+                self.charge_limit_best[window_n] = value
+                self.run_prediction(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, scenario, end_record=self.end_record)
+                soc.append((self.predict_soc.get(start_minute, 0), self.predict_soc.get(end_minute, 0)))
+            (soc_start, soc_with), (_, soc_without) = soc
+            if min(soc_with - soc_start, soc_with - soc_without) > charge_eps:
+                return True
+        return False
+
     def prune_dead_plan_slots(self):
         """Model-based clipping: remove plan slots that do nothing in the central forecast.
 
@@ -4465,7 +4486,8 @@ class Plan:
         A removal that leaves the nominal metric unchanged (within eps), from a slot that does not do
         its own job in its own window (see below), means the slot is dead in the central forecast -
         phantom exports, dead freezes, charges that never charge, a charge to 50% while nominal sits at
-        55%, a hold that only limits discharge - and it is dropped on that alone, whatever the pv10/pv90
+        55%, a hold that only limits discharge - and it is dropped on that alone (except a charge in the
+        current slot that charges in pv10/pv90, see below), whatever the pv10/pv90
         branches say (the #4453 phantoms only looked valuable through a pv10 modelling quirk). If the
         battery really is lower than nominal when such a slot comes round, the replan then puts it back.
 
@@ -4483,9 +4505,9 @@ class Plan:
         replan when the slot comes round sees the same battery as now, so it would not put the slot
         back either.
 
-        So is a charge in the current slot. Solar that already fills the battery makes it look dead, and on
+        So is a charge in the current slot that really charges the battery in pv10 or pv90. Solar that already fills the battery makes it look dead, and on
         a dull day no later replan puts it back, as each sees the same sunny forecast - so the slot being
-        executed is the last chance to hedge. Future ones are still dropped, which keeps the plan free of
+        executed is the last chance to hedge. One that only holds the battery there is still dead. Future ones are still dropped, which keeps the plan free of
         charges that do nothing; each gets its own chance when it comes round.
 
         Runs after the pre-clip scoring snapshot (see calculate_plan), so plan selection still
@@ -4549,8 +4571,10 @@ class Plan:
                     else:
                         moves_soc = (soc_start - soc_with) > soc_eps and (soc_without - soc_with) > soc_eps
 
-                current_charge = typ == "charge" and window["start"] <= self.minutes_now
-                if trial < baseline - eps or moves_soc or current_charge:
+                trade_off = trial < baseline - eps or moves_soc
+                if not trade_off and typ == "charge" and window["start"] <= self.minutes_now:
+                    trade_off = self.charge_hedges_in_window(window_n, limit, off_value, window_start_minute, window_end_minute)
+                if trade_off:
                     # The slot changes the nominal outcome, or is the last chance to hedge, so it is a
                     # trade-off rather than dead - only drop it if the blended plan does not pay for it
                     blended_trial = self.run_prediction_metric(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, end_record=self.end_record)[0]
