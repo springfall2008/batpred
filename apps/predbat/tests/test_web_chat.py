@@ -23,6 +23,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from unittest.mock import patch
 
 from aiohttp import web as aiohttp_web
 from aiohttp.test_utils import make_mocked_request
@@ -4892,6 +4893,13 @@ def test_provider_save_reports_file_errors_and_honours_a_cleared_key(my_predbat)
             print("ERROR: a failed write still adopted the providers in memory: {}".format(agent.providers))
             failed = True
 
+        # A write that fails part-way leaves the file whole.
+        with patch("utils.os.fsync", side_effect=OSError(28, "No space left on device")):
+            status, body = _save_providers(page, [good])
+        if status != 500 or open(web_chat.APPS_YAML_PATH).read() != APPS_YAML_WITH_PROVIDERS:
+            print("ERROR: a full disk changed apps.yaml: {} {}".format(status, body))
+            failed = True
+
         # A cleared key field clears the key from the file.
         inline_agent = _run_inline_on_agent(_make_agent(my_predbat, providers={"openrouter": {"type": "openrouter", "url": "https://openrouter.ai/api/v1", "api_key": "sk-or-secret-value", "model": "a/model"}}))
         inline_page = _make_web(my_predbat, agent=inline_agent).chat_page
@@ -4904,6 +4912,30 @@ def test_provider_save_reports_file_errors_and_honours_a_cleared_key(my_predbat)
         if "sk-or-secret-value" in written:
             print("ERROR: the cleared API key survived the save:\n{}".format(written))
             failed = True
+
+        # A new provider can take the name a renamed one had, without either getting the other's settings.
+        web_chat.APPS_YAML_PATH = _apps_yaml_fixture(APPS_YAML_WITH_PROVIDERS)
+        renamed = dict(good, name="hosted", original_name="openrouter", api_key=None)
+        added = {"name": "openrouter", "type": "ollama", "url": "http://localhost:11434/v1", "model": "local", "api_key": "", "original_name": ""}
+        status, body = _save_providers(inline_page, [renamed, added])
+        with open(web_chat.APPS_YAML_PATH) as handle:
+            saved = YAML().load(handle)["pred_bat"]["chat"]["providers"]
+        if status != 200 or saved["hosted"]["url"] != good["url"] or saved["hosted"].get("api_key") != "sk-or-secret-value" or saved["openrouter"]["url"] != added["url"] or "api_key" in saved["openrouter"]:
+            print("ERROR: a provider taking a renamed one's name mixed the two up: {} {} {}".format(status, body, sorted(saved)))
+            failed = True
+
+        # Renaming both at once, one to the other's old name, keeps both whichever comes first.
+        first = dict(renamed, name="openrouter", original_name="hosted")
+        second = dict(added, name="local", original_name="openrouter", api_key=None)
+        for posted in ([first, second], [second, first]):
+            web_chat.APPS_YAML_PATH = _apps_yaml_fixture(APPS_YAML_WITH_PROVIDERS)
+            _save_providers(inline_page, [renamed, added])
+            status, body = _save_providers(inline_page, posted)
+            with open(web_chat.APPS_YAML_PATH) as handle:
+                saved = YAML().load(handle)["pred_bat"]["chat"]["providers"]
+            if status != 200 or sorted(saved) != ["local", "openrouter"] or saved["openrouter"].get("api_key") != "sk-or-secret-value" or saved["local"]["url"] != added["url"]:
+                print("ERROR: renaming a provider to another's old name lost one: {} {} {}".format(status, body, sorted(saved)))
+                failed = True
 
         # A file with no chat block grows one.
         web_chat.APPS_YAML_PATH = _apps_yaml_fixture("pred_bat:\n  battery_size: 9.5\n")

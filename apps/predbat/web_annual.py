@@ -41,7 +41,7 @@ from tariff_catalogue import (
     merged_export_catalogue,
     merged_import_catalogue,
 )
-from utils import secret_yaml_loader
+from utils import SECRET_MASK, secret_yaml_loader
 from web_helper import get_plan_css, get_plan_renderer_js
 
 # Validated with the dataviz palette checker in BOTH light and dark mode, all pairs.
@@ -1090,13 +1090,11 @@ class AnnualPage:
         self.save_config(config)
         return await self.html_annual(request, config=config)
 
-    async def html_annual_run(self, request):
-        """Validate, save, and spawn the run."""
-        postdata = await request.post()
-        config = self.config_from_post(postdata)
+    async def _start_run(self, config):
+        """Validate, save, and spawn a run. Returns the reason it did not start, or None."""
         error = self.validation_error(config)
         if error:
-            return await self.html_annual(request, error=error, config=config)
+            return error
 
         # Checked BEFORE anything is saved or _running_config is touched: doing this
         # after job.start()'s own refusal (it also checks) would have already
@@ -1105,15 +1103,137 @@ class AnnualPage:
         # wrong battery size, array size and tariff - and nothing on screen would
         # say so, since job.start()'s refusal on its own leaves `error` at None.
         if self.job.state == "running":
-            error = "A run is already in progress. Wait for it to finish, or cancel it, before starting another."
-            return await self.html_annual(request, error=error, config=config)
+            return "A run is already in progress. Wait for it to finish, or cancel it, before starting another."
 
         self.save_config(config)
         self._running_config = config
         started = await self.job.start(self.cli_command(self._config_path()))
         if not started and self.job.state != "running":
-            error = self.job.status().get("error") or "The run could not be started"
-        return await self.html_annual(request, error=error, config=config)
+            return self.job.status().get("error") or "The run could not be started"
+        return None
+
+    async def html_annual_run(self, request):
+        """Validate, save, and spawn the run."""
+        config = self.config_from_post(await request.post())
+        return await self.html_annual(request, error=await self._start_run(config), config=config)
+
+    # ------------------------------------------------------------------------------------------
+    # JSON for the modern What If page.
+    # ------------------------------------------------------------------------------------------
+
+    def _octopus_key(self, config):
+        """Return the Octopus API key the form stands for: the saved one, else this instance's own."""
+        saved = ((config.get("load") or {}).get("octopus") or {}).get("api_key")
+        key, account = self._octopus_from_args()
+        return saved or (key if key and account else "") or ""
+
+    def _form_payload(self, config):
+        """Return everything the modern What If form needs, with the Octopus API key masked."""
+        config = copy.deepcopy(config)
+        octopus = (config.get("load") or {}).get("octopus") or {}
+        args_key, args_account = self._octopus_from_args()
+        tariff = config.get("tariff") or {}
+        import_catalogue = self.import_catalogue()
+        export_catalogue = self.export_catalogue()
+        baseline = self._selected_import_id(config.get("baseline_tariff"), import_catalogue)
+        payload = {
+            "configured": self.is_configured(),
+            "warnings": config_warnings(config),
+            "octopus": {"api_key": SECRET_MASK if self._octopus_key(config) else "", "account_id": octopus.get("account_id") or (args_account if args_key and args_account else "") or ""},
+            "import_tariffs": [{"id": entry["id"], "name": entry["name"], "url": entry.get("import_octopus_url", "")} for entry in import_catalogue],
+            "export_tariffs": [{"id": entry["id"], "name": entry["name"], "url": entry.get("export_octopus_url", "")} for entry in export_catalogue],
+            "selected": {
+                "import": self._selected_import_id(tariff, import_catalogue) or import_catalogue[0]["id"],
+                "export": self._selected_export_id(tariff, export_catalogue) or NO_EXPORT_ID,
+                "baseline": baseline if baseline and baseline != CUSTOM_ID else BASELINE_DEFAULT_IMPORT_ID,
+            },
+            "default_costs": DEFAULT_COSTS,
+            "solar_kwp_soft_limit": SOLAR_KWP_SOFT_LIMIT,
+        }
+        if octopus.get("api_key"):
+            octopus["api_key"] = SECRET_MASK
+        payload["config"] = config
+        return payload
+
+    async def html_api_annual(self, request):
+        """Return the saved What If configuration and the choices its form offers."""
+        return web.json_response(self._form_payload(self.load_config()))
+
+    async def html_api_annual_post(self, request):
+        """Save, run or reset the What If configuration, or delete a stored run.
+
+        ``fields`` holds the same names the classic form posts, so ``config_from_post`` reads
+        both. The API key arrives as the mask unless it was changed.
+        """
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        body = body if isinstance(body, dict) else {}
+        action = body.get("action")
+        if action == "delete":
+            await delete_run(self._storage(), str(body.get("run", "")))
+            return web.json_response({"ok": True})
+        if action == "reset":
+            config = self.prefill_config()
+            self.save_config(config)
+            return web.json_response(self._form_payload(config))
+        fields = body.get("fields")
+        if action not in ("save", "run") or not isinstance(fields, dict):
+            return web.json_response({"error": "Unknown action"}, status=400)
+
+        if fields.get("load_octopus_api_key") == SECRET_MASK:
+            fields = dict(fields, load_octopus_api_key=self._octopus_key(self.load_config()))
+        config = self.config_from_post(fields)
+        if action == "run":
+            error = await self._start_run(config)
+        else:
+            error = self.validation_error(config)
+            if not error:
+                self.save_config(config)
+        if error:
+            return web.json_response({"error": error}, status=400)
+        return web.json_response(self._form_payload(config))
+
+    async def html_api_annual_runs(self, request):
+        """Return the stored runs, newest first, with their headline figures and tariffs named."""
+        storage = self._storage()
+        catalogues = (self.import_catalogue(), self.export_catalogue())
+        runs = []
+        for run in await backfill_summaries(storage, await list_runs(storage)):
+            summary = run.get("summary") or {}
+            tariffs = {}
+            for side, catalogue, tariff, url_key, rates_key in [
+                ("baseline", catalogues[0], summary.get("baseline_tariff"), "import_octopus_url", "rates_import"),
+                ("import", catalogues[0], summary.get("tariff"), "import_octopus_url", "rates_import"),
+                ("export", catalogues[1], summary.get("tariff"), "export_octopus_url", "rates_export"),
+            ]:
+                # A summary written before these fields existed holds a plain string here
+                if isinstance(tariff, dict) and tariff:
+                    name, title = self._name_tariff_side(catalogue, tariff, url_key, rates_key)
+                    tariffs[side] = {"name": name, "title": title}
+            figures = {key: value for key, value in summary.items() if key not in ("tariff", "baseline_tariff")}
+            runs.append({"id": run["id"], "label": str(run.get("label", run["id"])), "summary": figures, "tariffs": tariffs})
+        return web.json_response({"runs": runs})
+
+    async def html_api_annual_results(self, request):
+        """Return one stored run's results, the settings it used and the plans it captured."""
+        storage = self._storage()
+        run_id = request.query.get("run")
+        results = await load_run(storage, run_id)
+        if not isinstance(results, dict):
+            return web.json_response({"error": "This run's results file is missing or could not be read."}, status=404)
+        entry = next((run for run in await list_runs(storage) if run["id"] == run_id), {})
+        plans = self._plan_options(results, entry.get("plan_index"))
+        # A run stored before plans had their own keys still carries them, megabytes the page does not read
+        months = [{key: value for key, value in month.items() if key != "plans"} for month in results.get("months") or []]
+        return web.json_response(
+            {
+                "results": {"year": results.get("year"), "annual": results.get("annual") or {}, "months": months, "caveats": results.get("caveats") or []},
+                "details": [{"label": label, "value": str(value), "title": title} for label, value, title in self._run_details(results)],
+                "plans": [{"value": value, "label": label} for value, label in plans],
+            }
+        )
 
     async def html_annual_status(self, request):
         """Return the job status as JSON for the page to poll."""
@@ -1151,7 +1271,7 @@ class AnnualPage:
 
     @staticmethod
     def _describe_tariff_side(tariff, url_key, rates_key):
-        """Return a readable description of one side of a tariff, import or export.
+        """Return a readable (description, title) of one side of a tariff, import or export, as plain text.
 
         A rates URL is ~130 characters of mostly boilerplate, so the Octopus product
         code is pulled out of it - that is the part a user recognises. The full URL is
@@ -1162,7 +1282,7 @@ class AnnualPage:
         if url:
             match = re.search(r"/products/([^/]+)/", str(url))
             product = match.group(1) if match else str(url)
-            return html.escape(product, quote=True), html.escape(str(url), quote=True)
+            return product, str(url)
         rates = tariff.get(rates_key)
         if isinstance(rates, list) and rates:
             values = [entry.get("rate") for entry in rates if isinstance(entry, dict) and entry.get("rate") is not None]
@@ -1178,7 +1298,7 @@ class AnnualPage:
 
     @classmethod
     def _name_tariff_side(cls, catalogue, tariff, url_key, rates_key):
-        """Return (display text, title) naming one side of a tariff from the catalogue.
+        """Return (display text, title), as plain text, naming one side of a tariff from the catalogue.
 
         The catalogue's own name first - "Octopus Agile", "Price cap", "No export
         payment" - because that is the wording the user picked on the form, and it is
@@ -1196,16 +1316,17 @@ class AnnualPage:
         tariff = tariff or {}
         entry = match_entry(catalogue, tariff, url_key, rates_key)
         if entry:
-            return html.escape(entry["name"], quote=True), html.escape(str(tariff.get(url_key) or ""), quote=True)
+            return entry["name"], str(tariff.get(url_key) or "")
         return cls._describe_tariff_side(tariff, url_key, rates_key)
 
     @staticmethod
     def _tariff_cell(value, title):
-        """Return one tariff cell's HTML, wrapped in a title only when there is one to show."""
-        return '<span title="{}">{}</span>'.format(title, value) if title else value
+        """Return one tariff cell's HTML, escaped, and wrapped in a title only when there is one to show."""
+        value = html.escape(str(value), quote=True)
+        return '<span title="{}">{}</span>'.format(html.escape(str(title), quote=True), value) if title else value
 
-    def _render_run_details(self, results):
-        """Return a small table of the key settings this run actually used.
+    def _run_details(self, results):
+        """Return (label, value, title) rows, as plain text, of the key settings this run actually used.
 
         Read from the run's OWN stored config, never from the form above or the live
         instance: the selector can show a run made with a different system entirely, and
@@ -1213,14 +1334,14 @@ class AnnualPage:
 
         Secrets are already redacted - ``scrub_secrets`` replaced anything key-like with
         "xxx" before the results document was written - so nothing sensitive is rendered
-        here even though the Octopus account is shown.
+        here even though the Octopus account is shown. Empty when the run recorded no settings.
         """
         config = results.get("config")
         if not isinstance(config, dict) or not config:
-            return "<p class='annual-note'>This run did not record the settings it used.</p>\n"
+            return []
 
         rows = []
-        rows.append(("Year modelled", html.escape(str(results.get("year", "unknown")), quote=True)))
+        rows.append(("Year modelled", str(results.get("year", "unknown")), ""))
 
         solar = config.get("solar") or []
         if isinstance(solar, dict):
@@ -1236,34 +1357,34 @@ class AnnualPage:
                 summary = "{:g} kWp".format(round(total_kwp, 2))
             if len(solar) > 1:
                 summary += " in {} arrays".format(len(solar))
-            rows.append(("Solar", html.escape(summary, quote=True)))
+            rows.append(("Solar", summary, ""))
         else:
-            rows.append(("Solar", "none"))
+            rows.append(("Solar", "none", ""))
 
         battery = config.get("battery") or {}
         if isinstance(battery, dict) and battery.get("size_kwh"):
             summary = "{:g} kWh, {:g} kW inverter".format(float(battery["size_kwh"]), float(battery.get("inverter_kw", 0) or 0))
             summary += ", hybrid" if battery.get("hybrid", True) else ", AC coupled"
-            rows.append(("Battery", html.escape(summary, quote=True)))
+            rows.append(("Battery", summary, ""))
         else:
-            rows.append(("Battery", "none"))
+            rows.append(("Battery", "none", ""))
 
         # Applies whether or not there is a battery, so it is its own row rather than
         # folded into the Battery one above - a PV-only run has a grid export cap too.
         if config.get("export_limit_kw"):
-            rows.append(("Grid export limit", html.escape("{:g} kW".format(float(config["export_limit_kw"])), quote=True)))
+            rows.append(("Grid export limit", "{:g} kW".format(float(config["export_limit_kw"])), ""))
 
         load = config.get("load") or {}
         if isinstance(load, dict) and load.get("octopus"):
             account = (load.get("octopus") or {}).get("account_id", "")
-            rows.append(("Household load", html.escape("Octopus consumption history{}".format(" for {}".format(account) if account else ""), quote=True)))
-            rows.append(("Car charging", "included in the meter readings"))
+            rows.append(("Household load", "Octopus consumption history{}".format(" for {}".format(account) if account else ""), ""))
+            rows.append(("Car charging", "included in the meter readings", ""))
         elif isinstance(load, dict):
             shape = {"night": "more at night", "day": "more during the day", "flat": "about the same through the day"}.get(load.get("shape", "flat"), str(load.get("shape", "")))
-            rows.append(("Household load", html.escape("{:,.0f} kWh a year, {}".format(float(load.get("annual_kwh", 0) or 0), shape), quote=True)))
+            rows.append(("Household load", "{:,.0f} kWh a year, {}".format(float(load.get("annual_kwh", 0) or 0), shape), ""))
             car_kwh = float(load.get("car_charging_kwh", 0) or 0)
             car = "{:,.0f} kWh a year at {:g} kW".format(car_kwh, float(load.get("car_rate_kw", 7.4) or 7.4)) if car_kwh > 0 else "none"
-            rows.append(("Car charging", html.escape(car, quote=True)))
+            rows.append(("Car charging", car, ""))
 
         # The baseline is what the no-PV/battery scenario was priced on, and therefore
         # what every saving on this page is measured FROM. Stating the saving without it
@@ -1272,7 +1393,7 @@ class AnnualPage:
         # what that run actually did.
         baseline = config.get("baseline_tariff")
         if isinstance(baseline, dict) and baseline:
-            rows.append(("Baseline tariff", self._tariff_cell(*self._name_tariff_side(self.import_catalogue(), baseline, "import_octopus_url", "rates_import"))))
+            rows.append(("Baseline tariff", *self._name_tariff_side(self.import_catalogue(), baseline, "import_octopus_url", "rates_import")))
 
         tariff = config.get("tariff") or {}
         if isinstance(tariff, dict):
@@ -1280,24 +1401,31 @@ class AnnualPage:
                 ("Import tariff", self.import_catalogue(), "import_octopus_url", "rates_import"),
                 ("Export tariff", self.export_catalogue(), "export_octopus_url", "rates_export"),
             ]:
-                rows.append((label, self._tariff_cell(*self._name_tariff_side(catalogue, tariff, url_key, rates_key))))
+                rows.append((label, *self._name_tariff_side(catalogue, tariff, url_key, rates_key)))
             if tariff.get("standing_charge_p_per_day") is not None:
-                rows.append(("Standing charge", html.escape("{:g}p a day".format(float(tariff["standing_charge_p_per_day"])), quote=True)))
+                rows.append(("Standing charge", "{:g}p a day".format(float(tariff["standing_charge_p_per_day"])), ""))
 
         if config.get("samples_per_month"):
-            rows.append(("Days sampled", html.escape("{} a month".format(config["samples_per_month"]), quote=True)))
+            rows.append(("Days sampled", "{} a month".format(config["samples_per_month"]), ""))
         if config.get("fast_mode"):
             # Only stated when it actually applied: a run that asked for fast mode but was
             # given a full one (a too-volatile tariff) reports fast_mode False in annual.
             interpolated = ((results or {}).get("annual") or {}).get("months_interpolated") or 0
             if ((results or {}).get("annual") or {}).get("fast_mode"):
-                rows.append(("Fast mode", html.escape("on - 4 months planned, {} estimated".format(interpolated), quote=True)))
+                rows.append(("Fast mode", "on - 4 months planned, {} estimated".format(interpolated), ""))
             else:
-                rows.append(("Fast mode", "requested, but this tariff needed a full run"))
+                rows.append(("Fast mode", "requested, but this tariff needed a full run", ""))
 
+        return rows
+
+    def _render_run_details(self, results):
+        """Return a small table of the key settings this run actually used."""
+        rows = self._run_details(results)
+        if not rows:
+            return "<p class='annual-note'>This run did not record the settings it used.</p>\n"
         text = "<h2>What this run used</h2>\n<table class='comparison-table annual-details'>\n"
-        for label, value in rows:
-            text += "<tr><th>{}</th><td>{}</td></tr>\n".format(label, value)
+        for label, value, title in rows:
+            text += "<tr><th>{}</th><td>{}</td></tr>\n".format(label, self._tariff_cell(value, title))
         text += "</table>\n"
         return text
 
@@ -1572,8 +1700,9 @@ class AnnualPage:
         text += "</table>\n"
         return text
 
-    def _render_plan_viewer(self, results, selected_id, plan_index):
-        """Return the captured-plan viewer, or nothing when this run captured no plans.
+    @staticmethod
+    def _plan_options(results, plan_index):
+        """Return (month:index, label) for each captured plan of a run, oldest first.
 
         ``annual_store.save_run`` strips a debug run's captured plans out of the
         results document and records their labels (month, index, day, leg - no
@@ -1613,7 +1742,11 @@ class AnnualPage:
                     label = day if leg == "single" else "{} ({})".format(day, leg)
                     value = "{}:{}".format(entry.get("month"), index)
                     options.append((value, label))
+        return options
 
+    def _render_plan_viewer(self, results, selected_id, plan_index):
+        """Return the captured-plan viewer, or nothing when this run captured no plans."""
+        options = self._plan_options(results, plan_index)
         if not options:
             return ""
 

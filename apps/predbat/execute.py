@@ -906,6 +906,9 @@ class Execute:
             discharging_to_target = False
             disabled_export = False
 
+            if self.set_charge_window or self.set_export_window:
+                inverter.ems_discharge_slot_reset()
+
             # Re-programme charge window based on low rates?
             if self.set_charge_window and self.charge_window_best:
                 # Find the next best window and save it

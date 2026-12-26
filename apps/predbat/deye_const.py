@@ -83,7 +83,7 @@ DEYE_CACHE_TOU = "tou"  # device_tou_config, the programme the inverter already 
 # retains the last published value of every entity, and publish_data() only writes a
 # sensor when it has a value, so a failed poll leaves the previous reading in place rather
 # than overwriting it. Ratings are written by the same poll but ARE cached, because they
-# are static and are what lets automatic_config() map soc_max/battery_rate_max/
+# are static and are what lets the discovery record bind soc_max/battery_rate_max/
 # inverter_limit at startup; they are saved only when they actually change.
 
 # DEYE does NOT answer an expired/invalid bearer token with HTTP 401 — it returns

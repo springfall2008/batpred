@@ -11,11 +11,15 @@
 
 import os
 import tempfile
+from datetime import date, datetime
 
+import pytz
 import yaml
 
-from annual import DEFAULT_CAR_RATE_KW, AnnualNullHA, apply_hardware, configure_offline_mode, create_headless_predbat, reset_sample_state, write_minimal_apps_yaml
+from annual import DEFAULT_CAR_RATE_KW, AnnualNullHA, apply_hardware, configure_offline_mode, create_headless_predbat, prepare_sample, reset_sample_state, write_minimal_apps_yaml
+from annual_load import SyntheticLoadProfile
 from const import MINUTE_WATT
+from tests.test_annual_integration import StubTariff, make_config
 
 
 def test_annual_bootstrap(my_predbat):
@@ -358,6 +362,15 @@ def test_annual_bootstrap(my_predbat):
         actual = getattr(headless, name)
         if actual != expected:
             print("  ERROR: create_headless_predbat left {} as {}, expected {} (the headless apps.yaml has no 'mode' key, so fetch_config_options() defaults to Monitor mode, which sets all four False)".format(name, actual, expected))
+            failed = True
+
+    print("Test: a headless instance can prepare a day with a car charging, and one without")
+    config = make_config(with_car=True)
+    load_source = SyntheticLoadProfile(annual_kwh=config["load"]["annual_kwh"], shape=config["load"]["shape"], year=config["year"])
+    for car_kwh, expected_cars in ((24.0, 1), (0.0, 0)):
+        prepare_sample(headless, config, None, StubTariff(), load_source, date(2025, 6, 15), pytz.utc.localize(datetime(2025, 6, 15)), car_kwh)
+        if headless.num_cars != expected_cars or not headless.low_rates:
+            print("  ERROR: a day with {} kWh of car charging should plan {} car(s) with some low rates, got {} and {}".format(car_kwh, expected_cars, headless.num_cars, headless.low_rates))
             failed = True
 
     print("Test: create_headless_predbat never touches PREDBAT_APPS_FILE, whether it was set or unset beforehand")

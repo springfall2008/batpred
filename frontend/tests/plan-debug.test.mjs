@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import ts from 'typescript'
+
+import { fakeHooks, loadTs, nodes, runTs, text } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 const componentPath = fileURLToPath(new URL('../src/components/PlanTable.tsx', import.meta.url))
@@ -19,42 +19,17 @@ const splitActionsFixturePath = fileURLToPath(new URL('./fixtures/plan-data-spli
 
 function loadTypeScriptModule(path) {
   const source = fs.readFileSync(path, 'utf8')
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2023
-    }
-  }).outputText
-  const module = { exports: {} }
-
-  vm.runInNewContext(compiled, { module, exports: module.exports })
-  return module.exports
+  return runTs(source)
 }
 
 function loadPopup() {
   const source = fs.readFileSync(fileURLToPath(new URL('../src/components/Popup.tsx', import.meta.url)), 'utf8')
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-  }).outputText
-  const module = { exports: {} }
-  vm.runInNewContext(compiled, { module, exports: module.exports, require: specifier => specifier.endsWith('.css') ? {} : require(specifier) })
-  return module.exports
+  return runTs(source, { require: specifier => specifier.endsWith('.css') ? {} : require(specifier) })
 }
 
 function loadPlanTable(globals = {}) {
   const source = fs.readFileSync(componentPath, 'utf8')
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      jsx: ts.JsxEmit.ReactJSX,
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2023
-    }
-  }).outputText
-
-  const module = { exports: {} }
-  vm.runInNewContext(compiled, {
-    module,
-    exports: module.exports,
+  return runTs(source, {
     FormData,
     console,
     ...globals,
@@ -71,6 +46,10 @@ function loadPlanTable(globals = {}) {
         return loadTypeScriptModule(planUtilityPath)
       }
 
+      if (specifier.endsWith('/utils/numberInput')) {
+        return loadTypeScriptModule(fileURLToPath(new URL('../src/utils/numberInput.ts', import.meta.url)))
+      }
+
       if (specifier.endsWith('/utils/planTime')) {
         return loadTypeScriptModule(planTimeUtilityPath)
       }
@@ -81,10 +60,7 @@ function loadPlanTable(globals = {}) {
 
       if (specifier === './planActionIcon') {
         const iconSource = fs.readFileSync(new URL('../src/components/planActionIcon.tsx', import.meta.url), 'utf8')
-        const iconModule = { exports: {} }
-        const iconCode = ts.transpileModule(iconSource, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } }).outputText
-        vm.runInNewContext(iconCode, { module: iconModule, exports: iconModule.exports, require })
-        return iconModule.exports
+        return runTs(iconSource, { require })
       }
 
       if (specifier === './rateSource') {
@@ -98,8 +74,6 @@ function loadPlanTable(globals = {}) {
       return require(specifier)
     }
   })
-
-  return module.exports
 }
 
 const row = {
@@ -157,16 +131,17 @@ const overrides = {
   manual_import_rates: [],
   manual_export_rates: [],
   manual_load_adjust: [],
-  manual_soc: []
+  manual_soc: [],
+  manual_soc_max: []
 }
 
-function renderPlanTable(debugEnabled, selectedPlan = plan, globals = {}) {
+function renderPlanTable(debugEnabled, selectedPlan = plan, globals = {}, selectedOverrides = overrides) {
   const PlanTable = loadPlanTable(globals).default
 
   return renderToStaticMarkup(
     React.createElement(PlanTable, {
       plan: selectedPlan,
-      overrides,
+      overrides: selectedOverrides,
       debugEnabled,
       onOverrideSubmitted() {}
     })
@@ -471,11 +446,163 @@ test('override forms submit the selected slot in Predbat local time across midni
     assert.equal(form.get('action'), action)
   }
   assert.equal(buildOverrideForm(time, 'Europe/Madrid', 'Manual Charge').get('time'), 'Tue 00:30')
+  assert.equal(buildOverrideForm([time, '2026-12-08T00:00:00+0000'], 'Europe/London', 'Manual Charge').get('time'), 'Mon 23:30,Tue 00:00')
   for (const zone of [undefined, 'Invalid/Zone']) {
     for (const offset of ['+0000', '+0530', '-04:00']) {
       assert.equal(buildOverrideForm('2026-12-07T23:30:00' + offset, zone, 'Manual Charge').get('time'), 'Mon 23:30')
     }
   }
+})
+
+test('plan override boxes treat a blank value as missing, not 0', () => {
+  const { parseNumberInput } = loadTypeScriptModule(fileURLToPath(new URL('../src/utils/numberInput.ts', import.meta.url)))
+  for (const blank of ['', ' ', '-', 'Infinity']) assert.equal(parseNumberInput(blank), null)
+  for (const [text, value] of [['0', 0], ['-3.5', -3.5], ['12.25', 12.25]]) assert.equal(parseNumberInput(text), value)
+  const source = fs.readFileSync(componentPath, 'utf8')
+  assert.equal(source.match(/= parseNumberInput\(value\)/g).length, 3)
+  assert.doesNotMatch(source, /Number\(value\)/)
+})
+
+for (const [cell, action, expected, blankMessage, subject, box = 0] of [
+  ['RateCell', 'Set Import', '12.5', 'Enter a valid rate.', 'rate'],
+  ['LoadCell', 'Set Load', '0.7', 'Enter a valid load forecast.', 'load forecast'],
+  ['TargetCell', 'Set SOC', '55', 'Enter a target between 0 and 100%.', 'target SOC'],
+  ['TargetCell', 'Set SOC Max', '80', 'Enter a maximum between 0 and 100%.', 'maximum SOC', 1]
+]) {
+  test(`the ${action} box rejects a blank, shows a failed save and sends the value typed`, async () => {
+    const react = { ...React, ...fakeHooks().react }
+    const posts = []
+    let ok = false, open = false, submitted = 0
+    const { default: PlanTable } = loadTs(new URL('../src/components/PlanTable.tsx', import.meta.url), {
+      mocks: { react, 'react-dom': { flushSync: run => run() } },
+      FormData, document: { hasFocus: () => true, addEventListener() {}, removeEventListener() {} },
+      fetch: async (url, { body }) => { posts.push([url, body.get('action'), body.get('rate')]); return { ok, status: ok ? 200 : 500, json: async () => ({ success: ok }) } }
+    })
+    const table = PlanTable({ plan, overrides, debugEnabled: false, onOverrideSubmitted: () => { submitted++ } })
+    const { type: Cell, props } = nodes(table).find(node => node.type?.name === cell)
+
+    // From here on the hooks belong to the one cell
+    const hooks = fakeHooks()
+    Object.assign(react, hooks.react)
+    const render = () => {
+      hooks.begin()
+      const tree = Cell({ ...props, open, onToggle: () => { open = !open }, onClose: () => { open = false } })
+      hooks.flush()
+      return type => nodes(tree).filter(node => node.type === type)[type === 'button' ? 0 : box]
+    }
+    const submit = async value => {
+      render()('input').props.onChange({ target: { value } })
+      await render()('form').props.onSubmit({ preventDefault() {} })
+    }
+    render()('button').props.onClick()
+    await submit('')
+    assert.equal(posts.length, 0)
+    assert.ok(text(render()('form')).includes(blankMessage))
+    await submit(expected)
+    assert.ok(text(render()('form')).includes(`Unable to update ${subject}: HTTP 500`))
+    const alert = nodes(render()('form')).find(node => node.props?.role === 'alert')
+    assert.ok(alert.props.id)
+    assert.equal(render()('input').props['aria-describedby'], alert.props.id)
+    assert.equal(submitted, 0)
+    ok = true
+    await submit(expected)
+    assert.deepEqual(posts, Array(2).fill(['../rate_override', action, expected]))
+    assert.equal(open, false)
+    assert.equal(submitted, 1)
+  })
+}
+
+test('the target cell shows a maximum SOC override and clears it without touching the minimum', async () => {
+  const limited = { ...overrides, manual_soc_max: [{ minutes: 720, target: 80 }] }
+  const cellOf = html => html.match(/<td class="[^"]*plan-target.*?<\/td>/)[0]
+  const shown = cellOf(renderPlanTable(false, plan, {}, limited))
+  assert.match(shown, /aria-label="Target SOC 60%, maximum 80%"/)
+  assert.match(shown, /max 80%/)
+  assert.doesNotMatch(cellOf(renderPlanTable(false, plan)), /max/)
+
+  const react = { ...React, ...fakeHooks().react }
+  const posts = []
+  const { default: PlanTable } = loadTs(new URL('../src/components/PlanTable.tsx', import.meta.url), {
+    mocks: { react, 'react-dom': { flushSync: run => run() } },
+    FormData, document: { addEventListener() {}, removeEventListener() {} },
+    fetch: async (url, { body }) => { posts.push([body.get('action'), body.get('rate')]); return { ok: true, json: async () => ({ success: true }) } }
+  })
+  const { type: Cell, props } = nodes(PlanTable({ plan, overrides: limited, debugEnabled: false, onOverrideSubmitted() {} })).find(node => node.type?.name === 'TargetCell')
+  Object.assign(react, fakeHooks().react)
+  const tree = Cell({ ...props, open: true })
+  assert.match(text(tree), /SOC override/)
+  const clears = nodes(tree).filter(node => node.type === 'button' && /^(Use Predbat target|Remove maximum)$/.test(text(node)))
+  assert.deepEqual(clears.map(text), ['Remove maximum'])
+  await clears[0].props.onClick()
+  assert.deepEqual(posts, [['Clear SOC Max', '80']])
+})
+
+test('plan cells explain what each scenario gives, and stay quiet where the scenarios agree', () => {
+  const scenarioPlan = {
+    ...plan, scenario_fields: ['soc_percent', 'pv_forecast', 'load_forecast', 'cost_change', 'total_cost'], scenario_names: { 10: 'Pessimistic', 90: 'Optimistic' },
+    rows: [{ ...row, scenarios: { 90: [75, 2.4, 0.5, -0.05, 1.1], 10: [48, 0.8, 0.5, 0.2, 1.5] } }]
+  }
+  const tips = html => [...html.matchAll(/class="popup plan-scenario-tooltip"[^>]*>([^<]*)</g)].map(match => match[1].split('\n'))
+  assert.deepEqual(tips(renderPlanTable(false, scenarioPlan)), [
+    ['Expected 1.20 kWh', 'Pessimistic 0.80 kWh', 'Optimistic 2.40 kWh'],
+    // The load is the same in every scenario, so it has no tip
+    ['Expected 60%', 'Pessimistic 48%', 'Optimistic 75%'],
+    ['Expected +€0.12', 'Pessimistic +€0.20', 'Optimistic -€0.05'],
+    ['Expected €1.23', 'Pessimistic €1.50', 'Optimistic €1.10']
+  ])
+  // Field order comes from the plan, and a scenario the plan does not name is still shown
+  const reordered = { ...scenarioPlan, scenario_fields: ['load_forecast'], scenario_names: undefined, rows: [{ ...row, scenarios: { 10: [0.9] } }] }
+  assert.deepEqual(tips(renderPlanTable(false, reordered)), [['Expected 0.50 kWh', 'PV10 0.90 kWh']])
+  assert.deepEqual(tips(renderPlanTable(false)), [])
+})
+
+test('scenario totals restart each day when the plan shows daily costs', () => {
+  const day = (time, total_cost, scenarios) => ({ ...row, time, total_cost, scenarios })
+  const daily = {
+    ...plan, timezone: 'UTC', plan_daily_cost: true, scenario_fields: ['total_cost'], scenario_names: { 10: 'Pessimistic' },
+    rows: [day('2099-01-01T23:30:00Z', 1, { 10: [2] }), day('2099-01-02T00:00:00Z', 1.5, { 10: [3] }), day('2099-01-02T00:30:00Z', 1.75, { 10: [4] })]
+  }
+  const tips = [...renderPlanTable(false, daily).matchAll(/plan-scenario-tooltip"[^>]*>([^<]*)</g)].map(match => match[1])
+  assert.deepEqual(tips, ['Expected €1.00\nPessimistic €2.00', 'Expected €0.25\nPessimistic €1.00'])
+
+  // A scenario left out of the midnight row matched the expected plan there, so its day starts from the same total
+  const same = { ...daily, rows: [daily.rows[0], day('2099-01-02T00:00:00Z', 1.5), daily.rows[2]] }
+  assert.match(renderPlanTable(false, same), /Expected €0\.25\nPessimistic €2\.50</)
+})
+
+test('history shows the car rate beside the house rate where they differ', () => {
+  const PlanTable = loadPlanTable().default
+  const split = { ...row, rate_split: true, car_rate: 28, car_rate_color: '#F18261' }
+  const render = (rows, readOnly) => renderToStaticMarkup(React.createElement(PlanTable, { plan: { ...plan, rows }, overrides, debugEnabled: false, readOnly, onOverrideSubmitted() {} }))
+  const cells = html => [...html.matchAll(/<td class="[^"]*plan-rate-cell.*?<\/td>/g)].map(match => match[0])
+
+  const [importCell, exportCell] = cells(render([split], true))
+  assert.match(importCell, /aria-label="import rate 10\.00 c per kWh, car rate 28\.00 c per kWh"/)
+  assert.match(importCell, /plan-rate-car.*background-color:#F18261.*data-icon="car".*28\.00c/)
+  assert.doesNotMatch(exportCell, /plan-rate-car|car rate/)
+
+  // The same rate for both, or the live plan, where the cell is an editor for the house rate
+  assert.doesNotMatch(render([{ ...split, rate_split: false }], true), /plan-rate-car/)
+  assert.doesNotMatch(render([split], false), /plan-rate-car/)
+})
+
+test('history links each slot to the debug snapshot taken at its start', () => {
+  const PlanTable = loadPlanTable().default
+  const rows = [{ ...row, time: '2026-12-24T02:00:00+0000' }, { ...row, time: '2026-12-24T02:30:00+0000' }]
+  const render = debugSnapshots => renderToStaticMarkup(React.createElement(PlanTable, { plan: { ...plan, rows, timezone: 'Europe/London' }, overrides, debugEnabled: false, readOnly: true, onOverrideSubmitted() {}, debugSnapshots }))
+  const html = render([{ id: 'a b&c', timestamp: '2026-12-24T02:30:00.400000+00:00' }, { id: 'between', timestamp: '2026-12-24T02:10:00+00:00' }, { id: 'broken', timestamp: '' }])
+  assert.deepEqual([...html.matchAll(/href="([^"]*)"/g)].map(match => match[1]), ['../debug_history_download?id=a%20b%26c'])
+  assert.match(html, /aria-label="Download the debug snapshot from 02:30"/)
+
+  // Every row keeps the same number of cells, and the column goes when no slot has a snapshot
+  const cells = markup => ({
+    head: markup.match(/<thead>.*<\/thead>/)[0].match(/<th>/g).length,
+    body: [...markup.matchAll(/<tr class="plan-row.*?<\/tr>/g)].map(match => match[0].match(/<td/g).length),
+    foot: markup.match(/<tfoot>.*<\/tfoot>/)[0].match(/<td/g).length + 3
+  })
+  assert.deepEqual(cells(html), { head: 11, body: [11, 11], foot: 11 })
+  assert.deepEqual(cells(render([])), { head: 10, body: [10, 10], foot: 10 })
+  assert.doesNotMatch(render([{ id: 'between', timestamp: '2026-12-24T02:10:00+00:00' }]), /debug_history_download/)
 })
 
 test('export rates are coloured like the import rates', () => {
@@ -512,7 +639,9 @@ test('a past slot is described by its explanation instead of being disabled', ()
   assert.ok(pastButton, 'past slot button is described by its tooltip')
   assert.doesNotMatch(pastButton[0], /aria-haspopup|aria-expanded/)
   assert.match(html, new RegExp(`id="${pastButton[1]}"[^>]*popover="manual" role="tooltip" class="popup plan-action-tooltip"[^>]*>[^<]*Error: Inverter offline`))
-  assert.match(html, /aria-haspopup="menu"/)
+  // A later slot's box is a group of ordinary buttons, so it must not promise a menu's arrow keys
+  assert.doesNotMatch(html, /aria-haspopup/)
+  assert.match(html, /class="plan-action [^>]*aria-expanded="false"/)
   assert.doesNotMatch(html, /aria-disabled="true"[^>]*plan-action|plan-action[^>]*aria-disabled="true"/)
 })
 
@@ -532,6 +661,13 @@ test('in the sheet layout a past slot opens a dialog, and the layout query match
   const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
   const sheetBlock = css.split(`@media ${query} {`).slice(1).find(block => /\.plan-action-tooltip \{\s*display: none;/.test(block.split(/\n\}/)[0]))
   assert.ok(sheetBlock, 'PlanTable.css hides the tooltip under the same query')
+})
+
+test('action explanations let the pointer reach the row underneath', () => {
+  const html = renderPlanTable(false, plan)
+  assert.match(html, /class="popup plan-action-tooltip"[^>]*data-passive="true"/)
+  const css = fs.readFileSync(new URL('../src/components/Popup.css', import.meta.url), 'utf8')
+  assert.match(css, /\.popup\[data-passive="true"\]\s*\{[^}]*pointer-events: none;/)
 })
 
 test('a past slot click opens its explanation only where the tooltip cannot show it', () => {
@@ -578,6 +714,13 @@ test('the Compact phone layout hides every column but Time, Action, Import, Expo
   const style = html.match(/<style>([^<]*)<\/style>/)?.[1] ?? ''
   const hidden = [...style.matchAll(/:is\(thead, tbody\) > tr > :nth-child\((\d+)\)/g)].map(match => Number(match[1]))
   assert.deepEqual(hidden, [5, 6, 7], 'PV, Load and Target are hidden in the base plan')
+  // One col per visible column, so a plan without billing columns has no empty cols sharing the width
+  assert.equal([...html.match(/<colgroup>(.*?)<\/colgroup>/)[1].matchAll(/<col/g)].length, 7)
+
+  // History with billing keeps Billed (column 10) and hides Diff (column 11), so the other hidden columns don't move
+  const billedStyle = renderPlanTable(false, { ...plan, rows: [{ ...row, billed: 0.1, billing_diff: 0 }] }, { window, localStorage }).match(/<style>([^<]*)<\/style>/)?.[1] ?? ''
+  assert.deepEqual([...billedStyle.matchAll(/:is\(thead, tbody\) > tr > :nth-child\((\d+)\)/g)].map(match => Number(match[1])), [5, 6, 7, 11])
+  assert.equal([...renderPlanTable(false, { ...plan, rows: [{ ...row, billed: 0.1, billing_diff: 0 }] }, { window, localStorage }).match(/<colgroup>(.*?)<\/colgroup>/)[1].matchAll(/<col/g)].length, 8)
 
   // Fit to width is the default and adds no column rules.
   assert.doesNotMatch(renderPlanTable(false, plan, { window }), /is-compact|<style>/)
@@ -698,4 +841,40 @@ test('manual and saving-session tags add no marker; the manual dot follows the l
 
   assert.doesNotMatch(savingHtml, /plan-rate-value is-/)
   assert.doesNotMatch(savingHtml, /plan-rate-source/)
+})
+
+test('history billing adds Billed and Diff columns with the classic markers', () => {
+  const billedRow = (overrides) => ({ ...row, time: '2020-01-01T12:00:00Z', billed: null, billed_buckets: null, billing_diff: null, billing_pending_export: false, billing_event: null, billing_credit: null, billing_axle: null, billing_saving: null, billing_saving_value: null, ...overrides })
+  const html = renderPlanTable(false, {
+    ...plan,
+    rows: [
+      billedRow({ billed: 0.15, billed_buckets: { Day: { kwh: 0.5, cost: 0.15 } }, billing_diff: 0.03 }),
+      billedRow({ billed: 0.1, billing_diff: -0.02, billing_credit: 'pending' }),
+      billedRow({ billed: 0.2, billing_pending_export: true }),
+      billedRow({ billed: 0.05, billing_diff: 0.001, billing_axle: 0.4, billing_saving: 120, billing_saving_value: 0.96, billing_event: 'Free electricity' }),
+      billedRow({})
+    ]
+  })
+  assert.match(html, /plan-column-label">Billed</)
+  assert.match(html, /plan-column-label">Diff</)
+  const billed = [...html.matchAll(/<td class="plan-number plan-billed(?: has-billing-event)?"[^>]*>(.*?)<\/td>/g)].map(match => match[1].replace(/<[^>]+>/g, ''))
+  assert.equal(billed.length, 5)
+  assert.match(billed[0], /^€0.15$/)
+  assert.match(html, /title="Day: 0.5 kWh 15c"/)
+  assert.match(billed[1], /\*.*not posted yet/)
+  assert.match(billed[2], /import, export not billed yet/)
+  assert.match(billed[3], /†.*40c estimated.*§.*about 120 points \(worth about 96c\).*\(Free electricity\)/)
+  assert.equal(billed[4], '—')
+  assert.match(html, /plan-billed has-billing-event/)
+  const diffs = [...html.matchAll(/<td class="plan-number plan-billed-diff([^"]*)">(.*?)<\/td>/g)].map(match => [match[1].trim(), match[2].replace(/<!-- -->/g, '')])
+  assert.deepEqual(diffs, [['is-more', '+€0.03'], ['is-less', '-€0.02'], ['', '—'], ['', '€0.00'], ['', '—']])
+  // The totals row gains a cell per billing column, so it still lines up
+  const totals = html.match(/<tr class="plan-totals-row">(.*?)<\/tr>/)[1]
+  assert.equal([...totals.matchAll(/<td/g)].length, 9)
+})
+
+test('plans without billing keep the table unchanged', () => {
+  const html = renderPlanTable(false)
+  assert.doesNotMatch(html, /plan-billed|>Billed<|>Diff</)
+  assert.equal([...html.match(/<tr class="plan-totals-row">(.*?)<\/tr>/)[1].matchAll(/<td/g)].length, 7)
 })

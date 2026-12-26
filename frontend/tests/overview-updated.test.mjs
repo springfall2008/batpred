@@ -2,10 +2,11 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import vm from 'node:vm'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 const source = readFileSync(new URL('../src/pages/OverviewPage.tsx', import.meta.url), 'utf8')
@@ -17,21 +18,14 @@ function visit(node) {
 }
 visit(tree)
 assert.ok(timestamp)
-const compile = source => ts.transpileModule(source, {
-  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS }
-}).outputText
-const metrics = { exports: {} }
-vm.runInNewContext(compile(readFileSync(new URL('../src/utils/metrics.ts', import.meta.url), 'utf8')), {
-  module: metrics, exports: metrics.exports
-})
-const module = { exports: {} }
-vm.runInNewContext(compile(`export function Timestamp({ updatedAt, now }) { return updatedAt === null ? null : (${timestamp.getText(tree)}); }`), {
-  module, exports: module.exports, require, isValidElement: React.isValidElement,
-  FontAwesomeIcon: () => null, formatMetricAge: metrics.exports.formatMetricAge
+const metrics = runTs(readFileSync(new URL('../src/utils/metrics.ts', import.meta.url), 'utf8'))
+const exported = runTs(`export function Timestamp({ updatedAt, now }) { return updatedAt === null ? null : (${timestamp.getText(tree)}); }`, {
+  require, isValidElement: React.isValidElement,
+  FontAwesomeIcon: () => null, formatMetricAge: metrics.formatMetricAge
 })
 
 function render(updatedAt, now) {
-  return renderToStaticMarkup(React.createElement(module.exports.Timestamp, {
+  return renderToStaticMarkup(React.createElement(exported.Timestamp, {
     updatedAt, now: new Date(now)
   }))
 }
@@ -46,12 +40,11 @@ test('Overview routes the charging car from the configured side of the clamp', (
   }
   findCarPath(tree)
   assert.ok(carPath, 'Overview must render the charging car path')
-  const component = { exports: {} }
-  vm.runInNewContext(compile(`export function CarPath({ powerFlow, flowPaths }) { return (${carPath.getText(tree)}); }`), {
-    module: component, exports: component.exports, require
+  const component = runTs(`export function CarPath({ powerFlow, flowPaths }) { return (${carPath.getText(tree)}); }`, {
+    require
   })
   const paths = { toCar: 'M 1 2 L 3 4', gridToCar: 'M 5 6 L 7 8' }
-  const renderPath = inside_clamp => renderToStaticMarkup(React.createElement(component.exports.CarPath, { powerFlow: { car: { inside_clamp } }, flowPaths: paths }))
+  const renderPath = inside_clamp => renderToStaticMarkup(React.createElement(component.CarPath, { powerFlow: { car: { inside_clamp } }, flowPaths: paths }))
   assert.match(renderPath(true), /d="M 1 2 L 3 4"/)
   assert.match(renderPath(false), /d="M 5 6 L 7 8"/)
 })
@@ -83,9 +76,7 @@ test('Overview clock refreshes every second and clears its timers', () => {
   let cleanup
   let updates = 0
   const cleared = []
-  const hookModule = { exports: {} }
-  vm.runInNewContext(compile(`export ${hook.getText(tree)}`), {
-    module: hookModule, exports: hookModule.exports,
+  const hookModule = runTs(`export ${hook.getText(tree)}`, {
     useState: initial => [initial(), () => { updates++ }],
     useEffect: effect => { cleanup = effect() },
     window: {
@@ -95,7 +86,7 @@ test('Overview clock refreshes every second and clears its timers', () => {
       clearInterval: id => cleared.push(id)
     }
   })
-  hookModule.exports.useCurrentTime()
+  hookModule.useCurrentTime()
   assert.ok(timeoutDelay > 0 && timeoutDelay <= 1000)
   startInterval()
   assert.equal(intervalDelay, 1000)
@@ -104,7 +95,7 @@ test('Overview clock refreshes every second and clears its timers', () => {
   assert.equal(updates, 3)
   cleanup()
   assert.deepEqual(cleared, [1, 2])
-  hookModule.exports.useCurrentTime(60_000)
+  hookModule.useCurrentTime(60_000)
   assert.ok(timeoutDelay > 0 && timeoutDelay <= 60_000)
   startInterval()
   assert.equal(intervalDelay, 60_000)
@@ -128,28 +119,31 @@ test('successful polling uses the backend snapshot time rather than the request 
   assert.ok(fetchFunction)
   let response = { updated_at: 1792663200 }
   let updatedAt
-  const appModule = { exports: {} }
-  vm.runInNewContext(compile(`export ${fetchFunction.getText(appTree)}`), {
-    module: appModule, exports: appModule.exports,
+  const appModule = runTs(`export ${fetchFunction.getText(appTree)}`, {
     fetchJson: async () => response,
     setPowerFlowData: () => {},
     setPowerFlowUpdatedAt: value => { updatedAt = value }
   })
-  await appModule.exports.fetchPowerFlow()
+  await appModule.fetchPowerFlow()
   assert.equal(updatedAt, 1792663200000)
-  await appModule.exports.fetchPowerFlow()
+  await appModule.fetchPowerFlow()
   assert.equal(updatedAt, 1792663200000)
   response = { updated_at: null }
-  await appModule.exports.fetchPowerFlow()
+  await appModule.fetchPowerFlow()
   assert.equal(updatedAt, null)
   response = {}
-  await appModule.exports.fetchPowerFlow()
+  await appModule.fetchPowerFlow()
   assert.equal(updatedAt, null)
 })
 
 test('overview passes the plan time zone to both next action times', () => {
   assert.match(source, /formatActionTime\(actions.next.startsAt, plan.timezone\)/)
   assert.match(source, /formatActionTime\(actions.next.endsAt, plan.timezone\)/)
+})
+
+test('Overview uses a generic heat-pump card title', () => {
+  assert.match(source, /connector="heatPump"[\s\S]*title="Heat pump"/)
+  assert.doesNotMatch(source, /title="ASHP"/)
 })
 
 test('the overview polls its CSS alignment controls only in development', () => {
@@ -167,15 +161,12 @@ test('multi-car EV card renders one row per car and waits for per-car rows', () 
   findCarRows(tree)
   assert.ok(carRows, 'Overview must render the EV card body')
   const loadTs = (url, extra = {}) => {
-    const loaded = { exports: {} }
-    vm.runInNewContext(compile(readFileSync(new URL(url, import.meta.url), 'utf8')), { module: loaded, exports: loaded.exports, ...extra })
-    return loaded.exports
+    return runTs(readFileSync(new URL(url, import.meta.url), 'utf8'), { ...extra })
   }
   const plan = loadTs('../src/utils/plan.ts')
-  const overview = loadTs('../src/utils/overview.ts', { require: specifier => specifier === './plan' ? plan : require(specifier) })
-  const card = { exports: {} }
-  vm.runInNewContext(compile(`export function CarRows({ plan, powerFlow, carStatus }) { return (<>{${carRows.getText(tree)}}</>); }`), {
-    module: card, exports: card.exports, require,
+  const overview = loadTs('../src/utils/overview.ts', { require: specifier => specifier === './plan' ? plan : specifier === './planTime' ? {} : require(specifier) })
+  const card = runTs(`export function CarRows({ plan, powerFlow, carStatus }) { return (<>{${carRows.getText(tree)}}</>); }`, {
+    require,
     Detail: ({ label, value }) => React.createElement('p', null, `${label}: ${value}`),
     formatCarName: overview.formatCarName, formatCarStatus: overview.formatCarStatus,
     formatEnergy: value => value === null ? 'n/a' : `${value} kWh`
@@ -185,7 +176,7 @@ test('multi-car EV card renders one row per car and waits for per-car rows', () 
     { name: 'Van', status: 'unplugged', soc: null, charging: null },
     { name: null, status: 'connected', soc: 40.4, charging: true }
   ]
-  const html = renderToStaticMarkup(React.createElement(card.exports.CarRows, { plan: { num_cars: 3 }, powerFlow: { car: { cars, energy_today: 4.2, soc: 68 } }, carStatus: 'Connected' }))
+  const html = renderToStaticMarkup(React.createElement(card.CarRows, { plan: { num_cars: 3 }, powerFlow: { car: { cars, energy_today: 4.2, soc: 68 } }, carStatus: 'Connected' }))
   const text = html.replace(/<[^>]+>/g, '|')
   assert.match(text, /Combined today: 4\.2 kWh/)
   // Labels count from Car 1; an unknown (null) charging reading is not Charging; a missing SOC has no SOC line
@@ -193,7 +184,7 @@ test('multi-car EV card renders one row per car and waits for per-car rows', () 
   assert.match(text, /Van\|+Status: Unplugged\|+(?!Car SOC)/)
   assert.match(text, /Car 3\|+Status: Charging\|+Car SOC: 40%/)
   // Before the first fetch the API returns no rows: keep the single-car view
-  const empty = renderToStaticMarkup(React.createElement(card.exports.CarRows, { plan: { num_cars: 3 }, powerFlow: { car: { cars: [], energy_today: 4.2, soc: 68 } }, carStatus: 'Connected' }))
+  const empty = renderToStaticMarkup(React.createElement(card.CarRows, { plan: { num_cars: 3 }, powerFlow: { car: { cars: [], energy_today: 4.2, soc: 68 } }, carStatus: 'Connected' }))
   assert.match(empty, /Energy today: 4\.2 kWh/)
   assert.doesNotMatch(empty, /Combined today/)
 })

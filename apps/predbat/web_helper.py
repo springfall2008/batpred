@@ -982,6 +982,14 @@ function updateChangeCounter() {
     }
 }
 
+// Entity links stay clickable while edits are pending, so ask before leaving the page discards them
+window.addEventListener('beforeunload', (event) => {
+    if (Object.keys(pendingChanges).length > 0) {
+        event.preventDefault();
+        event.returnValue = '';
+    }
+});
+
 function markRowAsChanged(rowId) {
     const row = document.getElementById('row_' + rowId);
     row.classList.add('row-changed');
@@ -1058,9 +1066,10 @@ async function editValue(rowId) {
 
     // Check if there's a pending change, use that value instead of original
     const currentValue = pendingChanges[argName] ? pendingChanges[argName].newValue : originalValue;
+    keepOriginalCell(valueCell);
 
     // Check if this is an entity string (contains dots)
-    if (row.dataset.revealed !== '1' && currentValue && currentValue.match(/^[a-zA-Z]+\\.\\S+/)) {
+    if (row.dataset.revealed !== '1' && currentValue && typeIsEntity(currentValue)) {
         // Show entity dropdown
         showEntityDropdown(rowId, currentValue);
     } else {
@@ -1079,38 +1088,55 @@ async function editValue(rowId) {
     }
 }
 
-function getDisplayValueEntity(entityId) {
-    // Get the state of the entity from allStates
-    if (typeIsEntity(entityId) && allStates[entityId])
-    {
-        const entityState = allStates[entityId];
-        const state = entityState.state || '';
-        const unit = entityState.unit_of_measurement || '';
-        return escapeHtml(`${entityId} = ${state} ${unit}`);
+function keepOriginalCell(valueCell) {
+    // Kept as nodes, not markup, so a nested table put back still holds its own rows' state
+    if (!valueCell.originalNodes) {
+        valueCell.originalNodes = Array.from(valueCell.childNodes);
     }
-    // Every caller assigns the result to innerHTML, and a revealed credential can hold < or &
-    return escapeHtml(entityId); // Fallback to just the entity ID if no state found
+}
+
+function restoreOriginalCell(valueCell) {
+    valueCell.replaceChildren(...valueCell.originalNodes);
+}
+
+function redrawValueCell(row, valueCell, path) {
+    // Close the editor: show the pending value if there is one, else the cell as the page first drew it
+    if (pendingChanges[path]) {
+        showPendingValue(row, valueCell, path, pendingChanges[path].newValue);
+    } else {
+        restoreOriginalCell(valueCell);
+    }
+}
+
+async function showPendingValue(row, valueCell, path, value) {
+    // Plain text straight away, then the server's own rendering of it (entity link and state)
+    valueCell.textContent = value;
+    if (row.dataset.revealed === '1') {
+        return; // A credential is only ever text
+    }
+    try {
+        const formData = new FormData();
+        formData.append('path', path);
+        formData.append('value', value);
+        const response = await fetch('./apps_display', {method: 'POST', body: formData});
+        const result = await response.json();
+        // Skip a late answer if the cell has since been edited, changed again or discarded
+        if (result.success && valueCell.textContent === value) {
+            valueCell.innerHTML = result.html;
+        }
+    } catch (error) {
+        console.log('Could not draw the edited value, leaving it as text: ' + error.message);
+    }
 }
 
 function cancelEdit(rowId) {
     const row = document.getElementById('row_' + rowId);
-    const valueCell = document.getElementById('value_' + rowId);
-    const argName = row.dataset.argName;
-
-    // Check if there's a pending change for this row
-    if (pendingChanges[argName]) {
-        // Show the pending value - need to check if it's an entity
-        const pendingValue = pendingChanges[argName].newValue;
-        valueCell.innerHTML = getDisplayValueEntity(pendingValue);
-    } else {
-        // Show the original value - need to check if it's an entity
-        const originalValue = row.dataset.originalValue;
-        valueCell.innerHTML = getDisplayValueEntity(originalValue);
-    }
+    redrawValueCell(row, document.getElementById('value_' + rowId), row.dataset.argName);
 }
 
 function typeIsEntity(value) {
-    if (value.match(/^[a-zA-Z]+\\.\\S+/) && !typeIsNumerical(value))
+    // The same pattern as render_type() in web.py - a domain can hold an underscore (input_number)
+    if (value.match(/^[a-zA-Z_]+\\.\\S+/) && !typeIsNumerical(value))
     {
         return true; // This looks like an entity ID (contains dots but is not a number)
     }
@@ -1187,8 +1213,7 @@ function saveValue(rowId) {
     }
 
     // Update the display value
-    const valueCell = document.getElementById('value_' + rowId);
-    valueCell.innerHTML = getDisplayValueEntity(newValue);
+    redrawValueCell(row, document.getElementById('value_' + rowId), argName);
 
     updateChangeCounter();
 }
@@ -1404,11 +1429,8 @@ function saveEntityValue(rowId) {
         }
     }
 
-    // Update the display value - show entity's current state value, not just the entity ID
-    const valueCell = document.getElementById('value_' + rowId);
-
-    // Get the entity's current state value for display
-    valueCell.innerHTML = getDisplayValueEntity(newValue);
+    // Update the display value
+    redrawValueCell(row, document.getElementById('value_' + rowId), argName);
     updateChangeCounter();
 }
 
@@ -1623,11 +1645,8 @@ function saveNestedEntityValue(rowId) {
         }
     }
 
-    // Update the display value - show entity's current state value, not just the entity ID
-    const valueCell = document.getElementById('nested_value_' + rowId);
-
-    // Get the entity's current state value for display
-    valueCell.innerHTML = getDisplayValueEntity(newValue);
+    // Update the display value
+    redrawValueCell(row, document.getElementById('nested_value_' + rowId), nestedPath);
 
     updateChangeCounter();
 }
@@ -1761,9 +1780,10 @@ async function editNestedValue(rowId) {
 
     // Check if there's a pending change, use that value instead of original
     const currentValue = pendingChanges[nestedPath] ? pendingChanges[nestedPath].newValue : originalValue;
+    keepOriginalCell(valueCell);
 
     // Check if this is an entity string (contains dots)
-    if (row.dataset.revealed !== '1' && currentValue && currentValue.match(/^[a-zA-Z]+\\.\\S+/)) {
+    if (row.dataset.revealed !== '1' && currentValue && typeIsEntity(currentValue)) {
         // Show entity dropdown for nested values
         showNestedEntityDropdown(rowId, currentValue);
     } else {
@@ -1783,18 +1803,7 @@ async function editNestedValue(rowId) {
 
 function cancelNestedEdit(rowId) {
     const row = document.getElementById('nested_row_' + rowId);
-    const valueCell = document.getElementById('nested_value_' + rowId);
-    const nestedPath = row.dataset.nestedPath;
-
-    // Check if there's a pending change for this nested value
-    if (pendingChanges[nestedPath]) {
-        // Show the pending value
-        valueCell.innerHTML = getDisplayValueEntity(pendingChanges[nestedPath].newValue);
-    } else {
-        // Show the original value
-        const originalValue = row.dataset.nestedOriginal;
-        valueCell.innerHTML = getDisplayValueEntity(originalValue);
-    }
+    redrawValueCell(row, document.getElementById('nested_value_' + rowId), row.dataset.nestedPath);
 }
 
 function saveNestedValue(rowId) {
@@ -1839,8 +1848,7 @@ function saveNestedValue(rowId) {
     }
 
     // Update the display value
-    const valueCell = document.getElementById('nested_value_' + rowId);
-    valueCell.innerHTML = getDisplayValueEntity(newValue);
+    redrawValueCell(row, document.getElementById('nested_value_' + rowId), nestedPath);
 
     updateChangeCounter();
 }
@@ -2069,10 +2077,10 @@ function discardAllChanges() {
                 } else {
                     toggleButton.classList.remove('active');
                 }
-                valueCell.innerHTML = getDisplayValueEntity(change.originalValue);
+                valueCell.textContent = change.originalValue;
             } else {
-                // Reset numerical value
-                valueCell.innerHTML = getDisplayValueEntity(change.originalValue);
+                // Reset numerical or entity value
+                restoreOriginalCell(valueCell);
             }
 
             unmarkNestedRowAsChanged(change.rowId);
@@ -2091,10 +2099,10 @@ function discardAllChanges() {
                 } else {
                     toggleButton.classList.remove('active');
                 }
-                valueCell.innerHTML = getDisplayValueEntity(change.originalValue);
+                valueCell.textContent = change.originalValue;
             } else {
                 // Reset numerical or entity value
-                valueCell.innerHTML = getDisplayValueEntity(change.originalValue);
+                restoreOriginalCell(valueCell);
             }
 
             unmarkRowAsChanged(change.rowId);
@@ -6981,7 +6989,8 @@ def get_plan_css():
         // Create a form data object to send the override parameters
         const formData = new FormData();
         formData.append('time', time);
-        formData.append('rate', rate || '0');
+        // A blank box is sent as it is, and Predbat asks for a number: 0 is a real rate
+        formData.append('rate', rate);
         formData.append('action', action);
 
         // Send the override request to the server
@@ -7057,7 +7066,7 @@ def get_plan_css():
         // Create a form data object to send the override parameters
         const formData = new FormData();
         formData.append('time', time);
-        formData.append('rate', adjustment || '0');
+        formData.append('rate', adjustment);
         formData.append('action', action);
         // Send the override request to the server
         fetch('./rate_override', {
@@ -7314,7 +7323,7 @@ def get_plan_css():
         const formData = new FormData();
         formData.append('time', time);
         formData.append('action', action);
-        formData.append('rate', value || '0');
+        formData.append('rate', value);
 
         // Send the override request to the server
         fetch('./rate_override', {

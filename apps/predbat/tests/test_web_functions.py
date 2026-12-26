@@ -420,7 +420,7 @@ def run_compare_empty_state_tests(my_predbat, web):
     my_predbat.currency_code = "EUR"
     data = web.get_compare_data()
     my_predbat.currency_code = None
-    if data["configured"] or data["ready"] or data["tariffs"]:
+    if data["configured"] or data["ready"] or data["tariffs"] or data["problems"] != []:
         print(f"  ERROR: modern Compare API should return a clean unconfigured state")
         failed += 1
     if data.get("currency_code") != "EUR":
@@ -447,7 +447,7 @@ def run_compare_empty_state_tests(my_predbat, web):
     print("Test: a numeric compare id finds its string-keyed result, and a malformed entry doesn't break the page (#5472)")
     my_predbat.args["compare_list"] = ["not_a_dict", {"name": "No Id"}, {"id": 2024, "name": "Numeric Id Tariff"}]
     fake_comparison = MagicMock()
-    fake_comparison.get_comparison.side_effect = lambda tariff_id: {"entity_id": "predbat.compare_tariff_2024", "html": "NUMERIC_ID_PLAN"} if tariff_id == "2024" else {}
+    fake_comparison.get_comparison.side_effect = lambda tariff_id: {"entity_id": "predbat.compare_tariff_2024", "html": "NUMERIC_ID_PLAN", "raw": "NUMERIC_ID_RAW"} if tariff_id == "2024" else {}
     try:
         with patch.object(my_predbat, "comparison", fake_comparison):
             text = asyncio.run(web.html_compare(None)).text
@@ -455,6 +455,23 @@ def run_compare_empty_state_tests(my_predbat, web):
         text = None
         print(f"  ERROR: html_compare() raised {exc!r} on a compare_list with malformed entries")
         failed += 1
+
+    print("Test: the modern Compare API lists the same tariffs as the comparison ran on, and says why others were skipped (#6959)")
+    try:
+        with patch.object(my_predbat, "comparison", fake_comparison):
+            data = web.get_compare_data()
+    except Exception as exc:
+        data = None
+        print(f"  ERROR: get_compare_data() raised {exc!r} on a compare_list with malformed entries")
+        failed += 1
+    if data is not None:
+        if [(tariff["id"], tariff["name"], tariff["plan"]) for tariff in data["tariffs"]] != [("2024", "Numeric Id Tariff", "NUMERIC_ID_RAW")]:
+            print(f"  ERROR: expected only the numeric id tariff, with the result stored under '2024', got {data['tariffs']}")
+            failed += 1
+        if data.get("problems") != ["compare_list entry 1 must be a dictionary with an id and a name", "compare_list entry 2 requires a non-empty 'id'"]:
+            print(f"  ERROR: expected a problem for each skipped entry, got {data.get('problems')}")
+            failed += 1
+
     if text is not None:
         if "NUMERIC_ID_PLAN" not in text:
             print(f"  ERROR: expected the plan stored under '2024' to be shown for the numeric id")
@@ -473,6 +490,34 @@ def run_compare_empty_state_tests(my_predbat, web):
     if "compare_list entry 1 requires a non-empty" not in text:
         print(f"  ERROR: expected the page to say why the only entry was skipped")
         failed += 1
+    data = web.get_compare_data()
+    if data["configured"] or data["tariffs"] or len(data["problems"]) != 1:
+        print(f"  ERROR: modern Compare API should report the skipped entry and no tariffs, got {data}")
+        failed += 1
+
+    # -------------------------------------------------------------------------
+    print("Test: a tariff whose result was never published to an entity still renders the page (#5133)")
+
+    class _UnpublishedComparison:
+        """Stand-in for Compare holding a result it declined to publish, so there is no entity_id."""
+
+        def get_comparison(self, tariff_id):
+            """Return a stored result with no entity_id, as compare keeps for an unpublishable id."""
+            return {"cost": 123.0, "metric": 100.0, "name": "Unpublishable tariff", "date": ""}
+
+    original_comparison = my_predbat.comparison
+    my_predbat.comparison = _UnpublishedComparison()
+    my_predbat.args["compare_list"] = [{"id": "///", "name": "Unpublishable tariff"}]
+    try:
+        text = asyncio.run(web.html_compare(None)).text
+        if "Unpublishable tariff" not in text:
+            print(f"  ERROR: expected the tariff to still be listed on the Compare page")
+            failed += 1
+    except KeyError as e:
+        print(f"  ERROR: Compare page raised KeyError {e} for a stored result with no entity_id")
+        failed += 1
+    finally:
+        my_predbat.comparison = original_comparison
 
     my_predbat.args = original_args
 
