@@ -27,6 +27,7 @@ import copy
 from datetime import datetime
 import json
 
+from const import CURTAIL_MODE_OFF
 from utils import normalise_currency_code
 
 
@@ -71,6 +72,9 @@ class MockBase:
         # As reset() leaves them: no car force-held off by a charger, and none a guest's (see car_charger_control.py)
         self.car_force_hold_until = {}
         self.car_charging_guest = {}
+        # As reset() leaves it: curtail_on_negative_export_price off, so no curtailment is modelled (read by solcast.py)
+        self.curtail_mode = CURTAIL_MODE_OFF
+        self.curtail_mode_known = True
         # As reset() leaves it: no car plan published yet, which charger control waits for under discovery
         self.car_plan_published = None
         # As reset() leaves it: no Axle VPP event is forcing read only

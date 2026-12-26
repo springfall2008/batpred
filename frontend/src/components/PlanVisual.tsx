@@ -5,7 +5,7 @@ import { faBolt } from '@fortawesome/free-solid-svg-icons'
 
 import type { Plan } from '../types/plan'
 import { formatSmallMoney, resolveCurrencySymbols } from '../utils/currency'
-import { getActionLabel as getPlanActionLabel, getActionType as getTimelineAction, getEffectivePlanState, getSocColour, hasCarHoldBeforeExport, type ActionType as TimelineAction } from '../utils/plan'
+import { getActionLabel as getPlanActionLabel, getActionType as getTimelineAction, getCurtailPeriods, getEffectivePlanState, getSocColour, hasCarHoldBeforeExport, type ActionType as TimelineAction } from '../utils/plan'
 import { getActionIcon } from './planActionIcon'
 
 import './PlanVisual.css'
@@ -803,6 +803,9 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
 
   const events = buildTimelineEvents(plan, slotDuration)
 
+  // Curtailment at a negative price (issue #3986), drawn as a strip under the battery actions
+  const curtailPeriods = getCurtailPeriods(rows, slotDuration)
+
   const timelineWidth = timelineWidthFor(timelineDuration, availableWidth)
 
   const plotWidth = timelineWidth - PLOT_LEFT - PLOT_RIGHT
@@ -933,6 +936,8 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
           <span className="timeline-key-export">Export</span>
 
           <span className="timeline-key-demand">Demand</span>
+
+          {curtailPeriods.length > 0 && <span className="timeline-key-curtail">Curtail</span>}
         </div>
       </div>
 
@@ -991,6 +996,19 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
                 {formatRateRange(activeEvent.exportRateMin, activeEvent.exportRateMax, currencyMinor)}
               </strong>
             </div>
+
+            {activeEvent && curtailPeriods.some((period) => period.start < activeEvent.end && period.end > activeEvent.start) && (
+              <div className="plan-timeline-detail-value-curtail">
+                <span>Curtailment</span>
+
+                <strong>
+                  {curtailPeriods
+                    .filter((period) => period.start < activeEvent.end && period.end > activeEvent.start)
+                    .map((period) => `${period.label} ${formatPlanTime(period.start, plan.timezone, { hour: '2-digit', minute: '2-digit' })}–${formatPlanTime(period.end, plan.timezone, { hour: '2-digit', minute: '2-digit' })}`)
+                    .join(', ')}
+                </strong>
+              </div>
+            )}
 
             <div>
               <span>Duration</span>
@@ -1178,6 +1196,23 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
               )
             })}
           </div>
+
+          {curtailPeriods.length > 0 && (
+            <div className="plan-timeline-curtail">
+              {curtailPeriods.map((period) => {
+                const startX = xForTime(period.start.getTime())
+
+                return (
+                  <span
+                    key={period.start.getTime()}
+                    className="plan-timeline-curtail-period"
+                    style={{ left: `${startX}px`, width: `${Math.max(2, xForTime(period.end.getTime()) - startX)}px` }}
+                    title={`${period.label}, ${formatEventRange(period.start, period.end)}`}
+                  />
+                )
+              })}
+            </div>
+          )}
 
           <div className="plan-timeline-soc-title">Predicted SOC</div>
 

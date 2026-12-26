@@ -41,6 +41,11 @@ export type PlanRow = {
   load_forecast10?: number
   load_color?: string
   clipped?: number
+  /** Curtailment calls for the slot (curtail_on_negative_export_price), live plan only */
+  curtail_export?: 'off' | 'filling' | 'block'
+  curtail_solar?: 'off' | 'headroom' | 'off_full'
+  /** PV cell colour; lilac when the plan holds solar back */
+  pv_color?: string
   // Grid export energy in this slot (kWh)
   export_kwh?: number
   extra_load?: string

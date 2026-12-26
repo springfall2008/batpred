@@ -22,6 +22,15 @@ from html import escape as escape_html
 from datetime import datetime, timedelta, timezone
 from predbat import THIS_VERSION_DISPLAY
 from const import (
+    PV_COLOR_CURTAILED,
+    CURTAIL_MODE_OFF,
+    CURTAIL_MODE_SOLAR_OFF,
+    CURTAIL_EXPORT_OFF,
+    CURTAIL_EXPORT_FILLING,
+    CURTAIL_EXPORT_BLOCK,
+    CURTAIL_SOLAR_OFF,
+    CURTAIL_SOLAR_HEADROOM,
+    CURTAIL_SOLAR_OFF_FULL,
     FORCE_HOLD_LEAD_MINUTES,
     TIME_FORMAT,
     PREDICT_STEP,
@@ -42,6 +51,7 @@ from const import (
 )
 from battery_rate_grid import rate_grid_curve
 from utils import (
+    curtailed_pv_slot,
     local_day_end_minute,
     start_of_local_day,
     dp0,
@@ -84,6 +94,13 @@ REASON_TEMPLATES = {
     "freeze_charge": "Freeze charging — the battery holds at the current level rather than charging further this slot (import rate {rate}p/kWh vs. the calculated {threshold}p/kWh threshold).",
     "hold_charge_at_target": "Holding — the battery is already predicted to be at or above the {target_percent}% target for this window without charging further.",
     "charge_low_rate": "Charging up to {target_percent}% at {rate_kw}kW at the import rate for this slot of ({rate}p/kWh).",
+    # Curtailment at a negative price (curtail_on_negative_export_price, live plan only), listed before the battery reason
+    "curtail_export_block": "Export curtailed — the export rate is negative ({curtail_rate}p/kWh), so export is held at zero and solar beyond the house and battery is curtailed.",
+    "curtail_export_filling": "Negative export rate ({curtail_rate}p/kWh) — solar still reaches the grid while the battery fills, then export is curtailed.",
+    "curtail_solar_off_full": "Solar off — at a negative price ({curtail_rate}p/kWh) generating costs more than it is worth this slot.",
+    "curtail_solar_headroom": "Solar limited to {pv_limit_kw}kW, the battery's spare DC charge rate, while the grid charges it at a negative import rate ({curtail_rate}p/kWh).",
+    # freeze_export while the plan curtails export: the surplus is not going to the grid, so leave that part out
+    "freeze_export_curtailed": "Freezing export — the battery holds rather than discharging to the grid this slot.",
     "freeze_export": "Freezing export — solar surplus passes straight to the grid, but it's not worth discharging the battery to sell more this slot.",
     "hold_export_unreachable": "Export window active but not triggered — the battery isn't predicted to reach the {target_percent}% level needed to export this slot.",
     "export_high_rate": "Exporting down to {target_percent}% at {rate_kw}kW at the export rate of ({rate}p/kWh) using stored energy back to the grid.",
@@ -1300,6 +1317,7 @@ class Output:
 
         charge_export_text = self.get_charge_export_text(self.minutes_now, charge_window_n, export_window_n)
         sentence += "- The battery is currently at {}% and is {}.\n".format(soc_percent, charge_export_text)
+        sentence += self.curtail_text_sentence()
 
         # Solar
         solar_ramp = ""
@@ -1363,6 +1381,58 @@ class Output:
             self.text_plan_raw = sentence
 
         return sentence
+
+    def curtail_solar_rate(self):
+        """
+        The rate that turns the solar off or limits it in the current curtail mode (see curtail_control_slot()): the
+        "export" rate in solar_production_off, and the "import" rate in curtail_excess_and_negative_buy.
+        """
+        return "export" if self.curtail_mode == CURTAIL_MODE_SOLAR_OFF else "import"
+
+    def curtail_text_sentence(self):
+        """
+        One line for the textual plan on curtailment at a negative price (issue #3986): what is curtailed now and for
+        how long, or else when the next curtailment starts. Empty when curtail_on_negative_export_price is off or the
+        next 24 hours have none.
+        """
+        if self.curtail_mode == CURTAIL_MODE_OFF:
+            return ""
+        slots = self.curtail_control_slots()
+        if not slots:
+            return ""
+
+        def call(slot):
+            return ("solar", slot["solar"]) if slot["solar"] != CURTAIL_SOLAR_OFF else ("export", slot["export"])
+
+        def rate_text(rate):
+            return "{}{}".format(dp2(rate), self.currency_symbols[1])
+
+        solar_rate = self.curtail_solar_rate()
+
+        now = slots[0]
+        if call(now)[1] != CURTAIL_EXPORT_OFF:
+            end = next((slot["minute"] for slot in slots[1:] if call(slot) != call(now)), slots[-1]["minute"] + PREDICT_STEP)
+            duration = self.duration_string(end - self.minutes_now)
+            if now["solar"] == CURTAIL_SOLAR_HEADROOM:
+                return "- Solar is limited to {} kW for the next {} while the grid charges the battery at a negative import rate ({}).\n".format(dp1(now["pv_limit_w"] / 1000.0), duration, rate_text(now["rate_import"]))
+            if now["solar"] == CURTAIL_SOLAR_OFF_FULL:
+                return "- Solar is turned off for the next {} because the {} rate is negative ({}).\n".format(duration, solar_rate, rate_text(now["rate_" + solar_rate]))
+            if now["export"] == CURTAIL_EXPORT_FILLING:
+                return "- The export rate is negative ({}): for the next {} solar still goes to the grid while the battery fills, then export is curtailed.\n".format(rate_text(now["rate_export"]), duration)
+            return "- Export is curtailed for the next {} because the export rate is negative ({}).\n".format(duration, rate_text(now["rate_export"]))
+
+        before, upcoming = next(((before, slot) for before, slot in zip(slots, slots[1:]) if call(slot)[1] != CURTAIL_EXPORT_OFF), (None, None))
+        if upcoming is None:
+            return ""
+        duration = self.duration_string(upcoming["minute"] - self.minutes_now)
+        if upcoming["solar"] != CURTAIL_SOLAR_OFF:
+            action = "limited" if upcoming["solar"] == CURTAIL_SOLAR_HEADROOM else "turned off"
+            rate = rate_text(upcoming["rate_" + solar_rate])
+            if before["rate_" + solar_rate] < 0:
+                # The rate is negative already, so what changes is the charge window that curtail_excess_and_negative_buy waits for
+                return "- Solar will be {} in {} when a charge window starts at a negative import rate ({}).\n".format(action, duration, rate)
+            return "- Solar will be {} in {} when the {} rate turns negative ({}).\n".format(action, duration, solar_rate, rate)
+        return "- Export will be curtailed in {} when the export rate turns negative ({}).\n".format(duration, rate_text(upcoming["rate_export"]))
 
     def get_charge_rate_kw(self, charge_window_n, minute_start, minute_relative_start, pv_forecast_minute_step):
         """
@@ -1471,7 +1541,9 @@ class Output:
         # One scenario per line - &#10; is a line break inside a title attribute
         return ' title="' + "&#10;".join("{} {}%".format(label, value) for label, value in socs) + '"'
 
-    def publish_html_plan(self, pv_forecast_minute_step, pv_forecast_minute_step10, load_minutes_step, load_minutes_step10, end_record, publish=True, prediction=None, car_hold_minutes=None, status_warnings=None, show_scenarios=False):
+    def publish_html_plan(
+        self, pv_forecast_minute_step, pv_forecast_minute_step10, load_minutes_step, load_minutes_step10, end_record, publish=True, prediction=None, car_hold_minutes=None, status_warnings=None, show_scenarios=False, curtail_control=False
+    ):
         """
         Publish the current plan in HTML format
 
@@ -1485,6 +1557,10 @@ class Output:
 
         status_warnings maps plan minutes to the warning or error Predbat reported then. Only the
         History view passes it, to flag the slots whose recorded state ran alongside a problem.
+
+        curtail_control adds each JSON row's curtail_export and curtail_solar calls, the same per-slot states
+        the curtail sensors publish (issue #3986), so the web UI can show them beside the battery action. Only
+        the live plan passes it, and only rows of a plan with curtail_on_negative_export_price on carry them.
         """
         html = ""
         plan_debug = self.plan_debug
@@ -1561,6 +1637,11 @@ class Output:
         raw_plan["iboost_enable"] = self.iboost_enable
         raw_plan["carbon_enable"] = self.carbon_enable
         raw_plan["manual_load_value"] = self.get_arg("manual_load_value", 0.5)
+
+        # Per-step curtailment calls from now, indexed by (minute - minutes_now) // PREDICT_STEP
+        curtail_slots = []
+        if curtail_control and self.curtail_mode != CURTAIL_MODE_OFF:
+            curtail_slots = self.curtail_control_slots(hours=self.forecast_minutes // 60 + 1)
 
         rate_start = self.midnight_utc
         for minute in range(minute_now_align, end_plan, self.plan_interval_minutes):
@@ -1792,6 +1873,22 @@ class Output:
                 pv_symbol = "&#9728;"
             elif pv_forecast == 0.0:
                 pv_forecast = "&#9866;"
+
+            # Mark PV the plan expects to be held back under curtail_on_negative_export_price in lilac, so curtailed
+            # solar is set apart from solar that is used or exported (issue #3986): only slots where some is actually
+            # held back (see curtailed_pv_slot). Each step of the row is checked, as for curtail_export/curtail_solar, so
+            # a rate that turns negative part-way through a row tints it with the badge. With the feature off this never
+            # triggers, leaving the plan unchanged.
+            if self.curtail_mode != CURTAIL_MODE_OFF and raw_pv_forecast > 0:
+                planner_import, planner_export = self.planner_rates()
+                for offset in range(minute_relative_start, minute_relative_slot_end, PREDICT_STEP):
+                    step_minute = offset + self.minutes_now
+                    step_window_n = self.in_charge_window(self.charge_window_best, step_minute)
+                    step_in_charge_window = step_window_n >= 0 and self.charge_limit_best[step_window_n] != 0
+                    step_clipped = self.predict_clipped_best.get(offset + PREDICT_STEP, 0) - self.predict_clipped_best.get(offset, 0)
+                    if curtailed_pv_slot(self.curtail_mode, pv_forecast_minute_step.get(offset, 0.0), planner_export.get(step_minute, 0), planner_import.get(step_minute, 0), step_in_charge_window, round(step_clipped, 4)):
+                        pv_color = PV_COLOR_CURTAILED
+                        break
 
             pv_forecast = str(pv_forecast)
             if plan_debug and pv_forecast10 > 0.0:
@@ -2226,7 +2323,37 @@ class Output:
             json_row["state_mixed"] = raw_state_mixed
             json_row["state_html"] = state
 
-            json_row["reasons"] = (reason_parts if reason_parts else demand_reason) + warning_reasons
+            curtail_reasons = []
+            if curtail_slots:
+                # The row's strongest call: block over filling for export, off_full over headroom for solar
+                row_slots = []
+                for try_minute in range(minute_start, minute_end, PREDICT_STEP):
+                    index = (try_minute - self.minutes_now) // PREDICT_STEP
+                    if 0 <= index < len(curtail_slots):
+                        row_slots.append(curtail_slots[index])
+                export_states = {slot["export"] for slot in row_slots}
+                solar_states = {slot["solar"] for slot in row_slots}
+                pv_limits = [slot["pv_limit_w"] for slot in row_slots if slot["solar"] == CURTAIL_SOLAR_HEADROOM]
+                json_row["curtail_export"] = next((state for state in (CURTAIL_EXPORT_BLOCK, CURTAIL_EXPORT_FILLING) if state in export_states), CURTAIL_EXPORT_OFF)
+                json_row["curtail_solar"] = next((state for state in (CURTAIL_SOLAR_OFF_FULL, CURTAIL_SOLAR_HEADROOM) if state in solar_states), CURTAIL_SOLAR_OFF)
+                # Put first: the battery reason alone can say the surplus goes to the grid when it is curtailed. The rate quoted is the
+                # lowest over the steps that make the call, as a price can turn negative part-way through a row that opens positive
+                if json_row["curtail_solar"] != CURTAIL_SOLAR_OFF:
+                    # Only the rate the mode acts on: with both negative, the other can be the lower of the two
+                    solar_rate = "rate_" + self.curtail_solar_rate()
+                    curtail_rate = min(slot[solar_rate] for slot in row_slots if slot["solar"] == json_row["curtail_solar"])
+                    params = {"curtail_rate": "{:.2f}".format(curtail_rate)}
+                    if pv_limits:
+                        params["pv_limit_kw"] = "{:.1f}".format(min(pv_limits) / 1000.0)
+                    curtail_reasons.append({"code": "curtail_solar_" + json_row["curtail_solar"], "params": params})
+                elif json_row["curtail_export"] != CURTAIL_EXPORT_OFF:
+                    curtail_rate = min(slot["rate_export"] for slot in row_slots if slot["export"] == json_row["curtail_export"])
+                    curtail_reasons.append({"code": "curtail_export_" + json_row["curtail_export"], "params": {"curtail_rate": "{:.2f}".format(curtail_rate)}})
+
+            battery_reasons = reason_parts if reason_parts else demand_reason
+            if curtail_slots and (json_row["curtail_export"] == CURTAIL_EXPORT_BLOCK or json_row["curtail_solar"] != CURTAIL_SOLAR_OFF):
+                battery_reasons = [dict(reason, code="freeze_export_curtailed") if reason.get("code") == "freeze_export" else reason for reason in battery_reasons]
+            json_row["reasons"] = curtail_reasons + battery_reasons + warning_reasons
 
             # Parse state_html to extract structured data for client-side rendering
             if split and "</td><td" in state:

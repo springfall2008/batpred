@@ -84,6 +84,7 @@ else:
 from const import (
     CAR_CHARGING_NOW_RESPONSE,
     CAR_CHARGING_PLANNED_RESPONSE,
+    CURTAIL_MODE_OFF,
     COMPONENT_ERROR_STATUS_PREFIX,
     COMPONENT_ERROR_STATUS_SUFFIX,
     REPEAT_FULL_LOG_SECONDS,
@@ -880,6 +881,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.iboost_smart_threshold = 0
         self.iboost_rate_threshold = 9999
         self.iboost_rate_threshold_export = 9999
+        self.curtail_on_negative_export_price = "off"
+        self.curtail_mode = CURTAIL_MODE_OFF
+        # Set once fetch_config_options() has read curtail_on_negative_export_price; until then the PV calibration scan waits (solcast.py)
+        self.curtail_mode_known = False
         self.iboost_plan = []
         self.iboost_energy_subtract = True
         self.iboost_running = False

@@ -41,6 +41,7 @@ import { formatPlanTime, planDateKey, resolvePlanTimeZone } from '../utils/planT
 import {
   getActionLabel,
   getActionType,
+  getCurtailLabel,
   getEffectivePlanState,
   hasCarHoldBeforeExport,
   DEFAULT_SOC_BOUNDARIES,
@@ -1034,6 +1035,9 @@ function getPlannedActions(row: PlanRow): ActionType[] {
  * Charge and export actions deliberately use the same semantic
  * colours as the rest of the modern UI.
  */
+// The plan's PV colour when solar is held back (const.py PV_COLOR_CURTAILED), as in the HTML plan
+const PV_COLOR_CURTAILED = '#C8A2C8'
+
 function getActionClass(action: ActionType) {
   switch (action) {
     case 'charge':
@@ -1924,6 +1928,8 @@ export default function PlanTable({
                 ? RATE_EVENT_DETAILS[row.rate_event_type ?? 'energy_event'] ?? RATE_EVENT_DETAILS.energy_event
                 : null
 
+              const curtail = getCurtailLabel(row)
+
               const actionTooltip = [
                 rateEvent?.description ?? '',
                 reason || 'No additional explanation is available for this slot.',
@@ -2028,6 +2034,14 @@ export default function PlanTable({
                               <FontAwesomeIcon icon={faBolt} aria-hidden="true" />
 
                               <span>{rateEvent.label}</span>
+                            </span>
+                          )}
+
+                          {curtail && (
+                            <span className="plan-saving-session-badge is-curtail">
+                              <FontAwesomeIcon icon={faSolarPanel} aria-hidden="true" />
+
+                              <span>{curtail}</span>
                             </span>
                           )}
 
@@ -2216,7 +2230,8 @@ export default function PlanTable({
                       className={[
                         'plan-number',
                         'plan-pv-value',
-                        row.pv_forecast > 0 ? 'is-generating' : ''
+                        row.pv_forecast > 0 ? 'is-generating' : '',
+                        row.pv_color?.toUpperCase() === PV_COLOR_CURTAILED ? 'is-curtailed' : ''
                       ].filter(Boolean).join(' ')}
                     >
                       <ScenarioValue tip={scenarioText(plan, row, 'pv_forecast', row.pv_forecast, formatEnergy)}>{row.pv_forecast.toFixed(2)}</ScenarioValue>

@@ -51,6 +51,7 @@ const groups = [
     entries: [
       [icon(faCloudBolt), 'Weather alert', 'This slot is inside an active weather alert. Predbat will try to keep the battery at or above the configured level.'],
       [<span key="warning" className="plan-warning-flag">{icon(faFlag)}</span>, 'Warning / error', 'A problem was recorded during this slot. Hover or focus the action for details.'],
+      [<span key="curtail" className="plan-saving-session-badge is-curtail">{icon(faSolarPanel)}</span>, 'Curtailment', 'At a negative price: solar off or limited, or export curtailed. The PV value is tinted lilac.'],
       [<NordPoolIcon key="nord-pool" />, 'Predicted rate (italic)', 'Nord Pool data is being used until the tariff publishes its rate.'],
       [<span key="estimated" className="plan-key-rate-estimated">?</span>, 'Estimated rate (italic)', 'Not published yet: estimated from earlier rates, normally the same time the day before, plus the future rate offset if one is set.'],
       [<span key="rate-override" className="plan-key-rate-adjusted">=</span>, 'Rate override', 'Replaced by a rate override from the configuration.'],

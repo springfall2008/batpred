@@ -76,6 +76,13 @@ test('custom SOC boundaries are used by the menu and plan summary', () => {
   assert.equal(nodes(tree).find(node => node.props?.className?.startsWith('navigation-battery-status')).props.className, 'navigation-battery-status is-medium')
 })
 
+test('plan summary shows the current curtailment call under the action', () => {
+  const curtailed = { ...plan, rows: plan.rows.map(row => ({ ...row, curtail_export: 'block', curtail_solar: 'off' })) }
+  const render = selected => renderToStaticMarkup(React.createElement(PlanSummary, { plan: selected, batterySoc: 42, batteryStale: false, socBoundaries: { low: 20, medium: 50 } }))
+  assert.match(render(curtailed), /class="plan-summary-curtail".*Curtail export/)
+  assert.doesNotMatch(render(plan), /plan-summary-curtail/)
+})
+
 test('summary shows the next import rate change in the plan time zone', () => {
   const rows = ['23:00', '23:30'].map((time, index) => ({
     ...plan.rows[0], time: `2099-01-01T${time}:00Z`, import_rate: 10 + index
