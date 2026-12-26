@@ -297,6 +297,11 @@ This matches what really happens: if the battery is lower than planned when the 
 shortens it. It lets Predbat keep some battery back from an evening export to cover a higher-load evening, where the central forecast alone would
 have exported it all. The PV90% scenario is not limited this way, as on a sunnier day a replan would export more rather than less.
 
+Charge slots that do nothing in the central forecast, for example because the sun is already expected to fill the battery, are left out of the future plan.
+When such a slot becomes the current one, Predbat keeps it if it would really charge the battery in the PV10% or PV90% scenario and the blended score says it is worth having,
+so a cheap slot is not missed on a dull day.
+This means a charge can appear in the current slot on a sunny day that was not in the plan beforehand.
+
 **switch.predbat_calculate_pv90_plan** (_performance tweaks_) enables the optimistic (PV90%) scenario described below - it is **On by default**.
 Turn it Off (after turning on **switch.predbat_performance_tweaks** to reveal it) and the PV90% scenario is not simulated at all, saving that
 planning time, regardless of what `pv_metric90_weight` is set to.
@@ -797,6 +802,7 @@ The [cloud model](#cloud-coverage-and-load-variance) raises and lowers each 5-mi
 days when the half-hour forecast fits underneath it. Turning **switch.predbat_metric_cloud_enable** (_expert mode_) off makes the plan expect less clipping; it does not make the inverter clip less.
 
 With **switch.predbat_plan_debug** on, the **Clip kWh** column of the [plan](predbat-plan-card.md) shows the clipping Predbat expects in each slot of the expected scenario, after the battery has taken what it can.
+The Power chart in the [web interface](web-interface.md#charts-view) shows the same clipping as a **pv forecast after clipping** line (**Solar after clipping** in the modern interface), with no debug setting needed.
 
 **predbat.clip_exposure** (see [Clipping exposure data](output-data.md#clipping-exposure-data)) shows the clipping before the plan acts on it: how much solar between now and midnight
 is over the limit in the pessimistic, expected and optimistic forecasts, how much of that the battery could save if it had room, and how much is lost whatever the battery does.

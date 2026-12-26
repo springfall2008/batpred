@@ -23,7 +23,7 @@ import re
 from datetime import datetime, timedelta
 import pytz
 from const import PREDICT_STEP, PV_SCENARIO_NOMINAL, PV_SCENARIO_PV10, PV_SCENARIO_PV90
-from utils import dp2, dp4, time_string_to_stamp, minutes_to_time, DAY_OF_WEEK_MAP
+from utils import dp2, dp4, time_string_to_stamp, minutes_to_time, yaml_time_to_string, DAY_OF_WEEK_MAP
 from prediction import Prediction
 from prediction_batch import export_end_soc_from_series, prediction_cache_key
 
@@ -95,7 +95,7 @@ class AdditionalLoad:
         value = self.resolve_arg(key, value, default)
         if value is None:
             return None, None
-        value = str(value)
+        value = yaml_time_to_string(value)
         day, time_value = self.additional_load_split_day(value)
         if day is not None and not allow_day:
             warning = "Warn: Bad {} {} provided in house_load_additional_forecast, a day can only be given in the start_time of a load_forecast_delta_api command".format(key, value)

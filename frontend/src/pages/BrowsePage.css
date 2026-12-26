@@ -74,10 +74,13 @@
   background: color-mix(in srgb, var(--color-text) 6%, transparent);
 }
 
+/* :hover too, or the tint above would replace the background this text colour needs */
 .browse-file-manager .file-selected,
-.browse-file-manager .active-list-item {
+.browse-file-manager .file-selected:hover,
+.browse-file-manager .active-list-item,
+.browse-file-manager .active-list-item:hover {
   background: var(--color-current);
-  color: white;
+  color: var(--color-semantic-contrast);
 }
 
 .browse-file-preview {

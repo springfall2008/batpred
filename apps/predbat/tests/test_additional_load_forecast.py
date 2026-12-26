@@ -162,6 +162,12 @@ def test_additional_load_end_time_without_duration(my_predbat):
     if forecasts.get("cooking", {}).get("slots") != 3:
         print("ERROR: end_time without duration should create 3 slots")
         failed = 1
+
+    # The same times written without quotes, which YAML reads as the integers 1080 (minutes) and 70200 (seconds)
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "cooking", "start_time": 18 * 60, "end_time": 19 * 3600 + 30 * 60, "energy": 1.2}]
+    unquoted_adjust, _ = my_predbat.fetch_additional_load_forecast()
+    for minute in [18 * 60, 18 * 60 + 30, 19 * 60]:
+        failed |= check_slot(unquoted_adjust, minute, 0.4, "unquoted start and end time")
     return failed
 
 
