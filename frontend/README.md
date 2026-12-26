@@ -27,8 +27,30 @@ npm run build
 `npm run build` writes flat files with stable `predbat_ui` names directly into
 `../apps/predbat/`. It replaces only files with that reserved prefix and preserves
 the backend files beside them. `npm run bundle` is an alias for the same build.
-Run the build and include its generated files before testing in Home Assistant
-or opening a pull request. CI rebuilds them and checks for differences.
+Run the build before testing in Home Assistant, but do not commit the generated
+files: a pull request changes only the source in `frontend/`, and CI fails one that
+changes `apps/predbat/predbat_ui*`. After a merge, CI rebuilds the files from `main`
+and opens or updates one "Rebuild Modern UI bundle" pull request with them. Each
+pull request's CI run also uploads its build as the `predbat-ui-bundle` artefact,
+for trying the change without building it.
+
+After testing, put the built files back. Left in place, they can stop you merging
+`main` into your branch:
+
+```bash
+git restore -- '../apps/predbat/predbat_ui*'
+git clean -f -- '../apps/predbat/predbat_ui*'
+```
+
+Until the rebuild pull request is merged, `main` holds the new backend with the
+previous UI. Keep an API change working with the previous bundle, or ask for the
+rebuild pull request to be merged straight after yours.
+
+The rebuild pull request needs the repository setting "Allow GitHub Actions to create
+and approve pull requests" (Settings, Actions, General), or a `UI_BUNDLE_TOKEN` secret:
+a fine-grained token from the repository owner's account that can write contents and
+pull requests. Without the token, the owner closes and reopens the pull request to
+start its required checks.
 
 Assets are served with conditional caching and compression for text files.
 Stable filenames overwrite older versions during Predbat updates.
@@ -52,6 +74,6 @@ Stable filenames overwrite older versions during Predbat updates.
   to `./`, so it stays within the modern UI and works through Home Assistant ingress.
 - Add or update a fixture when an API field has important display behaviour.
 - Prefer a focused regression test for a reported UI problem.
-- Do not edit the generated `apps/predbat/predbat_ui*` files directly.
+- Do not edit or commit the generated `apps/predbat/predbat_ui*` files.
 - Read [the API contract](docs/api-contract.md) and
   [UI conventions](docs/ui-conventions.md) before changing a page.

@@ -79,6 +79,13 @@ repos:
     entry: python tools/test_owner_gate.py
     files: ^(\.github/workflows/owner-gate\.yml|tools/test_owner_gate\.py)$
     pass_filenames: false
+  - id: publish-bundle-tests
+    name: frontend bundle publish step tests
+    language: python
+    additional_dependencies: [pyyaml]
+    entry: python tools/test_publish_bundle.py
+    files: ^(\.github/workflows/(frontend-build|owner-gate)\.yml|tools/test_publish_bundle\.py)$
+    pass_filenames: false
   - id: issue-attachment-nudge-tests
     name: issue attachment nudge tests
     language: python
