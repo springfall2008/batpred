@@ -28,6 +28,7 @@ from ruamel.yaml import YAML
 
 from chat import AgentNotReadyError, ChatBusyError, PROVIDER_DEFAULT_URLS, PROVIDER_SETUP_HINTS, PROVIDERS, conversation_model_for, default_model_for, default_url_for, normalise_system_context
 from utils import ROOT_YAML_KEY, SECRET_MASK, YAML_DUMP_WIDTH, write_apps_yaml
+from web_escape import ESCAPE_HTML_JS
 
 SSE_POLL_SECONDS = 0.1
 SSE_HEARTBEAT_SECONDS = 15
@@ -2292,13 +2293,7 @@ def get_chat_script():
     (`\\n`, `\\s`, `\\d`, ...) that must reach the browser unchanged, and a non-raw Python string
     would silently turn `\\n` into an actual newline byte, corrupting the regex it sits inside.
     """
-    return r"""
-function escapeHtml(text) {
-    return String(text === null || text === undefined ? '' : text).replace(/[&<>"']/g, function (character) {
-        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character];
-    });
-}
-
+    return ESCAPE_HTML_JS + r"""
 // Escape first, then transform. Model output and conversation titles are both untrusted text -
 // a title is derived from whatever the user or the model wrote - so nothing reaches innerHTML
 // before it has been through escapeHtml.

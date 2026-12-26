@@ -1380,10 +1380,10 @@ class WebInterface(ComponentBase):
             if len(str(value)) > 128:
                 display_value = str(full_value)[:128] + " ... "
                 # Escape HTML entities for tooltip
-                text += '<tr><td>{}</td><td title="{}">{}</td></tr>'.format(key, full_value, display_value)
+                text += '<tr><td>{}</td><td title="{}">{}</td></tr>'.format(html_module.escape(str(key)), full_value, display_value)
             else:
                 # Also escape HTML entities for short values
-                text += "<tr><td>{}</td><td>{}</td></tr>".format(key, full_value)
+                text += "<tr><td>{}</td><td>{}</td></tr>".format(html_module.escape(str(key)), full_value)
         text += "</table>"
         return text
 
@@ -1862,7 +1862,9 @@ class WebInterface(ComponentBase):
         return text
 
     def html_get_entity_text(self, entity):
-        text = ""
+        """
+        Return a table row showing an entity's name, state and attributes, escaped as the entity ID can come from the page address
+        """
         if entity in self.base.dashboard_values:
             state = self.base.dashboard_values.get(entity, {}).get("state", None)
             attributes = self.base.dashboard_values.get(entity, {}).get("attributes", {})
@@ -1873,13 +1875,16 @@ class WebInterface(ComponentBase):
             friendly_name = attributes.get("friendly_name", "")
             if state is None:
                 state = "None"
-            text += '<tr><td> {} </td><td> <a href="./entity?entity_id={}"> {} </a></td><td>{}</td><td>{} {}</td><td>{}</td></tr>\n'.format(icon, entity, friendly_name, entity, state, unit_of_measurement, self.get_attributes_html(entity))
+            attributes_html = self.get_attributes_html(entity)
         else:
             state = self.get_state_wrapper(entity_id=entity)
             unit_of_measurement = self.get_state_wrapper(entity_id=entity, attribute="unit_of_measurement")
             friendly_name = self.get_state_wrapper(entity_id=entity, attribute="friendly_name")
-            text += '<tr><td> {} </td><td> <a href="./entity?entity_id={}"> {} </a></td><td>{}</td><td>{} {}</td><td>{}</td></tr>\n'.format("", entity, friendly_name, entity, state, unit_of_measurement, self.get_attributes_html(entity, from_db=True))
-        return text
+            icon = ""
+            attributes_html = self.get_attributes_html(entity, from_db=True)
+        friendly_name, entity_text, state, unit_of_measurement = [html_module.escape(str(value)) for value in (friendly_name, entity, state, unit_of_measurement)]
+        entity_link = urllib.parse.quote(entity, safe="")
+        return '<tr><td> {} </td><td> <a href="./entity?entity_id={}"> {} </a></td><td>{}</td><td>{} {}</td><td>{}</td></tr>\n'.format(icon, entity_link, friendly_name, entity_text, state, unit_of_measurement, attributes_html)
 
     def get_entity_list_data(self):
         """
@@ -2202,8 +2207,8 @@ class WebInterface(ComponentBase):
 
         # Convert to array format for JavaScript
         selected_entities_data = [{"entity": entity_id, "attributes": attrs} for entity_id, attrs in entity_attr_groups.items()]
-        selected_entities_json = json.dumps(selected_entities_data)
-        entity_attributes_json = json.dumps(entity_attributes_map)
+        selected_entities_json = web_helper.json_for_script(selected_entities_data)
+        entity_attributes_json = web_helper.json_for_script(entity_attributes_map)
 
         # Add entity multi-select dropdown with checkboxes
         text += """<div style="margin-bottom: 20px;">
@@ -2246,8 +2251,8 @@ class WebInterface(ComponentBase):
 
         # Add hidden inputs for all selected entities with attributes
         for entity_id, attrs in entity_attr_groups.items():
-            attr_string = ",".join(attrs)
-            text += f'<input type="hidden" name="entity_id" value="{entity_id}" />'
+            attr_string = html_module.escape(",".join(attrs))
+            text += f'<input type="hidden" name="entity_id" value="{html_module.escape(entity_id)}" />'
             text += f'<input type="hidden" name="entity_attribute" value="{attr_string}" />'
 
         text += """
@@ -2346,7 +2351,7 @@ class WebInterface(ComponentBase):
                     unit = attributes.get("unit_of_measurement", "")
                     unit_display = f" ({unit})" if unit else ""
                     attr_display = f" - {attribute}" if attribute else ""
-                    text += f"<th>{friendly_name}{attr_display}{unit_display}</th>"
+                    text += "<th>{}</th>".format(html_module.escape(f"{friendly_name}{attr_display}{unit_display}"))
                 text += "</tr>\n"
 
                 # 30-minute rows with their 5-minute detail slots, laid out on the local clock
@@ -2370,7 +2375,7 @@ class WebInterface(ComponentBase):
                 for index, history_row in enumerate(history_rows):
                     if history_row_shown(history_rows, index):
                         csv_all_rows.append([history_row["time"].strftime(TIME_FORMAT)] + [str(value) for value, _ in history_row["cells"]])
-                csv_data_json = json.dumps({"headers": csv_col_headers, "rows": csv_all_rows})
+                csv_data_json = web_helper.json_for_script({"headers": csv_col_headers, "rows": csv_all_rows})
                 text += f"<script>var csvData = {csv_data_json};\n"
                 text += """function downloadEntityCSV() {
     var h = csvData.headers.map(function(v) { return '"' + String(v).replace(/"/g, '""') + '"'; });
@@ -2534,7 +2539,8 @@ class WebInterface(ComponentBase):
         html += web_helper.get_entity_control_css()
 
         html += f'<form method="post" action="./entity" style="display: flex; align-items: center; gap: 10px;">'
-        html += f'<input type="hidden" name="entity_id" value="{entity_id}">'
+        # The entity ID can come from the page address: any name in a writable domain gets a control, whether or not it exists
+        html += f'<input type="hidden" name="entity_id" value="{html_module.escape(entity_id)}">'
         html += f'<input type="hidden" name="days" value="{days}">'
 
         if control_type == "toggle":
@@ -2542,7 +2548,7 @@ class WebInterface(ComponentBase):
             toggle_class = "toggle-switch active" if is_active else "toggle-switch"
 
             html += f'<div style="display: flex; align-items: center; gap: 10px;">'
-            html += f'<button class="{toggle_class}" type="button" onclick="toggleEntitySwitch(this, \'{entity_id}\', {days})"></button>'
+            html += f'<button class="{toggle_class}" type="button" onclick="toggleEntitySwitch(this, \'{html_module.escape(web_helper.js_str(entity_id))}\', {days})"></button>'
             html += f"<span>Enable/Disable</span>"
             html += f"</div>"
 
@@ -2962,9 +2968,7 @@ var options = {
         Shows horizontal bars with different states as colored segments
         """
 
-        # Escape a value for embedding inside a JS single-quoted string literal
-        def js_str(val):
-            return str(val).replace("\\", "\\\\").replace("'", "\\'")
+        js_str = web_helper.js_str
 
         # Build the initial template - use direct substitution, NOT .format(), to avoid
         # breakage when state values or entity names contain { or } characters
@@ -3930,13 +3934,13 @@ chart.render();
 
         # Embed initial data in script tags
         text += "<script>"
-        text += f"window.planData = {json.dumps(plan_json)};"
-        text += f"window.yesterdayData = {json.dumps(yesterday_json)};"
-        text += f"window.baselineData = {json.dumps(baseline_json)};"
-        text += f"window.overridesData = {json.dumps(overrides)};"
-        text += f"window.overridesHash = {json.dumps(overrides_hash)};"
-        text += f"window.historyDays = {json.dumps(self.history_day_names())};"
-        text += f"window.historyDayEvents = {json.dumps(self.history_day_events())};"
+        text += f"window.planData = {web_helper.json_for_script(plan_json)};"
+        text += f"window.yesterdayData = {web_helper.json_for_script(yesterday_json)};"
+        text += f"window.baselineData = {web_helper.json_for_script(baseline_json)};"
+        text += f"window.overridesData = {web_helper.json_for_script(overrides)};"
+        text += f"window.overridesHash = {web_helper.json_for_script(overrides_hash)};"
+        text += f"window.historyDays = {web_helper.json_for_script(self.history_day_names())};"
+        text += f"window.historyDayEvents = {web_helper.json_for_script(self.history_day_events())};"
         text += "</script>"
 
         # Include renderer JavaScript (which declares newestDataTimestamp variable)
@@ -5745,7 +5749,7 @@ chart.render();
             }
             text += "<h3>{} rate grid</h3>\n".format(title)
             text += "<div id='curve_grid_{}' style='width:100%;height:560px;'></div>\n".format(kind)
-            text += "<script>\nvar curve_grid_{}_data = {};\n".format(kind, json.dumps(data))
+            text += "<script>\nvar curve_grid_{}_data = {};\n".format(kind, web_helper.json_for_script(data))
             text += """(function() {{
   var d = curve_grid_{kind}_data;
   var fg = getComputedStyle(document.body).color || '#888';
@@ -5807,7 +5811,7 @@ chart.render();
         text += '<script src="{}"></script>\n'.format(PLOTLY_GL3D_URL)
         text += "<h3>Half-hour slots</h3>\n<div id='pv_calibration_slots' style='width:100%;height:420px;'></div>\n"
         text += "<h3>Days</h3>\n<div id='pv_calibration_days' style='width:100%;height:320px;'></div>\n"
-        text += "<script>\nvar pv_calibration_slot_data = {};\nvar pv_calibration_day_data = {};\n".format(json.dumps(data["slots"]), json.dumps(data["days"]))
+        text += "<script>\nvar pv_calibration_slot_data = {};\nvar pv_calibration_day_data = {};\n".format(web_helper.json_for_script(data["slots"]), web_helper.json_for_script(data["days"]))
         text += """(function() {
   var s = pv_calibration_slot_data, d = pv_calibration_day_data;
   if (typeof Plotly === 'undefined') { document.getElementById('pv_calibration_slots').innerText = 'The chart library could not be loaded.'; return; }
@@ -8751,9 +8755,7 @@ document.addEventListener('DOMContentLoaded', function() {
             text += "</body></html>\n"
             return web.Response(text=text, content_type="text/html")
 
-        import json as _json
-
-        data_json = _json.dumps(metrics().to_dict())
+        data_json = web_helper.json_for_script(metrics().to_dict())
 
         text = self.get_header("Predbat Metrics", refresh=0)
         text += "<body>\n"
