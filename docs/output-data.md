@@ -468,6 +468,23 @@ Predbat uses this sensor's history to fill gaps in load_today, for example after
 - predbat.soc_kw_h0 - Mirrors the soc_kwh sensor configured in `apps.yaml` and gives today's total kWh of battery state of charge (SoC).
 Note that if you have configured [battery scaling](apps-yaml-advanced.md#battery-size-scaling) then soc_kw_h0 will have been scaled by the configured scaling factor
 
+## Export energy budget data
+
+This sensor is only published when `export_budget_mode` is set in `apps.yaml` - see [Export energy budget](energy-rates.md#export-energy-budget):
+
+- predbat.export_budget - Battery energy in kWh that the export energy budget allows to be exported now. For `pv_origin` it is the PV part of the stored energy, for `pv_equivalent` the credit in the bucket.
+
+Its attributes are:
+
+- `mode` - The active mode, `pv_origin` or `pv_equivalent`
+- `cap` - The cap in kWh, from `export_budget_cap_kwh` or the battery size when that is not set
+- `planned_battery_export_kwh` - Battery energy the best plan exports to the grid, including any that leaks out during a freeze export
+- `noncompliant_export_kwh` - Battery export in the replayed history that the rule would not have allowed
+- `history_steps` - Number of 5-minute steps of history replayed to find the current budget (2016 for the full 7 days)
+- `pv_part_kwh` - `pv_origin` only, the part of the stored energy that counts as PV, held at the cap
+- `grid_part_kwh` - `pv_origin` only, the rest of the stored energy
+- `results` - The budget predicted in 5-minute slots to the end of the best plan, for charting in the same way as predbat.soc_kw_best
+
 ## Battery status
 
 These sensors show how Predbat is controlling the battery and whether an export slot is active in the plan.
