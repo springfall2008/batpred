@@ -11,12 +11,16 @@
 """Tests for the Predheat scheduler, its predheat_enable gate (#4670) and the smart thermostat pre-heat model."""
 
 import asyncio
+import os
 from datetime import datetime, timedelta, timezone
 
 import pytz
+import yaml
 
 from const import TIME_FORMAT
 from predheat import PredHeat
+
+PREDHEAT_TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "templates", "predheat.yaml")
 
 # Smart thermostat simulation fixture: two forecast days from midnight, 16 °C outside the heating periods
 SIM_DAYS = 2
@@ -487,6 +491,16 @@ def test_predheat_electric_mode(my_predbat):
         got = (predheat.mode, predheat.heat_cop, predheat.flow_difference_target, predheat.heat_max_power, predheat.heat_min_power)
         if got != expected or predheat.statuses:
             print("  ERROR: config {} gave {} with statuses {}, expected {}".format(config, got, predheat.statuses, expected))
+            failed = True
+
+    print("Test: changing only the mode in the template gives power limits that suit the heat source")
+    with open(PREDHEAT_TEMPLATE, "r", encoding="utf-8") as handle:
+        template = yaml.safe_load(handle)["predbat"]["predheat"]
+    for mode, expected in [("gas", (30000, 7000)), ("pump", (30000, 7000)), ("electric", (9000, 0))]:
+        predheat = _update_with_config(my_predbat, dict(template, mode=mode))
+        got = (predheat.heat_max_power, predheat.heat_min_power)
+        if got != expected:
+            print("  ERROR: the template in {} mode gave power limits {}, expected {}".format(mode, got, expected))
             failed = True
 
     print("Test: the mode is read whatever its case, and an unknown one is reported")
