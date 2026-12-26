@@ -11,6 +11,7 @@
 # Helper functions for web pages
 
 import html
+import json
 
 """Web UI component generators for CSS and JavaScript.
 
@@ -20,7 +21,28 @@ selectors, form controls, code editors (CodeMirror), modals, and responsive
 navigation menus.
 """
 
+from web_escape import ESCAPE_HTML_JS
 from web_money import MONEY_JS
+
+
+def json_for_script(value):
+    """
+    Return value as JSON that is safe to write inside a <script> block.
+
+    json.dumps() leaves <, > and & as they are, so a value containing </script> would end the block and the rest of
+    it would be read as HTML. They only ever appear inside JSON strings, where the \\u escapes mean the same thing.
+    """
+    return json.dumps(value).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+
+
+def js_str(value):
+    """
+    Return value as text that is safe to write between single quotes inside a <script> block, see json_for_script().
+
+    Line ends are escaped too, as a raw one inside the quotes is a syntax error that stops the whole script.
+    """
+    text = str(value).replace("\\", "\\\\").replace("'", "\\'").replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return text.replace("\n", "\\n").replace("\r", "\\r").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
 
 def get_page_refresh_js(refresh_seconds):
@@ -245,9 +267,15 @@ def get_entity_detailed_row_js():
 
 
 def get_entity_js(selected_entities_json, entity_attributes_json):
+    """
+    Return the entity page's selector script. Both arguments must come from json_for_script().
+    """
     text = (
         """
         <script>
+"""
+        + ESCAPE_HTML_JS
+        + """
         // Entity data structure
         let allEntities = [];
         let filteredEntities = [];
@@ -379,7 +407,7 @@ def get_entity_js(selected_entities_json, entity_attributes_json):
                 const availableAttrs = entityAttributes[selection.entity] || [];
 
                 html += '<tr style=\"border-bottom: 1px solid #eee;\">';
-                html += '<td style=\"padding: 8px;\">' + entityName + '</td>';
+                html += '<td style=\"padding: 8px;\">' + escapeHtml(entityName) + '</td>';
                 html += '<td style=\"padding: 8px; position: relative;\">';
 
                 // Multi-select dropdown with tag display
@@ -392,7 +420,7 @@ def get_entity_js(selected_entities_json, entity_attributes_json):
                 } else {
                     selection.attributes.forEach(attr => {
                         const displayName = attr === '' ? 'state' : attr;
-                        html += '<span class=\"attr-tag\">' + displayName + '</span>';
+                        html += '<span class=\"attr-tag\">' + escapeHtml(displayName) + '</span>';
                     });
                 }
                 html += '<span style=\"float: right; color: #999;\">\u25bc</span>';
@@ -412,8 +440,8 @@ def get_entity_js(selected_entities_json, entity_attributes_json):
                 availableAttrs.forEach(attr => {
                     const attrChecked = selection.attributes.includes(attr) ? ' checked' : '';
                     html += '<label class=\"attr-option\">';
-                    html += '<input type=\"checkbox\" onchange=\"toggleEntityAttribute(' + idx + ', \\'' + attr + '\\')\"' + attrChecked + ' />';
-                    html += attr;
+                    html += '<input type=\"checkbox\" data-attribute=\"' + escapeHtml(attr) + '\" onchange=\"toggleEntityAttribute(' + idx + ', this.dataset.attribute)\"' + attrChecked + ' />';
+                    html += escapeHtml(attr);
                     html += '</label>';
                 });
 
@@ -569,18 +597,18 @@ def get_entity_js(selected_entities_json, entity_attributes_json):
             let html = '';
 
             Object.keys(groups).forEach(groupName => {
-                html += '<div class="entity-group-header">' + groupName + '</div>';
+                html += '<div class="entity-group-header">' + escapeHtml(groupName) + '</div>';
                 groups[groupName].forEach((entity, index) => {
                     const globalIndex = filteredEntities.indexOf(entity);
                     const nameColor = isDarkMode ? '#ffffff' : '#333333';
                     const idColor = isDarkMode ? '#cccccc' : '#666666';
                     const isChecked = selectedEntities.some(s => s.entity === entity.id);
 
-                    html += '<div class="entity-option" data-index="' + globalIndex + '" onclick="toggleEntitySelection(\\'' + entity.id + '\\')">';
-                    html += '<input type="checkbox" ' + (isChecked ? 'checked' : '') + ' onclick="event.stopPropagation(); toggleEntitySelection(\\'' + entity.id + '\\')" style="margin-right: 8px;" />';
+                    html += '<div class="entity-option" data-index="' + globalIndex + '" data-entity="' + escapeHtml(entity.id) + '" onclick="toggleEntitySelection(this.dataset.entity)">';
+                    html += '<input type="checkbox" ' + (isChecked ? 'checked' : '') + ' data-entity="' + escapeHtml(entity.id) + '" onclick="event.stopPropagation(); toggleEntitySelection(this.dataset.entity)" style="margin-right: 8px;" />';
                     html += '<div style="flex: 1; display: flex; justify-content: space-between;">';
-                    html += '<span class="entity-name" style="color: ' + nameColor + ' !important;">' + entity.name + '</span>';
-                    html += '<span class="entity-id" style="color: ' + idColor + ' !important;">' + entity.id + '</span>';
+                    html += '<span class="entity-name" style="color: ' + nameColor + ' !important;">' + escapeHtml(entity.name) + '</span>';
+                    html += '<span class="entity-id" style="color: ' + idColor + ' !important;">' + escapeHtml(entity.id) + '</span>';
                     html += '</div>';
                     html += '</div>';
                 });
