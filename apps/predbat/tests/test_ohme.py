@@ -252,6 +252,7 @@ def test_ohme(my_predbat=None):
         ("max_charge_disable", _test_ohme_client_async_max_charge_disable, "max_charge disable"),
         ("set_target", _test_ohme_client_async_set_target, "async_set_target"),
         ("set_target_unplugged", _test_ohme_client_async_set_target_unplugged, "async_set_target after the car is unplugged"),
+        ("set_target_replugged", _test_ohme_client_async_set_target_replugged, "async_set_target does not reuse a rule from an earlier plug-in"),
         ("get_session", _test_ohme_client_async_get_charge_session, "async_get_charge_session"),
         ("update_device", _test_ohme_client_async_update_device_info, "async_update_device_info"),
         ("login_success", _test_ohme_client_async_login_success, "login success"),
@@ -921,6 +922,40 @@ def _test_ohme_client_async_set_target_unplugged(my_predbat=None):
     assert last_request["data"]["targetPercent"] == 80, f"Expected targetPercent=80 in the body, got {last_request['data']}"
 
     print("PASS: async_set_target uses the next session's rule when unplugged")
+    return 0
+
+
+def _test_ohme_client_async_set_target_replugged(my_predbat=None):
+    """Test async_set_target never writes to a rule read during an earlier plug-in"""
+    print("**** Running test_ohme_client_async_set_target_replugged ****")
+
+    client = MockOhmeApiClient()
+    client.serial = "TEST-SERIAL-123"
+    client.set_mock_response("GET", "/v1/chargeSessions/nextSessionInfo", {"rule": {"id": "RULE-NEXT", "targetPercent": 100}})
+
+    # A smart charge is polled, so its rule is remembered
+    client.set_mock_response("GET", "/v1/chargeSessions", [{"mode": "SMART_CHARGE", "power": {"watt": 0}, "appliedRule": {"id": "RULE-ENDED", "targetPercent": 100}}])
+    run_async(client.async_get_charge_session())
+    assert client._last_rule.get("id") == "RULE-ENDED", f"Expected the smart-charge rule to be remembered, got {client._last_rule}"
+
+    # The car is unplugged: the remembered rule must not outlive that plug-in
+    client.set_mock_response("GET", "/v1/chargeSessions", [{"mode": "DISCONNECTED", "power": {"watt": 0}}])
+    run_async(client.async_get_charge_session())
+    assert client._last_rule == {}, f"Expected _last_rule cleared on unplug, got {client._last_rule}"
+
+    # Plugged in again and never polled in SMART_CHARGE (max charge): a charge is in progress, but
+    # the only rule known for it is the next session's
+    client.set_mock_response("GET", "/v1/chargeSessions", [{"mode": "MAX_CHARGE", "power": {"watt": 7000}, "appliedRule": {"targetPercent": 100}}])
+    run_async(client.async_get_charge_session())
+
+    result = run_async(client.async_set_target(target_percent=80))
+
+    assert result is True, f"Expected True, got {result}"
+    last_request = client.request_log[-1]
+    assert last_request["method"] == "PATCH", f"Expected PATCH, got {last_request['method']}"
+    assert "/v2/users/me/charge-rules/RULE-NEXT" in last_request["url"], f"Expected the next session's rule id in the URL, got {last_request['url']}"
+
+    print("PASS: async_set_target does not reuse a rule from an earlier plug-in")
     return 0
 
 
