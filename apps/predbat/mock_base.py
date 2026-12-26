@@ -182,7 +182,7 @@ class MockBase:
         """Return (None, default) - a standalone run has no Home Assistant config, so as PredBat does for a name it does not know."""
         return None, default
 
-    def get_history_wrapper(self, entity_id, days=30, required=True, tracked=True):
+    def get_history_wrapper(self, entity_id, days=30, required=True, tracked=True, recorder_check=True):
         """Return None - a standalone run has no Home Assistant recorder, matching PredBat's no-interface path."""
         return None
 

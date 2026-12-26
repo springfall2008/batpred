@@ -136,6 +136,7 @@ from heating_load import HeatingLoad
 from userinterface import UserInterface
 from compare import Compare
 from plugin_system import PluginSystem
+from recorder_check import RecorderCheck
 from github import GitHub
 from ha import run_async
 from control_ledger import ControlLedger
@@ -148,7 +149,7 @@ EXECUTION_STATE_MAX_AGE_MINUTES = 30
 EXECUTION_STATE_MAX_FUTURE_MINUTES = 5
 
 
-class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, Marginal, Execute, Output, AdditionalLoad, HeatingLoad, UserInterface, GitHub):
+class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, Marginal, Execute, Output, AdditionalLoad, HeatingLoad, UserInterface, GitHub, RecorderCheck):
     """Main PredBat orchestrator combining all subsystems via multiple inheritance.
 
     Inherits from Hass (HA interface), Octopus (rate loading), Energidataservice, Stromligning,
@@ -320,13 +321,18 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             return False
         return self.ha_interface.get_services()
 
-    def get_history_wrapper(self, entity_id, days=30, required=True, tracked=True):
+    def get_history_wrapper(self, entity_id, days=30, required=True, tracked=True, recorder_check=True):
         """
         Wrapper function to get history from HA
+
+        recorder_check=False leaves the entity out of the recorder check (#6288): for reads of whatever entity
+        a user or agent asks about, rather than one Predbat depends on.
         """
         if not self.ha_interface:
             self.log("Error: get_history_wrapper - No HA interface available")
             return None
+        if recorder_check:
+            self.note_history_read(entity_id)
 
         # If history cache is enabled then use it
         ha_history = None
@@ -809,6 +815,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.battery_rate_grid_last_save = {}  # "charge"/"discharge" -> time of the last successful save of the evidence
         self.battery_rate_grid_history_days = 28  # battery_rate_grid_history_days: days a scan reads until one has succeeded
         self.battery_rate_grid_scan_days = 2  # battery_rate_grid_scan_days: days a daily scan reads
+        self.recorder_check_entities = set()  # entities Predbat reads history from, which the recorder check asks Home Assistant about
+        self.recorder_check_lock = threading.Lock()  # held while an entity is added to recorder_check_entities, or the set is copied
+        self.recorder_check_last = None  # when the recorder check last ran
+        self.recorder_check_retry = []  # entities the last recorder check didn't reach, which the next one asks about
         self.isCharging = False
         self.isCharging_Target = 0
         self.isExporting = False
@@ -2051,6 +2061,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             self.holiday_days_left -= 1
             self.expose_config("holiday_days_left", self.holiday_days_left)
             self.log("Holiday days left is now {}".format(self.holiday_days_left))
+
+        # Check the recorder records the entities Predbat reads history from: after the first cycle, then daily (#6288)
+        if scheduled:
+            self.recorder_check()
 
         self._debug_enable_auto_scope()
         self._capture_debug_history()
