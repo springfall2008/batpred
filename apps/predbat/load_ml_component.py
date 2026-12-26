@@ -190,9 +190,9 @@ class LoadMLComponent(ComponentBase):
         else:
             return max(data.get(index + step, 0) - data.get(index, 0), 0)
 
-    def car_subtraction(self, load_cumulative, car_cumulative, step=PREDICT_STEP, interpolate_gaps=True, max_gap_minutes=60, smoothing_window=3):
+    def car_subtraction(self, load_cumulative, car_cumulative, step=PREDICT_STEP, interpolate_gaps=True, max_gap_minutes=60):
         """
-        Improved car charging subtraction that handles timing misalignment and gaps.
+        Subtract the car meter's energy from cumulative load, step by step, flooring each step at zero, after filling gaps in the car data.
 
         Args:
             load_cumulative: Dict of {minute: cumulative_kwh} for load (backwards format)
@@ -200,17 +200,16 @@ class LoadMLComponent(ComponentBase):
             step: Step size in minutes (default 5)
             interpolate_gaps: Whether to interpolate missing car data
             max_gap_minutes: Maximum gap to interpolate (minutes)
-            smoothing_window: Number of steps for smoothing car data
 
         Returns:
-            Dict of {minute: cumulative_kwh} with improved car subtraction
+            Dict of {minute: cumulative_kwh} with the car energy removed
         """
         if not car_cumulative:
             return load_cumulative
         if not load_cumulative:
             return load_cumulative
 
-        # Step 1: Fill gaps in car charging data with interpolation
+        # Fill gaps in car charging data with interpolation
         car_filled = dict(car_cumulative)
 
         if interpolate_gaps:
@@ -230,79 +229,14 @@ class LoadMLComponent(ComponentBase):
                         alpha = (m - current_minute) / (next_minute - current_minute)
                         car_filled[m] = current_value + alpha * (next_value - current_value)
 
-        # Step 2: Calculate per-step deltas with smoothing
-        car_deltas = {}
-        load_deltas = {}
-
-        max_minute = max(load_cumulative.keys())
-        max_minute = (max_minute // step) * step  # Align to step intervals
-
-        for minute in range(0, max_minute + step, step):
-            # Calculate load delta
-            load_delta = self.get_from_incrementing(load_cumulative, minute, step, backwards=True)
-            load_deltas[minute] = max(0, load_delta)
-
-            # Calculate car delta
-            car_delta = self.get_from_incrementing(car_filled, minute, step, backwards=True)
-            car_deltas[minute] = max(0, car_delta)
-
-        # Step 3: Apply smoothing to car deltas to handle timing misalignment
-        car_deltas_smoothed = {}
-        car_minutes_sorted = sorted(car_deltas.keys())
-
-        for i, minute in enumerate(car_minutes_sorted):
-            # Collect values within smoothing window
-            values = []
-            for offset in range(-smoothing_window // 2, smoothing_window // 2 + 1):
-                idx = i + offset
-                if 0 <= idx < len(car_minutes_sorted):
-                    other_minute = car_minutes_sorted[idx]
-                    values.append(car_deltas[other_minute])
-
-            # Use median for robust smoothing (less affected by outliers)
-            if values:
-                car_deltas_smoothed[minute] = np.median(values)
-            else:
-                car_deltas_smoothed[minute] = car_deltas[minute]
-
-        # Step 4: Adaptive subtraction - look at nearby intervals for better matching
-        result = {}
-        total_energy = 0.0
-        search_window = 2  # Look ±2 intervals for best match
-
-        for minute in range(max_minute, -step, -step):
-            load_delta = load_deltas.get(minute, 0.0)
-
-            # Find best matching car delta within search window
-            best_car_delta = 0.0
-
-            # Check current and nearby minutes
-            for offset in range(-search_window * step, (search_window + 1) * step, step):
-                check_minute = minute + offset
-                if check_minute in car_deltas_smoothed:
-                    car_delta_candidate = car_deltas_smoothed[check_minute]
-
-                    # Prefer car delta that's close to but not exceeding load delta
-                    if car_delta_candidate <= load_delta:
-                        # Good match - car charging doesn't exceed load
-                        if car_delta_candidate > best_car_delta:
-                            best_car_delta = car_delta_candidate
-                    elif best_car_delta == 0:
-                        # Only use exceeding value if we have no better option
-                        # Take minimum to avoid negative result
-                        best_car_delta = min(car_delta_candidate, load_delta * 0.95)
-
-            # Subtract car charging from load
-            adjusted_delta = max(0.0, load_delta - best_car_delta)
-
-            total_energy += adjusted_delta
-            result[minute] = total_energy
-        return result
+        # Take each step's own car energy, as get_filtered_load_window does, so no more is removed than the car meter reported (GH#6473)
+        return self.iboost_subtraction(load_cumulative, car_filled, step=step)
 
     def iboost_subtraction(self, load_cumulative, iboost_cumulative, step=PREDICT_STEP):
         """
         Subtract iBoost/diverter energy from cumulative load, step by step, flooring each step at zero.
 
+        Also used for car (car_subtraction) and load_exclude_energy series, as any incrementing series works.
         Both inputs and the result are {minute: cumulative_kwh} in backwards format (minute 0 = now, highest value).
         """
         result = {}
@@ -412,9 +346,9 @@ class LoadMLComponent(ComponentBase):
             load_minutes_new = {}
 
             if car_charging_hold and car_charging_energy:
-                # Use improved car subtraction method that handles timing misalignment and gaps
+                # Subtract the energy the car meter reported in each step
                 self.log("ML Component: Applying improved car charging subtraction with hold and interpolation")
-                load_minutes_new = self.car_subtraction(load_minutes, car_charging_energy, step=PREDICT_STEP, interpolate_gaps=True, max_gap_minutes=60, smoothing_window=3)
+                load_minutes_new = self.car_subtraction(load_minutes, car_charging_energy, step=PREDICT_STEP, interpolate_gaps=True, max_gap_minutes=60)
                 self.log("ML Component: Car charging subtraction applied, {} data points after subtraction".format(len(load_minutes_new)))
             else:
                 # Filter car charging based on threshold if enabled
