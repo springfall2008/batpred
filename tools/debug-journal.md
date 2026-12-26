@@ -635,11 +635,11 @@ Grep for the named symbol rather than trusting a line number.
 
 ### iBoost (`plan.py`)
 
-- `iboost_smart` plans regardless of `iboost_solar`, with no PV input (GH#5454, open), over `forecast_hours` (48 h) against a per-24 h budget, so up to 2x the day budget can be planned (GH#5922, GH#5923). No plan path commands myenergi's `switch.<prefix>_boost`. Test trap: the smart tests use a flat rate.
-- **The smart plan's duplicate-slot guard tests the wrong variable** — `plan_iboost_smart()` checks `if minute in used_slots` with a stale `minute`. With `iboost_smart_min_length > plan_interval_minutes` overlapping windows rebook the same minutes, so `kwh` hits `iboost_max_energy` with little coverage (GH#6309); once that far-end minute is booked every later candidate is refused, so an imminent slot vanishes (GH#3735). Live on main; fixes in open PRs #6336 and #4756.
+- `iboost_smart` plans regardless of `iboost_solar`, with no PV input (GH#5454, open), over `forecast_hours` (48 h) against a per-24 h budget, so up to 2x the day budget can be planned (GH#5922, GH#5923); with an `iboost_forecast` it books only the demand shortfall plus optional fills (PR #4756). No plan path commands myenergi's `switch.<prefix>_boost`. Test trap: overlap and priority cases need non-flat rates (`set_rate_profile` in `test_iboost.py`).
+- **The smart plan's duplicate-slot guard tested the wrong variable** (fixed in PR #4756; open PR #6336 lands the same guard separately) — `plan_iboost_smart()` checked `if minute in used_slots` with a stale `minute`. With `iboost_smart_min_length > plan_interval_minutes` overlapping windows rebooked the same minutes, so `kwh` hit `iboost_max_energy` with little coverage (GH#6309); once that far-end minute was booked every later candidate was refused, so an imminent slot vanished (GH#3735).
 - **Every slot is also gated on the export price**, so `iboost_gas_export` with export above gas empties the plan (GH#4473; PR #6306 open).
 - **`iboost_solar_excess` plans clipping a real diverter would prevent** — the export-limit clip runs first and the excess diversion reads the pre-clip `diff`, so diverted energy comes out of export and the PV stays in `clipped_today` (flat test: 47.8 kWh clipped, 0 with plain `iboost_solar`). The kernel mirrors it, so a fix needs a parity bump. (GH#6310, open)
-- Tests: `./run_all --test iboost_smart`
+- Tests: `./run_all --test iboost_smart --test iboost_forecast`
 
 ### Component auto-config gate (`components.py`)
 
