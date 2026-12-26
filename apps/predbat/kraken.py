@@ -15,6 +15,7 @@ GraphQL schema notes (validated against live EDF/E.ON APIs):
 
 import aiohttp
 import asyncio
+import re
 import types as _types
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -32,7 +33,7 @@ from utils import (
     GRAPHQL_RATE_LIMIT_BACKOFF_MAX_SECONDS,
 )
 from mock_base import MockBase as KrakenMockBase
-from utils import str2time
+from utils import str2time, rate_sources_below_octopus
 
 # Auth strategy selection — OAuthMixin for SaaS OAuth, KrakenAuthMixin for local auth.
 # Both may ship in the same release package.  _KrakenAuthMixin is stored at module level
@@ -275,7 +276,12 @@ KRAKEN_PROPERTIES_QUERY = """{{
   }}
 }}"""
 KRAKEN_FLEXTRAS_HOURS_URL = "https://www.edfenergy.com/support/energyhub/api/weekend-saver/v1/{account_id}/{property_id}/ui/hours"
+KRAKEN_FLEXTRAS_EVENTS_URL = "https://www.edfenergy.com/support/energyhub/api/energy-events/v1/{account_id}/{property_id}/ui/free-energy-events"
 KRAKEN_FLEXTRAS_REFRESH_MINUTES = 30
+# Event booking statuses. EDF have only been seen to send the confirmed pair (an event with nothing booked has no
+# status at all); the not-booked values are guesses at a cancellation. Anything else is reported, not acted on.
+KRAKEN_FLEXTRAS_EVENT_CONFIRMED = ("LOCKED", "BOOKED")
+KRAKEN_FLEXTRAS_EVENT_NOT_BOOKED = ("CANCELLED", "CANCELED", "NOT_BOOKED")
 # Booked slot times are UK wall-clock, although the booking call labels them UTC.
 KRAKEN_FLEXTRAS_TZ = ZoneInfo("Europe/London")
 
@@ -340,10 +346,12 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         # account that is not on Flextras is asked once per refresh period rather than every cycle.
         self.flextras_property_id = None
         self.flextras_sessions = []
+        self.flextras_event_sessions = {}
         self.flextras_fetched_at = None
         # What the supplier actually billed, half-hour by half-hour, published as sensor.predbat_billing
         self.billing = BillingReader(self, "kraken", f"billing_{account_id}")
         self.flextras_last_status = None
+        self.flextras_events_last_status = None
         # Whether this process has bound octopus_free_electricity to the Flextras sensor - what the discovery
         # programme record follows (build_discovery()). Never persisted: the binding itself is per process.
         self.flextras_bound = False
@@ -1301,6 +1309,8 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         self.flextras_property_id = data.get("flextras_property_id")
         if isinstance(data.get("flextras_sessions"), list):
             self.flextras_sessions = data.get("flextras_sessions")
+        if isinstance(data.get("flextras_event_sessions"), dict):
+            self.flextras_event_sessions = data["flextras_event_sessions"]
         self.flextras_fetched_at = data.get("flextras_fetched_at")
 
         if self.current_tariff:
@@ -1334,6 +1344,7 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
             "dispatch_fetched_at": self.dispatch_fetched_at,
             "flextras_property_id": self.flextras_property_id,
             "flextras_sessions": self.flextras_sessions,
+            "flextras_event_sessions": self.flextras_event_sessions,
             "flextras_fetched_at": self.flextras_fetched_at,
         }
         await self.storage.save("kraken", self._cache_filename(), cache, format="yaml", expiry=datetime.now(timezone.utc) + timedelta(days=7))
@@ -1631,7 +1642,7 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _flextras_slot_utc(date_str, time_str):
+    def _flextras_slot_utc(date_str, time_str, day_offset=0):
         """Convert a Flextras slot's date + UK wall-clock time ("2026-10-10", "09:00") to an aware UTC datetime, or None."""
         if not isinstance(date_str, str) or not isinstance(time_str, str):
             return None
@@ -1639,7 +1650,7 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
             naive = datetime.strptime(f"{date_str} {time_str}", "%Y-%m-%d %H:%M")
         except ValueError:
             return None
-        return naive.replace(tzinfo=KRAKEN_FLEXTRAS_TZ).astimezone(timezone.utc)
+        return (naive + timedelta(days=day_offset)).replace(tzinfo=KRAKEN_FLEXTRAS_TZ).astimezone(timezone.utc)
 
     @staticmethod
     def parse_flextras_booked_hours(body, log=None):
@@ -1692,10 +1703,15 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
                 if start is None or end is None:
                     continue
                 if end <= start:
-                    # An hour that runs over midnight is dated by the day it starts
-                    end += timedelta(days=1)
+                    # The end belongs to the next UK calendar day, which may have a different UTC offset.
+                    end = KrakenAPI._flextras_slot_utc(slot.get("date"), slot.get("endTime"), day_offset=1)
                 windows.append((start, end))
 
+        return KrakenAPI._join_flextras_windows(windows)
+
+    @staticmethod
+    def _join_flextras_windows(windows):
+        """Join overlapping and adjacent UTC windows before publishing free rates."""
         merged = []
         for start, end in sorted(windows):
             if merged and start <= merged[-1][1]:
@@ -1733,8 +1749,8 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
                 return str(prop["id"])
         return None
 
-    async def _async_get_flextras_screen(self):
-        """GET the Flextras hours screen, looking up the property id first if it is not known yet.
+    async def _async_get_flextras_screen(self, url_template=KRAKEN_FLEXTRAS_HOURS_URL):
+        """GET an EDF Flextras screen, looking up the property id first if it is unknown.
 
         Returns (status, body): body is the decoded JSON for a 200, otherwise the response text so
         a caller can show what EDF said. status is None when no request could be made (no property
@@ -1749,7 +1765,7 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         if not token_ok or not self.access_token:
             return None, None
 
-        url = KRAKEN_FLEXTRAS_HOURS_URL.format(account_id=self.account_id, property_id=self.flextras_property_id)
+        url = url_template.format(account_id=self.account_id, property_id=self.flextras_property_id)
         headers = {"Authorization": self.access_token, "Accept": "application/json"}
         try:
             self.requests_total += 1
@@ -1759,7 +1775,8 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
                     status = response.status
                     body = await response.json(content_type=None) if status == 200 else await response.text()
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
-            self.log(f"Warn: Kraken: Flextras hours request failed: {e}")
+            screen = "events" if url_template == KRAKEN_FLEXTRAS_EVENTS_URL else "hours"
+            self.log(f"Warn: Kraken: Flextras {screen} request failed: {type(e).__name__}")
             return None, None
         return status, body
 
@@ -1786,6 +1803,99 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
             self.log("Warn: Kraken: Flextras hours screen not recognised, keeping the booked hours already held")
         return booked
 
+    def _merge_flextras_events(self, body, now):
+        """Track the separate EDF events screen by event ID; disappearance is not cancellation.
+
+        The locked banner and status are documented by the captured fixture in
+        HomeAssistant-EDFEnergy commit 87e61e72; its hours screen is a different endpoint.
+
+        Slot ids carry a bare date and hours with no zone or offset. They are read as UK wall-clock because
+        they match the hours EDF show the customer: the captured SLOT-christmas-2026-12-26-08-16 is described
+        as "Boxing Day, 8am - 4pm". Both captures are from winter, when UK time is UTC, so a summer event is
+        still to be confirmed.
+        """
+        keep_after = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+        for event_id, window in list(self.flextras_event_sessions.items()):
+            try:
+                start, end = str2time(window["start"]), str2time(window["end"])
+                if start < end and end >= keep_after:
+                    continue
+            except (KeyError, TypeError, ValueError):
+                pass
+            del self.flextras_event_sessions[event_id]
+
+        pending = set(self.flextras_event_sessions)
+        removed = 0
+        # Inactive, malformed, or missing screens do not establish that a booking was cancelled.
+        if not isinstance(body, dict) or body.get("active") is not True or not isinstance(body.get("components"), list):
+            body = {"components": []}
+        meta = body.get("meta")
+        listed = meta.get("energyEvents") if isinstance(meta, dict) else None
+        by_id = {event["id"]: event.get("availableSlots") for event in listed if isinstance(event, dict) and isinstance(event.get("id"), str)} if isinstance(listed, list) else {}
+        for banner in body["components"]:
+            if not isinstance(banner, dict) or banner.get("status") != "SUCCESS" or not str(banner.get("type", "")).startswith("FREE_EVENT_"):
+                continue
+            event_id, props = banner.get("energyEventId"), banner.get("props")
+            if not isinstance(event_id, str) or not event_id or not isinstance(props, dict):
+                continue
+            status, selected = props.get("bookingStatus"), props.get("selectedId")
+            slots = by_id.get(event_id)
+            confirmed = status in KRAKEN_FLEXTRAS_EVENT_CONFIRMED
+            not_booked = status in KRAKEN_FLEXTRAS_EVENT_NOT_BOOKED
+            if status is not None and not confirmed and not not_booked:
+                # The status is EDF's own code, not account data; anything that is not text is described, not quoted
+                shown = repr(status[:40]) if isinstance(status, str) else type(status).__name__
+                self.log(f"Warn: Kraken: Flextras event has an unrecognised booking status {shown}; no booking change inferred")
+            listed_unselected = status is None and selected is None and isinstance(slots, list) and slots and all(isinstance(slot, dict) and slot.get("status") == "AVAILABLE" for slot in slots)
+            if not_booked or listed_unselected:
+                previous = self.flextras_event_sessions.get(event_id)
+                if previous and str2time(previous["start"]) > now:
+                    del self.flextras_event_sessions[event_id]
+                    removed += 1
+                pending.discard(event_id)
+                continue
+            if not confirmed or not isinstance(selected, str):
+                continue
+            match = re.fullmatch(r"SLOT-" + re.escape(event_id) + r"-(\d{4}-\d{2}-\d{2})-(\d{2})-(\d{2})", selected)
+            if not match:
+                continue
+            # LOCKED is explicit confirmation even without metadata. For a move, require
+            # the replacement to be listed and selected, not just a stale banner selection.
+            if status == "BOOKED" and not (isinstance(slots, list) and any(isinstance(slot, dict) and slot.get("slotId") == selected and slot.get("status") == "SELECTED" for slot in slots)):
+                continue
+            day, start_hour, end_hour = match.groups()
+            start = self._flextras_slot_utc(day, start_hour + ":00")
+            end = self._flextras_slot_utc(day, end_hour + ":00", day_offset=int(end_hour == "00"))
+            if start is None or end is None:
+                continue
+            if end > start and end >= keep_after:
+                self.flextras_event_sessions[event_id] = {"start": start.strftime(TIME_FORMAT), "end": end.strftime(TIME_FORMAT)}
+                pending.discard(event_id)
+
+        if removed:
+            self.log(f"Kraken: Flextras events removed {removed} future booking(s) after EDF no longer confirmed them")
+        if pending:
+            self.log(f"Kraken: Flextras events retaining {len(pending)} known booking(s) that EDF's response neither confirmed nor cancelled")
+
+    async def async_fetch_flextras_events(self):
+        """Read one-off EDF energy events independently of ordinary booked hours, or None if they could not be read.
+
+        A non-200 is logged when the status changes, not every refresh, as for the hours screen.
+        """
+        status, body = await self._async_get_flextras_screen(KRAKEN_FLEXTRAS_EVENTS_URL)
+        if status is None:
+            return None
+        last_status, self.flextras_events_last_status = self.flextras_events_last_status, status
+        if status != 200:
+            if status != last_status:
+                self.log(f"Kraken: Flextras events not available (HTTP {status}) - no new event bookings will be read")
+            return None
+        # An inactive screen is EDF having no event on offer, whether or not it lists any components
+        if not isinstance(body, dict) or (body.get("active") is not False and not isinstance(body.get("components"), list)):
+            self.log("Warn: Kraken: Flextras events screen not recognised, keeping the event bookings already held")
+            return None
+        return body
+
     def _publish_free_electricity_sensor(self):
         """Publish the Flextras sessions as a free electricity sensor and wire octopus_free_electricity.
 
@@ -1796,7 +1906,13 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         now = datetime.now(timezone.utc)
         events = []
         active = False
-        for session in self.flextras_sessions:
+        windows = []
+        for session in [*self.flextras_sessions, *self.flextras_event_sessions.values()]:
+            try:
+                windows.append((str2time(session["start"]), str2time(session["end"])))
+            except (KeyError, TypeError, ValueError):
+                continue
+        for session in self._join_flextras_windows(windows):
             events.append({"start": session["start"], "end": session["end"], "code": "flextras_" + session["start"][:16], "rate": 0})
             try:
                 if str2time(session["start"]) <= now < str2time(session["end"]):
@@ -1840,7 +1956,11 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         charge in pence. Each carries the metric_octopus_* binding run() makes for it, under the same
         condition as the set_arg (export rates only once they are actually available) but regardless
         of the one-shot wired latches, since the record describes the account, not whether wiring
-        already happened. No tariff flags: Kraken exposes nothing to derive them from.
+        already happened - except that a rate source the user chose in apps.yaml ranking below metric_octopus_*
+        is kept by run(), so then the rate binding is not claimed.
+        The import standing charge is bound whatever rate source they chose, unless they set metric_standing_charge
+        themselves, in which case that is not claimed either.
+        No tariff flags: Kraken exposes nothing to derive them from.
 
         cars: one record per LIVE SmartFlex EV (every entry in intelligent_devices), bound to the
         intelligent_dispatch slot sensor _publish_dispatch_sensors() wires octopus_intelligent_slot to.
@@ -1852,8 +1972,8 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         from cached sessions before any fetch, and a transient server error does not undo) or the last
         Flextras fetch succeeded. Never bound and never fetched successfully, or an E.ON account, gives none.
 
-        Every binding is filtered to entities Home Assistant has seen. Kraken has no automatic flag -
-        every set_arg it makes is unconditional - so "automatic" is always True. Identifiers are
+        Every binding is filtered to entities Home Assistant has seen. Kraken has no automatic flag, so
+        "automatic" is always True; a binding the user has overridden in apps.yaml is simply not listed. Identifiers are
         published readable; credentials (API key, login email, password, tokens) and the account
         address are never read.
 
@@ -1867,12 +1987,26 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
             return {setting: {"entity_id": self.get_entity_name(domain, suffix), "domain": domain, "access": "r"}}
 
         import_mpan = self.import_mpan or self.configured_mpan
-        import_meter = self._discovery_meter("import", self.current_tariff, import_mpan, self.account_id, {**sensor("metric_octopus_import", "import_rates"), **sensor("metric_standing_charge", "import_standing")})
+        # run() keeps a lower-ranked rate source the user chose in apps.yaml and binds neither the rates only, so they are not described as bound
+        import_wired = not self.user_set_arg(rate_sources_below_octopus("import"))
+        import_entities = sensor("metric_octopus_import", "import_rates") if import_wired else {}
+        if not self.user_fixed_arg("metric_standing_charge"):
+            # run() leaves the user's own metric_standing_charge as written, so the Kraken sensor is only described as bound when they have not set one
+            import_entities.update(sensor("metric_standing_charge", "import_standing"))
+        import_meter = self._discovery_meter("import", self.current_tariff, import_mpan, self.account_id, import_entities)
         if self.import_standing_charge is not None:
             import_meter["ratings"] = {"standing_charge_p": round(self.import_standing_charge * 100, 4)}
         meters = [import_meter]
         if self.export_tariff:
-            meters.append(self._discovery_meter("export", self.export_tariff, self.export_mpan, self.export_account_id or self.account_id, sensor("metric_octopus_export", "export_rates") if self.export_rates_available else {}))
+            meters.append(
+                self._discovery_meter(
+                    "export",
+                    self.export_tariff,
+                    self.export_mpan,
+                    self.export_account_id or self.account_id,
+                    sensor("metric_octopus_export", "export_rates") if self.export_rates_available and not self.user_set_arg(rate_sources_below_octopus("export")) else {},
+                )
+            )
 
         cars = []
         for device_id, device in self.intelligent_devices.items():
@@ -2000,15 +2134,21 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
                     self.log(f"Kraken: Flextras booked free hours: {booked}")
                 self.flextras_sessions = self._merge_flextras_sessions(booked)
                 flextras_refreshed = True
-        if self.provider == "edf" and (flextras_refreshed or (first and self.flextras_sessions)):
+            had_events = bool(self.flextras_event_sessions)
+            event_screen = await self.async_fetch_flextras_events()
+            self._merge_flextras_events(event_screen, datetime.now(timezone.utc))
+            flextras_refreshed = flextras_refreshed or had_events or bool(self.flextras_event_sessions)
+        if self.provider == "edf" and (flextras_refreshed or (first and (self.flextras_sessions or self.flextras_event_sessions))):
             self._publish_free_electricity_sensor()
 
         # Wire import into fetch.py once tariff is discovered (retries until successful)
         if not self.wired and self.current_tariff:
-            self.set_arg("metric_octopus_import", self.get_entity_name("sensor", "import_rates"))
-            self.set_arg("metric_standing_charge", self.get_entity_name("sensor", "import_standing"))
+            # A rate source the user chose in apps.yaml that ranks below metric_octopus_import is kept, not out-ranked
+            self.set_arg_unless_user_set("metric_octopus_import", self.get_entity_name("sensor", "import_rates"), rate_sources_below_octopus("import"))
+            # The standing charge is not a rate source, so it is wired whichever rate source the user chose; only a fixed value of their own (not the template's "re:" pattern) wins
+            if not self.user_fixed_arg("metric_standing_charge"):
+                self.set_arg("metric_standing_charge", self.get_entity_name("sensor", "import_standing"))
             self.wired = True
-
         # Wire export into fetch.py once export rates are actually available.
         # An export tariff can be discovered (e.g. EDF SEG tariffs registered on the
         # meter point) while the standard-unit-rates endpoint returns HTTP 404, so no
@@ -2017,7 +2157,7 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         # manual rates_export fallback, zeroing out all export in the plan. Only wire once
         # we have real export rate data.
         if not self.export_wired and self.export_tariff and self.export_rates_available:
-            self.set_arg("metric_octopus_export", self.get_entity_name("sensor", "export_rates"))
+            self.set_arg_unless_user_set("metric_octopus_export", self.get_entity_name("sensor", "export_rates"), rate_sources_below_octopus("export"))
             self.export_wired = True
 
         # Publish account status
@@ -2078,6 +2218,35 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         self.billing.stop()
 
 
+def flextras_body_text(kraken, body):
+    """Format a raw EDF screen response for the --flextras replay, with the account and property ids masked."""
+    import json
+
+    text = body[:2000] if isinstance(body, str) else json.dumps(body, indent=2)
+    for value, label in ((kraken.account_id, "<account>"), (kraken.flextras_property_id, "<property>")):
+        if value:
+            text = text.replace(str(value), label)
+    return text
+
+
+async def print_flextras_events(kraken):
+    """Fetch the EDF events screen for the --flextras replay and print the raw response and the bookings read from it."""
+    print("\n--- One-off events screen ---")
+    status, body = await kraken._async_get_flextras_screen(KRAKEN_FLEXTRAS_EVENTS_URL)
+    if status is None:
+        print("No request was made - auth or network failure (see log above).")
+        return
+    print(f"HTTP {status}")
+    print(f"Body: {flextras_body_text(kraken, body)}")
+    if status != 200:
+        return
+    kraken._merge_flextras_events(body, datetime.now(timezone.utc))
+    if not kraken.flextras_event_sessions:
+        print("No event bookings read from this screen.")
+    for window in kraken.flextras_event_sessions.values():
+        print(f"Event booking (UTC, would be priced at 0p): {window['start']} -> {window['end']}")
+
+
 async def test_kraken_api(
     provider,
     account_id,
@@ -2109,10 +2278,9 @@ async def test_kraken_api(
     With --discover the viewer query lists every account and its import/export tariffs
     (useful for debugging missing export rates); with --introspect-type it prints the fields
     of a schema type (e.g. an applicableRates connection node); with --flextras it fetches the
-    EDF Flextras hours screen through the same request the component makes and prints the raw
-    response and the booked hours parsed from it; otherwise a single run() runs.
+    EDF Flextras events and hours screens through the same requests the component makes and prints
+    the raw responses (account and property ids masked) and the bookings parsed from them; otherwise a single run() runs.
     """
-    import json
     import os
 
     # Supabase env vars must be set before KrakenAPI is constructed so OAuthMixin sees them.
@@ -2139,7 +2307,10 @@ async def test_kraken_api(
         if missing:
             print(f"Warn: OAuth selected but missing {', '.join(missing)} — token refresh will be skipped and calls will fail.")
 
-    print(f"Testing Kraken API — provider={provider} account={account_id} auth={auth_method}")
+    if flextras:
+        print(f"Testing Kraken API — provider={provider} auth={auth_method}")
+    else:
+        print(f"Testing Kraken API — provider={provider} account={account_id} auth={auth_method}")
 
     mock_base = KrakenMockBase(user_id=user_id)
     kraken = KrakenAPI(
@@ -2165,21 +2336,20 @@ async def test_kraken_api(
         kraken.flextras_property_id = property_id
         if not property_id:
             kraken.flextras_property_id = await kraken.async_find_property_id()
-            print(f"Property id (properties query): {kraken.flextras_property_id}")
             if not kraken.flextras_property_id:
                 print("No property id found - the properties query failed or returned nothing (see log above). Pass --property-id to skip it.")
                 return
-        print(f"GET {KRAKEN_FLEXTRAS_HOURS_URL.format(account_id=account_id, property_id=kraken.flextras_property_id)}")
+        await print_flextras_events(kraken)
+        print("\n--- Booked hours screen ---")
         status, body = await kraken._async_get_flextras_screen()
         if status is None:
             print("No request was made - auth or network failure (see log above).")
             return
         print(f"HTTP {status}")
+        print(f"Body: {flextras_body_text(kraken, body)}")
         if status != 200:
-            print(f"Body: {str(body)[:2000]}")
             print("The component treats this as 'Flextras not available' and keeps any booked hours it already holds.")
             return
-        print(f"Body: {json.dumps(body, indent=2)}")
         booked = kraken.parse_flextras_booked_hours(body, log=print)
         if booked is None:
             print("\nScreen NOT recognised (no usable BOOKED_HOURS_LIST component) - the component would keep what it had.")
@@ -2257,6 +2427,7 @@ async def test_kraken_api(
     print(f"Export account id      : {kraken.export_account_id}")
     print(f"Export rates available : {kraken.export_rates_available}")
     print(f"Flextras free hours    : {kraken.flextras_sessions} (property {kraken.flextras_property_id})")
+    print(f"Flextras event bookings: {list(kraken.flextras_event_sessions.values())}")
     print(f"OAuth failed           : {kraken.oauth_failed}")
     print(f"Requests={kraken.requests_total}  Failures={kraken.failures_total}")
 
@@ -2363,7 +2534,7 @@ def main():  # pragma: no cover
     parser.add_argument("--discover", action="store_true", help="List all accounts and their import/export tariffs instead of a full run")
     parser.add_argument("--introspect-type", help="Print the fields of a schema type (e.g. ApplicableRateConnectionType) instead of a full run")
     parser.add_argument("--dispatches", action="store_true", help="Check for SmartFlex devices and print their planned/completed intelligent dispatches")
-    parser.add_argument("--flextras", action="store_true", help="Fetch the EDF Flextras hours screen, print the raw response and the booked free hours parsed from it")
+    parser.add_argument("--flextras", action="store_true", help="Fetch the EDF Flextras events and hours screens, print the raw responses (account and property ids masked) and the bookings parsed from them")
     parser.add_argument("--property-id", help="Kraken property id for --flextras (default: looked up with the properties query)")
 
     args = parser.parse_args()

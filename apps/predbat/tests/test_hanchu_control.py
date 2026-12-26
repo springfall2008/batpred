@@ -28,6 +28,7 @@ from hanchu_const import (
     HANCHU_SLOT_DISABLED,
     HANCHU_WORK_MODE_FOR_SCHEDULE,
 )
+from tests.discovery_config_helpers import attach_coordinator, opt_in_only
 from tests.test_hanchu_api import MENU_SAMPLE, MockHanchu, STATISTICS_SAMPLE, STATUS_SAMPLE, envelope, logged, patched_session
 from tests.test_infra import run_async as run_async_local
 
@@ -1609,13 +1610,13 @@ def test_hanchu_run_completes_a_full_cycle_with_a_device():
 def test_hanchu_run_defers_startup_when_telemetry_fails():
     """A first cycle whose power poll returns nothing defers startup instead of claiming success.
 
-    automatic_config() runs on the first cycle ALONE, so a first cycle without telemetry would map
-    only the args backed by cached values and permanently skip soc_max and the energy args; run()
-    returns False to leave ComponentBase's first flag set so the startup path is retried. automatic is
-    on so the inverter_type check below can fail: with it off run() would never call automatic_config().
+    Opting in then would have the coordinator configure from a report holding only what cached values
+    back; run() returns False to leave ComponentBase's first flag set so the startup path is retried.
+    automatic is on so the opt-in check below can fail: with it off run() would never opt in.
     """
     failed = False
     client = MockHanchu(automatic=True)
+    opt_ins, _ = opt_in_only(client)
     responses = full_cycle_responses()
     responses[4] = (200, envelope(data=None, success=False, code=500, msg="device offline"))
     with patched_session(responses):
@@ -1629,8 +1630,14 @@ def test_hanchu_run_defers_startup_when_telemetry_fails():
     if client.device_values.get(SN):
         print("ERROR: no SoC should have been mapped without a status poll")
         failed = True
-    if client.base.args.get("inverter_type"):
-        print("ERROR: automatic_config must not run on a deferred startup")
+    if opt_ins:
+        print(f"ERROR: a deferred startup must not opt in to automatic configuration: {opt_ins}")
+        failed = True
+    # A later good poll opts in: the other tiers are fresh, so only the live poll is made again
+    with patched_session([(200, envelope(data=STATUS_SAMPLE))]):
+        ok = run_async_local(client.run(0, True))
+    if not ok or len(opt_ins) != 1:
+        print(f"ERROR: a good live poll should complete startup and opt in once: ok={ok}, opt-ins {opt_ins}")
         failed = True
     assert not failed, "test_hanchu_run_defers_startup_when_telemetry_fails"
 
@@ -1721,12 +1728,13 @@ def test_hanchu_run_survives_a_schedule_read_failure():
 def test_hanchu_run_automatic_config_maps_the_args():
     """With automatic on, a successful first cycle maps the discovered devices into the Predbat args.
 
-    automatic_config() runs on the first cycle alone (run()'s first-and-automatic gate), binding
+    run() opts in and the discovery coordinator configures from the component's record, binding
     inverter_type, num_inverters and the sensor/control entities for every discovered device - the
     mapping a fresh install gets without any apps.yaml editing.
     """
     failed = False
     client = MockHanchu(automatic=True)
+    attach_coordinator(client, "hanchu")
     with patched_session(full_cycle_responses()):
         ok = run_async_local(client.run(0, True))
     if not ok:

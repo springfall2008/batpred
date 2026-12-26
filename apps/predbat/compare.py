@@ -15,9 +15,10 @@ per-tariff plan visualisations.
 
 import os
 import math
+import re
 from datetime import datetime
 from const import MINUTE_WATT
-from utils import dp0, dp2
+from utils import dp0, dp2, rate_source
 from axle import load_axle_slot
 import yaml
 import copy
@@ -26,6 +27,19 @@ import copy
 # 1. Update web UI to show a chart of historical differences
 # 2. Allow change to start/end comparison points e.g. tomorrow or today
 # 3. Consider Octopus API key to access current tariff info and switch links
+
+
+def tariff_entity_slug(tariff_id):
+    """
+    Convert a compare tariff id into the entity id fragment used to publish its sensor.
+
+    Home Assistant only accepts lowercase letters, digits and single non-repeating underscores in
+    an entity id, so any other character is folded to an underscore and leading/trailing ones are
+    dropped. An id containing a slash used to be published verbatim, which made the REST URL
+    /api/states/predbat.compare_tariff_<id> miss its route entirely and log a 404 warning on every
+    publish (GH#5133). Returns an empty string when the id has no usable characters at all.
+    """
+    return re.sub(r"[^a-z0-9]+", "_", str(tariff_id).lower()).strip("_")
 
 
 # An empty 'config:' line means no overrides; any other non-mapping value can't be applied
@@ -170,7 +184,18 @@ class Compare:
         self.currency_symbols = self.pb.currency_symbols
         self.prefix = self.pb.prefix
         self.comparisons = {}
+        # Keys of static config warnings already logged, see warn_once()
+        self.warnings_logged = set()
         self.load_yaml()
+
+    def warn_once(self, key, message):
+        """
+        Log a warning the first time only, for static config problems that would otherwise repeat on every publish cycle
+        """
+        if key in self.warnings_logged:
+            return
+        self.warnings_logged.add(key)
+        self.log(message)
 
     def fetch_config(self, tariff):
         """
@@ -222,13 +247,15 @@ class Compare:
         pb.rate_import_pre_saving = dict(live_saving.get("import_pre_saving", {}))
         pb.rate_export_pre_saving = dict(live_saving.get("export_pre_saving", {}))
 
-        # Fetch rates from Octopus Energy API
-        if "rates_import_octopus_url" in tariff:
+        # Fetch rates from Octopus Energy API, the source is picked in the same order as fetch_sensor_data() does
+        import_source = rate_source(tariff, "import")
+        export_source = rate_source(tariff, "export")
+        if import_source == "rates_import_octopus_url":
             # Fixed URL for rate import
             import_url = pb.resolve_arg("rates_import_octopus_url", tariff["rates_import_octopus_url"], indirect=False)
             pb.rate_import = pb.download_octopus_rates(import_url)
             import_replaced = True
-        elif "metric_octopus_import" in tariff:
+        elif import_source == "metric_octopus_import":
             # Octopus import rates
             entity_id = pb.resolve_arg("metric_octopus_import", tariff["metric_octopus_import"], indirect=False)
             if entity_id:
@@ -239,7 +266,15 @@ class Compare:
                 import_replaced = True
             else:
                 self.log("Warn: Compare tariff {} bad Octopus entity id {}".format(tariff.get("id", ""), entity_id))
-        elif "metric_energidataservice_import" in tariff:
+        elif import_source == "metric_spot_import":
+            # Generic spot import rates (raw_today / raw_tomorrow)
+            entity_id = pb.resolve_arg("metric_spot_import", tariff["metric_spot_import"], indirect=False)
+            if entity_id:
+                pb.rate_import = pb.fetch_spot_rates(entity_id)
+                import_replaced = True
+            else:
+                self.log("Warn: Compare tariff {} bad spot rate entity id {}".format(tariff.get("id", ""), entity_id))
+        elif import_source == "metric_energidataservice_import":
             # Energi Data Service import rates
             entity_id = pb.resolve_arg("metric_energidataservice_import", tariff["metric_energidataservice_import"], indirect=False)
             if entity_id:
@@ -247,7 +282,7 @@ class Compare:
                 import_replaced = True
             else:
                 self.log("Warn: Compare tariff {} bad Energidata entity id {}".format(tariff.get("id", ""), entity_id))
-        elif "metric_stromligning_import_today" in tariff or "metric_stromligning_import_tomorrow" in tariff:
+        elif import_source == "metric_stromligning_import_today":
             # Strømligning import rates
             entity_id_today = pb.resolve_arg("metric_stromligning_import_today", tariff.get("metric_stromligning_import_today"))
             entity_id_tomorrow = pb.resolve_arg("metric_stromligning_import_tomorrow", tariff.get("metric_stromligning_import_tomorrow"))
@@ -264,11 +299,11 @@ class Compare:
         if not import_replaced:
             pb.io_adjusted = copy.deepcopy(io_adjusted_base)
 
-        if "rates_export_octopus_url" in tariff:
+        if export_source == "rates_export_octopus_url":
             # Fixed URL for rate export
             pb.rate_export = pb.download_octopus_rates(pb.resolve_arg("rates_export_octopus_url", tariff["rates_export_octopus_url"], indirect=False))
             export_replaced = True
-        elif "metric_octopus_export" in tariff:
+        elif export_source == "metric_octopus_export":
             # Octopus export rates
             entity_id = pb.resolve_arg("metric_octopus_export", tariff["metric_octopus_export"], indirect=False)
             if entity_id:
@@ -276,7 +311,15 @@ class Compare:
                 export_replaced = True
             else:
                 self.log("Warn: Compare tariff {} bad Octopus entity id {}".format(tariff.get("id", ""), entity_id))
-        elif "metric_energidataservice_export" in tariff:
+        elif export_source == "metric_spot_export":
+            # Generic spot export rates (raw_today / raw_tomorrow)
+            entity_id = pb.resolve_arg("metric_spot_export", tariff["metric_spot_export"], indirect=False)
+            if entity_id:
+                pb.rate_export = pb.fetch_spot_rates(entity_id)
+                export_replaced = True
+            else:
+                self.log("Warn: Compare tariff {} bad spot rate entity id {}".format(tariff.get("id", ""), entity_id))
+        elif export_source == "metric_energidataservice_export":
             # Energi Data Service export rates
             entity_id = pb.resolve_arg("metric_energidataservice_export", tariff["metric_energidataservice_export"], indirect=False)
             if entity_id:
@@ -284,7 +327,7 @@ class Compare:
                 export_replaced = True
             else:
                 self.log("Warn: Compare tariff {} bad Energidata entity id {}".format(tariff.get("id", ""), entity_id))
-        elif "metric_stromligning_export_today" in tariff or "metric_stromligning_export_tomorrow" in tariff:
+        elif export_source == "metric_stromligning_export_today":
             # Strømligning export rates
             entity_id_today = pb.resolve_arg("metric_stromligning_export_today", tariff.get("metric_stromligning_export_today"))
             entity_id_tomorrow = pb.resolve_arg("metric_stromligning_export_tomorrow", tariff.get("metric_stromligning_export_tomorrow"))
@@ -719,10 +762,55 @@ class Compare:
         with open(filepath, "w") as f:
             f.write(yaml.dump(save_data, default_flow_style=False))
 
+    def prune_comparisons(self):
+        """
+        Drop stored comparison results for tariff ids that are no longer in compare_list
+
+        The results are persisted in comparisons.yaml and reloaded at startup, so without this a
+        tariff id removed or renamed in apps.yaml keeps being republished to HA forever (GH#5133).
+        A stored id that is no longer configured but publishes to the same entity as one that is
+        (re-capitalising 'Agile' to 'agile') is moved to the configured id rather than dropped:
+        run_all looks up the prior result - and the soc_start it carries forward - by the id in
+        compare_list, and so does the web Compare page, so keeping it under the old id loses both.
+        An empty compare_list, or one where no entry passes valid_compare_list() with an id usable in
+        an entity id, means compare is not configured at all rather than that every tariff was
+        removed, so nothing is dropped then.
+        """
+        # The same checked list run_all() stores results under: its ids are stripped strings, so a numeric or
+        # padded id in apps.yaml matches its stored result instead of looking like a rename of it (#5472)
+        compare_list = valid_compare_list(self.pb.get_arg("compare_list", []))
+        if not compare_list:
+            return
+
+        # An id such as '///' that reduces to an empty slug matches no real tariff; letting it into the
+        # wanted set would leave every genuine stored result looking stale and wipe the lot
+        configured_ids = [compare["id"] for compare in compare_list]
+        configured_id_by_slug = {}
+        for tariff_id in configured_ids:
+            slug = tariff_entity_slug(tariff_id)
+            if slug:
+                configured_id_by_slug.setdefault(slug, tariff_id)
+        if not configured_id_by_slug:
+            return
+
+        for tariff_id in list(self.comparisons):
+            if tariff_id in configured_ids:
+                continue
+            configured_id = configured_id_by_slug.get(tariff_entity_slug(tariff_id))
+            if configured_id is not None and configured_id not in self.comparisons:
+                self.log("Compare, tariff {} is now configured as {}, keeping its stored result".format(tariff_id, configured_id))
+                self.comparisons[configured_id] = self.comparisons.pop(tariff_id)
+            else:
+                self.log("Compare, discarding stored result for tariff {} which is no longer in compare_list".format(tariff_id))
+                del self.comparisons[tariff_id]
+
     def publish_data(self):
         """
         Publish comparison data to HA
         """
+        self.prune_comparisons()
+
+        published_slugs = {}
         for tariff_id in self.comparisons:
             result = self.get_comparison(tariff_id)
 
@@ -744,13 +832,31 @@ class Compare:
                     if item != "html":
                         attributes[item] = value
 
-                entity_id = self.prefix + ".compare_tariff_" + tariff_id
+                slug = tariff_entity_slug(tariff_id)
+                if not slug:
+                    self.warn_once("unusable:{}".format(tariff_id), "Warn: Compare, tariff id '{}' has no characters usable in an entity id, not publishing it".format(tariff_id))
+                    # Drop any entity id stored before this tariff stopped being published, otherwise the
+                    # web Compare page keeps fetching history for a sensor nothing writes to any more
+                    result.pop("entity_id", None)
+                    continue
+
+                if slug in published_slugs:
+                    # Two ids that differ only in characters the slug folds away (IGO/Prime vs IGO Prime)
+                    # would otherwise take turns overwriting one sensor, merging both tariffs into one history
+                    first_id = published_slugs[slug]
+                    message = "Warn: Compare, tariff ids '{}' and '{}' both publish to {}.compare_tariff_{}, only '{}' is published - rename one of them".format(first_id, tariff_id, self.prefix, slug, first_id)
+                    self.warn_once("collision:{}".format(slug), message)
+                    result.pop("entity_id", None)
+                    continue
+
+                entity_id = self.prefix + ".compare_tariff_" + slug
                 self.dashboard_item(
                     entity_id,
                     state=cost,
                     attributes=attributes,
                 )
                 result["entity_id"] = entity_id
+                published_slugs[slug] = tariff_id
 
     def publish_only(self):
         """
@@ -818,6 +924,8 @@ class Compare:
         if not compare_list:
             return
 
+        # Move renamed tariffs' results to their current id before the prior-SoC lookup below reads them by it
+        self.prune_comparisons()
         results = self.comparisons
 
         my_predbat = self.pb
@@ -919,8 +1027,10 @@ class Compare:
                 # Save and update comparisons as we go so it is updated in HA
                 self.select_best(compare_list, results)
                 self.comparisons = results
-                self.save_yaml()
+                # Publish before saving: publish_data prunes tariffs no longer in compare_list and stamps
+                # entity_id, so saving first would write a file that is already a run out of date (GH#5133)
                 self.publish_data()
+                self.save_yaml()
         finally:
             try:
                 # Restore config values overridden by any tariff's fetch_config() call

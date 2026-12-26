@@ -5,6 +5,10 @@ import './StatusCard.css'
 
 type StatusCardProps = {
   status: string
+  detail?: string
+  debug?: string
+  /** False when Predbat isn't running normally, null or missing when that isn't known. */
+  healthy?: boolean | null
   mode: string
   version: string
   latestVersion: string | null
@@ -13,16 +17,16 @@ type StatusCardProps = {
 
   lastUpdated: string | null
 
-  configOk: boolean
+  configErrors: number
 
   active: boolean
   readOnly: boolean
-  debugEnabled: boolean
+  statusNotify: boolean
 
   onModeChange: (value: string) => void
   onActiveChange: (value: boolean) => void
   onReadOnlyChange: (value: boolean) => void
-  onDebugChange: (value: boolean) => void
+  onStatusNotifyChange: (value: boolean) => void
   onUpdate: () => void
 }
 
@@ -73,23 +77,29 @@ function getStatusHealth(status: string) {
 
 function StatusCard({
   status,
+  detail = '',
+  debug,
+  healthy,
   mode,
   version,
   latestVersion,
   updateAvailable,
   updating,
   lastUpdated,
-  configOk,
+  configErrors,
   active,
   readOnly,
-  debugEnabled,
+  statusNotify,
   onModeChange,
   onActiveChange,
   onReadOnlyChange,
-  onDebugChange,
+  onStatusNotifyChange,
   onUpdate
 }: StatusCardProps) {
-  const statusHealth = getStatusHealth(status)
+  const reportedHealth = getStatusHealth(status)
+  // A warning or error already says what is wrong, so only a status that looks fine needs the flag.
+  const unhealthy = healthy === false && reportedHealth === 'ok'
+  const statusHealth = unhealthy ? 'error' : reportedHealth
 
   return (
     <section className="status-card">
@@ -120,11 +130,19 @@ function StatusCard({
       <div className="status-card-status-section">
         <span className="status-card-label">Status</span>
 
-        <div className="status-card-status-row">
+        <div className="status-card-status-row" title={debug || undefined}>
           <span className={`status-dot status-${statusHealth}`} />
 
-          <strong className="status-card-status">{status}</strong>
+          <strong className="status-card-status">{status}{unhealthy && ' (unhealthy)'}</strong>
+
+          {detail.trim() && <span className="status-card-status-detail">{detail.trim()}</span>}
         </div>
+
+        {unhealthy && (
+          <p className="status-card-unhealthy">
+            Predbat isn't running normally. Check <a href="./components">Components</a> and the <a href="./log">Log</a>.
+          </p>
+        )}
       </div>
 
       {/* Runtime/status information */}
@@ -154,9 +172,9 @@ function StatusCard({
         <div className="status-card-detail">
           <span>Config</span>
 
-          <strong className={configOk ? 'config-ok' : 'config-error'}>
-            {configOk ? 'OK' : 'Error'}
-          </strong>
+          {configErrors > 0
+            ? <strong className="is-error"><a href="./apps">{configErrors} {configErrors === 1 ? 'error' : 'errors'}</a></strong>
+            : <strong>OK</strong>}
         </div>
 
         {/* Last update */}
@@ -165,7 +183,6 @@ function StatusCard({
 
           <strong>{formatTimeAgo(lastUpdated)}</strong>
         </div>
-
       </div>
 
       {/* Interactive controls */}
@@ -208,22 +225,20 @@ function StatusCard({
           </label>
         </div>
 
-        {/* Debug output */}
+        {/* Phone notifications when Predbat changes state */}
         <div className="status-control-row">
           <div className="status-control-text">
-            <span className="status-control-label">Debug</span>
+            <span className="status-control-label">Status Notify</span>
 
-            <span className="status-control-description">
-              {debugEnabled ? 'Enabled' : 'Disabled'}
-            </span>
+            <span className="status-control-description">{statusNotify ? 'Enabled' : 'Disabled'}</span>
           </div>
 
           <label className="toggle-switch">
             <input
               type="checkbox"
-              aria-label="Debug"
-              checked={debugEnabled}
-              onChange={(event) => onDebugChange(event.target.checked)}
+              aria-label="Status Notify"
+              checked={statusNotify}
+              onChange={(event) => onStatusNotifyChange(event.target.checked)}
             />
             <span className="toggle-slider" />
           </label>

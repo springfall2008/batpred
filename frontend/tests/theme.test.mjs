@@ -1,18 +1,12 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { test } from 'node:test'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const source = fs.readFileSync(new URL('../src/components/theme.ts', import.meta.url), 'utf8')
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
-}).outputText
-const module = { exports: {} }
 
-vm.runInNewContext(compiled, { module, exports: module.exports })
-
-const { getNextThemePreference, readThemePreference, resolveTheme } = module.exports
+const { getNextThemePreference, readThemePreference, resolveTheme } = runTs(source)
 
 test('theme preference defaults to auto and preserves valid stored choices', () => {
   assert.equal(readThemePreference(null), 'auto')

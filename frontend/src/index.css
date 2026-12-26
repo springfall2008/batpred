@@ -76,6 +76,11 @@ html {
   min-height: 100%;
 }
 
+/* Larger text (Theme & UI > Appearance) scales every rem-sized font and space together. */
+:root[data-text-size='large'] {
+  font-size: 112.5%;
+}
+
 body {
   min-height: 100vh;
   min-height: 100dvh;
@@ -104,7 +109,8 @@ body {
     scroll-behavior: auto !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    /* Not 0.01ms: that starts a transition on every element, and a large plan then freezes for seconds when its rows change */
+    transition-duration: 0s !important;
   }
 }
 
@@ -155,4 +161,45 @@ main {
   height: 100%;
   border-radius: inherit;
   transition: width 0.3s ease;
+}
+
+/*
+ * High-contrast modes (forced colours) drop background colours, which are all that show
+ * a switch's state or the selected button, so redraw them in the system's own colours.
+ */
+@media (forced-colors: active) {
+  .toggle-slider,
+  .config-switch i,
+  .theme-switch input {
+    border: 1px solid ButtonText !important;
+  }
+
+  .toggle-slider::before,
+  .config-switch i::after,
+  .theme-switch input::after {
+    background: ButtonText !important;
+  }
+
+  .toggle-switch input:checked + .toggle-slider,
+  .config-switch input:checked + i,
+  .theme-switch input:checked,
+  [aria-pressed='true'],
+  [aria-current='page'] {
+    forced-color-adjust: none;
+    outline-color: CanvasText !important;
+    background: Highlight !important;
+    color: HighlightText !important;
+  }
+
+  [aria-pressed='true'] *,
+  [aria-current='page'] * {
+    background: transparent !important;
+    color: inherit !important;
+  }
+
+  .toggle-switch input:checked + .toggle-slider::before,
+  .config-switch input:checked + i::after,
+  .theme-switch input:checked::after {
+    background: HighlightText !important;
+  }
 }
