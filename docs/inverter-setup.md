@@ -230,7 +230,7 @@ Users running an EMS with two AC-coupled inverters have found it more reliable t
 Predbat uses its built-in GivEnergy EMS inverter type (`GEE`) and controls the plant through the EMS charge and export slot 1, keeping the EMS discharge slot 1 open all day. The EMS reports battery power, PV, load and grid for the whole plant, while battery SoC, size, reserve and charge/discharge rate come from each inverter.
 Thanks @njhcarroll for this configuration, and @andrewmusty and @markbw999 for the earlier GivTCP work on EMS local control.
 
-- Install GE Local version 1.3.34 or later from the [Marketplace](install.md#hacs-and-the-marketplace) (or from HACS on Home Assistant 2026.10 or older), and configure it for your EMS
+- Install GE Local version 1.4.7 or later from the [Marketplace](install.md#hacs-and-the-marketplace) (or from HACS on Home Assistant 2026.10 or older), and configure it for your EMS
 - Confirm that the EMS and both inverters show their sensors, and the EMS shows its charge, export and discharge slot controls
 - Copy the template [givenergy_local_ems.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/givenergy_local_ems.yaml) over your `apps.yaml`. The template is for an EMS with two inverters; for a single inverter set `num_inverters: 1` and delete the second entry of every list
 - At the top of `apps.yaml`, set:

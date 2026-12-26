@@ -1,6 +1,6 @@
 # Predbat config for a GivEnergy EMS controlling two AC-coupled (or hybrid)
 # inverters, read and controlled locally through the GE Local integration
-# (https://github.com/dewet22/givenergy-hass, version 1.3.34 or later).
+# (https://github.com/dewet22/givenergy-hass, version 1.4.7 or later).
 #
 # GE Local talks Modbus TCP straight to the EMS and the inverters, with no
 # GivTCP, MQTT broker or GivEnergy cloud involved. Predbat controls the plant
