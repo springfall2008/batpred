@@ -17,7 +17,7 @@ from datetime import timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from car_cancel import CAR_CANCEL_MAX_SLOTS, CAR_CANCEL_PENALTY_MARGIN, CancelSlot, build_car_cancel_table, cancellable_slots, cancelled_mask, cancelled_windows, step_reverted
+from car_cancel import CAR_CANCEL_MAX_SLOTS, CAR_CANCEL_PENALTY_MARGIN, NO_DISPATCH_REVERT_RATE, CancelSlot, build_car_cancel_table, cancellable_slots, cancelled_mask, cancelled_windows, step_reverted
 from const import EXPORT_MODE_FREEZE, EXPORT_MODE_IDLE, EXPORT_MODE_TARGET, PV_SCENARIO_NOMINAL, PV_SCENARIO_PV10
 from prediction import Prediction
 from utils import export_mode_of, pack_export_limit, parse_car_plan_windows
@@ -670,7 +670,8 @@ def test_revert_inside_offpeak(my_predbat):
         my_predbat.car_charging_slots = [[_car(1440, 1470)]]
         _dispatch_rates(my_predbat, 1440, 1470)
         result, table = _predict(my_predbat, [{"start": 1440, "end": 1470}])
-        assert table.revert_rate[(1440 - MINUTES_NOW) // 5] == -1.0
+        assert table.revert_rate[(1440 - MINUTES_NOW) // 5] == NO_DISPATCH_REVERT_RATE
+        assert not step_reverted(table, (1440 - MINUTES_NOW) // 5, 1)
         _assert_close("cost", result[0], _hand_cost(23.5, 0.5))
 
 
@@ -716,7 +717,7 @@ def test_revert_window_billing(my_predbat):
         my_predbat.car_charging_slots = [[_car(1080, 1110)]]
         _dispatch_rates(my_predbat, 1080, 1110)
         result, table = _predict(my_predbat, [{"start": 1080, "end": 1110}])
-        assert all(rate == -1.0 for rate in table.revert_rate)
+        assert all(rate == NO_DISPATCH_REVERT_RATE for rate in table.revert_rate)
         _assert_close("cost", result[0], _hand_cost(23.5, 0.5))
         _assert_close("metric_keep", result[8], CAR_KWH * PENALTY)
 

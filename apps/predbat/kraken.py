@@ -1596,6 +1596,11 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
             device["completed_dispatches"] = self._merge_completed_dispatches(device.get("completed_dispatches", []), new_completed)
         return fetched
 
+    def dispatch_sensor_id(self, device_id):
+        """Return the entity used to publish a SmartFlex device's dispatches."""
+        suffix = self._device_index_suffix(device_id)
+        return self.get_entity_name("binary_sensor", "intelligent_dispatch_" + suffix if suffix else "intelligent_dispatch")
+
     def _publish_dispatch_sensors(self):
         """Publish an intelligent_dispatch binary_sensor per device and wire octopus_intelligent_slot.
 
@@ -1609,9 +1614,7 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         now = datetime.now(timezone.utc)
         slot_list = []
         for device_id, device in self.intelligent_devices.items():
-            index_suffix = self._device_index_suffix(device_id)
-            suffix = "intelligent_dispatch_" + index_suffix if index_suffix else "intelligent_dispatch"
-            entity = self.get_entity_name("binary_sensor", suffix)
+            entity = self.dispatch_sensor_id(device_id)
             slot_list.append(entity)
 
             active = False

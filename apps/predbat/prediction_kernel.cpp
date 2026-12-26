@@ -102,7 +102,8 @@
 // Parity 29: the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
 // Parity 30: with export-on-charge off, each active export clips charge windows out to whole plan slots, so no
 // slot both charges and exports (#6553).
-#define PK_PARITY_REVISION 30
+// Parity 34: a cancelled dispatch can revert to a negative price. Only a non-finite value means no reversion (#6775).
+#define PK_PARITY_REVISION 34
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -339,7 +340,7 @@ struct PkContext {
     const int32_t *cancel_slot_flat;          // num_cars * n_steps: the slot j in_car_slot() picks for that car and step, or -1
     const uint64_t *cancel_need_mask;         // per step: the cancellable dispatches covering it (rounded out to half hours)
     const int32_t *cancel_trusted;            // per step: 1 when a dispatch that cannot be cancelled covers it
-    const double *cancel_revert_rate;         // per step: the rate a cancelled dispatch reverts to, or negative when it cannot
+    const double *cancel_revert_rate;         // per step: the rate a cancelled dispatch reverts to, or non-finite when it cannot
     double cancel_penalty_rate;               // what each cancelled kWh costs to buy back (car_cancel.py CarCancelTable.penalty_rate)
     double cancel_floor_kw[PK_CANCEL_MAX_SLOTS]; // slot j's car charge rate: a cancelled step is charged on at least this
 
@@ -1137,9 +1138,9 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
         bool dispatch_gone = c->io_flag[k] && is_pv10 && minute > 30;
         double dispatch_risk = 0.0;
         // car_cancel.step_reverted(): the step can revert, nothing trusted covers it, and every dispatch covering it is cancelled
-        const bool cancel_reverted = car_cancel && c->cancel_revert_rate[k] >= 0 && !c->cancel_trusted[k] && c->cancel_need_mask[k] != 0 && (c->cancel_need_mask[k] & ~cancel_mask) == 0;
+        const bool cancel_reverted = car_cancel && std::isfinite(c->cancel_revert_rate[k]) && !c->cancel_trusted[k] && c->cancel_need_mask[k] != 0 && (c->cancel_need_mask[k] & ~cancel_mask) == 0;
         if (cancel_reverted) {
-            // Every dispatch here is cancelled, so the half hour is billed at peak, and it is no longer a dispatch that can go away
+            // Every dispatch here is cancelled. Use the replacement price and drop the dispatch risk.
             import_rate = c->cancel_revert_rate[k];
             dispatch_rate = import_rate;
             dispatch_gone = false;

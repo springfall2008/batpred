@@ -1728,6 +1728,35 @@ class Fetch:
 
         return rate_data
 
+    def is_native_edf_dispatch_tariff(self, import_entity):
+        """Identify EDF's own tariff and dispatch sensors on the same Kraken account."""
+        kraken = self.components.get_component("kraken") if self.components else None
+        if not kraken or getattr(kraken, "provider", None) != "edf" or import_entity != kraken.get_entity_name("sensor", "import_rates"):
+            return False
+        entities = self.get_arg("octopus_intelligent_slot", None, indirect=False)
+        entities = entities if isinstance(entities, list) else [entities]
+        planned = self.get_arg("octopus_intelligent_planned_slot", None, indirect=False)
+        planned = planned if isinstance(planned, list) else [planned]
+        known = {kraken.dispatch_sensor_id(device_id) for device_id in kraken.intelligent_devices}
+        # A separate planned-slot sensor or service can supply dispatches from a different source.
+        selected = entities[: self.num_cars]
+        for car_n, entity in enumerate(selected):
+            if self.car_planned_slot_entity(planned, car_n, entity) or (entity and (not isinstance(entity, str) or entity not in known)):
+                return False
+        return any(selected) and "octopus_intelligent_slot_action_config" not in self.args
+
+    def apply_edf_dispatch_increments(self, rates, overrides):
+        """Keep additive overrides on the price a cancelled EDF dispatch restores."""
+        tariff = self.edf_dispatch_base_rates
+        if tariff is None or "increment" not in self.rate_import_replicated.values():
+            return
+        # Apply the same rules in the same order to the underlying tariff. The final
+        # increment may itself follow a fixed price, which must survive cancellation.
+        minutes = {m for m, tag in self.rate_import_replicated.items() if tag == "increment" and self.io_adjusted.get(m) and m in tariff}
+        if minutes:
+            updated = self.override_session_rates(rates, tariff, minutes, overrides, "rates_import_override", self.manual_import_rates, True)
+            self.edf_dispatch_base_rates = PackedRates.pack({**tariff, **updated})
+
     def fetch_import_rates(self, band_out=None):
         """
         Fetch the import rates from whichever rate source is configured.
@@ -1739,6 +1768,7 @@ class Fetch:
         :return: dict of import rates keyed by minutes from midnight_utc, empty if there are none
         """
         import_rates = {}
+        self.edf_dispatch_base_rates = None
         source = rate_source(self.args, "import")
 
         if source == "rates_import_octopus_url":
@@ -1752,6 +1782,10 @@ class Fetch:
                 self.spot_rates_warn_once("both:import", "Warn: Both metric_octopus_import and metric_spot_import are set in apps.yaml, metric_octopus_import is used and metric_spot_import is ignored")
             entity_id = self.get_arg("metric_octopus_import", None, indirect=False)
             import_rates = self.fetch_octopus_rates(entity_id, adjust_key="is_intelligent_adjusted", spot_arg="metric_spot_import", band_out=band_out)
+            if import_rates and not any(self.io_adjusted.values()) and self.is_native_edf_dispatch_tariff(entity_id):
+                # Kraken publishes its tariff and dispatches separately. Capture only supplied
+                # tariff minutes before replication, dispatch overlays and other adjustments.
+                self.edf_dispatch_base_rates = PackedRates.pack_copy(import_rates)
             if not import_rates:
                 self.log("Error: metric_octopus_import is not set correctly in apps.yaml, or no energy rates can be read")
                 self.record_status(message="Error: metric_octopus_import not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
@@ -2146,9 +2180,9 @@ class Fetch:
             # Compare.apply_axle_sessions() repeats the Axle part of this sequence for a compared tariff's own
             # rates (#4042) - keep the two in step.
             self.rate_import_saving_minutes = {minute for minute, tag in self.rate_import_replicated.items() if tag == "saving"}
-            import_rates, self.rate_import_pre_saving = self.apply_rate_overrides(
-                import_rates, self.rate_import_pre_saving, self.rate_import_saving_minutes, self.get_arg("rates_import_override", [], indirect=False), "rates_import_override", self.manual_import_rates, True, self.rate_import_replicated
-            )
+            overrides = self.get_arg("rates_import_override", [], indirect=False)
+            import_rates, self.rate_import_pre_saving = self.apply_rate_overrides(import_rates, self.rate_import_pre_saving, self.rate_import_saving_minutes, overrides, "rates_import_override", self.manual_import_rates, True, self.rate_import_replicated)
+            self.apply_edf_dispatch_increments(import_rates, overrides)
             self.rate_scan(import_rates, print=True)
         else:
             self.rate_import_no_io = {}
