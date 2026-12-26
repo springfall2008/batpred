@@ -874,6 +874,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.iboost_smart_min_length = 30
         self.iboost_on_export = False
         self.iboost_prevent_discharge = False
+        self.iboost_holiday_pause = False
+        # First minute, counted from midnight today, at which iBoost may run: 0 unless the holiday pause is in force
+        self.iboost_start_minute = 0
         self.iboost_smart_threshold = 0
         self.iboost_rate_threshold = 9999
         self.iboost_rate_threshold_export = 9999

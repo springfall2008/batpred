@@ -50,6 +50,12 @@ KERNEL_ABI_VERSION = 18
 # Parity 30: with export-on-charge off, active exports clip charge windows out to whole plan slots (#6553).
 KERNEL_PARITY_REVISION = 30
 
+# A holiday pause of iBoost reaches the kernel through inputs it already has, not a field of its own. The kernel
+# uses the gas rate only to decide whether iBoost may run, when the import or export rate is not above it, so
+# a rate below any tariff stops iBoost at a step and one above any tariff lets it run.
+IBOOST_GAS_RATE_BLOCK = -1.0e9
+IBOOST_GAS_RATE_ALLOW = 1.0e9
+
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
 
@@ -724,6 +730,15 @@ def kernel_context_free(handle):
         KERNEL_LIB.pk_context_free(handle)
 
 
+def iboost_pause_sets_gas_rate(pred, minutes_now):
+    """Whether a holiday pause of iBoost has to turn the kernel's gas comparison on (see IBOOST_GAS_RATE_BLOCK).
+
+    True while a pause is in force and no gas comparison is configured, so the comparison is there only for
+    the pause and every step after it has to pass.
+    """
+    return pred.iboost_start_minute > minutes_now and not (pred.rate_gas and (pred.iboost_gas or pred.iboost_gas_export))
+
+
 def build_static_context_arrays(pred, n_steps, minutes_now, num_cars):
     """Build the per-step context arrays that do not depend on the load forecast.
 
@@ -751,6 +766,7 @@ def build_static_context_arrays(pred, n_steps, minutes_now, num_cars):
     carbon = []
     gas_rate = []
     iboost_plan_load = []
+    pause_sets_gas_rate = iboost_pause_sets_gas_rate(pred, minutes_now)
     car_load_flat = [0.0] * (num_cars * n_steps)
     car_rate_flat = [0.0] * (num_cars * n_steps)
     # The battery ceiling curves are a pure function of the temperature at that step (Prediction.rate_curves, memoised
@@ -784,9 +800,17 @@ def build_static_context_arrays(pred, n_steps, minutes_now, num_cars):
         charge_curve_row.append(step_rows[0])
         discharge_curve_row.append(step_rows[1])
         carbon.append(pred.carbon_intensity.get(minute, 0) if pred.carbon_intensity else 0)
-        # Gas rate pre-scaled by iboost_gas_scale - mirrors prediction.py:719/725
-        gas_rate.append((pred.rate_gas.get(minute_absolute, 99) * pred.iboost_gas_scale) if pred.rate_gas else 0)
-        iboost_plan_load.append(in_iboost_slot(minute_absolute, pred.iboost_plan) if pred.iboost_plan else 0)
+        # Holiday pause - mirrors iboost_paused in prediction.py run_prediction(): the gas rate stops the charging
+        # and solar modes, and a planned slot has no load
+        iboost_paused = minute_absolute < pred.iboost_start_minute
+        if iboost_paused:
+            gas_rate.append(IBOOST_GAS_RATE_BLOCK)
+        elif pause_sets_gas_rate:
+            gas_rate.append(IBOOST_GAS_RATE_ALLOW)
+        else:
+            # Gas rate pre-scaled by iboost_gas_scale - mirrors prediction.py:719/725
+            gas_rate.append((pred.rate_gas.get(minute_absolute, 99) * pred.iboost_gas_scale) if pred.rate_gas else 0)
+        iboost_plan_load.append(in_iboost_slot(minute_absolute, pred.iboost_plan) if pred.iboost_plan and not iboost_paused else 0)
         if num_cars > 0:
             car_load, car_rate_slot = in_car_slot(minute_absolute, num_cars, pred.car_charging_slots)
             for car_n in range(num_cars):
@@ -932,12 +956,13 @@ def create_kernel_context(pred, static_cache=None):
         ctx.iboost_enable = 1 if pred.iboost_enable else 0
         ctx.iboost_solar = 1 if pred.iboost_solar else 0
         ctx.iboost_solar_excess = 1 if pred.iboost_solar_excess else 0
-        ctx.iboost_gas = 1 if pred.iboost_gas else 0
+        pause_sets_gas_rate = iboost_pause_sets_gas_rate(pred, minutes_now)
+        ctx.iboost_gas = 1 if pred.iboost_gas or pause_sets_gas_rate else 0
         ctx.iboost_gas_export = 1 if pred.iboost_gas_export else 0
         ctx.iboost_charging = 1 if pred.iboost_charging else 0
         ctx.iboost_prevent_discharge = 1 if pred.iboost_prevent_discharge else 0
         ctx.iboost_on_export = 1 if pred.iboost_on_export else 0
-        ctx.has_rate_gas = 1 if pred.rate_gas else 0
+        ctx.has_rate_gas = 1 if pred.rate_gas or pause_sets_gas_rate else 0
         ctx.has_iboost_plan = 1 if pred.iboost_plan else 0
         ctx.export_charge_slot_minutes = pred.export_charge_slot_minutes
 

@@ -5785,6 +5785,14 @@ class Fetch:
         self.iboost_today = self.get_arg("iboost_today")
         self.iboost_value_scaling = self.get_arg("iboost_value_scaling")
         self.iboost_energy_subtract = self.get_arg("iboost_energy_subtract")
+        # Holiday pause: iBoost may not run before iboost_start_minute, counted from midnight today. holiday_days_left
+        # counts whole days remaining including today, so this is the midnight that ends the holiday - the day boundary
+        # the load forecast uses (slot_holiday), read from the same value so that both agree in every run, including
+        # the first one after midnight which still holds the previous day's count
+        self.iboost_holiday_pause = self.get_arg("iboost_holiday_pause")
+        self.iboost_start_minute = int(math.ceil(max(self.holiday_days_left, 0))) * 24 * 60 if self.iboost_holiday_pause else 0
+        if self.iboost_enable and self.iboost_start_minute > 0:
+            self.log("iBoost is paused by holiday mode for the next {} day(s) including today, days after that are planned as normal".format(self.iboost_start_minute // (24 * 60)))
         self.iboost_next = self.iboost_today
         self.iboost_running = False
         self.iboost_running_solar = False
