@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react'
 
+import PlanBillingSummary from '../components/PlanBillingSummary'
 import PlanSummary from '../components/PlanSummary'
 import PlanTable from '../components/PlanTable'
 import PlanVisual from '../components/PlanVisual'
 import PlanIconKey from '../components/PlanIconKey'
 
 import type { Plan, PlanOverrides } from '../types/plan'
-import { selectPlanView, shouldShowPlanDebug, type PlanView } from '../utils/plan'
+import { EMPTY_OVERRIDES, selectPlanView, shouldShowPlanDebug, type PlanView } from '../utils/plan'
+
+import { useDebugSnapshots } from '../hooks/useDebugSnapshots'
 
 import './PlanPage.css'
 
@@ -22,18 +25,6 @@ type PlanPageProps = {
   baseline: Plan | null
   overrides: PlanOverrides
   onOverrideSubmitted: () => void
-}
-
-const EMPTY_OVERRIDES: PlanOverrides = {
-  manual_charge_times: [],
-  manual_export_times: [],
-  manual_freeze_charge_times: [],
-  manual_freeze_export_times: [],
-  manual_demand_times: [],
-  manual_import_rates: [],
-  manual_export_rates: [],
-  manual_load_adjust: [],
-  manual_soc: []
 }
 
 // The dot is hidden from screen readers, which read the event names instead; the title is for mouse users
@@ -61,6 +52,7 @@ export default function PlanPage({
   onOverrideSubmitted
 }: PlanPageProps) {
   const [view, setView] = useState<PlanView>('plan')
+  const debugSnapshots = useDebugSnapshots(view === 'yesterday')
   const [historyDay, setHistoryDay] = useState('yesterday')
   const [olderPlan, setOlderPlan] = useState<{ day: string; plan: Plan } | null>(null)
   const [historyStatus, setHistoryStatus] = useState<'loading' | 'error' | null>(null)
@@ -154,6 +146,8 @@ export default function PlanPage({
         <>
           <PlanVisual plan={selectedPlan} socBoundaries={socBoundaries} />
 
+          {view === 'yesterday' && <PlanBillingSummary plan={selectedPlan} />}
+
           <PlanTable
             plan={selectedPlan}
             overrides={historical ? EMPTY_OVERRIDES : overrides}
@@ -161,6 +155,7 @@ export default function PlanPage({
             readOnly={historical}
             onOverrideSubmitted={onOverrideSubmitted}
             socBoundaries={socBoundaries}
+            debugSnapshots={view === 'yesterday' ? debugSnapshots : undefined}
           />
         </>
       ) : (

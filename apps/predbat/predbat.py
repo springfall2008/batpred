@@ -27,9 +27,10 @@ import gc
 import random
 import time
 import threading
+from utils import default_blas_threads  # utils must not import NumPy: see OPENBLAS_THREAD_TIMEOUT below
 
 # Master version, must be updated for a release
-THIS_VERSION = "v10.0.5"
+THIS_VERSION = "v10.1.0"
 THIS_VERSION_DISPLAY = THIS_VERSION
 
 # from memory_profiler import profile
@@ -44,9 +45,11 @@ IS_COMPILED = getattr(sys, "frozen", False)
 # anything imports NumPy (only components that need it do, lazily); a value already in the environment is kept
 _OPENBLAS_TIMEOUT_PRESET = "OPENBLAS_THREAD_TIMEOUT" in os.environ
 os.environ.setdefault("OPENBLAS_THREAD_TIMEOUT", "4")
+# How many threads the BLAS may use is read at the same moment, before apps.yaml is, so its threads setting can't apply
+default_blas_threads(os.environ)
 if not _OPENBLAS_TIMEOUT_PRESET and "numpy" in sys.modules:
     # Something imported NumPy first (a new import above "import predbat" in an entry point, say), so this cannot apply
-    print("Warn: NumPy was loaded before predbat.py set OPENBLAS_THREAD_TIMEOUT, so OpenBLAS's idle threads will keep spinning")
+    print("Warn: NumPy was loaded before predbat.py set OPENBLAS_THREAD_TIMEOUT, so OpenBLAS's idle threads will keep spinning and it may use every core")
 
 import hass as hass
 import pytz
@@ -90,6 +93,9 @@ from const import (
     INVERTER_TEST,
     CONFIG_ROOTS,
     CONFIG_REFRESH_PERIOD,
+    VALIDATE_CONFIG_SLOW_RETRY_MINUTES,
+    VALIDATE_CONFIG_SLOW_RETRY_COUNT,
+    VALIDATE_CONFIG_HOURLY_RETRY_MINUTES,
     INVERTER_QUICK_UPDATE_SECONDS,
     DEBUG_ENABLE_MAX_HOURS,
 )
@@ -126,6 +132,7 @@ from plan import Plan
 from fetch import Fetch, LoadSourceMissing
 from output import Output
 from additional_load import AdditionalLoad
+from heating_load import HeatingLoad
 from userinterface import UserInterface
 from compare import Compare
 from plugin_system import PluginSystem
@@ -141,7 +148,7 @@ EXECUTION_STATE_MAX_AGE_MINUTES = 30
 EXECUTION_STATE_MAX_FUTURE_MINUTES = 5
 
 
-class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, Marginal, Execute, Output, AdditionalLoad, UserInterface, GitHub):
+class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, Marginal, Execute, Output, AdditionalLoad, HeatingLoad, UserInterface, GitHub):
     """Main PredBat orchestrator combining all subsystems via multiple inheritance.
 
     Inherits from Hass (HA interface), Octopus (rate loading), Energidataservice, Stromligning,
@@ -373,8 +380,11 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.arg_warnings = {}
         self.validate_config_retries_remaining = 0
         self.validate_config_next_retry_time = None
+        self.validate_config_slow_retries_done = 0
         self.ha_interface = None
         self.num_cars = 0
+        # When the car plan was last published (the cycle's start), for a charger whose car number has just changed
+        self.car_plan_published = None
         # Set from apps.yaml by get_car_charging_planned(); defaults here so the web UI can read them before the first fetch
         self.car_charging_planned_response = list(CAR_CHARGING_PLANNED_RESPONSE)
         self.car_charging_now_response = list(CAR_CHARGING_NOW_RESPONSE)
@@ -399,6 +409,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.watch_list = []
         self.restart_active = False
         self.clock_skew_warn_time = {}  # Per-inverter time the moderate clock-skew warning was last logged, so it repeats hourly rather than every cycle
+        self.ems_discharge_slot_hold = {}  # EMS discharge slot entity -> when a reset that did not land may be tried again
         self.control_ledger = ControlLedger()
         self.control_ledger_restored = False
         self.control_monitor = ControlMonitor()
@@ -515,6 +526,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.low_rates_tariff = []
         self.high_export_rates = []
         self.high_export_rates_tariff = []
+        self.export_blocked_minutes = set()
         self.cost_today_sofar = 0
         self.carbon_today_sofar = 0
         self.octopus_free_slots = []
@@ -610,7 +622,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # One replan may take a same-cost plan once a run becomes boosted (should_replace_plan)
         self.io_confirmed_tiebreak = False
         # The next replan takes the new plan over the incumbent, set when a dispatch is cancelled (dynamic_load_car_check)
+        # or the supplier withdraws one the plan charges in (io_dispatch_withdrawn_update)
         self.plan_replace_forced = False
+        # Last cycle's dispatch minutes and the midnight they count from (io_dispatch_withdrawn_update)
+        self.io_dispatch_minutes_prev = None
         # Target % of the charge running when the planner started, kept by optimise_charge_limit (calculate_plan)
         self.charge_keep_target = None
         # Repeated Intelligent slot lists are logged briefly between full logs (rate_add_io_slots)
@@ -765,6 +780,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.balance_counts = {}
         self.balance_restored = False
         self.load_inday_adjustment = 1.0
+        self.load_inday_carry = 0.0
+        self.heating_reset()
         self.holiday_load_scaling = 0.7
         self.set_read_only = True
         self.set_read_only_axle = False
@@ -820,6 +837,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.rate_import_pre_saving = {}
         self.rate_export = {}
         self.rate_export_replicated = {}
+        # minute -> (low, high) price range from the rate sources, on the minutes it still applies to (rate_band.py)
+        self.rate_import_band = {}
+        self.rate_export_band = {}
         self.rate_export_saving_minutes = set()
         self.rate_export_pre_saving = {}
         self.rate_slots = []
@@ -827,6 +847,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.low_rates_tariff = []
         self.high_export_rates = []
         self.high_export_rates_tariff = []
+        self.export_blocked_minutes = set()
         self.axle_sessions = []
         self.cost_today_sofar = 0
         self.carbon_today_sofar = 0
@@ -874,6 +895,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.low_rates_tariff = []
         self.high_export_rates = []
         self.high_export_rates_tariff = []
+        self.export_blocked_minutes = set()
         self.octopus_slots = [[] for _ in range(8)]
         self.octopus_smart_control_off_logged = {}
         self.cost_today_sofar = 0
@@ -1582,6 +1604,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         recompute = False
         self.reset_run_status()
 
+        # Until fetch_sensor_data starts, both dispatches and car slots belong to the old clock.
+        self.octopus_slots_planned = None
         self.update_time(now=plan_at)
         self.save_current_config()
 
@@ -2549,6 +2573,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         sensor not populated yet) clears its own error status without needing a manual restart -
         see #4379. A clean validation cancels any retry sequence already in progress.
         """
+        self.validate_config_slow_retries_done = 0
         if errors:
             retries = int(self.get_arg("validate_config_retries", 2))
             if retries > 0:
@@ -2562,29 +2587,49 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             self.validate_config_retries_remaining = 0
             self.validate_config_next_retry_time = None
 
+    def validate_config_slow_retry_minutes(self):
+        """
+        Minutes until the next slow re-check once the quick retries are used up: every 15 minutes for the first hour, then hourly (#6881).
+        """
+        if self.validate_config_slow_retries_done < VALIDATE_CONFIG_SLOW_RETRY_COUNT:
+            return VALIDATE_CONFIG_SLOW_RETRY_MINUTES
+        return VALIDATE_CONFIG_HOURLY_RETRY_MINUTES
+
     def validate_config_check_retry(self):
         """
         Called every 15 seconds from update_time_loop(). Re-runs validate_config() if a retry is
         due, only while a retry sequence is armed (i.e. only following an actual validation
         failure - see #4379) - a no-op the rest of the time.
+
+        The armed sequence is validate_config_retries quick retries, validate_config_retry_minutes
+        apart. If errors remain once they are used up, it carries on at a slower pace - every 15
+        minutes for the first hour, then hourly - until validation passes, so a sensor that comes
+        back hours later still clears its own warning (#6881).
         """
-        if self.validate_config_retries_remaining <= 0:
-            return
         if self.validate_config_next_retry_time is None or self.now_utc < self.validate_config_next_retry_time:
             return
 
-        self.validate_config_retries_remaining -= 1
+        quick_retry = self.validate_config_retries_remaining > 0
+        if quick_retry:
+            self.validate_config_retries_remaining -= 1
+        else:
+            self.validate_config_slow_retries_done += 1
+
         errors = self.validate_config()
         if errors == 0:
             self.log("Info: Config validation retry succeeded, previous errors have now cleared")
             self.validate_config_retries_remaining = 0
             self.validate_config_next_retry_time = None
-        elif self.validate_config_retries_remaining <= 0:
-            self.log("Warn: Config validation still failing after all retries, giving up until the next restart or config change")
-            self.validate_config_next_retry_time = None
-        else:
+            self.validate_config_slow_retries_done = 0
+        elif self.validate_config_retries_remaining > 0:
             retry_minutes = self.get_arg("validate_config_retry_minutes", 1)
             self.validate_config_next_retry_time = self.now_utc + timedelta(minutes=retry_minutes)
+        else:
+            if quick_retry:
+                self.log(
+                    "Warn: Config validation still failing after all retries, will re-check every {} minutes for the first hour and then every {} minutes until it passes".format(VALIDATE_CONFIG_SLOW_RETRY_MINUTES, VALIDATE_CONFIG_HOURLY_RETRY_MINUTES)
+                )
+            self.validate_config_next_retry_time = self.now_utc + timedelta(minutes=self.validate_config_slow_retry_minutes())
 
     def is_running(self):
         """
@@ -2668,6 +2713,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         auto-configuration. Headless hosts can disable timer-based validation retries and use
         the returned validation result. Plan restoration stays explicit, after host policy.
         """
+        # Before the settings are registered, as the car ones are offered only when there is a car
+        self.count_wired_car()
         self.load_user_config(quiet=quiet, register=True)
         if before_validate is not None:
             before_validate(self)

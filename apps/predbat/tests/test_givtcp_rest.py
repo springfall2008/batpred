@@ -15,7 +15,7 @@ GivTCP, and an InverterRestState to hold the snapshot - the same stand-in GivTCP
 import copy
 from datetime import datetime, timezone
 
-from givtcp_rest import GivTCPRest, InverterRestState
+from givtcp_rest import GivTCPRest, InverterRestState, write_accepted
 from tests.test_infra import run_async
 from const import INVERTER_MAX_RETRY_REST, INVERTER_REST_TIMEOUT
 
@@ -50,6 +50,18 @@ class _Response:
     """Stand-in for the response a POST returns; only its truthiness is used."""
 
     status_code = 200
+
+
+class _JsonResponse:
+    """Stand-in for a response with a JSON body, as GivTCP's write handlers answer."""
+
+    def __init__(self, body, status_code=200):
+        self.body = body
+        self.status_code = status_code
+
+    def json(self):
+        """The body as parsed JSON."""
+        return self.body
 
 
 def _blob(control=None, timeslots=None, raw=None):
@@ -141,6 +153,17 @@ WRITE_CASES = {
     "set_charge_slot1": (lambda c: c.set_charge_slot1("01:00:00", "02:00:00"), "/setChargeSlot1", {"start": "01:00", "finish": "02:00"}, {"timeslots": {"Charge_start_time_slot_1": "01:00:00", "Charge_end_time_slot_1": "02:00:00"}}, 0),
     "set_discharge_slot1": (lambda c: c.set_discharge_slot1("01:00:00", "02:00:00"), "/setDischargeSlot1", {"start": "01:00", "finish": "02:00"}, {"timeslots": {"Discharge_start_time_slot_1": "01:00:00", "Discharge_end_time_slot_1": "02:00:00"}}, 0),
     "set_discharge_target": (lambda c: c.set_discharge_target(20), "/setDischargeTarget", {"dischargeToPercent": 20, "slot": 1}, {"control": {"Discharge_Target_SOC_1": 20}}, 1),
+    # A GivEnergy EMS (#6497): GivTCP routes the slot 1 writes to the EMS's own slots, which it reports under these keys
+    "set_ems_charge_slot1": (lambda c: c.set_ems_charge_slot1("01:00:00", "02:00:00"), "/setChargeSlot1", {"start": "01:00", "finish": "02:00"}, {"timeslots": {"EMS_Charge_start_time_slot_1": "01:00:00", "EMS_Charge_end_time_slot_1": "02:00:00"}}, 0),
+    "set_ems_export_slot1": (lambda c: c.set_ems_export_slot1("01:00:00", "02:00:00"), "/setExportSlot1", {"start": "01:00", "finish": "02:00"}, {"timeslots": {"Export_start_time_slot_1": "01:00:00", "Export_end_time_slot_1": "02:00:00"}}, 0),
+    # Sent without a dischargeToPercent, which would change the slot's target, the EMS's reserve
+    "set_ems_discharge_slot1": (lambda c: c.set_ems_discharge_slot1("00:00:00", "23:59:00"), "/setDischargeSlot1", {"start": "00:00", "finish": "23:59"}, {"timeslots": {"EMS_Discharge_start_time_slot_1": "00:00:00", "EMS_Discharge_end_time_slot_1": "23:59:00"}}, 0),
+    # Turning off a slot Predbat does not use, one of each kind; the times only again, so its target is left as it was
+    "clear_ems_slot charge": (lambda c: c.clear_ems_slot("charge", 2), "/setChargeSlot2", {"start": "00:00", "finish": "00:00"}, {"timeslots": {"EMS_Charge_start_time_slot_2": "00:00:00", "EMS_Charge_end_time_slot_2": "00:00:00"}}, 0),
+    "clear_ems_slot discharge": (lambda c: c.clear_ems_slot("discharge", 3), "/setDischargeSlot3", {"start": "00:00", "finish": "00:00"}, {"timeslots": {"EMS_Discharge_start_time_slot_3": "00:00:00", "EMS_Discharge_end_time_slot_3": "00:00:00"}}, 0),
+    "clear_ems_slot export": (lambda c: c.clear_ems_slot("export", 2), "/setExportSlot2", {"start": "00:00", "finish": "00:00"}, {"timeslots": {"Export_start_time_slot_2": "00:00:00", "Export_end_time_slot_2": "00:00:00"}}, 0),
+    # The EMS's reserve is its discharge slot 1 target, which /setDischargeTarget writes and GivTCP caches under this key
+    "set_ems_discharge_target": (lambda c: c.set_ems_discharge_target(20), "/setDischargeTarget", {"dischargeToPercent": 20, "slot": 1}, {"control": {"EMS_Discharge_Target_SOC_1": 20}}, 1),
 }
 
 
@@ -459,8 +482,45 @@ def test_export_target_prefers_control_over_a_stale_raw(my_predbat=None):
         print("ERROR: an unreadable target was treated as a successful write")
         failed = True
 
+    # GivTCP writes an EMS's discharge target from 3.6.12, compared numerically, not as text
+    for version, writable in (("3.6.12", True), ("3.7.0", True), ("3.10.0", True), ("4.0.0", True), ("3.6.11", False), ("3.5.9", False), ("2.4.0", False), ("3.6", False), ("Unknown", False), (None, False)):
+        base, state, transport, client = _client([_blob()])
+        state.rest_data = {"Stats": {"GivTCP_Version": version}}
+        if client.ems_reserve_writable is not writable:
+            print("ERROR: GivTCP {} ems_reserve_writable is {}, expected {}".format(version, client.ems_reserve_writable, writable))
+            failed = True
+
+    # An EMS has no raw register of its own: an inverter's raw target that happens to match does not confirm the EMS write
+    base, state, transport, client = _client([_blob(control={"EMS_Discharge_Target_SOC_1": 7}, raw={"discharge_target_soc_1": 20})])
+    if run_async(client.set_ems_discharge_target(20)) is not False:
+        print("ERROR: an EMS discharge target write was confirmed by the inverter's raw register")
+        failed = True
+
     if not failed:
         print("PASS: the export target prefers Control, falls back to raw, and coerces strings")
+    return 1 if failed else 0
+
+
+def test_ems_recognised_by_type_or_by_its_slots(my_predbat=None):
+    """
+    An endpoint is an EMS by its Invertor_Type or, should GivTCP label it otherwise, by the EMS charge slots it reports (#6497).
+
+    Taken for an inverter, its slots and controls would be published and written as an inverter's.
+    """
+    failed = False
+    print("**** Testing an EMS is recognised by its type or by its slots ****")
+    ems_slots = {"EMS_Charge_start_time_slot_1": "04:00:00"}
+    for name, invertor_type, timeslots, expected in (("type", "Ems", None, True), ("slots", "Gen 3", ems_slots, True), ("slots, no type", None, ems_slots, True), ("inverter", "Gen 3", None, False)):
+        blob = _blob(timeslots=timeslots)
+        if invertor_type is not None:
+            blob["Invertor_Details"]["Invertor_Type"] = invertor_type
+        _, _, _, client = _client([blob], rest_data=blob)
+        if client.is_ems() is not expected:
+            print("ERROR: {}: is_ems() is {}, expected {} (type {!r})".format(name, client.is_ems(), expected, client.inverter_type()))
+            failed = True
+
+    if not failed:
+        print("PASS: an EMS is recognised by its type or by its slots")
     return 1 if failed else 0
 
 
@@ -842,9 +902,94 @@ def test_last_updated_and_gateway_aio_serials(my_predbat=None):
     return 0
 
 
+class _RefusingTransport(_Transport):
+    """A transport whose POSTs never reach GivTCP: post_command() returns None, as it does on a connection failure."""
+
+    async def post(self, url, json=None):
+        """Record the POST and report no response."""
+        self.posts.append((url, json))
+        return None
+
+
+def test_ems_charge_target_goes_with_the_charge_slot(my_predbat=None):
+    """
+    An EMS's charge target is written through /setChargeSlot1 with the window unchanged, not /setChargeTarget (#6497).
+
+    GivTCP refuses /setChargeTarget on an EMS, and does not update its cached EMS_Charge_Target_SOC_1 when the slot
+    write sets the target, so a POST GivTCP accepted counts as made and the snapshot takes the target. A POST that
+    never reached GivTCP, with no read-back showing the target, is retried and reported; with no window read yet there
+    is nothing to send the target with, so nothing is posted.
+    """
+    failed = False
+    print("**** Testing the EMS charge target is written with the charge slot ****")
+
+    def ems():
+        """A fresh EMS snapshot: a scripted read-back is the very dict the write then updates, so each case needs its own."""
+        return _blob(timeslots={"EMS_Charge_start_time_slot_1": "04:00:00", "EMS_Charge_end_time_slot_1": "07:00:00"}, control={"EMS_Charge_Target_SOC_1": 100})
+
+    base, state, transport, client = _client([ems()], rest_data=ems())
+    result = run_async(client.set_ems_charge_target(80))
+    if result is not True:
+        print("ERROR: an accepted EMS charge target write returned {}".format(result))
+        failed = True
+    if transport.posts != [("http://givtcp:6345/setChargeSlot1", {"start": "04:00", "finish": "07:00", "chargeToPercent": 80})]:
+        print("ERROR: EMS charge target posted {}, expected the charge slot 1 window with chargeToPercent".format(transport.posts))
+        failed = True
+    if state.rest_data["Control"]["EMS_Charge_Target_SOC_1"] != 80 or state.count_register_writes != 1:
+        print("ERROR: EMS charge target left the snapshot at {} with {} writes counted".format(state.rest_data["Control"]["EMS_Charge_Target_SOC_1"], state.count_register_writes))
+        failed = True
+
+    base, state, _, client = _client([ems()], rest_data=ems())
+    transport = _RefusingTransport([ems()])
+    client.post_command, client.get_data = transport.post, transport.get
+    if run_async(client.set_ems_charge_target(80)) is not False or len(transport.posts) != INVERTER_MAX_RETRY_REST or not any(had_errors for _, had_errors in base.status):
+        print("ERROR: an EMS charge target that never reached GivTCP was not retried and reported: posts {}, status {}".format(transport.posts, base.status))
+        failed = True
+
+    base, state, transport, client = _client([_blob()], rest_data=_blob())
+    if run_async(client.set_ems_charge_target(80)) is not False or transport.posts:
+        print("ERROR: an EMS charge target with no window read yet posted {}".format(transport.posts))
+        failed = True
+
+    # GivTCP answers a write it could not make with a 200 and a failure in its result text: that is no write
+    base, state, transport, client = _client([ems()], rest_data=ems())
+    refused = _JsonResponse({"result": "Setting Charge Slot 1 failed: timeout"})
+
+    async def post_refused(url, json=None):
+        """Record the POST and answer 200 with a failure result."""
+        transport.posts.append((url, json))
+        return refused
+
+    client.post_command = post_refused
+    if run_async(client.set_ems_charge_target(80)) is not False or state.rest_data["Control"]["EMS_Charge_Target_SOC_1"] != 100:
+        print("ERROR: an EMS charge target GivTCP reported failing was taken as made: snapshot {}".format(state.rest_data["Control"]["EMS_Charge_Target_SOC_1"]))
+        failed = True
+
+    for response, expected in ((None, False), (_JsonResponse({}, status_code=500), False), (_Response(), True), (_JsonResponse({"result": "Setting Charge Slot 1 was a success"}), True), (_JsonResponse({"result": "Error: bad payload"}), False), (_JsonResponse(["not", "a", "dict"]), True)):
+        if write_accepted(response) is not expected:
+            print("ERROR: write_accepted({}) is not {}".format(getattr(response, "body", response), expected))
+            failed = True
+
+    # An EMS whose site has no generation meter leaves the solar counter out: it counts as 0, not as no counters at all
+    base, state, transport, client = _client([_blob()], rest_data={"Energy": {"Today": {"Import_Energy_Today_kWh": 5.0, "Export_Energy_Today_kWh": 1.0, "Inverter_Out_Energy_Today_kWh": 2.0, "Inverter_In_Energy_Today_kWh": 3.0}}})
+    counters = client.ems_today_counters()
+    if counters != {"import": 5.0, "export": 1.0, "solar": 0.0, "discharge": 2.0, "charge": 3.0}:
+        print("ERROR: EMS counters with no solar counter are {}".format(counters))
+        failed = True
+    state.rest_data = {"Energy": {"Today": {"Export_Energy_Today_kWh": 1.0}}}
+    if client.ems_today_counters() is not None:
+        print("ERROR: EMS counters with no grid import counter must be None, got {}".format(client.ems_today_counters()))
+        failed = True
+
+    if not failed:
+        print("PASS: the EMS charge target is written with the charge slot")
+    return 1 if failed else 0
+
+
 def run_givtcp_rest_tests(my_predbat):
     """Run every GivTCPRest test, returning a non-zero count on failure."""
     failed = 0
+    failed += test_ems_charge_target_goes_with_the_charge_slot(my_predbat)
     failed += test_writes_succeed_when_the_value_reads_back(my_predbat)
     failed += test_writes_retry_until_the_value_appears(my_predbat)
     failed += test_writes_give_up_and_report_after_the_retry_ladder(my_predbat)
@@ -853,6 +998,7 @@ def run_givtcp_rest_tests(my_predbat):
     failed += test_transport_failures_are_contained(my_predbat)
     failed += test_window_times_need_a_snapshot(my_predbat)
     failed += test_export_target_prefers_control_over_a_stale_raw(my_predbat)
+    failed += test_ems_recognised_by_type_or_by_its_slots(my_predbat)
     failed += test_readers_return_nothing_without_a_snapshot(my_predbat)
     failed += test_reader_edge_cases(my_predbat)
     failed += test_transport_success_paths(my_predbat)

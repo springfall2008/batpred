@@ -1,0 +1,53 @@
+.component-entities {
+  display: grid;
+  gap: 0.8rem;
+}
+
+.component-entities-message {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+}
+
+.component-entities-message.is-error { color: var(--color-danger); }
+
+.component-entities input {
+  min-width: 0;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.75rem;
+}
+
+.component-entities table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.75rem;
+}
+
+.component-entities th,
+.component-entities td {
+  padding: 0.45rem 0.4rem;
+  border-top: 1px solid var(--color-border-soft);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.component-entities th {
+  border-top: 0;
+  color: var(--color-text-muted);
+}
+
+.component-entities th:last-child { width: 35%; }
+
+.component-entities td strong,
+.component-entities td a { display: block; }
+
+.component-entities td a {
+  color: var(--color-current);
+  font-size: 0.7rem;
+}

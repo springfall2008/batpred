@@ -25,7 +25,7 @@ def test_deyecloud_inverter_def():
             "target_soc_used_for_discharge": True,
             # Load-bearing, not cosmetic. inverter.py replaces charge/discharge
             # start/end_time with its own dummy sensor.predbat_<type>_<id>_* entities for
-            # ANY format other than "HH:MM:SS", discarding whatever automatic_config
+            # ANY format other than "HH:MM:SS", discarding whatever configuration
             # mapped. DEYE was the only inverter declaring "HH:MM", a value handled
             # nowhere else in inverter.py, so Predbat wrote the window times to dummies
             # while this component read its own untouched selects — every control payload
