@@ -1095,10 +1095,27 @@ class Output:
         return calc_percent_limit(self.charge_window_best[charge_window_n].get("target", self.charge_limit_best[charge_window_n]), self.soc_max)
 
     def charge_window_held(self, charge_window_n, lowest_soc_percent):
-        """Return True if a charge window whose SoC never falls below lowest_soc_percent is shown as HoldChrg, holding at its target."""
-        if self.is_freeze_charge(self.charge_limit_best[charge_window_n]):
+        """Return True if a charge window whose SoC never falls below lowest_soc_percent is shown as HoldChrg, holding at its limit."""
+        limit = self.charge_limit_best[charge_window_n]
+        if self.is_freeze_charge(limit):
             return False
-        return self.charge_window_target_percent(charge_window_n) <= lowest_soc_percent
+        # Judged against the real instruction (charge_limit_best), the way execute.py decides "Hold charging", not the
+        # window's predicted end SoC ("target"): a full-rate charge that can't finish within the window has a target
+        # below its limit and would otherwise read HoldChrg while the inverter is still charging (#4445).
+        return calc_percent_limit(limit, self.soc_max) <= lowest_soc_percent
+
+    def charge_window_lowest_percent(self, charge_window_n):
+        """
+        Return the lowest predicted SoC percentage from now to the end of a charge window, or to the start of an export
+        that cuts it, the range over which the plan table labels the window's current span Chrg or HoldChrg.
+        """
+        span_end = self.charge_window_best[charge_window_n]["end"]
+        for try_minute in range(self.minutes_now, span_end, PREDICT_STEP):
+            export_window_n = self.in_charge_window(self.export_window_best, try_minute)
+            if export_window_n >= 0 and export_mode_of(self.export_limits_best[export_window_n]) != EXPORT_MODE_IDLE:
+                span_end = min(span_end, self.export_window_best[export_window_n]["start"])
+                break
+        return min(calc_percent_limit(self.predict_soc_best.get(minute, 0.0), self.soc_max) for minute in range(0, max(span_end - self.minutes_now, 0) + PREDICT_STEP, PREDICT_STEP))
 
     def get_charge_export_text(self, minutes_now, charge_window_n, export_window_n):
         """
@@ -1125,8 +1142,11 @@ class Output:
                 text = "force exporting to {}% for the next {}".format(target_export, self.duration_string(self.export_window_best[export_window_n]["end"] - minutes_now))
         elif charge_window_n >= 0:
             target_charge = self.charge_window_target_percent(charge_window_n)
-            if self.charge_limit_best[charge_window_n] == self.reserve:
+            if self.is_freeze_charge(self.charge_limit_best[charge_window_n]):
                 text = "freeze charging to {}% for the next {}".format(target_charge, self.duration_string(self.charge_window_best[charge_window_n]["end"] - minutes_now))
+            elif self.charge_window_held(charge_window_n, self.charge_window_lowest_percent(charge_window_n)):
+                # Quote the limit the plan's HoldChrg row shows rather than the predicted SoC, so the two agree (#4445)
+                text = "holding at {}% for the next {}".format(calc_percent_limit(self.charge_limit_best[charge_window_n], self.soc_max), self.duration_string(self.charge_window_best[charge_window_n]["end"] - minutes_now))
             else:
                 text = "charging to {}% for the next {}".format(target_charge, self.duration_string(self.charge_window_best[charge_window_n]["end"] - minutes_now))
         else:
@@ -1625,8 +1645,8 @@ class Output:
                 # The span drawn ends at the last whole row before the window ends, is cut by an export or leaves the plan
                 span_end = minute + min(int((charge_end_minute - minute) / self.plan_interval_minutes), periods_left) * self.plan_interval_minutes
 
-                # A window that charges up to its target and then holds there ends this span at the earliest slot
-                # boundary from which SoC stays at the target to the span's end, so the rest starts its own span and
+                # A window that charges up to its limit and then holds there ends this span at the earliest slot
+                # boundary from which SoC stays at the limit to the span's end, so the rest starts its own span and
                 # is labelled HoldChrg rather than Chrg (#5990). Staying there is the test the HoldChrg label applies.
                 if export_window_n < 0:
                     held_from = None
@@ -1834,6 +1854,11 @@ class Output:
 
             if charge_window_n >= 0:
                 limit = self.charge_limit_best[charge_window_n]
+                # Chrg vs HoldChrg is classified against the real instruction (charge_limit_best, see
+                # charge_window_held), but a Chrg row keeps displaying the window's predicted SoC ("target", from
+                # plan.py) as before, rather than an instruction the window may never reach (issue #4445). A HoldChrg
+                # row shows the limit it is held at, which the prediction need not match.
+                instruction_percent = calc_percent_limit(limit, self.soc_max)
                 limit_percent = self.charge_window_target_percent(charge_window_n)
                 if limit > 0.0:
                     if self.is_freeze_charge(limit):
@@ -1846,6 +1871,7 @@ class Output:
                         state = "HoldChrg&rarr;"
                         state_color = "#34DBEB"
                         raw_state = "HoldChrg"
+                        limit_percent = instruction_percent
                         reason_parts.append({"code": "hold_charge_at_target", "params": {"target_percent": limit_percent}})
                     else:
                         state = "Chrg&nearr;"
@@ -1865,7 +1891,7 @@ class Output:
                     show_limit = str(limit_percent)
                     had_state = True
                     if plan_debug:
-                        show_limit += " ({})".format(str(calc_percent_limit(limit, self.soc_max)))
+                        show_limit += " ({})".format(str(instruction_percent))
                     raw_state_target = str(limit_percent)
             else:
                 if export_window_n >= 0:
