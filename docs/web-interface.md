@@ -200,7 +200,7 @@ The example below shows Predbat import and export rates charted for the last 7 d
 
 In the modern interface, open an entity in the list and choose **History and controls** to see its current state, a chart and a table of past values. Choose from 1 to 90 days of history at the top of the page.
 
-- Numbers are drawn as a line. Text and on/off states are drawn as coloured bars, and hovering over one shows when the state started and ended and how long it lasted. Scroll or pinch to zoom in, and double-click to reset.
+- Numbers are drawn as a line. Text and on/off states are drawn as coloured bars, and hovering over one shows when the state started and ended and how long it lasted. Zoom in with the **+** button, by pinching, or by holding Ctrl while you scroll, and double-click or select **Reset** to go back.
 - The table has a row for each half hour. A value that changed during the half hour is marked, with a second colour for one that changed and changed back. Open a row to see its 5-minute slots. Rows where nothing changed are hidden and counted.
 
 Choose **Add entity** to show more entities on the same page. Those with the same unit share a chart, and the table has a column for each. Open **Attributes** under an entity to show its attributes as well as, or instead of, its state. While more than one entity is shown, each has a button to remove it. The page address keeps your choice, so you can bookmark it.
@@ -720,7 +720,7 @@ When [Predheat](predheat.md) is configured and its enable switch is on, the Char
 - **PredHeat cost** shows the heating cost so far today and the predicted cost, in the same units as your energy rates.
 - **PredHeat calibration** shows how well Predheat predicts. It draws the predictions made 1, 2 and 8 hours ahead at the time they were for, against what then happened, since midnight yesterday. Choose **Temperature** or **Energy**; energy has no 2-hour line.
 
-All modern Chart.js charts can be explored directly: use the mouse wheel or a pinch gesture to zoom horizontally, drag to pan, and double-click a chart to restore its original range.
+All modern Chart.js charts can be explored directly: zoom with the **+** and **−** buttons under the chart, by pinching, or by holding Ctrl while you turn the mouse wheel. Drag sideways to pan, and double-click the chart or select **Reset** to restore its original range. Scrolling or swiping up and down over a chart moves the page.
 
 ### Tariff helper
 

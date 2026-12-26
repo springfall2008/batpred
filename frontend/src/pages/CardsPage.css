@@ -1,3 +1,4 @@
+.app-content > main:has(> .cards-page) { min-width: 0; max-width: none; margin-block: 0; padding: 1.5rem clamp(0.75rem, 2vw, 2rem); }
 .cards-page { display: grid; gap: 1rem; min-width: 0; }
 .cards-page-header h1, .card-example h2, .card-example h3, .ha-card-preview h4 { margin: 0; color: var(--color-text); }
 .cards-page-header h1 { font-size: 1.55rem; }

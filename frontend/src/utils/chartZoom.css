@@ -1,0 +1,33 @@
+/* The zoom library blocks all touch scrolling on a chart. Up and down belong to the page; sideways still pans. */
+canvas.is-zoomable { touch-action: pan-y !important; }
+
+/* Room for the buttons, added below the chart's own height so the chart keeps its size. */
+div:has(> .chart-zoom) { position: relative; box-sizing: content-box; padding-bottom: 2.4rem; }
+
+.chart-zoom {
+  position: absolute;
+  right: 0.65rem;
+  bottom: 0.2rem;
+  display: flex;
+  gap: 0.3rem;
+}
+
+.chart-zoom button {
+  min-width: 2rem;
+  min-height: 2rem;
+  padding: 0 0.55rem;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.chart-zoom button:hover { background: var(--color-bg); color: var(--color-text); }
+
+@media (pointer: coarse) {
+  div:has(> .chart-zoom) { padding-bottom: 3.2rem; }
+  .chart-zoom button { min-width: 44px; min-height: 44px; }
+}

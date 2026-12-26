@@ -40,7 +40,12 @@
 .compare-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 .compare-charts article { min-width: 0; padding: 1rem; }
 .compare-charts h2 { color: var(--color-text); font-size: .95rem; }
-.compare-chart { height: 20rem; margin-top: .8rem; }
+.compare-chart { height: 20rem; margin-top: .4rem; }
+.compare-chart-legend { gap: .15rem 1rem; padding: .6rem 0 0; }
+.compare-chart-legend button { min-height: 28px; padding: 0 .25rem; border: 0; background: none; cursor: pointer; }
+.compare-chart-legend button[aria-pressed='false'] { text-decoration: line-through; }
+.compare-chart-legend button[aria-pressed='false'] .battery-chart-legend-marker { opacity: .3; }
+@media (pointer: coarse) { .compare-chart-legend button { min-height: 32px; } }
 .compare-plans { display: grid; gap: .75rem; }
 .compare-plans details { min-width: 0; overflow: hidden; }
 .compare-plans summary { display: flex; align-items: center; gap: .5rem; padding: .9rem 1rem; color: var(--color-text); font-size: .85rem; font-weight: 700; cursor: pointer; }

@@ -1,3 +1,4 @@
+.app-content > main:has(> .kraken-page) { min-width: 0; max-width: none; margin-block: 0; padding: 1.5rem clamp(0.75rem, 2vw, 2rem); }
 .kraken-page { max-width: 52rem; margin: 0 auto; color: var(--color-text); }
 .kraken-page h1 { font-size: 1.5rem; }
 .kraken-page p, .kraken-page li { line-height: 1.5; }
