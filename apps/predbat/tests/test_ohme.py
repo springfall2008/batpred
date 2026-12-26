@@ -251,6 +251,7 @@ def test_ohme(my_predbat=None):
         ("max_charge_enable", _test_ohme_client_async_max_charge_enable, "max_charge enable"),
         ("max_charge_disable", _test_ohme_client_async_max_charge_disable, "max_charge disable"),
         ("set_target", _test_ohme_client_async_set_target, "async_set_target"),
+        ("set_target_unplugged", _test_ohme_client_async_set_target_unplugged, "async_set_target after the car is unplugged"),
         ("get_session", _test_ohme_client_async_get_charge_session, "async_get_charge_session"),
         ("update_device", _test_ohme_client_async_update_device_info, "async_update_device_info"),
         ("login_success", _test_ohme_client_async_login_success, "login success"),
@@ -896,6 +897,30 @@ def _test_ohme_client_async_set_target(my_predbat=None):
     assert last_request["data"]["targetTime"] == 30600, f"Expected targetTime=30600 in the body, got {last_request['data']}"
 
     print("PASS: async_set_target sets target for active session")
+    return 0
+
+
+def _test_ohme_client_async_set_target_unplugged(my_predbat=None):
+    """Test async_set_target uses the next session's rule once the car is unplugged"""
+    print("**** Running test_ohme_client_async_set_target_unplugged ****")
+
+    client = MockOhmeApiClient()
+    client.serial = "TEST-SERIAL-123"
+    # The car has been unplugged after a smart charge: _last_rule still holds that session's rule,
+    # which Ohme has dropped (a PATCH against it returns 404)
+    client._charge_session = {"mode": "DISCONNECTED", "power": {"watt": 0}}
+    client._last_rule = {"id": "RULE-ENDED", "targetPercent": 100}
+    client._next_session = {"id": "RULE-NEXT", "targetPercent": 100}
+
+    result = run_async(client.async_set_target(target_percent=80))
+
+    assert result is True, f"Expected True, got {result}"
+    last_request = client.request_log[-1]
+    assert last_request["method"] == "PATCH", f"Expected PATCH, got {last_request['method']}"
+    assert "/v2/users/me/charge-rules/RULE-NEXT" in last_request["url"], f"Expected the next session's rule id in the URL, got {last_request['url']}"
+    assert last_request["data"]["targetPercent"] == 80, f"Expected targetPercent=80 in the body, got {last_request['data']}"
+
+    print("PASS: async_set_target uses the next session's rule when unplugged")
     return 0
 
 
