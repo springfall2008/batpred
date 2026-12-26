@@ -437,8 +437,13 @@ def run_execute_test(
     my_predbat.set_export_freeze_only = my_predbat.get_arg("set_export_freeze_only")
     my_predbat.set_charge_freeze_only = set_charge_freeze_only
 
+    my_predbat.battery_rates_fetched = False
     my_predbat.fetch_inverter_data()
 
+    # The battery thermal model's seed waits for this, as the rates are reset()'s defaults until a read completes (GH#5919)
+    if not my_predbat.battery_rates_fetched:
+        print("ERROR: fetch_inverter_data() should mark the battery rates as fetched")
+        failed = True
     if my_predbat.soc_kw != soc_kw:
         print("ERROR: Predbat level SOC should be {} got {}".format(soc_kw, my_predbat.soc_kw))
         failed = True
