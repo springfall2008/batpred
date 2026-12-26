@@ -88,7 +88,7 @@
 // dispatch is kept and the non-car import pays PK_RUN_EVERY minutes of each half hour at the worst-case rate.
 // Parity 19 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted.
 // Parity 20 (car cancel branch): a cancelled step is charged the buy-back penalty on at least the car's full charge rate (cancel_floor_kw).
-// Parity 21 (car cancel branch): both of the above together; a cancelled step is not a confirmed run's dispatch, so it carries no dispatch_risk.
+// Parity 21 (car cancel branch): both of the above together; a cancelled step is not a confirmed run's dispatch, so it carried none of the confirmed-run dispatch risk (withdrawn at parity 31).
 // Parity 20 (main): below a manual_soc or alert floor the keep penalty's import rate, and above a manual_soc_max
 // ceiling its export rate, is at least PK_KEEP_TARGET_MIN_RATE, so a target in a free or negative-price
 // slot still costs something to miss (#5162).
@@ -102,7 +102,8 @@
 // Parity 29: the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
 // Parity 30: with export-on-charge off, each active export clips charge windows out to whole plan slots, so no
 // slot both charges and exports (#6553).
-#define PK_PARITY_REVISION 30
+// Parity 31: parity 19 (main) is withdrawn - in PV10 a confirmed run's dispatch minute is assumed gone like any other (#6158).
+#define PK_PARITY_REVISION 31
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -1134,8 +1135,8 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
         // Rates - prediction.py:577-580
         double import_rate = c->rate_import[k];
         double dispatch_rate = import_rate;
+        // Worst case a dispatch more than 30 minutes ahead goes away, a confirmed run's included (#6158) - prediction.py
         bool dispatch_gone = c->io_flag[k] && is_pv10 && minute > 30;
-        double dispatch_risk = 0.0;
         // car_cancel.step_reverted(): the step can revert, nothing trusted covers it, and every dispatch covering it is cancelled
         const bool cancel_reverted = car_cancel && c->cancel_revert_rate[k] >= 0 && !c->cancel_trusted[k] && c->cancel_need_mask[k] != 0 && (c->cancel_need_mask[k] & ~cancel_mask) == 0;
         if (cancel_reverted) {
@@ -1143,13 +1144,6 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             import_rate = c->cancel_revert_rate[k];
             dispatch_rate = import_rate;
             dispatch_gone = false;
-        }
-        if (dispatch_gone && c->io_credit[k] != 0.0) {
-            // The car is charging in this run, so a dispatch that goes away is seen within a Predbat cycle: the
-            // dispatch is kept, and the house and battery pay PK_RUN_EVERY minutes of each half hour at the
-            // worst-case rate - prediction.py dispatch_risk
-            dispatch_gone = false;
-            dispatch_risk = (std::max(c->rate_max, import_rate) - import_rate) * PK_RUN_EVERY / 30.0;
         }
         if (dispatch_gone) {
             // Worst case the slot goes away: the tariff's highest rate, or the slot's own if an event makes it dearer
@@ -1800,10 +1794,6 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             // Premium for car charging capped at the actual grid import - prediction.py:1119-1122
             car_amount_premium = std::min(diff, car_amount_premium);
             metric += import_rate * diff + car_rate_premium * car_amount_premium;
-            if (dispatch_risk != 0.0) {
-                // Not on the car's share: the car stops with its dispatch
-                metric += dispatch_risk * (diff - car_amount_premium);
-            }
             if (car_gone_kwh != 0) {
                 // The car's share of the import is paid at its own rate, not the worst-case rate
                 metric -= std::min(diff, car_gone_kwh) * (import_rate - car_gone_cost / car_gone_kwh);
