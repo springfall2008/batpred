@@ -1068,6 +1068,42 @@ def run_edge_case_tests(my_predbat):
         ),
     ]
 
+    # The pause reaches the kernel through the gas rate, so it is checked with every state of the gas comparisons:
+    # each one on its own and both, with a gas rate that blocks iBoost, one that allows it and none at all. The last
+    # case leaves the comparisons off and no gas rate, as they were
+    for gas_import, gas_export, gas_rate in [(True, False, 1.0), (True, False, 50.0), (False, True, 1.0), (False, True, 50.0), (True, True, 50.0), (False, False, 1.0), (True, True, None), (False, False, None)]:
+        cases.append(
+            (
+                "iboost_pause_gas_{}_{}_{}".format("import" if gas_import else "off", "export" if gas_export else "off", gas_rate),
+                {
+                    "iboost_enable": True,
+                    "iboost_solar": True,
+                    "iboost_solar_excess": False,
+                    "iboost_charging": True,
+                    "iboost_plan": [{"start": pause_end - 60, "end": pause_end + 60, "kwh": 2.0}],
+                    "iboost_start_minute": pause_end,
+                    "iboost_max_energy": 20.0,
+                    "iboost_max_power": 3.0 / 60.0,
+                    "iboost_min_power": 0.0,
+                    "iboost_min_soc": 0,
+                    "iboost_rate_threshold": 9999,
+                    "iboost_rate_threshold_export": 9999,
+                    "iboost_today": 0.0,
+                    "iboost_gas": gas_import,
+                    "iboost_gas_export": gas_export,
+                    "iboost_gas_scale": 1.0,
+                    "rate_gas": {minute: gas_rate for minute in range(forecast_minutes + minutes_now)} if gas_rate is not None else {},
+                },
+                [100.0],
+                full_window,
+                [],
+                [],
+                1.0,
+                0.5,
+                forecast_minutes,
+            )
+        )
+
     # An Intelligent dispatch assumed gone in PV10: the car keeps charging at the slot rate but no longer
     # holds the battery, and joins the grid balance after the battery has acted. Kept last because some
     # overrides persist into later cases: reset_inverter() removes the car (num_cars 0, slots cleared) at
