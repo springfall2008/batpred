@@ -3187,6 +3187,11 @@ APPS_SCHEMA = {
     "battery_discharge_power_curve_default": {"type": "int_float_dict", "description": "Fallback state-of-charge to discharge-power curve used when an automatic curve has insufficient data."},
     "battery_temperature_charge_curve": {"type": "int_float_dict", "description": "Battery-temperature to C-rate multiplier curve used to reduce charging power when the battery is cold or hot."},
     "battery_rate_grid_auto": {"type": "boolean", "description": "Learns the battery's charge and discharge rate grids from history. Set false to plan with the apps.yaml power curves only; the evidence is still gathered for the Curves page."},
+    "fleet_power_curves_enable": {
+        "type": "boolean",
+        "description": "Multi-inverter sites only. Limits the plan's charge and discharge rates to what the inverters can deliver at each state of charge, so the plan does not count on a full-rate export or charge from inverters that have run empty, filled up or been held.",
+    },
+    "demand_discharge_sequence": {"type": "dict_list", "description": "Optional list of inverter_num, sequence and weight saying which inverter supplies the house first when nothing is being exported. Only used with fleet_power_curves_enable."},
     "battery_rate_grid_history_days": {"type": "integer", "zero": False, "description": "Days of history the first battery rate grid scan reads (default 28). A long first read bypasses the history cache."},
     "battery_rate_grid_scan_days": {"type": "integer", "zero": False, "description": "Days of history each daily battery rate grid scan reads (default 2)."},
     "pv_calibration_history_days": {"type": "integer", "zero": False, "description": "Days of PV calibration evidence kept, and days the first scan reads (default 28)."},

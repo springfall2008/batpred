@@ -70,6 +70,8 @@ class _FakePredbat:
         self.prefix = "predbat"
         self.currency_symbols = ["£", "p"]
         self.comparisons = {}
+        # As PredBat.__init__ sets it - run_single() turns it off while a tariff is planned
+        self.fleet_power_curves_enable = False
         # As PredBat.__init__ sets it - fetch_rates() reads it for the Axle sessions (#4042)
         self.axle_sessions = []
         # As PredBat.__init__ sets them - fetch_rates() puts the live values back for a side left on the live rates
@@ -823,6 +825,20 @@ def test_compare(my_predbat):
         failed += 1
     else:
         print("PASS T14: run_single() clears stale iboost_plan when smart-rate planning isn't applicable")
+
+    # ------------------------------------------------------------------
+    # T14b: run_single() plans each tariff on the single aggregate battery, whatever fleet_power_curves_enable is (the fleet curves
+    #       come from the live inverters, which a tariff's hardware overrides replace), and puts the setting back afterwards
+    # ------------------------------------------------------------------
+    seen_fleet = []
+    pb.fleet_power_curves_enable = True
+    cmp.run_scenario = lambda end_record: seen_fleet.append(pb.fleet_power_curves_enable) or {"cost": 0, "metric": 0}
+    cmp.run_single({"name": "test_tariff3", "id": "test3"}, {}, {}, 48 * 60, fetch_sensor=False)
+    if seen_fleet != [False] or pb.fleet_power_curves_enable is not True:
+        print("ERROR T14b: a compared tariff should be planned with fleet_power_curves_enable off and the setting restored, saw {} then {}".format(seen_fleet, pb.fleet_power_curves_enable))
+        failed += 1
+    else:
+        print("PASS T14b: run_single() plans a tariff without the fleet power curves and restores the setting")
 
     # ------------------------------------------------------------------
     # T15: apply_hardware_overrides - a discharge override also moves the

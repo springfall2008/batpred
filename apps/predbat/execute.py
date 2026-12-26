@@ -46,7 +46,23 @@ from const import (
     RESERVE_HOLD_HYSTERESIS_PERCENT,
 )
 from battery_rate_grid import COLUMNS, rate_grid_curve
-from utils import services_send_power, dp0, dp2, dp3, calc_percent_limit, find_charge_rate, balance_inverters, learn_rate_ceilings, allocate_export_rates, export_mode_of, export_power_of, export_target_of, get_charge_rate_curve, get_discharge_rate_curve
+from utils import (
+    share_by_weight,
+    services_send_power,
+    dp0,
+    dp2,
+    dp3,
+    calc_percent_limit,
+    find_charge_rate,
+    balance_inverters,
+    learn_rate_ceilings,
+    allocate_export_rates,
+    export_mode_of,
+    export_power_of,
+    export_target_of,
+    get_charge_rate_curve,
+    get_discharge_rate_curve,
+)
 from predbat_metrics import metrics
 from inverter import Inverter, calibration_reported
 import time
@@ -187,25 +203,8 @@ def split_change_by_rate(change_kwh, members):
     """
     direction = 1 if change_kwh >= 0 else -1
     room = [max(soc_max - soc_kw, 0.0) if direction > 0 else max(soc_kw - reserve, 0.0) for soc_kw, soc_max, reserve, _rate in members]
-    moved = [0.0] * len(members)
-    open_members = list(range(len(members)))
-    remaining = abs(change_kwh)
-    while open_members and remaining > 1e-9:
-        total_rate = sum(members[index][3] for index in open_members)
-        if total_rate <= 0:
-            break
-        shares = {index: remaining * members[index][3] / total_rate for index in open_members}
-        full = [index for index in open_members if shares[index] > room[index]]
-        if not full:
-            # Nothing else reaches a limit, so every inverter still open takes its share and that is the end of it
-            for index in open_members:
-                moved[index] = shares[index]
-            break
-        # Inverters that cannot take their share are filled to their limit and the rest is shared among the others
-        for index in full:
-            remaining -= room[index]
-            moved[index] = room[index]
-            open_members.remove(index)
+    # The shared helper also serves the derived fleet power curves, which model how this split levels the fleet (utils.derive_fleet_power_curves)
+    moved = share_by_weight(abs(change_kwh), room, [member[3] for member in members]) if abs(change_kwh) > 1e-9 else [0.0] * len(members)
     return [member[0] + direction * amount for member, amount in zip(members, moved)]
 
 
