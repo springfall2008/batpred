@@ -94,6 +94,7 @@ from tests.test_find_battery_size import run_find_battery_size_tests
 from tests.test_optimise_all_windows import run_optimise_all_windows_kernel_tests
 from tests.test_optimise_solar import run_optimise_solar_tests
 from tests.test_optimise_swap_charge import run_optimise_swap_charge_tests
+from tests.test_optimise_charge_hold import run_optimise_charge_hold_tests
 from tests.test_optimise_export_with_charge import run_optimise_export_with_charge_tests
 from tests.test_metric_series import run_metric_series_tests
 from tests.test_optimise_swap_export import run_optimise_detailed_pass_tests, run_optimise_swap_export_tests
@@ -1300,6 +1301,7 @@ def main():
         ("optimise_solar", run_optimise_solar_tests, "Optimise export more solar tests", False),
         ("optimise_windows_kernel", run_optimise_all_windows_kernel_tests, "Optimise all windows tests with the C++ kernel", False),
         ("optimise_swap_charge", run_optimise_swap_charge_tests, "Optimise pairwise charge-window swap tests", False),
+        ("optimise_charge_hold", run_optimise_charge_hold_tests, "Charge in the cheapest windows of a run and hold until the peak", False),
         ("optimise_export_with_charge", run_optimise_export_with_charge_tests, "Joint charge/export move on combined export windows", False),
         ("metric_series", run_metric_series_tests, "run_prediction_metric skips the SoC series of its pv10 and pv90 runs", False),
         ("optimise_swap_export", run_optimise_swap_export_tests, "Optimise pairwise export-window swap tests", False),

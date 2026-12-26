@@ -113,7 +113,8 @@ If you have performance problems, turn On **switch.predbat_performance_tweaks** 
 default because both improve the plan; turn them Off to buy the time back:
 
 - **switch.predbat_calculate_pv90_plan** - simulating the third (optimistic) scenario is the larger of the two costs
-- **switch.predbat_calculate_second_pass** - re-optimises every window in the plan rather than just the near-term ones
+- **switch.predbat_calculate_second_pass** - re-optimises every window in the plan rather than just the near-term ones, and tries every hour as the end of a
+  charge-and-hold plan (charging in the cheapest slots and holding until a later peak) rather than a fixed number of them
 
 As a rough guide, on a 20-scenario benchmark of one-day plans, turning both Off returns planning time to about three quarters of what it takes with them On.
 The second pass in particular gets more expensive the longer your plan is, so on a two-day horizon it costs proportionally more than that.
@@ -425,6 +426,8 @@ If the old `switch.predbat_calculate_export_on_pv` entity is still shown in Home
 **switch.predbat_inverter_set_charge_before** - (_expert_mode_) When turned On (the default), charge slots will be programmed before their start time, when Off they will only be configured when the charging time starts.
 
 **switch.predbat_calculate_second_pass** (_performance tweaks_) When turned On (the default) causes Predbat to perform a second pass optimisation across all the charge and export windows in time order.
+It also lets the charge-and-hold pass, which looks for plans that charge in the cheapest slots and hold that charge until a later peak, try every hour as the end of the hold.
+When turned Off both still run, but on a small fixed budget that does not grow with the length of the plan.
 
 Note: This feature is quite slow, so turn On **switch.predbat_performance_tweaks** and switch it Off if your machine is struggling.
 
