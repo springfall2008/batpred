@@ -395,6 +395,66 @@ def _test_agilepredict_cache_error_returns_none(my_predbat):
     return False
 
 
+def _test_band_from_forecast(my_predbat):
+    """The forecast's agile_low / agile_high become the range of the minutes it fills, and the URL asks for them (#6721)."""
+    base = _make_base(adjust_import=True, adjust_export=True)
+    future = FutureRate(base)
+    urls = []
+
+    def fake(url):
+        urls.append(url)
+        return _make_agilepredict_data(base, 0, 2, price=5.0 if "export=true" in url else 20.0)
+
+    with patch.object(future, "download_agilepredict_data", side_effect=fake):
+        future.futurerate_analysis({}, {})
+    if any("high_low=true" not in url for url in urls):
+        print("ERROR: AgilePredict URLs should ask for the range, got {}".format(urls))
+        return True
+    if future.band_import.points.get(0) != (20.0, 19.0, 21.0) or future.band_import.points.get(59) != (20.0, 19.0, 21.0):
+        print("ERROR: import range wrong {}".format(future.band_import.points.get(0)))
+        return True
+    if future.band_export.points.get(0) != (5.0, 4.0, 6.0):
+        print("ERROR: export range wrong {}".format(future.band_export.points.get(0)))
+        return True
+    return False
+
+
+def _test_band_not_on_nordpool_minutes(my_predbat):
+    """A minute Nord Pool prices has no AgilePredict range; the minutes AgilePredict fills keep theirs."""
+    base = _make_base()
+    base.args["futurerate_url"] = NORDPOOL_URL
+    base.args["futurerate_peak_start"] = "00:00:00"
+    base.args["futurerate_peak_end"] = "00:00:00"
+    future = FutureRate(base)
+    nord = _make_nordpool_data(base, hours=2)
+    ap = _make_agilepredict_data(base, 0, 8, price=33.0)
+    with patch.object(future, "download_futurerate_data", return_value=nord), patch.object(future, "download_agilepredict_data", return_value=ap):
+        future.futurerate_analysis({}, {})
+    if 30 in future.band_import.points:
+        print("ERROR: a Nord Pool minute should have no AgilePredict range")
+        return True
+    if future.band_import.points.get(180) != (33.0, 32.0, 34.0):
+        print("ERROR: AgilePredict minute should keep its range, got {}".format(future.band_import.points.get(180)))
+        return True
+    return False
+
+
+def _test_band_without_range_keys(my_predbat):
+    """A forecast without agile_low / agile_high still gives its prices, with no range."""
+    base = _make_base()
+    future = FutureRate(base)
+    ap = _make_agilepredict_data(base, 0, 2, price=20.0)
+    for item in ap[0]["prices"]:
+        del item["agile_low"]
+        del item["agile_high"]
+    with patch.object(future, "download_agilepredict_data", return_value=ap):
+        mi, _ = future.futurerate_analysis({}, {})
+    if mi.get(0) != 20.0 or len(future.band_import):
+        print("ERROR: expected prices and no range, got {} and {} range minutes".format(mi.get(0), len(future.band_import)))
+        return True
+    return False
+
+
 _SUBTESTS = [
     ("region_from_tariff_code", _test_region_from_tariff_code),
     ("region_from_export_tariff", _test_region_from_export_tariff),
@@ -415,6 +475,9 @@ _SUBTESTS = [
     ("agilepredict_to_minutes_malformed", _test_agilepredict_to_minutes_malformed),
     ("download_func_http_paths", _test_agilepredict_download_func_http_paths),
     ("cache_error_returns_none", _test_agilepredict_cache_error_returns_none),
+    ("band_from_forecast", _test_band_from_forecast),
+    ("band_not_on_nordpool_minutes", _test_band_not_on_nordpool_minutes),
+    ("band_without_range_keys", _test_band_without_range_keys),
 ]
 
 

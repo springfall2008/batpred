@@ -586,9 +586,16 @@ This file is created when `load_ml_database_days` is set (default: 90). It conta
 
 On startup the history database is loaded, time-shifted to align with the current time, then merged with a fresh fetch from HA. This means the training dataset immediately benefits from all accumulated history even before any new data arrives.
 
+The saved load has any loads you take out of the history with `load_exclude_energy` already removed. If you change which loads are taken out, the saved history and the model are discarded and training starts again, because the older days would no longer match the new ones.
+The same happens when iBoost energy starts or stops being subtracted (`iboost_energy_today` and **switch.predbat_iboost_energy_subtract**).
+
+A history file saved by a version of Predbat that did not record which loads were taken out is kept, as there is nothing to compare, and the next save records your current settings against it.
+If you changed `load_exclude_energy` before updating, the older days may therefore still not match and Predbat will not notice: delete both `predbat_ml_history.npz` and `predbat_ml_model.npz` to start again.
+
 Future PV forecast values (negative keys) are never persisted — they are always re-fetched fresh.
 
-**Resetting the database**: Delete `predbat_ml_history.npz` to discard all accumulated history and start fresh. The model file is independent and does not need to be deleted at the same time.
+**Resetting the database**: Delete `predbat_ml_history.npz` to discard all accumulated history and start fresh. The model file is independent and does not normally need to be deleted at the same time.
+The exception is when you are deleting the history because the loads taken out of it changed: delete `predbat_ml_model.npz` as well, or the model trained on the old history is kept and only fine-tuned.
 
 ---
 
