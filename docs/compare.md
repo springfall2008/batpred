@@ -194,6 +194,9 @@ scenario - the predicted `cost`, `metric`, `import_kwh`, `export_kwh`, the endin
 published to, and the rendered `html` of that tariff's plan. The starting SoC (`soc_start`) is also kept so a repeated comparison on the same day
 starts from the same point, and yesterday's ending SoC carries into today.
 
+If a tariff could not be set up, its entry keeps only its name, its `entity_id` and `best` set to false. Its old figures are dropped so that they are not compared with today's costs,
+and its next comparison starts from your battery's actual SoC at midnight, as it does for a new tariff.
+
 You do not need to edit this file, and nothing is lost by deleting it - the next comparison run simply recreates it, though the Compare page will
 be empty until then. Predbat discards stored results whose tariff ID is no longer listed in `compare_list`, so when you rename or remove a tariff in
 `apps.yaml` its old result stops being published as soon as Predbat restarts, and drops out of the file the next time a comparison is run.
