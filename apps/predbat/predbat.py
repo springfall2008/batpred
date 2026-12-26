@@ -1928,15 +1928,18 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         Notify listeners that the plan has been executed (consumed by gateway, plugins, etc.).
 
         With the grid down the plan was not executed, so no windows are passed on. The PredBat Hub keeps
-        its own copy to run by itself, and would otherwise carry on charging, freezing or exporting.
+        its own copy to run by itself, and would otherwise carry on charging, freezing or exporting. That
+        holds while an inverter calibrates too, so it follows grid_down, not off_grid; read-only mode
+        still passes the plan on as before.
         """
+        hold_plan = self.grid_down and not self.set_read_only
         if self.plugin_system:
             self.plugin_system.call_hooks(
                 "on_plan_executed",
-                charge_windows=[] if self.off_grid else self.charge_window_best,
-                charge_limits=[] if self.off_grid else self.charge_limit_best,
-                export_windows=[] if self.off_grid else self.export_window_best,
-                export_limits=[] if self.off_grid else self.export_limits_best,
+                charge_windows=[] if hold_plan else self.charge_window_best,
+                charge_limits=[] if hold_plan else self.charge_limit_best,
+                export_windows=[] if hold_plan else self.export_window_best,
+                export_limits=[] if hold_plan else self.export_limits_best,
                 charge_rate_w=int(self.battery_rate_max_charge * MINUTE_WATT),
                 discharge_rate_w=int(self.battery_rate_max_discharge * MINUTE_WATT),
                 soc_max=self.soc_max,

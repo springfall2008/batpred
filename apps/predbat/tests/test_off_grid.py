@@ -119,6 +119,10 @@ def check_grid_states(my_predbat):
         ("unavailable", None, None),
         ("on", ["on"], True),
         ("off", ["on"], False),
+        # An unquoted on in apps.yaml is read by YAML as True, and an unquoted off as False
+        ("on", [True], True),
+        ("off", [True], False),
+        ("off", [False], True),
         ("EPS Mode", ["eps mode"], True),
         ("EPS Mode", "eps mode", True),
         # Setting the list replaces the defaults
@@ -319,6 +323,23 @@ def check_plan_not_passed_on(my_predbat):
         if hook_name != "on_plan_executed" or counts != [count] * 4:
             print("ERROR: with grid_status {} {} should pass on {} of each window and limit, got {}".format(state, hook_name, count, counts))
             failed = True
+    # Read-only mode still passes the plan on, while an inverter calibrating does not hold it back
+    set_grid(my_predbat, "off_grid")
+    my_predbat.grid_down = True
+    for read_only, count in [(True, 1), (False, 0)]:
+        my_predbat.set_read_only = read_only
+        my_predbat.notify_plan_executed()
+        kwargs = my_predbat.plugin_system.calls[-1][1]
+        if len(kwargs["charge_windows"]) != count:
+            print("ERROR: grid down with read only {} should pass on {} charge windows, got {}".format(read_only, count, len(kwargs["charge_windows"])))
+            failed = True
+    my_predbat.set_read_only = False
+    my_predbat.off_grid = False  # as when an inverter is calibrating
+    my_predbat.notify_plan_executed()
+    if my_predbat.plugin_system.calls[-1][1]["charge_windows"]:
+        print("ERROR: grid down while calibrating should pass on no charge windows")
+        failed = True
+    grid_returned(my_predbat)
     my_predbat.plugin_system = saved
     return failed
 

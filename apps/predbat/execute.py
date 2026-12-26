@@ -779,7 +779,11 @@ class Execute:
         def normalise(state):
             """
             Ignore case, and whether words are separated by spaces, hyphens or underscores.
+
+            YAML reads an unquoted on or off as a boolean, so those are turned back into the words.
             """
+            if isinstance(state, bool):
+                return "on" if state else "off"
             return str(state).strip().lower().replace(" ", "_").replace("-", "_")
 
         grid_status = self.get_arg("grid_status", default=None)

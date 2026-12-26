@@ -481,7 +481,8 @@ and with nowhere to export to your solar is then cut back to the house load.
 
 - **grid_status** - An entity that reports whether the house is connected to the grid.
 - **grid_status_off_grid** - Optional list of the states that mean the grid is down. Upper and lower case, spaces, hyphens and underscores are treated the same.
-The default is `off_grid`, `off_grid_auto`, `off_grid_manual` and `islanded`. For a binary sensor that is on while the grid is down, use `"on"`.
+The default is `off_grid`, `off_grid_auto`, `off_grid_manual` and `islanded`. For a binary sensor that is on while the grid is down, use `"on"`. Put the quotes round `on` and `off`, as YAML otherwise reads them as true and false.
+Predbat accepts those too, but it is clearer to quote them.
 
 While the grid is down Predbat keeps updating the plan but does not execute it. It holds every inverter in Demand at full charge and discharge rates,
 and adds [Off-grid] to the Predbat status. It goes back to the plan at the first update after the grid has been back for 5 minutes.
@@ -494,6 +495,7 @@ Nothing is changed in read-only mode. In Monitor and Control SOC only modes your
 
 Some things to be aware of:
 
+- While an inverter is calibrating Predbat does not hold the inverters in Demand, but it still stops the PredBat Hub carrying on with the plan.
 - A car charger that Predbat controls is kept off while the grid is down. To charge from spare solar, turn off its control switch and start the charge yourself.
 - A charger driven by Octopus or by your own automation is not stopped, and nor is iBoost, so check that they do not drain the battery during an outage.
 - On an inverter without a reserve setting, such as Sigenergy, Predbat normally stops the battery at your reserve. It does not while the grid is down, so the battery can run down to the inverter's own cut-off.
