@@ -2205,8 +2205,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             if required and name not in self.args:
                 self.log("Warn: Validation of apps.yaml found missing configuration item '{}'".format(name))
 
-            # Check type
-            if name in self.args:
+            # Check type. A blank optional setting ("kraken_mpan:") is a YAML null, and counts as not set
+            if name in self.args and (required or self.args[name] is not None):
                 value = self.get_arg(name, indirect=False)
                 expected_types = expected_type.split("|")
                 allowed = spec.get("allowed", None)
@@ -2299,6 +2299,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                             if required_entries is not None and len(value) > required_entries:
                                 value = value[:required_entries]
                             for item in value:
+                                # A serial number made only of digits is a number unless it is quoted
+                                if "integer_list" in expected_types and self.validate_is_int(item):
+                                    continue
+
                                 if not isinstance(item, str):
                                     self.log("Warn: Validation of apps.yaml found configuration item '{}' element {} is not a string".format(name, item))
                                     self.arg_errors[name] = "Invalid type, expected string item {}".format(item)
@@ -2311,7 +2315,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                                     errors += 1
                                     break
 
-                                if allowed and item not in allowed:
+                                # Blank text is not a choice but "not set", as the settings that list their choices read it
+                                choice = item.lower() if spec.get("ignore_case", False) else item
+                                if allowed and choice and choice not in allowed:
                                     self.log("Warn: Validation of apps.yaml found configuration item '{}' value {} is not in allowed list {}".format(name, item, allowed))
                                     self.arg_errors[name] = "Invalid value {}, expected one of {}".format(item, allowed)
                                     errors += 1

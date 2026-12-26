@@ -313,6 +313,24 @@ def _apps_schema_value(spec):
     return schema
 
 
+def component_field_type(config_key):
+    """Return the input the component editors use for one apps.yaml setting, which is also how a save converts its value.
+
+    A setting that takes several types is edited as a list if it can be one, otherwise as the first type declared.
+    """
+    types = APPS_SCHEMA.get(config_key, {}).get("type", "").split("|")
+    for list_type in ("string_list", "integer_list"):
+        if list_type in types:
+            return list_type
+    if types[0] in ("boolean", "integer", "float"):
+        return types[0]
+    if types[0] in ("dict", "dict_list"):
+        return "dict"
+    # A setting that is also a Home Assistant entity, such as pv_scaling, is declared in CONFIG_ITEMS instead
+    item_type = next((item.get("type") for item in CONFIG_ITEMS if item.get("name") == config_key), None)
+    return {"switch": "boolean", "input_number": "float"}.get(item_type, "text")
+
+
 def build_apps_json_schema():
     """Build the editor JSON Schema for a Predbat apps.yaml file."""
     properties = {
@@ -8287,47 +8305,21 @@ document.addEventListener('DOMContentLoaded', function() {
                 # Get current value from self.args
                 current_value = self.args.get(config_key, None)
 
-                # Determine type from APPS_SCHEMA
-                field_type = "text"
-                if config_key in APPS_SCHEMA:
-                    schema_entry = APPS_SCHEMA[config_key]
-                    if isinstance(schema_entry, dict):
-                        schema_type_str = schema_entry.get("type", "text")
-                        if "boolean" in schema_type_str:
-                            field_type = "boolean"
-                        elif "integer" in schema_type_str or "int" in schema_type_str:
-                            field_type = "integer"
-                        elif "float" in schema_type_str:
-                            field_type = "float"
-                        elif "string_list" in schema_type_str:
-                            field_type = "string_list"
-                        elif "dict_list" in schema_type_str or "dict" == schema_type_str:
-                            field_type = "dict"
-                        else:
-                            field_type = "text"
-                else:
-                    # Infer from default value
-                    if isinstance(default, bool):
-                        field_type = "boolean"
-                    elif isinstance(default, int):
-                        field_type = "integer"
-                    elif isinstance(default, float):
-                        field_type = "float"
-                    elif isinstance(default, list):
-                        field_type = "string_list"
-                    elif isinstance(default, dict):
-                        field_type = "dict"
+                field_type = component_field_type(config_key)
 
                 # Check if in required_or list
                 is_required_or = config_key in required_or or arg_name in required_or
 
                 # A credential's registry default can itself be a credential (ha_key defaults to the
-                # add-on's SUPERVISOR_TOKEN), and both editors print the default, so withhold it
+                # add-on's SUPERVISOR_TOKEN), and both editors print the default, so withhold it.
+                # A dictionary (alerts) has no readable form in one line, so it is not sent either.
                 secret = bool(arg_info.get("secret"))
-                if secret:
+                if secret or isinstance(default, dict):
                     default = None
 
-                result_args.append({"config_key": config_key, "required": required, "required_or": is_required_or, "secret": secret, "current_value": current_value, "default": default, "type": field_type})
+                result_args.append(
+                    {"config_key": config_key, "required": required, "required_or": is_required_or, "secret": secret, "current_value": current_value, "default": default, "type": field_type, "options": APPS_SCHEMA.get(config_key, {}).get("allowed")}
+                )
 
             return web.json_response({"success": True, "component_name": component_name, "display_name": display_name, "args": result_args})
 
@@ -8372,22 +8364,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
             # Process changes
             for config_key, new_value in changes.items():
-                # Look up type in APPS_SCHEMA
-                field_type = "text"
-                if config_key in APPS_SCHEMA:
-                    schema_entry = APPS_SCHEMA[config_key]
-                    if isinstance(schema_entry, dict):
-                        schema_type_str = schema_entry.get("type", "text")
-                        if "boolean" in schema_type_str:
-                            field_type = "boolean"
-                        elif "integer" in schema_type_str or "int" in schema_type_str:
-                            field_type = "integer"
-                        elif "float" in schema_type_str:
-                            field_type = "float"
-                        elif "string_list" in schema_type_str:
-                            field_type = "string_list"
-                        elif "dict_list" in schema_type_str or "dict" == schema_type_str:
-                            field_type = "dict"
+                field_type = component_field_type(config_key)
 
                 # Convert value based on type
                 try:
@@ -8403,6 +8380,10 @@ document.addEventListener('DOMContentLoaded', function() {
                     elif field_type == "string_list":
                         # Already should be a list from JSON
                         converted_value = new_value if isinstance(new_value, list) else [new_value]
+                    elif field_type == "integer_list":
+                        # The classic editor sends its one text box: "1, 2, 7"
+                        items = new_value if isinstance(new_value, list) else str(new_value).split(",")
+                        converted_value = [int(item) for item in items]
                     elif field_type == "dict":
                         # Parse JSON/YAML string from frontend
                         if isinstance(new_value, dict):
@@ -8418,6 +8399,8 @@ document.addEventListener('DOMContentLoaded', function() {
                                 yaml_parser = YAML()
                                 stream = StringIO(str(new_value))
                                 converted_value = yaml_parser.load(stream)
+                        if not isinstance(converted_value, (dict, list)):
+                            raise ValueError("expected a dictionary or a list")
                     else:
                         # String type - always quote strings for safety
                         from ruamel.yaml.scalarstring import DoubleQuotedScalarString
@@ -8426,10 +8409,8 @@ document.addEventListener('DOMContentLoaded', function() {
 
                     data[ROOT_YAML_KEY][config_key] = converted_value
 
-                    # Mask password values in log
-                    log_value = converted_value
-                    if any(sensitive in config_key.lower() for sensitive in ["password", "key", "secret", "token"]):
-                        log_value = "***"
+                    # The log's own redaction only knows the values already in use, not this new one
+                    log_value = SECRET_MASK if is_secret_key(config_key) else converted_value
                     self.log(f"Setting {config_key} = {log_value}")
 
                 except ValueError as e:

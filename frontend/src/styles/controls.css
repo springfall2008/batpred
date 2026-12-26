@@ -42,7 +42,9 @@
 }
 
 .button:disabled,
+.button[aria-disabled='true'],
 .modal-footer button:disabled { opacity: 0.5; cursor: not-allowed; }
+.button[aria-disabled='true']:hover { border-color: var(--color-field-border); }
 
 /* A checkbox drawn as a switch: green and filled when on, an outline when off. */
 .switch {

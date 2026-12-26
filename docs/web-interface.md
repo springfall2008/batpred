@@ -428,6 +428,8 @@ The Components View enables you see the current status of the different [Predbat
 
 You can restart individual Predbat components if required.
 
+You can also edit a component's `apps.yaml` settings. Each setting has an input for its type: a toggle for on/off settings, a dropdown for settings with a fixed set of choices, one box per entry for lists, and a check that numbers are valid. Predbat restarts when you save. The Edit button is greyed out for a component with no settings.
+
 Choose a component's **Entities** count to list the entities it provides, with their current states. You can search the list, and each entity links to its history and controls.
 
 Each save first copies the current `apps.yaml` to `apps.yaml.backup`.
