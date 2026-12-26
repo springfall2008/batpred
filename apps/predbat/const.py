@@ -302,7 +302,7 @@ PREDBAT_MODE_CONTROL_CHARGEDISCHARGE = 3
 # States of the optional grid_status entity that mean the grid is down, unless grid_status_off_grid is set.
 # Compared ignoring case, with spaces and hyphens as underscores (so "Off Grid" and "off-grid" match too).
 GRID_STATUS_OFF_GRID = ["off_grid", "off_grid_auto", "off_grid_manual", "islanded"]
-# How long the grid must have been back before the plan is executed again
+# Default minutes the grid must have been back before the plan is executed again (grid_restore_delay)
 GRID_RETURN_MINUTES = 5
 
 # The states a run can end in, as execute.py writes them to predbat.status. Each can be followed by its

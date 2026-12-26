@@ -3127,6 +3127,7 @@ APPS_SCHEMA = {
     # Optional, one per site. While it reads as off-grid the plan is not executed and the inverters are held in demand.
     "grid_status": {"type": "sensor", "sensor_type": "none|string", "description": "Optional entity reporting whether the house is connected to the grid. Predbat holds the inverters in demand while it reports off-grid."},
     "grid_status_off_grid": {"type": "string_list", "description": "State values from grid_status that Predbat should interpret as the grid being down."},
+    "grid_restore_delay": {"type": "float", "min": 0, "description": "Minutes the grid must have been back before Predbat executes the plan again after an outage, default 5."},
     "pause_mode": {"type": "sensor_list", "sensor_type": "string", "modify": True, "entries": "num_inverters", "description": "Optional writable inverter mode used to pause battery charge, discharge or both."},
     "pause_start_time": {"type": "sensor_list", "sensor_type": "none|string", "modify": True, "entries": "num_inverters", "description": "Optional writable start time for an inverter pause window."},
     "pause_end_time": {"type": "sensor_list", "sensor_type": "none|string", "modify": True, "entries": "num_inverters", "description": "Optional writable end time for an inverter pause window."},

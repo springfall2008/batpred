@@ -404,6 +404,38 @@ def check_outage_timeline(my_predbat):
     return failed
 
 
+def check_restore_delay(my_predbat):
+    """
+    grid_restore_delay sets how long the grid must have been back, and a bad value falls back to 5 minutes.
+    """
+    failed = False
+    up, down = "Freeze exporting", "Demand [Off-grid]"
+    # grid_restore_delay, then minutes since the grid came back and the status to expect at each
+    cases = [
+        (15, [(0, down), (5, down), (14, down), (15, up)]),
+        (0, [(0, up)]),
+        (2.5, [(0, down), (2, down), (3, up)]),
+        ("15", [(0, down), (14, down), (15, up)]),
+        ("soon", [(0, down), (4, down), (5, up)]),
+        (-1, [(0, down), (4, down), (5, up)]),
+    ]
+    set_plan(my_predbat, export_limit=pack_export_limit(EXPORT_MODE_FREEZE))
+    for delay, timeline in cases:
+        grid_returned(my_predbat)
+        my_predbat.args["grid_restore_delay"] = delay
+        start = my_predbat.now_utc
+        my_predbat.now_utc_real = start
+        set_grid(my_predbat, "off_grid")
+        failed |= execute(my_predbat, "delay {!r} outage".format(delay), down)
+        set_grid(my_predbat, "on_grid")
+        for minutes, status in timeline:
+            my_predbat.now_utc_real = start + timedelta(minutes=1 + minutes)
+            failed |= execute(my_predbat, "delay {!r}, back {} minutes".format(delay, minutes), status)
+    del my_predbat.args["grid_restore_delay"]
+    grid_returned(my_predbat)
+    return failed
+
+
 def test_off_grid(my_predbat):
     """
     Run the off-grid tests on a two-inverter fleet, with and without a pause feature.
@@ -428,4 +460,5 @@ def test_off_grid(my_predbat):
     failed |= check_poll_between_runs(my_predbat)
     failed |= check_plan_not_passed_on(my_predbat)
     failed |= check_outage_timeline(my_predbat)
+    failed |= check_restore_delay(my_predbat)
     return failed

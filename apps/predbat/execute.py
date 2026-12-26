@@ -792,13 +792,26 @@ class Execute:
         off_grid_states = self.get_arg("grid_status_off_grid", default=GRID_STATUS_OFF_GRID, indirect=False)
         return normalise(grid_status) in [normalise(state) for state in off_grid_states]
 
+    def grid_restore_minutes(self):
+        """
+        Minutes the grid must have been back before the plan is executed again.
+
+        Set with grid_restore_delay, default GRID_RETURN_MINUTES. get_arg() already falls back to the default, with a
+        warning, for a value that is not a number. A negative one falls back too.
+        """
+        minutes = self.get_arg("grid_restore_delay", default=float(GRID_RETURN_MINUTES), indirect=False)
+        if minutes < 0:
+            self.log("Warn: grid_restore_delay {} is less than 0, using {}".format(minutes, GRID_RETURN_MINUTES))
+            return GRID_RETURN_MINUTES
+        return minutes
+
     def update_grid_down(self):
         """
         Update grid_down from the grid_status entity, once per plan run.
 
         Only a reading starts or ends an outage. The inverter's own link can drop with the grid, and going back
         to the plan then could stop the battery charging from solar or supplying the house. The grid must also
-        have been back for GRID_RETURN_MINUTES, so a supply that comes and goes does not switch modes each time.
+        have been back for grid_restore_delay minutes, so a supply that comes and goes does not switch modes each time.
         """
         off_grid = self.read_off_grid()
         if off_grid:
@@ -809,7 +822,7 @@ class Execute:
             self.grid_back_since = None
         elif self.grid_down:
             self.grid_back_since = self.grid_back_since or self.now_utc_real
-            if self.now_utc_real - self.grid_back_since >= timedelta(minutes=GRID_RETURN_MINUTES):
+            if self.now_utc_real - self.grid_back_since >= timedelta(minutes=self.grid_restore_minutes()):
                 self.log("Info: The grid is back, executing the plan again")
                 self.grid_down = False
                 self.grid_back_since = None
@@ -967,7 +980,7 @@ class Execute:
         self.update_grid_down()
         self.off_grid = self.grid_down and not self.set_read_only and not calibrating
         if self.off_grid:
-            self.log("Info: The grid is down, not executing the plan and leaving the inverters in demand until it has been back for {} minutes".format(GRID_RETURN_MINUTES))
+            self.log("Info: The grid is down, not executing the plan and leaving the inverters in demand until it has been back for {} minutes".format(dp2(self.grid_restore_minutes())))
             self.hold_demand_off_grid()
             if self.read_off_grid() is None:
                 # If the entity never comes back the plan is not executed until Predbat restarts, so make that visible
