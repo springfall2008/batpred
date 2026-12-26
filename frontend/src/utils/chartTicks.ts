@@ -25,7 +25,7 @@ export function timeTicks(min: number, max: number, timezone?: string, smallest 
     }
   }
   // Read off the local clock, so the marks stay on whole hours after the clocks change
-  const every = Math.min(step, 15 * MINUTE)
+  const every = Math.min(step, 5 * MINUTE)
   for (let time = Math.ceil(min / every) * every; time <= max; time += every) {
     const [hour, minute] = formatPlanTime(time, timezone, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).split(':').map(Number)
     if ((hour * 60 + minute) % (step / MINUTE) === 0) ticks.push(time)

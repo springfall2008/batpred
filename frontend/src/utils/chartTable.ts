@@ -6,6 +6,8 @@ const shownFor = new WeakMap<Element, string>()
 export function chartTable(chart: Chart): { headings: string[], rows: string[][] } {
   const callbacks = chart.options.plugins?.tooltip?.callbacks
   const columns: string[] = []
+  const held = new Set<string>()
+  const gaps = new Map<string, number[]>()
   const rows: { key: number, cells: string[] }[] = []
   const byKey = new Map<number, string[][]>()
   const sideways = chart.options.indexAxis === 'y'
@@ -18,11 +20,15 @@ export function chartTable(chart: Chart): { headings: string[], rows: string[][]
     dataset.data.forEach((raw, dataIndex) => {
       const { label, value } = controller.getLabelAndValue(dataIndex)
       const item = { chart, dataset, datasetIndex, dataIndex, raw, label, formattedValue: value, parsed: controller.getParsed(dataIndex) } as unknown as TooltipItem<'line'>
-      if (!sideways && !Number.isFinite(item.parsed.y)) return
+      if (!sideways && !Number.isFinite(item.parsed.y)) {
+        if (!('spanGaps' in dataset && dataset.spanGaps)) gaps.set(name, [...(gaps.get(name) ?? []), item.parsed.x ?? dataIndex])
+        return
+      }
       const says = (callback: unknown, argument: unknown) => typeof callback === 'function' ? [callback.call(chart.tooltip, argument)].flat().filter(Boolean).join(', ') : ''
       const text = says(callbacks?.label, item)
       if (!text) return
       if (!columns.includes(name)) columns.push(name)
+      if ('stepped' in dataset && dataset.stepped) held.add(name)
       const column = columns.indexOf(name) + 1
       const key = sideways ? dataIndex : item.parsed.x ?? dataIndex
       const cell = text.startsWith(`${name}: `) ? text.slice(name.length + 2) : text
@@ -38,13 +44,17 @@ export function chartTable(chart: Chart): { headings: string[], rows: string[][]
     })
   })
   rows.sort((left, right) => left.key - right.key)
-  // A steady stretch is sent as its two ends only, so the times between them have that value too
-  if (!sideways) columns.forEach((_, index) => {
+  // A stepped line holds each value until the next. Any other line's steady stretch is sent as its two ends only, so it has that value between them. Neither goes past a gap
+  if (!sideways) columns.forEach((name, index) => {
     let last = -1
     rows.forEach(({ cells }, row) => {
       const text = cells[index + 1]
       if (text === undefined) return
-      if (last >= 0 && rows[last].cells[index + 1] === text) for (let between = last + 1; between < row; between += 1) rows[between].cells[index + 1] = text
+      const before = rows[last]
+      if (before && (before.cells[index + 1] === text || held.has(name))) {
+        const gap = gaps.get(name)?.find((key) => key > before.key) ?? Infinity
+        for (let between = last + 1; between < row && rows[between].key < gap; between += 1) rows[between].cells[index + 1] = before.cells[index + 1]
+      }
       last = row
     })
   })
@@ -56,6 +66,7 @@ export function chartTable(chart: Chart): { headings: string[], rows: string[][]
 
 function fill(wrap: HTMLElement, chart: Chart) {
   const { headings, rows } = chartTable(chart)
+  wrap.setAttribute('aria-label', `${chart.canvas.getAttribute('aria-label') ?? 'Chart'}, as a table`)
   const table = document.createElement('table')
   const addRow = (section: HTMLTableSectionElement, cells: string[], heading: boolean) => {
     const row = section.insertRow()
@@ -88,7 +99,6 @@ export function toggleChartTable(chart: Chart): boolean {
   wrap.className = 'chart-table'
   wrap.tabIndex = 0
   wrap.setAttribute('role', 'region')
-  wrap.setAttribute('aria-label', `${chart.canvas.getAttribute('aria-label') ?? 'Chart'}, as a table`)
   fill(wrap, chart)
   container.append(wrap)
   return true

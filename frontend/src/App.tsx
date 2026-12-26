@@ -678,7 +678,7 @@ function App() {
     chat: <ChatPage />,
     apps: <AppsPage />,
     // The entity list, or one entity's history when the address names it
-    entity: new URLSearchParams(window.location.search).get('entity_id') ? <EntityHistoryPage /> : <EntitiesPage />,
+    entity: new URLSearchParams(window.location.search).get('entity_id') ? <EntityHistoryPage /> : <EntitiesPage timezone={planData?.plan?.timezone} />,
     plugin: <PluginPage pages={pluginPages} />
   }
 

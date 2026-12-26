@@ -80,7 +80,7 @@ export default function EntityHistoryPage() {
       {error && <div className="entity-history-error" role="alert">Unable to load the history: {error}</div>}
       {!data && !error && <p className="entity-history-message" role="status">Loading history…</p>}
 
-      {data?.entities.map((entity) => <EntityHistoryCard key={entity.entity_id} entity={entity} selections={selections} onSelect={select} onSaved={refresh} />)}
+      {data?.entities.map((entity) => <EntityHistoryCard key={entity.entity_id} entity={entity} selections={selections} onSelect={select} onSaved={refresh} timezone={data.timezone} />)}
 
       {data?.charts.map((chart) => (
         <section className="entity-history-card" key={chart.unit} aria-label={`History chart${chart.unit ? `, ${chart.unit}` : ''}`}>

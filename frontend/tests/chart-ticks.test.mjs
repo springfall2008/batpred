@@ -32,3 +32,9 @@ test('a narrow chart gets fewer marks, still on whole hours', () => {
   roundTimeTicks('UTC')(scale)
   assert.deepEqual(clock(scale.ticks.map(({ value }) => value), 'UTC'), ['06:00', '12:00', '18:00', '00:00'])
 })
+
+test('a zone 45 minutes off the hour is marked at every zoom', () => {
+  for (const minutes of [20, 40, 70, 85, 100, 200, 1440]) {
+    assert.ok(timeTicks(at('2026-12-08T10:02Z'), at('2026-12-08T10:02Z') + minutes * 60_000, 'Asia/Kathmandu').length > 2, `${minutes} minutes`)
+  }
+})

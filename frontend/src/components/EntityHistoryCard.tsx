@@ -2,6 +2,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faXmark } from '@fortawesome/free-solid-svg-icons'
 
 import EntityControl from './EntityControl'
+import { formatPlanTime } from '../utils/planTime'
 import { isSelected, type EntitySelection, type HistoryEntity } from '../utils/entityHistory'
 
 type EntityHistoryCardProps = {
@@ -10,10 +11,11 @@ type EntityHistoryCardProps = {
   selections: EntitySelection[]
   onSelect: (selections: EntitySelection[]) => void
   onSaved: () => void
+  timezone?: string
 }
 
 /** An entity's state, its control if it has one, and a choice of what to show: its state, its attributes or both. */
-export default function EntityHistoryCard({ entity, selections, onSelect, onSaved }: EntityHistoryCardProps) {
+export default function EntityHistoryCard({ entity, selections, onSelect, onSaved, timezone }: EntityHistoryCardProps) {
   const { entity_id, name, unit, state, last_updated } = entity
   const own = selections.filter((selection) => selection.entity_id === entity_id)
   const others = selections.length > own.length
@@ -34,7 +36,7 @@ export default function EntityHistoryCard({ entity, selections, onSelect, onSave
       {others && <h2>{name} <code>{entity_id}</code></h2>}
       {others && <button type="button" className="button entity-history-remove" aria-label={`Remove ${name}`} title="Remove" onClick={() => onSelect(selections.filter((selection) => selection.entity_id !== entity_id))}><FontAwesomeIcon icon={faXmark} /></button>}
       <strong>{state === null ? 'Unavailable' : `${state}${unit ? ` ${unit}` : ''}`}</strong>
-      {last_updated && <span>Updated {new Date(last_updated).toLocaleString()}</span>}
+      {last_updated && <span>Updated {formatPlanTime(last_updated, timezone, { dateStyle: 'medium', timeStyle: 'short' })}</span>}
       <EntityControl entity={entity} onSaved={onSaved} />
       {choices.length > 1 && (
         <details>
