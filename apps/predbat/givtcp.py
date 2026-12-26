@@ -54,8 +54,8 @@ GIVTCP_TIME_OPTIONS = ["{:02d}:{:02d}:00".format(m // 60, m % 60) for m in range
 
 # GivTCP's own pause-mode vocabulary, as written to /setBatteryPauseMode and read back from
 # Control.Battery_pause_mode. Deliberately not the GE Cloud spelling ("Pause Charge", "Not Paused",
-# ...) - Inverter.adjust_pause_mode picks between the two by looking at the value it reads back, so
-# publishing the native spelling is what keeps it on the GivTCP side of that branch.
+# ...) - Inverter.adjust_pause_mode picks the names by looking at the entity's options, or else at the
+# value it reads back, so publishing the native spelling is what keeps it on the GivTCP names.
 GIVTCP_PAUSE_MODES = ["Disabled", "PauseCharge", "PauseDischarge", "PauseBoth"]
 
 # GivTCP raw.invertor.model values confirmed not to support the Discharge_Target_SOC_1 register

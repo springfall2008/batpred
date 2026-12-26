@@ -38,6 +38,7 @@ Once you get everything working please share the configuration as a GitHub issue
    | [GivEnergy with GivTCP](#givenergy-with-givtcp) | [GivTCP](https://github.com/britkat1980/ha-addons) | [givenergy_givtcp.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/givenergy_givtcp.yaml) |
    | [Givenergy with GE Cloud](#givenergy-with-ge-cloud) | Predbat | [givenergy_cloud.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/givenergy_cloud.yaml) |
    | [Givenergy with GE Cloud EMS](#givenergy-with-ge-cloud-ems) | Predbat | [givenergy_ems.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/givenergy_ems.yaml) |
+   | [GivEnergy with GE Local](#givenergy-with-ge-local) | [GE Local](https://github.com/dewet22/givenergy-hass) | [givenergy_local.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/givenergy_local.yaml) |
    | [Givenergy/Octopus No Home Assistant](#givenergy-octopus-cloud-direct-no-home-assistant) | n/a | [ge_cloud_octopus_standalone.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/ge_cloud_octopus_standalone.yaml) |
    | [AlphaESS Cloud](#alphaess-cloud) | Predbat | [alphaess_cloud.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/alphaess_cloud.yaml) |
    | [Anker SOLIX X1](#anker-solix-x1) | [anker-x1-ha](https://github.com/afewyards/anker-x1-ha) | [anker_x1.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/anker_x1.yaml) |
@@ -216,6 +217,29 @@ This is being worked on by the author of GivTCP, e.g. see [GivTCP issue: unable 
     - the discharge slot 1 **Discharge SOC % Limit 1** as the reserve (in eco the EMS does not discharge below it).
 - On the battery inverters Predbat writes only the charge and discharge rates, to modulate power. It holds each one's eco off and its AC charge upper limit at 100% with the limit switched off, keeps any charge or discharge rate percentage, charge up to % and maximum output % at 100% so they cannot cap the rates it writes, and never writes their reserve or lower limits, slots 2-10, AC charge switch or real-time control.
 - Predbat works out **load_today** for an EMS from its grid, solar and battery counters by energy balance, rather than from the EMS's own consumption counter, which counts battery charging from the grid as house load - see [EMS house load](components-inverters.md#ems-house-load-gecloud). If you would still rather use your own sensor, you can [override the GE Cloud load data](apps-yaml-inverter.md#givenergy-cloud-direct) by creating a custom template sensor and setting **ge_cloud_load_today_ignore** to `true` in `apps.yaml`.
+
+## GivEnergy with GE Local
+
+[GE Local](https://github.com/dewet22/givenergy-hass) (`givenergy_local`) is a Home Assistant integration that reads and controls a GivEnergy inverter directly over your network, with no GivTCP, MQTT broker or GivEnergy cloud involved. This setup is for an inverter without an EMS.
+
+This is for [givenergy-hass](https://github.com/dewet22/givenergy-hass). Other integrations also use the name GivEnergy Local, such as givenergy-local, but their entities are different and this template won't work with them.
+
+It needs a single-phase inverter that has a **Charge Slot 1 Target SOC** control in GE Local, such as a Gen 3 hybrid on firmware 303 or later. Gen 1, Gen 2 and AC-coupled inverters don't have that control, so use GivTCP or GE Cloud for those. It has been tested against a simulated Gen 3 hybrid, but not yet on a real inverter, so watch the first few charges and exports.
+
+- Install GE Local version 1.6.3 or later from the [Marketplace](install.md#hacs-and-the-marketplace) (or from HACS on Home Assistant 2026.10 or older), and configure it for your inverter
+- Copy the template [givenergy_local.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/givenergy_local.yaml) over your `apps.yaml` and edit
+    - Set **ge_local** to the start of your GE Local entity names, for example `givenergy_inverter_ab1234c567`, with the area in front if your inverter is in one
+    - Set **inverter_limit** to the inverter's AC rating in watts
+    - If your inverter has no **Battery Pause Mode** control, or it always shows as unknown, delete **pause_mode**, **pause_start_time** and **pause_end_time**. Once Predbat is running, also turn off **switch.predbat_set_export_freeze**, as Predbat then has no way to stop the battery charging during a freeze export
+- Check that every GE Local entity in `apps.yaml` exists in Developer Tools / States. If the **battery_rate_max** sensor doesn't, enter the battery's maximum power in watts instead
+- Predbat only uses charge and discharge slot 1. Turn slot 2, and any others you have set in the GivEnergy app, off by setting their start and end times to 00:00
+- Set **Charge Target SOC** to 100 and then turn **Enable Charge** off, once. A lower target left there by the app or another integration can stop a charge early
+- Delete the `template: True` line and restart Predbat
+
+Notes:
+
+- Don't set **charge_limit** to **Charge Target SOC**. In GE Local, setting that control also turns scheduled charging on, so the inverter could be left charging after Predbat has turned it off
+- The template doesn't set charge or discharge rates, so Predbat can't use features that need them, such as low power charging. GE Local's rate controls on a hybrid are a limit relative to the battery's capacity, which is not what Predbat's rate settings expect
 
 ## GivEnergy Octopus Cloud Direct - No Home Assistant
 
