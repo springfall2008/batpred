@@ -2329,12 +2329,12 @@ class WebInterface(ComponentBase):
                 if not numeric_entries and not timeline_entries:
                     continue
 
-                text += "<h2>History Chart - {}</h2>\n".format(unit if unit != "(no unit)" else "(no unit)")
+                text += "<h2>History Chart - {}</h2>\n".format(html_module.escape(str(unit)))
                 base_chart_id = "chart_{}".format(unit.replace("/", "_").replace(" ", "_").replace("(", "").replace(")", ""))
 
                 if numeric_entries:
                     chart_id = base_chart_id
-                    text += '<div id="{}"></div>'.format(chart_id)
+                    text += '<div id="{}"></div>'.format(html_module.escape(chart_id))
                     series_data = [{"name": item["name"], "data": item["data"], "chart_type": "line", "stroke_width": "2", "stroke_curve": "stepline"} for item in numeric_entries]
                     chart_unit = unit if unit != "(no unit)" else ""
                     chart_title = "{} entities".format(len(numeric_entries)) if len(numeric_entries) > 1 else numeric_entries[0]["friendly_name"]
@@ -2342,7 +2342,7 @@ class WebInterface(ComponentBase):
 
                 if timeline_entries:
                     chart_id = base_chart_id + "_timeline" if numeric_entries else base_chart_id
-                    text += '<div id="{}"></div>'.format(chart_id)
+                    text += '<div id="{}"></div>'.format(html_module.escape(chart_id))
                     text += self.render_timeline_chart(timeline_entries, chart_id, days)
 
             # History table showing all selected entities
@@ -2564,8 +2564,8 @@ class WebInterface(ComponentBase):
 
         html += f'<form method="post" action="./entity" style="display: flex; align-items: center; gap: 10px;">'
         # The entity ID can come from the page address: any name in a writable domain gets a control, whether or not it exists
-        html += f'<input type="hidden" name="entity_id" value="{html_module.escape(entity_id)}">'
-        html += f'<input type="hidden" name="days" value="{days}">'
+        html += f'<input type="hidden" name="entity_id" value="{html_module.escape(str(entity_id))}">'
+        html += f'<input type="hidden" name="days" value="{html_module.escape(str(days))}">'
 
         if control_type == "toggle":
             is_active = str(current_value).lower() in ["true", "on", "1"]
@@ -2587,19 +2587,19 @@ class WebInterface(ComponentBase):
 
             unit_display = f" {unit}" if unit else ""
 
-            html += f'<input type="number" name="value" value="{current_value}" '
+            html += f'<input type="number" name="value" value="{html_module.escape(str(current_value))}" '
             if min_val is not None and max_val is not None and step is not None:
-                html += f'min="{min_val}" max="{max_val}" step="{step}" '
-            html += f'style="padding: 8px; border-radius: 4px; border: 1px solid var(--border-color, #ccc); width: 120px; background-color: var(--input-background, #fff); color: var(--text-color, #333);" '
+                html += f'min="{html_module.escape(str(min_val))}" max="{html_module.escape(str(max_val))}" step="{html_module.escape(str(step))}" '
+            html += f'style="padding: 8px; border-radius: 4px; border: 1px solid var(--border-color, #ccc); width: 120px; background-color: var(--input-background, #fff); color: var(--text-color, #333);">'
             if unit_display:
-                html += f'<span style="margin-left: 5px; color: var(--text-secondary, #666);">{unit}</span>'
+                html += f'<span style="margin-left: 5px; color: var(--text-secondary, #666);">{html_module.escape(str(unit))}</span>'
             html += '<button type="submit" style="padding: 8px 16px; background-color: #4CAF50; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold;">Update</button>'
 
         elif control_type == "select" and options:
             html += f'<select name="value" style="padding: 8px; border-radius: 4px; border: 1px solid var(--border-color, #ccc); min-width: 150px; background-color: var(--input-background, #fff); color: var(--text-color, #333);">'
             for option in options:
                 selected = "selected" if str(option) == str(current_value) else ""
-                html += f'<option value="{option}" {selected}>{option}</option>'
+                html += f'<option value="{html_module.escape(str(option))}" {selected}>{html_module.escape(str(option))}</option>'
             html += "</select>"
             html += '<button type="submit" style="padding: 8px 16px; background-color: #4CAF50; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold;">Update</button>'
 
@@ -2641,10 +2641,10 @@ class WebInterface(ComponentBase):
         """
         text = ""
         text += "   {\n"
-        text += "    name: '{}',\n".format(name)
-        text += "    type: '{}',\n".format(chart_type)
+        text += "    name: '{}',\n".format(web_helper.js_str(name))
+        text += "    type: '{}',\n".format(web_helper.js_str(chart_type))
         if color:
-            text += "    color: '{}',\n".format(color)
+            text += "    color: '{}',\n".format(web_helper.js_str(color))
         if hidden:
             text += "    hidden: true,\n"
         text += "    data: [\n"
@@ -2654,7 +2654,7 @@ class WebInterface(ComponentBase):
                 text += ","
             first = False
             text += "{"
-            text += "x: new Date('{}').getTime(),".format(key)
+            text += "x: new Date('{}').getTime(),".format(web_helper.js_str(key))
             text += "y: {}".format(results[key])
             text += "}"
         text += "  ]\n"
@@ -2762,10 +2762,10 @@ var options = {
                 text += self.get_chart_series(name, results, chart_type, color, hidden=hidden)
                 opacity.append(opacity_value)
                 stroke_width.append(stroke_width_value)
-                stroke_curve.append("'{}'".format(stroke_curve_value))
+                stroke_curve.append("'{}'".format(web_helper.js_str(stroke_curve_value)))
                 series_units.append(unit_name)
 
-        units_array = ",".join("'{}'".format(unit) for unit in series_units)
+        units_array = ",".join("'{}'".format(web_helper.js_str(unit)) for unit in series_units)
 
         text += "  ],\n"
         text += "  fill: {\n"
@@ -2791,7 +2791,7 @@ var options = {
         text += "          return value;\n"
         text += "        }\n"
         text += "        var units = [{}];\n".format(units_array)
-        text += "        var unit = units[seriesIndex] !== undefined ? units[seriesIndex] : '{}';\n".format(yaxis_name)
+        text += "        var unit = units[seriesIndex] !== undefined ? units[seriesIndex] : '{}';\n".format(web_helper.js_str(yaxis_name))
         text += "        var round2 = function(v) { return (Math.round((v + Number.EPSILON) * 100) / 100).toFixed(2); };\n"
         text += "        // A rangeArea point is [low, high]\n"
         text += "        var rounded = Array.isArray(value) ? round2(value[0]) + ' - ' + round2(value[1]) : round2(value);\n"
@@ -2804,11 +2804,11 @@ var options = {
             primary_series_names = [series.get("name") for series in series_data if series.get("data") and series.get("unit", yaxis_name) == yaxis_name]
 
             primary_parts = [
-                "      title: {{ text: '{}' }}".format(yaxis_name),
+                "      title: {{ text: '{}' }}".format(web_helper.js_str(yaxis_name)),
                 "      decimalsInFloat: 2",
             ]
             if primary_series_names:
-                names = ",".join("'{}'".format(name) for name in primary_series_names)
+                names = ",".join("'{}'".format(web_helper.js_str(name)) for name in primary_series_names)
                 primary_parts.append("      seriesName: [{}]".format(names))
 
             text += "  yaxis: [\n"
@@ -2824,11 +2824,11 @@ var options = {
 
                 axis_parts = []
                 if series_names:
-                    names = ",".join("'{}'".format(name) for name in series_names)
+                    names = ",".join("'{}'".format(web_helper.js_str(name)) for name in series_names)
                     axis_parts.append("      seriesName: [{}]".format(names))
                 elif series_name:
-                    axis_parts.append("      seriesName: '{}'".format(series_name))
-                axis_parts.append("      title: {{ text: '{}' }}".format(title))
+                    axis_parts.append("      seriesName: '{}'".format(web_helper.js_str(series_name)))
+                axis_parts.append("      title: {{ text: '{}' }}".format(web_helper.js_str(title)))
                 axis_parts.append("      decimalsInFloat: {}".format(decimals))
                 if opposite:
                     axis_parts.append("      opposite: true")
@@ -2844,14 +2844,14 @@ var options = {
             text += "\n  ],\n"
         else:
             text += "  yaxis: {\n"
-            text += "    title: {{ text: '{}' }},\n".format(yaxis_name)
+            text += "    title: {{ text: '{}' }},\n".format(web_helper.js_str(yaxis_name))
             text += "    decimalsInFloat: 2\n"
             text += "  },\n"
         text += "  legend: {\n"
         text += "    position: 'top',\n"
         text += "    formatter: function(seriesName, opts) {\n"
         text += "        var units = [{}];\n".format(units_array)
-        text += "        var unit = units[opts.seriesIndex] !== undefined ? units[opts.seriesIndex] : '{}';\n".format(yaxis_name)
+        text += "        var unit = units[opts.seriesIndex] !== undefined ? units[opts.seriesIndex] : '{}';\n".format(web_helper.js_str(yaxis_name))
         text += "        var last = opts.w.globals.series[opts.seriesIndex].at(-1);\n"
         text += "        if (last === null || typeof last === 'undefined') {\n"
         text += "            return seriesName;\n"
@@ -2895,7 +2895,7 @@ var options = {
         # The title goes in via a JSON string and textContent, so a friendly name with a quote or markup in it is safe.
         chart_title_js = json.dumps(str(chart_name)).replace("<", "\\u003c")
         text += "(function() {\n"
-        text += "  var container = document.getElementById('{}');\n".format(tagname)
+        text += "  var container = document.getElementById('{}');\n".format(web_helper.js_str(tagname))
         text += "  var heading = document.createElement('h2');\n"
         text += "  heading.textContent = {};\n".format(chart_title_js)
         text += "  var wrapper = document.createElement('div');\n"
@@ -2906,7 +2906,7 @@ var options = {
         text += "})();\n"
         # getElementById (not a '#id' CSS selector) - tagname can be unit-derived (e.g. "chart_%")
         # and '%' is not a valid unescaped CSS identifier character, which would throw in querySelector
-        text += "var chart = new ApexCharts(document.getElementById('{}'), options);\n".format(tagname)
+        text += "var chart = new ApexCharts(document.getElementById('{}'), options);\n".format(web_helper.js_str(tagname))
         text += "chart.render();\n"
         text += "</script>\n"
         return text
@@ -3000,6 +3000,9 @@ var options = {
         text = (
             """
 <script>
+"""
+            + web_helper.ESCAPE_HTML_JS
+            + """
 window.onresize = function() { location.reload(); };
 var width = window.innerWidth;
 var height = window.innerHeight;
@@ -3093,8 +3096,8 @@ var options = {
       var duration = (data.y[1] - data.y[0]) / (1000 * 60); // minutes
 
       return '<div style="padding: 10px;">' +
-        '<strong>' + data.x + '</strong><br/>' +
-        'State: <strong>' + data.label + '</strong><br/>' +
+        '<strong>' + escapeHtml(data.x) + '</strong><br/>' +
+        'State: <strong>' + escapeHtml(data.label) + '</strong><br/>' +
         'From: ' + start.toLocaleString() + '<br/>' +
         'To: ' + end.toLocaleString() + '<br/>' +
         'Duration: ' + duration.toFixed(0) + ' minutes' +
@@ -3119,7 +3122,7 @@ var options = {
 };
 
 var chart = new ApexCharts(document.getElementById('"""
-            + tagname
+            + js_str(tagname)
             + """'), options);
 chart.render();
 </script>
@@ -8130,7 +8133,7 @@ location.replace(MODERN_AVAILABLE && !classic ? './ui/' : DESTINATION);
 
                 # Make entity count clickable only if count > 0
                 if entity_count > 0:
-                    onclick_attr = f"onclick=\"showEntityModal('{event_filter}')\""
+                    onclick_attr = f"onclick=\"showEntityModal('{html_module.escape(web_helper.js_str(event_filter))}')\""
                     style_attr = 'style="cursor: pointer; text-decoration: underline;"'
                     text += f'<p><strong>Entities:</strong> <span class="{count_class}" {style_attr} {onclick_attr}> num_entities: {entity_count}</span></p>\n'
                 else:

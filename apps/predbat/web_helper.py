@@ -598,18 +598,18 @@ def get_entity_js(selected_entities_json, entity_attributes_json):
             let html = '';
 
             Object.keys(groups).forEach(groupName => {
-                html += '<div class="entity-group-header">' + groupName + '</div>';
+                html += '<div class="entity-group-header">' + escapeHtml(groupName) + '</div>';
                 groups[groupName].forEach((entity, index) => {
                     const globalIndex = filteredEntities.indexOf(entity);
                     const nameColor = isDarkMode ? '#ffffff' : '#333333';
                     const idColor = isDarkMode ? '#cccccc' : '#666666';
                     const isChecked = selectedEntities.some(s => s.entity === entity.id);
 
-                    html += '<div class="entity-option" data-index="' + globalIndex + '" onclick="toggleEntitySelection(\\'' + entity.id + '\\')">';
-                    html += '<input type="checkbox" ' + (isChecked ? 'checked' : '') + ' onclick="event.stopPropagation(); toggleEntitySelection(\\'' + entity.id + '\\')" style="margin-right: 8px;" />';
+                    html += '<div class="entity-option" data-index="' + globalIndex + '" data-entity="' + escapeHtml(entity.id) + '" onclick="toggleEntitySelection(this.dataset.entity)">';
+                    html += '<input type="checkbox" ' + (isChecked ? 'checked' : '') + ' data-entity="' + escapeHtml(entity.id) + '" onclick="event.stopPropagation(); toggleEntitySelection(this.dataset.entity)" style="margin-right: 8px;" />';
                     html += '<div style="flex: 1; display: flex; justify-content: space-between;">';
-                    html += '<span class="entity-name" style="color: ' + nameColor + ' !important;">' + entity.name + '</span>';
-                    html += '<span class="entity-id" style="color: ' + idColor + ' !important;">' + entity.id + '</span>';
+                    html += '<span class="entity-name" style="color: ' + nameColor + ' !important;">' + escapeHtml(entity.name) + '</span>';
+                    html += '<span class="entity-id" style="color: ' + idColor + ' !important;">' + escapeHtml(entity.id) + '</span>';
                     html += '</div>';
                     html += '</div>';
                 });
