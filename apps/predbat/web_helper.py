@@ -7502,7 +7502,7 @@ def get_plan_renderer_js():
                 pv: 'Predicted solar generation for this slot, from the Solcast forecast.',
                 load: 'Predicted house electricity consumption for this slot, from historical data.',
                 clip: "Solar energy predicted to be lost - the inverter can't handle all the PV generated, or an export limit is set.",
-                xload: 'Extra load added externally via load_forecast settings (e.g. PredAI, PredHeat).',
+                xload: 'Load forecasts feeding into Load kWh: ML load prediction or the automatic forecast from past days, plus any load_forecast sensors (e.g. PredAI, PredHeat).',
                 car: 'Predicted car charging energy for this slot.',
                 iboost: 'Energy planned for the solar diverter (iBoost, MyEnergi Eddi, etc) this slot.',
                 soc: 'Estimated battery state of charge at the start of this slot.',
