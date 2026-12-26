@@ -18,6 +18,7 @@ run() startup/fine-tune/stale-refetch branches, and database history save/load r
 trips. No training, no network, all deterministic.
 """
 
+import inspect
 import json
 import os
 from datetime import datetime, timezone, timedelta
@@ -46,6 +47,7 @@ def test_load_ml_component_quick(my_predbat=None):
         ("run_startup_and_delay", _test_run_startup_and_delay, "run() startup fetch days from saved history and initial-training delay"),
         ("run_fine_tune_stale_refetch", _test_run_fine_tune_stale_refetch, "run() fine-tune log, stale re-fetch and finally cleanup"),
         ("fine_tune_single_pass", _test_fine_tune_single_pass, "_do_training makes one full-dataset pass for a fine-tune and the curriculum for the initial training"),
+        ("holdout_defaults", _test_holdout_defaults, "the predictor's default validation holdout is the one the component passes"),
         ("database_round_trip", _test_database_round_trip, "save_database_history writes NaN-sentinel channels and load restores them"),
         ("database_iboost_mismatch", _test_database_iboost_mismatch, "load_database_history discards a database saved under different iBoost subtraction"),
     ]
@@ -370,6 +372,14 @@ def _test_fine_tune_single_pass():
             assert calls[-1].kwargs["is_initial"] is False
         assert component.last_train_time is not None
         assert component.model_status == "active"
+
+
+def _test_holdout_defaults():
+    """Every LoadPredictor method taking a validation holdout defaults to the one the component passes (GH#6929)."""
+    component = LoadMLComponent(_make_base(load_today=["sensor.load_today"]), load_ml_enable=True)
+    for method in ("_create_dataset", "_ar_rollout_diagnostic", "_train", "train_curriculum"):
+        default = inspect.signature(getattr(component.predictor, method)).parameters["validation_holdout_hours"].default
+        assert default == component.ml_validation_holdout_hours, "{} defaults to {} h, the component passes {} h".format(method, default, component.ml_validation_holdout_hours)
 
 
 def _test_database_round_trip():

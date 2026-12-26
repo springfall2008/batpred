@@ -183,14 +183,14 @@ def _test_create_dataset_guards():
     assert predictor._create_dataset(_energy_dict(500), now) == (None, None, None, None, None)
 
     # Two complete chunks with a gap everywhere between: no window of LOOKBACK_STEPS is full.
-    # Chunk 337 clears the minimum-chunk gate, so the failure lands on the empty train targets.
-    sparse = {0: 0.1, 5 * 337: 0.1}
+    # Chunk 900 clears the minimum-chunk gate, so the failure lands on the empty train targets.
+    sparse = {0: 0.1, 5 * 900: 0.1}
     assert predictor._create_dataset(sparse, now) == (None, None, None, None, None)
 
-    # A single missing chunk at 288 sits in every validation window (targets 0..287
+    # A single missing chunk at 288 sits in every window of a 24 h validation (targets 0..287
     # look back 288 chunks) while windows starting after it still train.
     gapped = _energy_dict(5 * 600, skip={5 * 288})
-    result = predictor._create_dataset(gapped, now)
+    result = predictor._create_dataset(gapped, now, validation_holdout_hours=24)
     assert result[0] is not None and result[1] is not None
     assert result[3] is None and result[4] is None
 
@@ -357,7 +357,10 @@ def _test_slice_and_curriculum():
 
     # Two windows of history with intermediate passes capped to the last one.
     result = predictor.train_curriculum({minute: 0.1 for minute in range(5, 15 * 1440, 5)}, now, curriculum_window_days=1, curriculum_step_days=1, max_intermediate_passes=1)
-    assert result == 0.42 and len(calls) > 1
+    assert result == 0.42 and len(calls) == 3
+    # Only the last pass trains on its own holdout: an intermediate one would spoil the next pass's validation hours.
+    assert calls[1][1]["all_data_pass"] is False
+    assert calls[2][1].get("all_data_pass", True) is True
 
 
 def _test_restore_training_state_exception():

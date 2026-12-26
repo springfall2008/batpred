@@ -29,7 +29,7 @@ The ML Load Prediction component uses a lightweight multi-layer perceptron (MLP)
 - Uses historical and future energy import/export rates as input features
 - Deep neural network with 3 hidden layers [512, 256, 64 neurons]
 - Optimised with He initialisation and AdamW weight decay for robust training
-- Automatically trains on historical data (requires at least 1 day, recommended 7+ days; fetches up to `load_ml_max_days_history` days from HA and accumulates up to `load_ml_database_days` days in the on-disk database)
+- Automatically trains on historical data (requires about 3.5 days, recommended 7+ days; fetches up to `load_ml_max_days_history` days from HA and accumulates up to `load_ml_database_days` days in the on-disk database)
 - Fine-tunes periodically (every 2 hours by default) using full dataset to adapt to changing patterns
 - Time-weighted training prioritizes recent data while learning from historical patterns
 - Model persists across restarts
@@ -112,13 +112,13 @@ If you see `Forward temperature/rate forecast ran out for N of 576 rollout steps
 
 **Initial Training:**
 
-- Requires at least 1 day of historical data (7+ days recommended, configurable via `load_ml_max_days_history`)
+- Requires about 3.5 days (83 hours) of historical data without gaps: 48 hours held out for validation, a 24-hour lookback, and enough samples for one training batch. 7+ days is recommended, configurable via `load_ml_max_days_history`
 - Fetches up to `load_ml_max_days_history` days (default: 28) from HA, then merges with accumulated database history (up to `load_ml_database_days`, default: 90 days)
 - Uses 100 epochs with early stopping (patience=10)
 - Batch size: 128 samples
 - AdamW optimiser with learning rate 0.001 and weight decay 0.01
 - Sample weighting: exponential time decay (recent data weighted more)
-- Validates on the last 48 hours of data
+- Validates on the last 48 hours of data, which are held out of training, then trains on them too in an [all-data pass](#validation-holdout-and-all-data-pass)
 - Saves model to disk: `predbat_ml_model.npz`
 
 **CPU use while training:**
@@ -142,6 +142,17 @@ For example, `docker run -e OPENBLAS_NUM_THREADS=1 ...` keeps the matrix product
     - Today's data: 100% weight
     - 30 days old: 37% weight (e^-1)
 
+### Validation Holdout and All-Data Pass
+
+Each training, first or fine-tune, has two stages:
+
+1. **Validated training.** The most recent 48 hours are held out: the model is not trained to predict any of them. After each epoch it is scored on those hours, which decides when to stop and which epoch's weights to keep. The published `mae_kwh`, `rollout_mae_kwh` and `pattern_mae_kwh` all come from this stage, so they are errors on hours the model had not seen.
+2. **All-data pass.** Those weights are then trained on all the data, held-out hours included, for the number of epochs the first stage chose. This is the model that makes your forecast, so it has learned from your most recent usage as well. It has no score of its own, because no unseen hours are left to test it on.
+
+The first stage's weights are kept too, and the next training starts from those. Starting from the all-data weights would score the model on hours it had already learned. If no epoch improves on the weights a fine-tune started from, there is no all-data pass and those starting weights make the forecast.
+
+The curriculum's intermediate passes below only have the first stage.
+
 ### Curriculum Training
 
 The first training on a new or reset dataset uses **curriculum learning** rather than a single pass over all available data. Later fine-tunes do not: see [Fine-tuning](#fine-tuning) below.
@@ -151,7 +162,7 @@ The first training on a new or reset dataset uses **curriculum learning** rather
 1. The available history is divided into progressively larger windows starting from the oldest data.
 2. The smallest window is the oldest 7 days (`ml_curriculum_window_days`); each pass validates on the most recent 48 h (`ml_validation_holdout_hours`) of *that slice*.
 3. Each following window is larger by a fixed step of 5 days (`ml_curriculum_step_days`).
-4. Only the largest intermediate windows are used, at most 8 (`ml_curriculum_max_passes`), and the final pass then trains on the complete dataset with the same 48-hour holdout.
+4. Only the largest intermediate windows are used, at most 8 (`ml_curriculum_max_passes`), and the final pass then trains on the complete dataset with the same 48-hour holdout, followed by the all-data pass.
    With less than 7 days of history there are no intermediate passes and the model is trained in a single pass.
 
 **Why curriculum training?**
@@ -165,9 +176,9 @@ Training directly on months of mixed data can make it hard for the network to sp
 ### Fine-tuning
 
 - Runs once the model age reaches the retrain interval (default 2 hours) rather than on a fixed clock tick, so restarts do not reset the interval unnecessarily
-- Makes one training pass over the full dataset, without the curriculum: the model is already trained, and the curriculum's smaller windows would leave out the most recent days
+- Trains on the full dataset in the [two stages above](#validation-holdout-and-all-data-pass), without the curriculum: the model is already trained, and the curriculum's smaller windows would leave out the most recent days
 - Fetches from HA and merges with accumulated database history (up to `load_ml_database_days` total)
-- Uses 30 epochs with early stopping to quickly adapt to recent changes
+- Uses up to 30 epochs with early stopping, then as many again as early stopping chose for the all-data pass, to quickly adapt to recent changes
 - Applies same time-weighted sampling to prioritize recent data
 - Preserves learned patterns while adapting to new ones
 - Same regularization techniques applied as initial training
@@ -327,7 +338,7 @@ Before enabling ML load prediction:
 1. Ensure you have a `load_today` sensor that tracks cumulative daily energy consumption
 2. Optionally configure `pv_today` if you have solar panels
 3. **Recommended**: Enable the Temperature component (Temperature Component in components documentation)
-4. Ensure you have at least 1 day of historical data (7+ days recommended); the database will accumulate history over time beyond what HA retains
+4. Ensure you have at least 3.5 days of historical data (7+ days recommended); the database will accumulate history over time beyond what HA retains
 5. Ensure that the computer (or VM) that is running your Home Assistant has sufficient memory. LoadML is quite resource intensive and it's recommended that your HA computer has at least 3 GB of memory allocated. If Predbat doesn't have sufficient memory then it can crash with few diagnostics.
 
 ### Step 2: Enable the Component
@@ -355,9 +366,10 @@ Check the Predbat logs for training progress:
 ```text
 ML Component: Starting initial training
 ML Predictor: Curriculum training - 6 passes, window 7.0->27.0 days + final full pass (28.0 days)
-ML Predictor: Training complete, final val_mae=0.0051 kWh val_bias=+0.0010 kWh (+2.0%)
-ML Predictor: AR rollout over holdout: ar_mae=0.0135 kWh ar_bias=-0.0030 kWh (-6.2%) [drift vs teacher-forced: +0.0031 kWh]
-ML Component: Training successful, val_mae=0.0051 kWh
+ML Predictor: Training complete, final val_mae=0.0215 kWh val_bias=-0.0047 kWh (-6.8%)
+ML Predictor: AR rollout over holdout: ar_mae=0.0282 kWh ar_bias=-0.0146 kWh (-21.3%) [drift vs teacher-forced: +0.0067 kWh]
+ML Predictor: All-data pass over 7355 samples, validation hours included: 13 epochs, huber_loss=0.1673
+ML Component: Training successful, val_mae=0.0215 kWh
 ```
 
 The **AR rollout** line shows how the model performs when predictions feed back into subsequent steps (autoregressive mode, as used in real predictions), compared to the teacher-forced validation MAE. A small drift (< 3× teacher-forced MAE) indicates the model handles its own outputs well.
@@ -394,7 +406,7 @@ Then set load_ml_source to true in `apps.yaml` so that the Load ML forecast is u
 The ML component tracks several status indicators:
 
 - **Model Status** (the `status` attribute of `sensor.predbat_load_ml_stats`):
-    - `not_initialized` - no model has been trained yet
+    - `not_initialized` - no model has been trained yet, for example because there is less than about 3.5 days of load history to train on
     - `insufficient_data` - less than 1 day of load history is available, so training is waiting
     - `active` - the model is trained, valid and producing predictions
     - `fallback_validation` - the last training's validation MAE was above the threshold, so predictions are disabled until it retrains
@@ -450,8 +462,10 @@ If your validation MAE is 0.02 kWh per 5-min step:
 
 ### Expected Accuracy
 
-The validation MAE (`mae_kwh`) is measured one step ahead with real data, so it is usually very small - the example logs above show about 0.005 kWh per 5-minute step - and is not a good guide to the accuracy of a forecast hours ahead.
+The validation MAE (`mae_kwh`) is measured one step ahead with real data, so it is usually small - the example logs above show about 0.02 kWh per 5-minute step - and is not a good guide to the accuracy of a forecast hours ahead.
 For that, compare `rollout_mae_kwh` with `pattern_mae_kwh` as described in [Rollout Accuracy](#rollout-accuracy): if the model's rollout error is lower than the simple daily-pattern baseline, it is doing better than a historical average.
+
+**Your reported errors will rise after updating, and that is not a regression.** Releases up to and including v10.1.0 also trained on the validation hours, so their `mae_kwh` and `rollout_mae_kwh` were too low: `mae_kwh` by about five times on the data we tested. The forecast has not become worse; the figures now measure hours the model has not seen. A model saved by an earlier release is kept, and its scores settle at their true level about 48 hours after the update, once every validation hour is newer than that model.
 
 If validation MAE exceeds the threshold (2.0 kWh per 5-minute step, an average error of 24 kW), predictions are disabled and the model will attempt to retrain. This only catches a model that has failed badly.
 
@@ -473,7 +487,7 @@ View training results in the Predbat logs:
 
 ```text
 ML Component: Starting fine-tune training (2h interval), model age is 2.01 hours
-ML Component: Training successful, val_mae=0.0051 kWh
+ML Component: Training successful, val_mae=0.0215 kWh
 ```
 
 The current status, validation MAE and model age are also published as the `status`, `mae_kwh` and `model_age_hours` attributes of `sensor.predbat_load_ml_stats`.
@@ -487,13 +501,13 @@ The `load_ml_source` attribute reports whether Load ML is selected as Predbat's 
 | Attribute | What it measures |
 |-----------|------------------|
 | `mae_kwh` | Teacher-forced, one step ahead with real data in the lookback. Stays small even when the long-range forecast is useless, so do not read it as overall accuracy. |
-| `rollout_mae_kwh` | Full autoregressive rollout across the holdout, feeding each prediction back in. This is the number that reflects what you see on the 8-hour chart trace. |
+| `rollout_mae_kwh` | Full autoregressive rollout across the held-out 48 hours, feeding each prediction back in. This is the number that reflects what you see on the 8-hour chart trace. |
 | `pattern_mae_kwh` | The day-of-week daily-pattern baseline over the same holdout, for comparison. |
 
 If `pattern_mae_kwh` is lower than `rollout_mae_kwh`, the network is not beating a simple historical average at range, and the long-range part of the forecast is worth treating with suspicion. Both figures are reported only; neither changes the forecast. The same comparison is logged after each training run:
 
 ```text
-ML Predictor: Holdout rollout vs daily-pattern baseline: rollout_mae=0.0050 kWh pattern_mae=0.0715 kWh -> long-range forecast led by model
+ML Predictor: Holdout rollout vs daily-pattern baseline: rollout_mae=0.0282 kWh pattern_mae=0.0337 kWh -> long-range forecast led by model
 ```
 
 ### Tracking Normalisation Drift
@@ -508,7 +522,7 @@ Large shifts in `mean` or `std` for a group (e.g. `import_rate` after a tariff c
 **Issue**: Model never trains
 
 - **Cause**: Insufficient historical data
-- **Solution**: Wait until you have at least 1 day of data, preferably 7+ days
+- **Solution**: Wait until you have at least 3.5 days of data, preferably 7+ days. Until then the log shows `ML Predictor: Insufficient training data` or `ML Predictor: Failed to create dataset`, followed by `ML Component: Training failed`
 
 **Issue**: Validation MAE too high (predictions disabled)
 
@@ -561,6 +575,7 @@ Two files are saved to your Predbat config directory:
 This file contains:
 
 - **Network weights and biases**: All 3 hidden layers plus output layer
+- **Validated weights**: The weights from before the last [all-data pass](#validation-holdout-and-all-data-pass), which the next training starts from. They add about 7 MB to the file
 - **Optimiser state**: Adam momentum terms for continuing fine-tuning
 - **Normalization parameters**: Feature and target mean/standard deviation (updated via EMA each fine-tune cycle to track distribution drift)
 - **Training metadata**: Epochs trained, timestamp, model version, architecture details
@@ -605,7 +620,7 @@ The following internal parameters are set in `load_ml_component.py` and are not 
 | `ml_validation_threshold` | 2.0 | Maximum allowable validation MAE (kWh) before predictions are disabled |
 | `ml_max_model_age_hours` | 48 | Hours after which a model is considered stale and requires retraining |
 | `ml_time_decay_days` | 30 | Exponential time-decay constant for sample weighting (older samples get lower weight) |
-| `ml_validation_holdout_hours` | 48 | Hours of most-recent data held out for validation (not used in training) |
+| `ml_validation_holdout_hours` | 48 | Hours of most-recent data held out for validation. They are left out of the training that is scored on them, then included in the [all-data pass](#validation-holdout-and-all-data-pass) that follows |
 | `ml_huber_delta` | 1.35 | Huber loss transition point in normalised target units; errors below this are penalised quadratically, above it linearly. Lower values make training more robust to spikes; higher values bring it closer to MSE |
 | `ml_ema_smoothing_alpha` | 0.3 | EMA alpha applied to the early-stopping metric across epochs (0 = no smoothing, 1 = no memory). Higher values react faster to per-epoch changes but are noisier |
 | `ml_lr_decay` | `"cosine"` | Learning rate schedule: `"cosine"` decays from `ml_learning_rate` to 10% of it over all epochs; `None` keeps it constant |
