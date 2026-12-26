@@ -98,7 +98,7 @@ export default function InternalsPage() {
                 <span>{thread.name}</span>
                 <small>ID {thread.id} · {thread.alive === false ? 'Dead' : 'Alive'}{thread.daemon ? ' · Daemon' : ''} · {thread.stack.length} frames</small>
               </summary>
-              <div className="internals-stack">
+              <div className="internals-stack" tabIndex={0} role="region" aria-label="Stack trace">
                 {thread.stack.map((frame, index) => (
                   <div key={`${frame.file}:${frame.line}:${index}`}>
                     <span>#{index}</span><strong>{frame.file}:{frame.line}</strong><em>{frame.name}()</em>

@@ -132,8 +132,8 @@ test('Apps: a setting Predbat rejected can be changed, and one it does not recog
   const render = () => { hooks.begin(); const tree = AppsPage(); hooks.flush(); return tree }
   render()
   await settle()
-  const buttons = [...renderToStaticMarkup(render()).matchAll(/aria-label="((?:Edit|Delete|Add to) [^"]+)"/g)].map(([, label]) => label)
-  assert.deepEqual(buttons.sort(), ['Add to import_today', 'Delete import_today Item 1', 'Edit import_today Item 1', 'Edit load_forecast'])
+  const buttons = [...renderToStaticMarkup(render()).matchAll(/aria-label="((?:Edit|Delete|Add item to) [^"]+)"/g)].map(([, label]) => label)
+  assert.deepEqual(buttons.sort(), ['Add item to import_today', 'Delete import_today Item 1', 'Edit import_today Item 1', 'Edit load_forecast'])
 })
 
 test('Chat: a stored conversation shows tool results, and approvals a restart lost', () => {

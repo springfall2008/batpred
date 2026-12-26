@@ -46,6 +46,13 @@ which is dark or light enough to read.
 ## Accessibility and interaction
 
 - Every icon-only control needs an accessible name or visible tooltip.
+- A control with visible text keeps that text in its accessible name, or voice
+  control cannot find it.
+- An `aria-label` on a `div` or `span` needs a `role`, usually `group`.
+- A box that scrolls and holds nothing to focus needs `tabIndex={0}`,
+  `role="region"` and a label.
+- Something to press is at least 24 px each way, and 44 px on a touch screen
+  where there is room.
 - Keep visible keyboard focus states.
 - Do not rely on colour alone to convey a planned action or warning.
 - Respect the existing light, dark and automatic theme settings.

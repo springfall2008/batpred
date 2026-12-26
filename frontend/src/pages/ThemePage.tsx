@@ -103,7 +103,7 @@ export default function ThemePage({ saved, draft, setDraft, dirty, error, confli
     {!saved ? error ? <button type="button" className="button" onClick={() => void reload()}>Retry</button> : <p>Loading theme settings…</p> : <>
       {conflict && <div className="theme-message" role="alert"><p>Theme settings changed on another device. Reload them or overwrite them with your edits.</p><button type="button" className="button" onClick={() => void reload()}>Reload saved settings</button> <button type="button" className="button" disabled={!valid || saving} onClick={() => void submit(true)}>Overwrite newer settings</button></div>}
       <section className="theme-section"><h2>Choose a theme</h2><p>Each theme includes a light and dark appearance.</p>
-        <div className="theme-presets" aria-label="Theme choices">{PRESETS.map(([key, name, description]) => <button type="button" className={`theme-preset theme-preset-${key}`} style={key === 'custom' ? customPreview : undefined} disabled={saving} aria-pressed={draft.preset === key} onClick={() => setDraft({ ...draft, preset: key })} key={key}>
+        <div className="theme-presets" role="group" aria-label="Theme choices">{PRESETS.map(([key, name, description]) => <button type="button" className={`theme-preset theme-preset-${key}`} style={key === 'custom' ? customPreview : undefined} disabled={saving} aria-pressed={draft.preset === key} onClick={() => setDraft({ ...draft, preset: key })} key={key}>
           <span className="theme-preset-preview" aria-hidden="true"><span /><span /><span /><span /></span><strong>{name}</strong><small>{description}</small>
         </button>)}</div>
       </section>

@@ -123,7 +123,7 @@ export default function ComponentsPage() {
         </button>
       </header>
 
-      <div className="component-summary" aria-label="Component status summary">
+      <div className="component-summary" role="group" aria-label="Component status summary">
         {(['error', 'active', 'disabled'] as ComponentStatus[]).map((status) => (
           <div className={`is-${status}`} key={status}>
             <strong>{counts[status]}</strong>

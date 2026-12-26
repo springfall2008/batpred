@@ -121,7 +121,7 @@ export default function CarbonChart({ data, timezone }: { data: CarbonChartData;
     <section className="battery-chart-card" aria-labelledby="carbon-chart-heading">
       <div className="battery-chart-header">
         <div><h2 id="carbon-chart-heading">CO₂</h2><p>Actual and forecast carbon emissions from your home’s net grid use.</p></div>
-        <div className="battery-chart-range" aria-label="Forecast range">
+        <div className="battery-chart-range" role="group" aria-label="Forecast range">
           {[12, 24, 48].map((hours) => <button type="button" className={forecastHours === hours ? 'is-active' : ''} aria-pressed={forecastHours === hours} onClick={() => setForecastHours(hours)} key={hours}>{hours}h</button>)}
         </div>
       </div>
@@ -131,7 +131,7 @@ export default function CarbonChart({ data, timezone }: { data: CarbonChartData;
         <div><span>Base horizon</span><strong>{formatKg(baseEnd)}</strong></div>
         <div><span>Grid intensity now</span><strong>{intensityNow === null ? '—' : `${intensityNow.toFixed(0)} g/kWh`}</strong></div>
       </div>
-      <div className="battery-chart-legend" aria-label="Chart series">
+      <div className="battery-chart-legend" role="group" aria-label="Chart series">
         {legends.map(([key, label, colour, description]) => (
           <span className={`battery-chart-legend-item is-line ${key === 'base' ? 'is-hollow' : ''}`} tabIndex={0} key={key}>
             <span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': colour } as React.CSSProperties} aria-hidden="true" />

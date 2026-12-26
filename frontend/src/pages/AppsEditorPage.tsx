@@ -180,7 +180,7 @@ export default function AppsEditorPage() {
       ) : !source || !schema ? (
         <div className="apps-editor-message">Loading apps.yaml…</div>
       ) : (
-        <div ref={containerRef} className="apps-editor-codemirror" aria-label="apps.yaml editor" />
+        <div ref={containerRef} className="apps-editor-codemirror" role="group" aria-label="apps.yaml editor" />
       )}
       {message && <div className="apps-editor-message" role="status">{message}</div>}
       {confirming === 'save' && <ConfirmDialog title="Save apps.yaml" confirmLabel="Save" onConfirm={save} onClose={() => setConfirming(null)}><p>Saving changes will restart Predbat. Continue?</p></ConfirmDialog>}

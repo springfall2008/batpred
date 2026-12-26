@@ -131,7 +131,7 @@ export default function MarginalCostsChart({ data, timezone }: { data: MarginalC
           <h2 id="marginal-chart-heading">Marginal costs</h2>
           <p>The cost of using more energy than forecast after Predbat adjusts the plan.</p>
         </div>
-        <div className="battery-chart-range" aria-label="Chart range">
+        <div className="battery-chart-range" role="group" aria-label="Chart range">
           {[[24, '24h'], [72, '3d'], [168, '7d']].map(([hours, label]) => (
             <button type="button" className={rangeHours === hours ? 'is-active' : ''} aria-pressed={rangeHours === hours} onClick={() => setRangeHours(hours as number)} key={hours}>{label}</button>
           ))}
@@ -148,7 +148,7 @@ export default function MarginalCostsChart({ data, timezone }: { data: MarginalC
         ))}
       </div>
 
-      <div className="battery-chart-legend" aria-label="Chart series">
+      <div className="battery-chart-legend" role="group" aria-label="Chart series">
         {data.levels.map((level, index) => (
           <span className="battery-chart-legend-item is-line" tabIndex={0} key={level.id}>
             <span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': colours[index] } as React.CSSProperties} aria-hidden="true" />

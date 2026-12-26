@@ -30,7 +30,7 @@
 .apps-scalar { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 0.6rem; min-width: 0; }
 .switch-label.apps-scalar { justify-content: flex-start; }
 .apps-current { flex: 1; min-width: 0; color: var(--color-text); overflow-wrap: anywhere; }
-.apps-current a { color: var(--color-current); }
+.apps-current a { display: inline-block; padding-block: 0.25rem; color: var(--color-current); }
 .apps-current small.apps-warning, .apps-warning { color: var(--color-warning-text); font-weight: 700; }
 .apps-secret, .apps-note, .apps-empty { flex: 1; margin: 0; color: var(--color-text-muted); font-style: italic; }
 

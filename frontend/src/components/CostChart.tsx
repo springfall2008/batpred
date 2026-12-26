@@ -275,7 +275,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
           <p>Cumulative energy cost today and Predbat's optimised forecast.</p>
         </div>
 
-        <div className="battery-chart-range" aria-label="Forecast range">
+        <div className="battery-chart-range" role="group" aria-label="Forecast range">
           {[12, 24, 48].map((hours) => (
             <button
               type="button"
@@ -297,7 +297,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
         <div><span>Planned saving</span><strong>{formatMinorCurrency(saving, data.currency_symbol, data.currency_code)}</strong></div>
       </div>
 
-      <div className="battery-chart-legend" aria-label="Chart series">
+      <div className="battery-chart-legend" role="group" aria-label="Chart series">
         {primaryLegendItems.map((item) => <CostLegend item={item} key={item.key} />)}
         {comparisonOptions
           .filter(({ key }) => comparisons.has(key) && comparisonAvailability[key])
@@ -330,7 +330,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
         </div>
       </details>
 
-      <div className="battery-chart-band-key" aria-label="Plan action shading">
+      <div className="battery-chart-band-key" role="group" aria-label="Plan action shading">
         <CostLegend
           square
           item={{ key: 'optimized', label: 'Charge period', colour: 'color-mix(in srgb, var(--color-charge) 24%, transparent)' }}

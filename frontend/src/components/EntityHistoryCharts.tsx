@@ -74,7 +74,7 @@ const stateLabels: Plugin<'bar'> = {
 
 function ColourKey({ label, items, line }: { label: string, items: Array<[name: string, colour: string]>, line?: boolean }) {
   return (
-    <div className="battery-chart-legend" aria-label={label}>
+    <div className="battery-chart-legend" role="group" aria-label={label}>
       {items.map(([name, colour]) => (
         <span className={`battery-chart-legend-item ${line ? 'is-line' : ''}`} key={name}>
           <span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': colour } as React.CSSProperties} aria-hidden="true" />{name}

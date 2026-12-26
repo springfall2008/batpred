@@ -255,6 +255,32 @@
     min-height: 44px;
     min-width: 44px;
   }
+
+  /* Fit to width shrinks the buttons too, so there a press anywhere in the cell counts. */
+  .plan-table.is-fit td:has(> :is(.plan-action-control, .plan-rate-control, .plan-load-control, .plan-target-control)) {
+    position: relative;
+    height: calc(24px / var(--plan-fit-zoom, 1));
+  }
+
+  .plan-table.is-fit :is(.plan-action-control, .plan-rate-control, .plan-load-control, .plan-target-control) {
+    position: static;
+  }
+
+  .plan-table.is-fit :is(.plan-action, .plan-rate-button, .plan-load-button, .plan-target-button) {
+    min-width: 68px;
+  }
+
+  .plan-table.is-fit :is(.plan-action, .plan-rate-button, .plan-load-button, .plan-target-button)::after {
+    position: absolute;
+    inset: 0;
+    content: '';
+  }
+
+  /* The rate icons keep their own tap, which explains them */
+  .plan-table.is-fit .plan-rate-button .plan-tooltip-trigger {
+    position: relative;
+    z-index: 1;
+  }
 }
 
 /* A split Predbat slot remains one editable control, with one badge per action. */

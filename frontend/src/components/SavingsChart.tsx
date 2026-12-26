@@ -206,7 +206,7 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
           <h2 id="savings-chart-heading">Savings</h2>
           <p>Daily energy costs and the savings delivered by Predbat, solar and battery storage.</p>
         </div>
-        <div className="battery-chart-range" aria-label="History range">
+        <div className="battery-chart-range" role="group" aria-label="History range">
           {[7, 14, 28].map((days) => (
             <button type="button" className={rangeDays === days ? 'is-active' : ''} aria-pressed={rangeDays === days} onClick={() => setRangeDays(days)} key={days}>
               {days}d
@@ -222,7 +222,7 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
         <div><span>Total solar and battery saving</span><strong>{formatMajorCurrency(data.totals.pv_battery, data.currency_symbol, data.currency_code)}</strong></div>
       </div>
 
-      <div className="battery-chart-legend" aria-label="Chart series">
+      <div className="battery-chart-legend" role="group" aria-label="Chart series">
         {legendItems.map((item) => <SavingsLegend item={item} key={item.key} />)}
       </div>
 

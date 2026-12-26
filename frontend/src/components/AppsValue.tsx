@@ -38,6 +38,7 @@ function CurrentValue({ node }: { node: AppsNode }) {
 export default function AppsValue({ node, label, changes, actions }: AppsValueProps) {
   if (node.children) {
     const isList = node.type === 'list'
+    const addText = node.path === COMPARE_LIST ? 'Add tariff' : isList ? 'Add item' : 'Add setting'
     const adding = pendingAdds(changes, node)
     return (
       <div className="apps-nested">
@@ -65,7 +66,7 @@ export default function AppsValue({ node, label, changes, actions }: AppsValuePr
             </li>
           ))}
         </ul>
-        {actions && <button type="button" className="button" onClick={() => actions.add(node)} aria-label={`Add to ${label}`}><FontAwesomeIcon icon={faPlus} /> {node.path === COMPARE_LIST ? 'Add tariff' : isList ? 'Add item' : 'Add setting'}</button>}
+        {actions && <button type="button" className="button" onClick={() => actions.add(node)} aria-label={`${addText} to ${label}`}><FontAwesomeIcon icon={faPlus} /> {addText}</button>}
       </div>
     )
   }

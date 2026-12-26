@@ -50,8 +50,8 @@ const Entry = memo(function Entry({ entry, active, onAnswer }: { entry: ChatEntr
     return (
       <details className="chat-tool">
         <summary><span className={`chat-tool-status is-${lost ? 'error' : entry.status}`}><span aria-hidden="true">{lost || entry.status === 'error' ? '✗' : entry.status === 'ok' ? '✓' : '…'}</span><span className="visually-hidden">{label}</span></span> Used <code>{entry.name}</code>{entry.approval && <b className={`chat-approval is-${entry.approval}`}>{APPROVALS[entry.approval]}</b>}</summary>
-        <h3>Request</h3><pre>{json(entry.args)}</pre>
-        <h3>Result{entry.elapsed ? ` (${entry.elapsed}s)` : ''}</h3><pre>{lost ? 'No result was recorded.' : entry.status === 'running' ? 'Running…' : entry.preview}</pre>
+        <h2>Request</h2><pre>{json(entry.args)}</pre>
+        <h2>Result{entry.elapsed ? ` (${entry.elapsed}s)` : ''}</h2><pre>{lost ? 'No result was recorded.' : entry.status === 'running' ? 'Running…' : entry.preview}</pre>
       </details>
     )
   }

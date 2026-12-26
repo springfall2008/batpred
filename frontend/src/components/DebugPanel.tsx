@@ -35,7 +35,7 @@ function DebugJson({ title, data }: { title: string; data: unknown }) {
     <details className="debug-panel-section" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>{title}</summary>
 
-      {open && <pre>{JSON.stringify(data, null, 2)}</pre>}
+      {open && <pre tabIndex={0} role="region" aria-label="Raw data">{JSON.stringify(data, null, 2)}</pre>}
     </details>
   )
 }

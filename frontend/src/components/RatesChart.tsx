@@ -283,7 +283,7 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
           <p>Import and export tariffs alongside Predbat's scheduled actions.</p>
         </div>
 
-        <div className="battery-chart-range" aria-label="Forecast range">
+        <div className="battery-chart-range" role="group" aria-label="Forecast range">
           {[12, 24, 48].map((hours) => (
             <button
               type="button"
@@ -305,7 +305,7 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
         <div><span>Highest upcoming export</span><strong>{formatRateValue(extremes.highestExport, data.currency_unit)}</strong></div>
       </div>
 
-      <div className="battery-chart-legend" aria-label="Chart series">
+      <div className="battery-chart-legend" role="group" aria-label="Chart series">
         {primaryLegendItems.map((item) => <RateLegend item={item} key={item.key} />)}
         {rangeLegendItems
           .filter(({ key }) => hasRange(key === 'import_range' ? importPoints : exportPoints))
@@ -341,7 +341,7 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
         </div>
       </details>
 
-      <div className="battery-chart-band-key" aria-label="Plan action shading">
+      <div className="battery-chart-band-key" role="group" aria-label="Plan action shading">
         <RateLegend
           square
           item={{ key: 'import', label: 'Charge period', colour: 'color-mix(in srgb, var(--color-charge) 24%, transparent)' }}

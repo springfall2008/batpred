@@ -94,7 +94,7 @@ export default function DiscoveryPage() {
             </section>
           ))}
 
-          <details className="discovery-document"><summary>Full document</summary><pre>{JSON.stringify(catalogue, null, 2)}</pre></details>
+          <details className="discovery-document"><summary>Full document</summary><pre tabIndex={0} role="region" aria-label="Full document">{JSON.stringify(catalogue, null, 2)}</pre></details>
         </>
       )}
     </section>

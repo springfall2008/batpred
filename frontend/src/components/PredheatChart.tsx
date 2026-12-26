@@ -108,16 +108,16 @@ export default function PredheatChart({ data, timezone }: { data: PredheatChartD
       <div className="battery-chart-header">
         <div><h2 id="predheat-chart-heading">{heading}</h2><p>{description}</p></div>
         {calibration ? (
-          <div className="battery-chart-range" aria-label="PredHeat calibration">
+          <div className="battery-chart-range" role="group" aria-label="PredHeat calibration">
             {(['temperature', 'energy'] as const).map((name) => <button type="button" className={quantity === name ? 'is-active' : ''} aria-pressed={quantity === name} onClick={() => setQuantity(name)} key={name}>{name === 'energy' ? 'Energy' : 'Temperature'}</button>)}
           </div>
         ) : (
-          <div className="battery-chart-range" aria-label="PredHeat forecast range">
+          <div className="battery-chart-range" role="group" aria-label="PredHeat forecast range">
             {[12, 24, 48].map((range) => <button type="button" className={hours === range ? 'is-active' : ''} aria-pressed={hours === range} onClick={() => setHours(range)} key={range}>{range}h</button>)}
           </div>
         )}
       </div>
-      <div className="battery-chart-legend" aria-label="Chart series">
+      <div className="battery-chart-legend" role="group" aria-label="Chart series">
         {lines.map(({ key, label, colour, forecast }) => (
           <span className={`battery-chart-legend-item is-line ${forecast ? 'is-hollow' : ''}`} key={key}>
             <span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': colour } as React.CSSProperties} aria-hidden="true" />{label}

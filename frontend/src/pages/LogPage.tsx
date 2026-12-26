@@ -143,7 +143,7 @@ export default function LogPage() {
       </header>
 
       <div className="log-page-toolbar">
-        <div className="log-filter" aria-label="Log level">
+        <div className="log-filter" role="group" aria-label="Log level">
           {FILTERS.map((item) => (
             <button
               type="button"
@@ -172,7 +172,7 @@ export default function LogPage() {
       </div>
 
       {error && <div className="log-page-error" role="alert">Unable to refresh the log: {error}</div>}
-      <div className="log-viewer" ref={viewerRef} aria-busy={loading}>
+      <div className="log-viewer" ref={viewerRef} tabIndex={0} role="region" aria-label="Log lines" aria-busy={loading}>
         {loading && !lines.length ? (
           <div className="log-page-empty">Loading log…</div>
         ) : !lines.length ? (

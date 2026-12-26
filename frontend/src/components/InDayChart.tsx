@@ -249,7 +249,7 @@ export default function InDayChart({ data, timezone }: InDayChartProps) {
         </div>
       </div>
 
-      <div className="battery-chart-legend" aria-label="Chart series">
+      <div className="battery-chart-legend" role="group" aria-label="Chart series">
         {legendItems
           .filter(({ key }) => key !== 'adjustment_factor' || (showAdjustment && adjustmentAvailable))
           .map((item) => <InDayLegend item={item} key={item.key} />)}

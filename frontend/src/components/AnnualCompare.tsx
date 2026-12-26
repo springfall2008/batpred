@@ -13,7 +13,7 @@ export default function AnnualCompare({ runs, selected, onSelect, onDelete }: An
   if (!runs.length) return <p className="annual-card">No runs are stored yet. Run some simulations to compare them here.</p>
   return (
     <section className="annual-card">
-      <div className="annual-scroll"><table className="annual-compare">
+      <div className="annual-scroll" tabIndex={0} role="region" aria-label="Plan comparison"><table className="annual-compare">
         <thead><tr>{['Run', 'Solar', 'Battery', 'System cost', 'Baseline', 'Import', 'Export', 'Cost with Predbat', 'Saving against no system', 'PV only pays back in', 'PV + battery pays back in', 'With Predbat pays back in'].map((heading) => <th scope="col" key={heading}>{heading}</th>)}<td /></tr></thead>
         <tbody>{runs.map((run) => {
           const { summary, tariffs } = run
