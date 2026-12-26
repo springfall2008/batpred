@@ -1877,6 +1877,23 @@ class Execute:
         min_export_minutes = 5
         inverter_reserve_full_only_above_80 = False
 
+        # While a configured battery SoC reads unknown, unavailable or has no state (an inverter integration that has just
+        # started, say) update_status() keeps the inverter's last reading. With no last reading (Predbat has just started, or
+        # the inverters are about to be rebuilt) it would read 0%, and a plan made from that forces a charge, so skip this
+        # run until the SoC reports a number. A SoC that is not configured at all keeps the default.
+        soc_arg = "soc_percent" if "soc_percent" in self.args else "soc_kw"
+        if soc_arg in self.args:
+            for id in range(self.num_inverters):
+                last_soc_kw = self.inverters[id].soc_kw if len(self.inverters) == self.num_inverters else None
+                if last_soc_kw is not None:
+                    continue
+                soc = self.get_arg(soc_arg, index=id)
+                try:
+                    float(soc)
+                except (TypeError, ValueError):
+                    self.log("Warn: Inverter {} battery SoC reads {} and there is no last reading, not using the inverter data this run".format(id, soc))
+                    return False
+
         # Create the inverters only when we don't already have the right number of them. The objects
         # persist across cycles: rebuilding them every cycle wiped any state they accumulated, which
         # is why the committed-schedule guard never suppressed a repeated commit (#4712).
