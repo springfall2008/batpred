@@ -80,7 +80,7 @@
 }
 
 .log-filter button.is-active {
-  background: color-mix(in srgb, var(--color-current) 12%, var(--color-surface));
+  background: color-mix(in srgb, var(--color-current) 8%, var(--color-surface));
 }
 
 .log-page-toolbar {
