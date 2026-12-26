@@ -706,6 +706,19 @@ def run_overview_api_tests(my_predbat, web_interface):
             print("  ERROR: pump-mode PredHeat should enable ASHP and provide its calculated daily energy and indoor temperature")
             failed += 1
 
+        # An electric boiler is not a heat pump, so only an explicit ashp_enable shows the card for it
+        my_predbat.args["predheat"]["mode"] = "electric"
+        electric_data = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)
+        if electric_data.get("ashp") is not None:
+            print("  ERROR: electric-mode PredHeat should not enable the heat pump card")
+            failed += 1
+        my_predbat.args["ashp_enable"] = True
+        override_data = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)
+        if (override_data.get("ashp") or {}).get("power") != 1250.0:
+            print("  ERROR: ashp_enable should show the heat pump card in electric-mode PredHeat")
+            failed += 1
+        my_predbat.args["predheat"]["mode"] = "pump"
+
         my_predbat.args["ashp_enable"] = False
         disabled_data = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)
         if disabled_data.get("ashp") is not None:
@@ -749,6 +762,10 @@ def run_overview_api_tests(my_predbat, web_interface):
         if not predheat_properties.get(name, {}).get("x-ha-entity"):
             print(f"  ERROR: predheat.{name} is not marked for Home Assistant entity autocomplete")
             failed += 1
+
+    if predheat_properties.get("mode", {}).get("enum") != ["gas", "pump", "electric"]:
+        print(f"  ERROR: predheat.mode does not offer every PredHeat mode: {predheat_properties.get('mode')!r}")
+        failed += 1
 
     print("**** Overview API tests completed ****")
     return failed

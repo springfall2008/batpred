@@ -33,6 +33,13 @@ TEMPERATURE_UNIT = "°C"  # The heat model works in °C: its efficiency tables, 
 TEMPERATURE_LABELS = {"C": "°C", "F": "°F", "K": "K"}  # The unit to publish for each temperature scale
 # Target setpoint (°C) used when no target-temperature history is available.
 DEFAULT_TARGET_TEMPERATURE = 21.5
+DEFAULT_MODE = "pump"
+# The heat sources Predheat models, each with the defaults for the settings that depend on it. Powers are heat output in watts
+MODE_DEFAULTS = {
+    "gas": {"heating_cop": 0.9, "flow_difference_target": 20.0, "heat_max_power": 30000, "heat_min_power": 7000},
+    "pump": {"heating_cop": 0.9, "flow_difference_target": 5, "heat_max_power": 30000, "heat_min_power": 7000},
+    "electric": {"heating_cop": 1.0, "flow_difference_target": 20.0, "heat_max_power": 9000, "heat_min_power": 0},
+}
 
 
 """
@@ -746,6 +753,9 @@ class PredHeat:
                     inlet_temp = min(max(inlet_temp, 0), 100)
                     condensing = self.gas_efficiency.get(inlet_temp, 0.80)
                     heat_power_in = heat_power_out / (condensing * self.heat_cop)
+                elif self.mode == "electric":
+                    # Resistance heating is as efficient at any outdoor or flow temperature
+                    heat_power_in = heat_power_out / self.heat_cop
                 else:
                     # Heat pump efficiency based on outdoor temp
 
@@ -898,11 +908,25 @@ class PredHeat:
             self.record_status("Warn: Predheat: smart_thermostat_max_minutes {} is not a finite number".format(max_minutes), had_errors=True)
             return None
 
-    def get_heating_cop(self):
-        """Return the configured COP, preferring the documented key and retaining the legacy key."""
+    def get_mode(self):
+        """Return the configured heat source, a key of MODE_DEFAULTS. One that isn't known is reported and modelled as the default."""
+        configured = self.get_arg("mode", DEFAULT_MODE, domain="predheat")
+        mode = str(configured).strip().lower()
+        if mode not in MODE_DEFAULTS:
+            message = "Warn: Predheat: mode {} is not one of {}, using {}".format(configured, ", ".join(MODE_DEFAULTS), DEFAULT_MODE)
+            self.log(message)
+            self.record_status(message, had_errors=True)
+            return DEFAULT_MODE
+        return mode
+
+    def get_heating_cop(self, mode=DEFAULT_MODE):
+        """Return the configured COP, preferring the documented key and retaining the legacy key. Resistance heating can't exceed 1.0."""
         heating_cop = self.get_arg("heating_cop", None, domain="predheat")
         if heating_cop is None:
-            heating_cop = self.get_arg("heat_cop", 0.9, domain="predheat")
+            heating_cop = self.get_arg("heat_cop", MODE_DEFAULTS[mode]["heating_cop"], domain="predheat")
+        if mode == "electric" and heating_cop > 1.0:
+            self.log("Warn: Predheat: heating_cop {} is above 1.0, which electric mode can't exceed, using 1.0".format(heating_cop))
+            heating_cop = 1.0
         return heating_cop
 
     def update_pred(self, scheduled):
@@ -948,12 +972,10 @@ class PredHeat:
 
         self.heat_energy_today = self.heating_energy.get(0, 0) - self.heating_energy.get(self.minutes_now - self.day_start_minute, 0)
 
-        self.mode = self.get_arg("mode", "pump", domain="predheat")
+        self.mode = self.get_mode()
+        mode_defaults = MODE_DEFAULTS[self.mode]
         self.flow_temp = self.get_temperature_arg("flow_temp", 40.0)
-        if self.mode == "gas":
-            self.flow_difference_target = self.get_arg("flow_difference_target", 20.0, domain="predheat")
-        else:
-            self.flow_difference_target = self.get_arg("flow_difference_target", 5, domain="predheat")
+        self.flow_difference_target = self.get_arg("flow_difference_target", mode_defaults["flow_difference_target"], domain="predheat")
         self.log("Predheat: has {} days of historical data".format(self.minute_data_age))
         self.heat_loss_watts = self.get_arg("heat_loss_watts", 100, domain="predheat")
         self.heat_loss_degrees = self.get_arg("heat_loss_degrees", 0.02, domain="predheat")
@@ -961,9 +983,9 @@ class PredHeat:
         self.watt_per_degree = self.heat_loss_watts / self.heat_loss_degrees
         self.heat_output = self.get_arg("heat_output", 7000, domain="predheat")
         self.heat_volume = self.get_arg("heat_volume", 200, domain="predheat")
-        self.heat_max_power = self.get_arg("heat_max_power", 30000, domain="predheat")
-        self.heat_min_power = self.get_arg("heat_min_power", 7000, domain="predheat")
-        self.heat_cop = self.get_heating_cop()
+        self.heat_max_power = self.get_arg("heat_max_power", mode_defaults["heat_max_power"], domain="predheat")
+        self.heat_min_power = self.get_arg("heat_min_power", mode_defaults["heat_min_power"], domain="predheat")
+        self.heat_cop = self.get_heating_cop(self.mode)
         self.smart_thermostat = self.get_arg("smart_thermostat", False, domain="predheat")
         self.smart_thermostat_max_minutes = self.get_smart_thermostat_max_minutes()
         self.heating_active = self.get_arg("heating_active", False, domain="predheat")
