@@ -54,6 +54,9 @@ are used up. Retries only happen after a validation failure; a clean `apps.yaml`
 to disable retries entirely, including the slower re-checks (a failed validation then persists until the next restart, config change or
 8-hour configuration refresh).
 
+An empty or mis-indented [custom inverter definition](inverter-custom.md#i-want-to-add-an-unsupported-inverter-to-predbat) under `inverter:` is also
+reported as a configuration error; it will not clear on a retry, only once `apps.yaml` is corrected.
+
 ## Workarounds
 
 There are a number of different configuration items in `apps.yaml` that can be used to tweak the way Predbat operates and workaround
