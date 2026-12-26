@@ -9,8 +9,12 @@
 # pylint: disable=attribute-defined-outside-init
 import asyncio
 import json
+import re
+import shutil
+import subprocess
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -19,6 +23,9 @@ from multidict import MultiDict
 
 import web_helper
 from web import ENTITY_CHART_MAX_POINTS, ENTITY_VALUE_MAX_LENGTH, WebInterface, entity_line_points, entity_selections_from_query, is_on_off_history
+from web_chat import get_chat_script
+from web_escape import ESCAPE_HTML_JS
+from web_metrics_dashboard import get_metrics_dashboard_body
 
 # Closes a script block, an attribute value and a JavaScript string, then adds an element that runs script
 MARKUP = "</script>\"'><img src=x onerror=injected()>&amp;"
@@ -113,6 +120,44 @@ class PageParser(HTMLParser):
         return None
 
 
+def check_selection_table(page, shown, check):
+    """Run the page's selector script in Node to build its table of selected entities, check it shows the text without injecting any element, and return it parsed (None without Node)."""
+    node = shutil.which("node")
+    if not node:
+        print("Skipping the selected entities table check: node is not installed")
+        return None
+    script = next(script for script in page.scripts if "let selectedEntities = " in script)
+    dom = "const display = {innerHTML: ''}; global.document = {addEventListener() {}, getElementById: () => display};\n"
+    result = subprocess.run([node, "-"], input=dom + script + "\nupdateSelectedEntitiesDisplay(); process.stdout.write(display.innerHTML);\n", capture_output=True, encoding="utf-8", timeout=60)
+    check("selected entities table ran", (result.returncode, result.stderr), (0, ""))
+    table = PageParser(result.stdout)
+    check("elements in the selected entities table", {tag for tag, _ in table.elements} - {"table", "thead", "tbody", "tr", "th", "td", "div", "span", "label", "input", "button"}, set())
+    check("text in the selected entities table", shown in table.text, True)
+    return table
+
+
+def run_escape_html_tests(check):
+    """Check that the classic pages share the one escapeHtml(), and that each script using it includes it once."""
+    print("Test: the pages' scripts share one escapeHtml()")
+    copies = {}
+    for path in sorted(Path(web_helper.__file__).parent.glob("web*.py")):
+        count = len(re.findall(r"function \w*escape(?:Html|Attr)\(", path.read_text(encoding="utf-8"), re.IGNORECASE))
+        if count:
+            copies[path.name] = count
+    check("definitions", copies, {"web_escape.py": 1})
+    scripts = {
+        "entity": web_helper.get_entity_js("[]", "{}"),
+        "apps": web_helper.get_apps_js("{}"),
+        "components": web_helper.get_entity_modal_js(),
+        "plan": web_helper.get_plan_renderer_js(),
+        "internals": web_helper.get_internals_js(),
+        "chat": get_chat_script(),
+        "metrics": get_metrics_dashboard_body("{}"),
+    }
+    for name, script in scripts.items():
+        check(f"{name} page", script.count(ESCAPE_HTML_JS), 1)
+
+
 def run_entity_page_escaping_tests(my_predbat, check):
     """Check that nothing in the address, a state or an attribute can add HTML or script to the classic /entity page."""
 
@@ -138,13 +183,17 @@ def run_entity_page_escaping_tests(my_predbat, check):
     print("Test: so do several entities, and an attribute name from the address")
     page = read_page(("entity_id", MARKUP), ("entity_id", "sensor.power"), ("entity_attribute", ""), ("entity_attribute", MARKUP))
     check("selected entities", page.json_after("let selectedEntities = "), [{"entity": MARKUP, "attributes": [""]}, {"entity": "sensor.power", "attributes": [MARKUP]}])
-    # The browser builds this table from the same two names, so it has to escape them as well
-    script = next(script for script in page.scripts if "let selectedEntities = " in script)
-    check("table built in the browser", ("+ escapeHtml(entityName) +" in script, "+ escapeHtml(displayName) +" in script), (True, True))
+    check_selection_table(page, MARKUP, check)
 
     print("Test: a state, an attribute's value and an attribute's name with markup in them stay inside their scripts")
     page = read_page(("entity_id", "sensor.markup"), ("entity_attribute", ",note"))
     check("attribute names", page.json_after("let entityAttributes = "), {"sensor.markup": sorted([MARKUP, "note"])})
+    table = check_selection_table(page, "note", check)
+    if table:
+        # The attribute's name is read back from the checkbox, so quotes in it can't break the handler
+        boxes = [(attrs.get("data-attribute"), attrs.get("onchange"), "checked" in attrs) for tag, attrs in table.elements if tag == "input"]
+        handler = "toggleEntityAttribute(0, this.dataset.attribute)"
+        check("attribute checkboxes", boxes, [(None, "toggleEntityAttribute(0, '')", True)] + [(name, handler, name == "note") for name in sorted([MARKUP, "note"])])
     check("CSV values", page.json_after("var csvData = ")["rows"][0][1:], [MARKUP, MARKUP])
     timelines = [script for script in page.scripts if "type: 'rangeBar'" in script]
     check("timeline chart", [(script.count("onerror=injected()") > 0, script.rstrip().endswith("chart.render();")) for script in timelines], [(True, True)])
@@ -189,6 +238,7 @@ def run_web_entity_history_tests(my_predbat):
 
     run_entity_page_escaping_tests(my_predbat, check)
     run_script_json_tests(my_predbat, check)
+    run_escape_html_tests(check)
 
     print("Test: entities pair with their attributes by position, an empty name meaning the state")
     query = MultiDict([("entity_id", "sensor.a"), ("entity_id", ""), ("entity_id", "sensor.b"), ("entity_id", "sensor.c"), ("entity_attribute", ",soc, mode"), ("entity_attribute", "skipped"), ("entity_attribute", "x")])
