@@ -339,7 +339,7 @@ CATALOGUE_AMBIGUOUS_VEHICLE = (
 OCTOPUS_SLOT_MAX_DEFAULT = 48  # 24 hours with 30-minute slots
 OCTOPUS_SLOT_MAX_CAPPED = 12  # 6 hours with 30-minute slots
 OCTOPUS_SLOT_MAX_MINUTES = 30  # octopus_slot_max is set in 30-minute slots, the cap itself is counted in dispatch minutes (#5510)
-IO_RATE_TOLERANCE = 0.01  # A dispatch lowers a rate by pence; anything closer is rate_min_base's dp2 rounding against the unrounded tariff feed (#5392)
+IO_RATE_TOLERANCE = 0.01  # A dispatch lowers a rate by pence; anything closer is rate_min_base's currency-relative rounding against the unrounded tariff feed (#5392)
 SMART_CONTROL_PENDING_SECONDS = 300  # How long a Smart Control change Octopus accepted is held against its polls - over two 2-minute device polls, not just the one straight after it
 OCTOPUS_SLOT_MIN_MINUTES = 5  # Shorter dispatches are only low rate where the car was seen charging (dispatch_too_short())
 OCTOPUS_CAP_LAG_MINUTES = 2 * PREDICT_STEP  # The minutes before a car charging reading (or no reading) count towards the daily cap too, and so do the latest ones (#6252)
@@ -5355,8 +5355,8 @@ class Octopus:
                             # Mark the minutes this dispatch made cheaper in io_adjusted, as the Octopus Energy
                             # integration's feed does with is_intelligent_adjusted, so the plan treats them as a
                             # dispatch that may still move or vanish. A minute already off-peak by tariff is
-                            # certain, so it keeps its own rate and stays unmarked. rate_min_base is rounded by
-                            # dp2 but the tariff feed is not, so allow for that: an off-peak 5.2314p is not
+                            # certain, so it keeps its own rate and stays unmarked. rate_min_base uses currency-relative
+                            # rounding but the tariff feed is not rounded, so allow for that: an off-peak 5.2314p is not
                             # lowered by the 5.23p dispatch (#5392).
                             if assumed_price < rates.get(minute, assumed_price) - IO_RATE_TOLERANCE * self.currency_scale:
                                 self.io_adjusted[minute] = True

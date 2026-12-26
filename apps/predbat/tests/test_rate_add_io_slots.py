@@ -60,7 +60,7 @@ def run_rate_add_io_flag_case(testname, my_predbat, slots, octopus_slot_low_rate
 
     rates = {}
     for minute in range(-96 * 60, max(my_predbat.forecast_minutes, 3 * 24 * 60)):
-        rates[minute] = 10.0
+        rates[minute] = 10.0 * my_predbat.currency_scale
     if night:
         for minute in range(night[0], night[1]):
             rates[minute] = my_predbat.rate_min_base if night_rate is None else night_rate
@@ -78,10 +78,11 @@ def run_rate_add_io_flag_case(testname, my_predbat, slots, octopus_slot_low_rate
             print("ERROR: {}: minute {} should not be flagged io_adjusted but is".format(testname, minute))
             failed = True
     if night_rate is not None:
-        # An off-peak minute the dispatch did not lower keeps its own tariff rate, neither rounded nor raised
+        # An off-peak minute keeps its tariff rate unless the dispatch really lowered it.
         for minute in range(night[0], night[1]):
-            if rates[minute] != night_rate:
-                print("ERROR: {}: off-peak minute {} should keep its tariff rate {} but is {}".format(testname, minute, night_rate, rates[minute]))
+            expected_rate = my_predbat.rate_min_base if minute in flagged else night_rate
+            if rates[minute] != expected_rate:
+                print("ERROR: {}: off-peak minute {} should have rate {} but is {}".format(testname, minute, expected_rate, rates[minute]))
                 failed = True
                 break
     return failed
@@ -115,6 +116,37 @@ def run_rate_add_io_slots_flag_tests(my_predbat, midnight_utc, time_format):
 
         # A tariff rate just below rate_min_base (its minimum rounded up) is not raised to it
         failed |= run_rate_add_io_flag_case("flag_rounded_up_night_not_raised", my_predbat, slots, True, 12, flagged=range(1290, 1410), unflagged=range(1410, 1500), night=(1410, 1770), night_rate=my_predbat.rate_min_base - 0.0036)
+
+        # The tolerance is monetary; test on both sides of it in local minor units.
+        saved_scale, saved_min = my_predbat.currency_scale, my_predbat.rate_min_base
+        try:
+            for scale in (1, 8.5, 29):
+                my_predbat.currency_scale = scale
+                my_predbat.rate_min_base = saved_min * scale
+                failed |= run_rate_add_io_flag_case(
+                    "flag_inside_currency_tolerance {}".format(scale),
+                    my_predbat,
+                    slots,
+                    True,
+                    12,
+                    flagged=range(1290, 1410),
+                    unflagged=range(1410, 1500),
+                    night=(1410, 1770),
+                    night_rate=my_predbat.rate_min_base + 0.009 * scale,
+                )
+                failed |= run_rate_add_io_flag_case(
+                    "flag_outside_currency_tolerance {}".format(scale),
+                    my_predbat,
+                    slots,
+                    True,
+                    12,
+                    flagged=range(1290, 1500),
+                    unflagged=range(1500, 1770),
+                    night=(1410, 1770),
+                    night_rate=my_predbat.rate_min_base + 0.011 * scale,
+                )
+        finally:
+            my_predbat.currency_scale, my_predbat.rate_min_base = saved_scale, saved_min
 
         # Rate feed markers set before the overlay are kept
         failed |= run_rate_add_io_flag_case("flag_keeps_feed_markers", my_predbat, slots, True, 12, flagged=[3000, 3001], unflagged=[], night=(1410, 1770), feed_flags={3000: True, 3001: True})

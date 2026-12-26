@@ -405,8 +405,8 @@ def test_basic_rates(my_predbat):
             print("ERROR: rate scan expected {}, got {}".format(expected, actual))
             failed = 1
 
-    # An empty rate scan keeps the established bounds for automatic thresholds.
+    # An empty rate scan returns infinite bounds, not tariff prices.
     actual = my_predbat.rate_scan_window({}, 5, 0, False, start_minute=start)
-    assert actual == ([], 99, -99), "Empty rate scan returned {}".format(actual)
+    assert actual == ([], float("inf"), -float("inf")), "Empty rate scan returned {}".format(actual)
 
     return failed

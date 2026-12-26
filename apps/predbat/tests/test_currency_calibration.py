@@ -211,6 +211,46 @@ def test_currency_tariff_thresholds():
         assert base.rate_import == import_before and base.rate_export == export_before
 
 
+def test_currency_empty_rate_windows():
+    """No qualifying tariff window must never replace a monetary threshold."""
+    for scale in (1, 8.5, 29):
+        base = configured_predbat(scale)
+        base.minutes_now = 0
+        base.forecast_minutes = 60
+        base.rate_low_threshold = 0
+        base.rate_high_threshold = 0
+        base.rate_import_pre_event_end = None
+        base.rate_import = {minute: (-5.2 if minute < 30 else -5.0) * scale for minute in range(60)}
+        base.rate_export = {minute: (5.0 if minute < 30 else 5.2) * scale for minute in range(60)}
+        base.rate_scan(base.rate_import, print=False)
+        base.rate_scan_export(base.rate_export, print=False)
+
+        import_threshold = -5.5 * scale
+        base.rate_import_cost_threshold = import_threshold
+        base.find_low_rate_windows()
+        assert not base.low_rates_tariff
+        assert base.rate_import_cost_threshold == import_threshold, "currency empty import threshold scale {}".format(scale)
+
+        export_threshold = 5.5 * scale
+        base.rate_export_cost_threshold = export_threshold
+        base.rate_export_candidate_threshold = 4.9 * scale
+        base.set_export_block_cheap_import = False
+        base.scan_export_windows()
+        assert not base.high_export_rates_tariff
+        assert base.high_export_rates
+        assert base.rate_export_cost_threshold == export_threshold, "currency empty export threshold scale {}".format(scale)
+
+        # Existing windows still tighten the threshold to the actual rate.
+        base.rate_import_cost_threshold = -5.1 * scale
+        base.find_low_rate_windows()
+        assert base.low_rates_tariff
+        assert abs(base.rate_import_cost_threshold / scale + 5.2) < 1e-8
+    windows, lowest, highest = base.rate_scan_window({}, 5, 0, False)
+    assert windows == [] and lowest == float("inf") and highest == -float("inf"), "currency empty sentinel"
+
+    print("PASS: currency empty rate windows")
+
+
 def run_currency_calibration_tests(my_predbat):
     """Run the planner, native parity and monetary precision regressions."""
     test_currency_planner_equivalence()
@@ -218,4 +258,5 @@ def run_currency_calibration_tests(my_predbat):
     test_currency_kernel_rounding()
     test_currency_iboost_missing_gas_rate()
     test_currency_tariff_thresholds()
+    test_currency_empty_rate_windows()
     return False

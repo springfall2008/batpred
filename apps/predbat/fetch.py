@@ -4250,8 +4250,7 @@ class Fetch:
             else:
                 break
 
-        if not found_rates:
-            return found_rates, 99, -99
+        # With no qualifying window the bounds remain infinite, not tariff prices.
         return found_rates, lowest, highest
 
     def find_low_rate_windows(self, alt_rates=None, pv_light_dark=None):
