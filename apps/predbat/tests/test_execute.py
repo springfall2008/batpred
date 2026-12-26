@@ -79,6 +79,8 @@ class ActiveTestInverter:
         self.export_window = []
         self.export_limits = []
         self.inv_support_discharge_freeze = True
+        # Not an Inverter subclass, so the class default there does not reach this double
+        self.inv_demand_freeze_via_service = False
         self.inv_support_charge_freeze = True
         self.inv_support_feedin_first = False
         self.inv_battery_export_permitted = True
