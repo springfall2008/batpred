@@ -47,6 +47,7 @@ from const import (
     COMPONENT_ERROR_STATUS_SUFFIX,
     RUN_STATE_NAMES,
     STATUS_STATE_MAX_LENGTH,
+    EXPORT_STATUS_NONE,
 )
 from battery_rate_grid import rate_grid_curve
 from utils import (
@@ -2507,12 +2508,22 @@ class Output:
         """
         Publish the rates for charts
         Create rates/time every plan_interval_minutes
+
+        Where a rate source gave a low/high range with its prices (rate_import_band / rate_export_band), the
+        import and export sensors also carry it as results_range: time -> [low, high], on the same times as
+        results. A time with no range has low and high both at its rate, so a chart shading the range shows
+        nothing there rather than bridging the gap between two ranges.
         """
         rates_time = {}
+        range_time = {}
+        band = {} if gas else (self.rate_export_band if export else self.rate_import_band)
         for minute in range(-24 * 60, self.minutes_now + self.forecast_minutes + 24 * 60, self.plan_interval_minutes):
             minute_timestamp = self.midnight_utc + timedelta(minutes=minute)
             stamp = minute_timestamp.strftime(TIME_FORMAT)
             rates_time[stamp] = dp2(rates.get(minute, 0))
+            if band:
+                price_low, price_high = band.get(minute, (rates.get(minute, 0), rates.get(minute, 0)))
+                range_time[stamp] = [dp2(price_low), dp2(price_high)]
 
         if export:
             self.publish_rates_export()
@@ -2522,21 +2533,20 @@ class Output:
             self.publish_rates_import()
 
         if export:
-            self.dashboard_item(
-                self.prefix + ".rates_export",
-                state=dp2(rates.get(self.minutes_now, 0)),
-                attributes={
-                    "min": dp2(self.rate_export_min),
-                    "max": dp2(self.rate_export_max),
-                    "average": dp2(self.rate_export_average),
-                    "threshold": dp2(self.rate_export_cost_threshold),
-                    "results": self.filtered_times(rates_time),
-                    "friendly_name": "Export rates",
-                    "state_class": "measurement",
-                    "unit_of_measurement": self.currency_symbols[1],
-                    "icon": "mdi:currency-usd",
-                },
-            )
+            attributes = {
+                "min": dp2(self.rate_export_min),
+                "max": dp2(self.rate_export_max),
+                "average": dp2(self.rate_export_average),
+                "threshold": dp2(self.rate_export_cost_threshold),
+                "results": self.filtered_times(rates_time),
+                "friendly_name": "Export rates",
+                "state_class": "measurement",
+                "unit_of_measurement": self.currency_symbols[1],
+                "icon": "mdi:currency-usd",
+            }
+            if range_time:
+                attributes["results_range"] = self.filtered_times(range_time)
+            self.dashboard_item(self.prefix + ".rates_export", state=dp2(rates.get(self.minutes_now, 0)), attributes=attributes)
         elif gas:
             self.dashboard_item(
                 self.prefix + ".rates_gas",
@@ -2553,21 +2563,20 @@ class Output:
                 },
             )
         else:
-            self.dashboard_item(
-                self.prefix + ".rates",
-                state=dp2(rates.get(self.minutes_now, 0)),
-                attributes={
-                    "min": dp2(self.rate_min),
-                    "max": dp2(self.rate_max),
-                    "average": dp2(self.rate_average),
-                    "threshold": dp2(self.rate_import_cost_threshold),
-                    "results": self.filtered_times(rates_time),
-                    "friendly_name": "Import rates",
-                    "state_class": "measurement",
-                    "unit_of_measurement": self.currency_symbols[1],
-                    "icon": "mdi:currency-usd",
-                },
-            )
+            attributes = {
+                "min": dp2(self.rate_min),
+                "max": dp2(self.rate_max),
+                "average": dp2(self.rate_average),
+                "threshold": dp2(self.rate_import_cost_threshold),
+                "results": self.filtered_times(rates_time),
+                "friendly_name": "Import rates",
+                "state_class": "measurement",
+                "unit_of_measurement": self.currency_symbols[1],
+                "icon": "mdi:currency-usd",
+            }
+            if range_time:
+                attributes["results_range"] = self.filtered_times(range_time)
+            self.dashboard_item(self.prefix + ".rates", state=dp2(rates.get(self.minutes_now, 0)), attributes=attributes)
         return rates
 
     def over_cap_premium(self, over_cap_minutes, minute, car_energy):
@@ -3820,15 +3829,18 @@ class Output:
         else:
             return None
 
-    def set_charge_export_status(self, isCharging, isExporting, isDemand):
+    def set_charge_export_status(self, isCharging, isExporting, isDemand, export_status=EXPORT_STATUS_NONE):
         """
         Reports status on charging/exporting to binary sensor
+
+        :param export_status: which kind of export is running (EXPORT_STATUS_TARGET/FREEZE/NONE), published
+            as the export_status attribute so the UI can tell active export from freeze export (#5125)
         """
         self.dashboard_item("binary_sensor." + self.prefix + "_charging", state="on" if isCharging else "off", attributes={"friendly_name": "Predbat is charging", "icon": "mdi:battery-arrow-up"})
         self.dashboard_item(
             "binary_sensor." + self.prefix + "_exporting",
             state="on" if isExporting else "off",
-            attributes={"friendly_name": "Predbat is force exporting", "icon": "mdi:battery-arrow-down"},
+            attributes={"friendly_name": "Predbat is force exporting", "icon": "mdi:battery-arrow-down", "export_status": export_status if isExporting else EXPORT_STATUS_NONE},
         )
         self.dashboard_item("binary_sensor." + self.prefix + "_demand", state="on" if isDemand else "off", attributes={"friendly_name": "Predbat is in demand mode", "icon": "mdi:battery-arrow-up"})
 

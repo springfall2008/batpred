@@ -835,6 +835,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.rate_import_pre_saving = {}
         self.rate_export = {}
         self.rate_export_replicated = {}
+        # minute -> (low, high) price range from the rate sources, on the minutes it still applies to (rate_band.py)
+        self.rate_import_band = {}
+        self.rate_export_band = {}
         self.rate_export_saving_minutes = set()
         self.rate_export_pre_saving = {}
         self.rate_slots = []
