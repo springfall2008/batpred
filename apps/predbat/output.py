@@ -3855,6 +3855,37 @@ class Output:
         warning on one means the daily rebuild has stopped."""
         return HISTORY_DAY_MINUTES + self.history_refresh_minutes()
 
+    def yesterday_car_outside_clamp(self, end_record):
+        """Metered charger kWh and cost per prediction step, on yesterday's time axis."""
+        if not self.num_cars or self.car_energy_reported_load or not self.car_charging_energy:
+            return None
+
+        # The Octopus cap runs from noon to noon. The live slot decoder drops everything before
+        # yesterday noon, so count from yesterday's midnight with the real observation time unchanged.
+        over_cap = set()
+        cars = self.octopus_cap_cars()
+        if cars:
+            history = copy.copy(self)
+            history.midnight_utc -= timedelta(days=1)
+            history.minutes_now += end_record
+            history.octopus_cap_idle = history.octopus_cap_idle_load()
+            history.octopus_cap_idle_midnight = history.midnight_utc
+            for car_n in cars:
+                over_cap.update(m - end_record for m in history.octopus_over_cap_minutes(car_n, history.octopus_slots[car_n]))
+
+        # Use today_cost's meter increments. Slots can go unused or exceed a single charge limit.
+        steps = {}
+        for minute in range(-end_record, 0):
+            index = self.minutes_now - minute - 1
+            if index + 1 not in self.car_charging_energy:
+                continue  # Don't treat the first available cumulative reading as a charge
+            kwh = self.get_from_incrementing(self.car_charging_energy, index)
+            if kwh:
+                start = (minute + end_record) // PREDICT_STEP * PREDICT_STEP
+                energy, cost = steps.get(start, (0.0, 0.0))
+                steps[start] = (energy + kwh, cost + kwh * self.rate_import.get(minute, 0) + self.over_cap_premium(over_cap, minute, kwh))
+        return steps
+
     def calculate_yesterday(self):
         """
         Calculate the base plan for yesterday
@@ -4052,6 +4083,7 @@ class Output:
         rate_export_replicated = self.rate_export_replicated
         car_charging_slots_backup = copy.deepcopy(self.car_charging_slots)
         car_charging_soc = list(self.car_charging_soc)
+        yesterday_car = self.yesterday_car_outside_clamp(end_record)
 
         # Fake to yesterday state
         self.minutes_now = 0
@@ -4087,7 +4119,7 @@ class Output:
         self.yesterday_reconstruct_car_slots(end_record + minutes_now, yesterday_load_step, minutes_now)
 
         # Simulate yesterday
-        self.prediction = Prediction(self, yesterday_pv_step, yesterday_pv_step, yesterday_load_step, yesterday_load_step, soc_kw=soc_yesterday)
+        self.prediction = Prediction(self, yesterday_pv_step, yesterday_pv_step, yesterday_load_step, yesterday_load_step, soc_kw=soc_yesterday, yesterday_car=yesterday_car)
         (
             metric_baseline,
             import_kwh_battery,
@@ -4273,7 +4305,7 @@ class Output:
         )
 
         # Simulate no PV or battery
-        self.prediction = Prediction(self, yesterday_pv_step_zero, yesterday_pv_step_zero, yesterday_load_step, yesterday_load_step, soc_kw=0, soc_max=0)
+        self.prediction = Prediction(self, yesterday_pv_step_zero, yesterday_pv_step_zero, yesterday_load_step, yesterday_load_step, soc_kw=0, soc_max=0, yesterday_car=yesterday_car)
         metric_no_pvbat, import_kwh_battery, import_kwh_house, export_kwh, soc_min, final_soc, soc_min_minute, battery_cycle, metric_keep, final_iboost, final_carbon_g = self.run_prediction([], [], [], [], False, end_record=end_record, save="yesterday")
 
         # Add back in battery value
