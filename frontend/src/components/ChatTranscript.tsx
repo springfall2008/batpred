@@ -50,8 +50,8 @@ const Entry = memo(function Entry({ entry, active, onAnswer }: { entry: ChatEntr
     return (
       <details className="chat-tool">
         <summary><span className={`chat-tool-status is-${lost ? 'error' : entry.status}`}><span aria-hidden="true">{lost || entry.status === 'error' ? '✗' : entry.status === 'ok' ? '✓' : '…'}</span><span className="visually-hidden">{label}</span></span> Used <code>{entry.name}</code>{entry.approval && <b className={`chat-approval is-${entry.approval}`}>{APPROVALS[entry.approval]}</b>}</summary>
-        <h3>Request</h3><pre>{json(entry.args)}</pre>
-        <h3>Result{entry.elapsed ? ` (${entry.elapsed}s)` : ''}</h3><pre>{lost ? 'No result was recorded.' : entry.status === 'running' ? 'Running…' : entry.preview}</pre>
+        <h2>Request</h2><pre>{json(entry.args)}</pre>
+        <h2>Result{entry.elapsed ? ` (${entry.elapsed}s)` : ''}</h2><pre>{lost ? 'No result was recorded.' : entry.status === 'running' ? 'Running…' : entry.preview}</pre>
       </details>
     )
   }
@@ -68,7 +68,7 @@ const Entry = memo(function Entry({ entry, active, onAnswer }: { entry: ChatEntr
     <div className="chat-entry chat-confirm" role="group" aria-label={`Approve ${entry.name}?`}>
       <strong>Allow the model to run <code>{entry.name}</code>?</strong>
       <pre>{json(entry.args)}</pre>
-      <div><button type="button" className="chat-button is-primary" disabled={answering} onClick={() => void answer(true)}>Approve</button><button type="button" className="chat-button" disabled={answering} onClick={() => void answer(false)}>Reject</button></div>
+      <div><button type="button" className="button is-primary" disabled={answering} onClick={() => void answer(true)}>Approve</button><button type="button" className="button" disabled={answering} onClick={() => void answer(false)}>Reject</button></div>
     </div>
   )
 })
@@ -95,7 +95,8 @@ export default function ChatTranscript({ entries, busy, retry, onAnswer }: ChatT
   return (
     <div className="chat-transcript" ref={ref} role="log" aria-label="Conversation" aria-busy={busy !== null} tabIndex={0} onScroll={({ currentTarget: box }) => { followRef.current = box.scrollHeight - box.scrollTop - box.clientHeight < 60 }}>
       {!entries.length && !busy && <p className="chat-empty">Ask about your plan, your battery, your rates or your settings.</p>}
-      {entries.map((entry, index) => <Entry key={index} entry={entry} active={busy !== null} onAnswer={onAnswer} />)}
+      {/* An approval keeps whether it was answered, so another card must never take its place */}
+      {entries.map((entry, index) => <Entry key={entry.kind === 'approval' ? entry.id : index} entry={entry} active={busy !== null} onAnswer={onAnswer} />)}
       {thinking && <Thinking startedAt={busy.startedAt} retry={retry} />}
     </div>
   )

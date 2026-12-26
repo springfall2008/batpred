@@ -1,9 +1,10 @@
+.app-content > main:has(> .cards-page) { min-width: 0; max-width: none; margin-block: 0; padding: 1.5rem clamp(0.75rem, 2vw, 2rem); }
 .cards-page { display: grid; gap: 1rem; min-width: 0; }
 .cards-page-header h1, .card-example h2, .card-example h3, .ha-card-preview h4 { margin: 0; color: var(--color-text); }
 .cards-page-header h1 { font-size: 1.55rem; }
 .cards-page-header p, .card-example-heading p { margin: 0.2rem 0 0; color: var(--color-text-muted); font-size: 0.78rem; }
 .cards-loading, .cards-error { padding: 1rem; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface); color: var(--color-text-muted); font-size: 0.78rem; }
-.cards-error { border-color: var(--color-danger); color: var(--color-danger); }
+.cards-error { border-color: var(--color-danger); color: var(--color-danger-text); }
 .card-example { padding: 1rem; border: 1px solid var(--color-border); border-radius: 12px; background: var(--color-surface); box-shadow: var(--shadow-card); }
 .card-example-heading h2 { font-size: 1rem; }
 .card-example-layout { display: grid; grid-template-columns: minmax(16rem, 0.75fr) minmax(24rem, 1.25fr); gap: 1rem; margin-top: 1rem; }
@@ -21,7 +22,6 @@
 .ha-glance-grid strong { max-width: 100%; overflow: hidden; color: var(--color-text); font-size: 0.72rem; text-overflow: ellipsis; white-space: nowrap; }
 .ha-glance-grid span { color: var(--color-text-muted); font-size: 0.62rem; }
 .card-yaml-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-.card-yaml-heading button { padding: 0.45rem 0.7rem; border: 1px solid var(--color-current); border-radius: 7px; background: var(--color-current); color: var(--color-semantic-contrast); font: inherit; font-size: 0.72rem; font-weight: 700; cursor: pointer; }
 .card-yaml { width: 100%; min-height: 24rem; margin: 0; padding: 1rem; resize: vertical; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-bg); color: var(--color-text); font: 0.75rem/1.55 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; white-space: pre; }
 .card-instructions { margin: 1rem 0 0; color: var(--color-text-secondary); font-size: 0.76rem; }
 

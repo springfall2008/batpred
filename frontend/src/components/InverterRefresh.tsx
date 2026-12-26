@@ -36,7 +36,7 @@ export default function InverterRefresh() {
     <div className="inverter-refresh">
       {error && <span role="alert" className="is-error">Unable to refresh: {error}</span>}
       <span role="status">{state === 'requested' ? 'Refresh requested. New readings will appear shortly.' : ''}</span>
-      <button type="button" disabled={state !== 'idle'} onClick={() => void refresh()} title="Read the inverter now instead of waiting for the next scheduled read">
+      <button type="button" className="button" disabled={state !== 'idle'} onClick={() => void refresh()} title="Read the inverter now instead of waiting for the next scheduled read">
         <FontAwesomeIcon icon={faRotate} aria-hidden="true" />
         Refresh
       </button>

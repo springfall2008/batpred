@@ -171,22 +171,22 @@ export default function AnnualPage() {
       {running && <div className="annual-card annual-progress">
         <div><strong>{status.message || 'Starting'}</strong><span>{percent}% · {status.elapsed} s</span></div>
         <progress max={100} value={percent} aria-label="Simulation progress" />
-        <button type="button" className="annual-button" onClick={cancel}>Cancel</button>
+        <button type="button" className="button" onClick={cancel}>Cancel</button>
       </div>}
       {ended && !running && <p className={`annual-notice ${ended.state === 'failed' ? 'is-error' : ''}`} role="status">
         {ended.state === 'complete' ? <>Run complete. {view.tab !== 'results' && <button type="button" className="annual-link" onClick={() => show('results')}>View the results</button>}</>
           : ended.state === 'failed' ? `The run failed${ended.error ? `: ${ended.error}` : '.'}` : 'The run was cancelled.'}
       </p>}
       {error && <p className="annual-notice is-error" role="alert">{error}</p>}
-      {setupError && <p className="annual-notice is-error" role="alert">{setupError} <button type="button" className="annual-button" onClick={loadSetup}>Retry</button></p>}
-      {runsError && <p className="annual-notice is-error" role="alert">{runsError} <button type="button" className="annual-button" onClick={loadRuns}>Retry</button></p>}
+      {setupError && <p className="annual-notice is-error" role="alert">{setupError} <button type="button" className="button" onClick={loadSetup}>Retry</button></p>}
+      {runsError && <p className="annual-notice is-error" role="alert">{runsError} <button type="button" className="button" onClick={loadRuns}>Retry</button></p>}
       {notice && <p className="annual-notice" role="status">{notice}</p>}
 
       {view.tab === 'configure' && (form && setup ? <>
         <div className="annual-actions">
-          <button type="button" className="annual-button is-primary" disabled={busy || running} onClick={run}>{running ? 'Running…' : 'Run simulations'}</button>
-          <button type="button" className="annual-button" disabled={busy} onClick={save}>Save settings</button>
-          <button type="button" className="annual-button" disabled={busy} onClick={() => setConfirmReset(true)}>Reset to defaults</button>
+          <button type="button" className="button is-primary" disabled={busy || running} onClick={run}>{running ? 'Running…' : 'Run simulations'}</button>
+          <button type="button" className="button" disabled={busy} onClick={save}>Save settings</button>
+          <button type="button" className="button" disabled={busy} onClick={() => setConfirmReset(true)}>Reset to defaults</button>
         </div>
         <AnnualForm setup={setup} form={form} onChange={setForm} />
       </> : !setupError && <p className="annual-card">Loading settings…</p>)}

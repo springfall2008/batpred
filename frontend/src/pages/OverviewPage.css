@@ -426,12 +426,8 @@
 }
 
 .overview-forecast-hours small {
-  color: #2563eb;
+  color: var(--color-charge-text);
   font-weight: 600;
-}
-
-[data-theme='dark'] .overview-forecast-hours small {
-  color: #60a5fa;
 }
 
 .overview-card-main-row {
@@ -1267,5 +1263,5 @@
 
 /* Replaces a card's supporting figure when its data is missing */
 .overview-card-warning {
-  color: #d97706;
+  color: var(--color-warning-text);
 }
