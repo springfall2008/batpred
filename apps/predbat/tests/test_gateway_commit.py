@@ -35,6 +35,7 @@ def make_gateway(subscribed=True, acks_seen=True):
     gw._mqtt_connected = True
     gw._command_id = 0
     gw._pending_commands = {}
+    gw._last_export_replan = None
     gw._ack_subscribed = subscribed
     gw._acks_seen = acks_seen
     gw._ack_subscribe_warned = False
@@ -434,6 +435,160 @@ class TestGatewayCommit:
         self.stage(gw, "discharge", "17:00:00", "19:00:00")
         self.press(gw)
         assert sent(gw) == [("set_discharge_slot", slot_json(1700, 1900)), ("set_discharge_enable", False)]
+
+    def recovery_gateway(self):
+        """A bound EMS, with a controllable clock for fresh and delayed status frames."""
+        from const import PREDBAT_MODE_CONTROL_CHARGEDISCHARGE, PREDBAT_MODE_OPTIONS
+
+        status = make_status(pb.INVERTER_TYPE_GIVENERGY_EMS, discharge_enabled=True)
+        status.inverters[0].managed = True
+        gw, hub = self.setup_hub(status)
+        gw.gateway_device_id = status.device_id
+        gw._debug = False
+        gw._gateway_online = gw._auto_configured = gw.api_started = True
+        gw._inverter_slot_serials = [SERIAL]
+        gw.base.inverters = [SimpleNamespace(id=0, inverter_type="GWMQTT", allow_export_stop_retry=MagicMock())]
+        gw.base.predbat_mode = PREDBAT_MODE_OPTIONS[PREDBAT_MODE_CONTROL_CHARGEDISCHARGE]
+        gw.base.set_read_only = gw.base.update_pending = False
+        gw.get_arg = lambda name, default=None: default
+        gw.wall_time = lambda: 1741788200 + hub.now["now"]
+        gw._last_status = pb.GatewayStatus(timestamp=status.timestamp)
+        return gw, hub, status
+
+    def refuse_control(self, gw, error="link_down", command="set_discharge_enable"):
+        """Publish a tracked control and deliver an explicit refusal."""
+        run(gw._send_control(DISCHARGE_ENABLED, command, enable=False, serial=SERIAL))
+        name, ref, _ = gw._published[-1]
+        gw._process_ack(json.dumps({"command_id": f"PBAT{ref}", "command": name, "ok": False, "error": error}).encode())
+
+    @hub_test
+    def test_recovered_export_replans_once_without_replaying_commands(self):
+        """A slot move and its safety stop both fail, then the live planner decides what still needs doing."""
+        gw, hub, status = self.recovery_gateway()
+
+        async def refuse(command, command_id, **kwargs):
+            """Refuse the move during recovery and the stop during backoff."""
+            gw._published.append((command, command_id, kwargs))
+            error = "recovering" if command == "set_discharge_slot" else "link_down"
+            gw._process_ack(json.dumps({"command_id": f"PBAT{command_id}", "command": command, "ok": False, "error": error}).encode())
+
+        gw.publish_command = refuse
+        self.stage(gw, "discharge", "17:00:00", "19:00:00")
+        self.press(gw)
+        assert sent(gw) == [("set_discharge_slot", slot_json(1700, 1900)), ("set_discharge_enable", False)]
+        hub.now["now"] += 45
+        status.timestamp = int(gw.wall_time())
+        gw._update_discovery = gw._update_integrated_energy = gw._check_configured_inverters = MagicMock()
+        gw._needs_reconfigure = lambda status: False
+        gw._process_telemetry(status.SerializeToString())
+        assert gw.base.update_pending is True
+        gw.base.update_pending = False
+        hub.now["now"] += 301
+        status.timestamp = int(gw.wall_time())
+        gw._process_telemetry(status.SerializeToString())
+        assert not gw.base.update_pending
+        assert len(gw._published) == 2
+
+    @hub_test
+    def test_export_recheck_waits_for_current_control_and_fresh_matching_status(self):
+        """Offline, stale, unbound, read-only and unrelated statuses cannot trigger an extra control run."""
+        gw, hub, status = self.recovery_gateway()
+        self.refuse_control(gw)
+        hub.now["now"] += 15
+        status.timestamp = int(gw.wall_time())
+        gw._recheck_export_on_recovery(status)
+        assert not gw.base.update_pending
+        hub.now["now"] += 120
+        gw._recheck_export_on_recovery(status)
+        assert not gw.base.update_pending
+        status.timestamp = int(gw.wall_time())
+        inv = status.inverters[0]
+        for obj, attr, value in [(inv, "connected", False), (inv, "managed", False), (inv, "serial", "other"), (status, "device_id", "other"), (status, "read_only", True), (gw.base, "set_read_only", True), (gw.base, "predbat_mode", "Monitor")]:
+            old = getattr(obj, attr)
+            setattr(obj, attr, value)
+            gw._recheck_export_on_recovery(status)
+            assert not gw.base.update_pending, attr
+            setattr(obj, attr, old)
+        gw._recheck_export_on_recovery(status)
+        assert gw.base.update_pending is True
+
+    @hub_test
+    def test_export_recheck_excludes_permanent_unrelated_expired_and_superseded(self):
+        """No extra plan after a final refusal, a different command, expiry or replacement."""
+        for case in ("permanent", "charge", "expired", "replaced"):
+            gw, hub, status = self.recovery_gateway()
+            self.refuse_control(gw, "not_managed" if case == "permanent" else "recovering", "set_charge_enable" if case == "charge" else "set_discharge_enable")
+            if case == "replaced":
+                run(gw._send_control(DISCHARGE_ENABLED, "set_discharge_enable", enable=True, serial=SERIAL))
+            hub.now["now"] += 900 if case == "expired" else 45
+            status.timestamp = int(gw.wall_time())
+            gw._recheck_export_on_recovery(status)
+            assert not gw.base.update_pending, case
+
+    @hub_test
+    def test_late_link_refusal_and_fast_hub_clock(self):
+        """One unit succeeds before another refuses the same command, with the Hub five seconds fast."""
+        gw, hub, status = self.recovery_gateway()
+        gw._last_status.timestamp += 5
+        run(gw._send_control(DISCHARGE_ENABLED, "set_discharge_enable", enable=False, serial=SERIAL))
+        name, ref, _ = gw._published[-1]
+        ack = {"command_id": f"PBAT{ref}", "command": name}
+        gw._process_ack(json.dumps(dict(ack, ok=True, applied={"enable": False})).encode())
+        gw._process_ack(json.dumps(dict(ack, ok=False, error="link_down")).encode())
+        hub.now["now"] += 45
+        gw._recheck_export_on_recovery(gw._last_status)
+        assert not gw.base.update_pending
+        status.timestamp = int(gw.wall_time()) + 5
+        gw._recheck_export_on_recovery(status)
+        assert gw.base.update_pending is True
+
+    @hub_test
+    def test_late_stop_recovery_after_a_missed_cycle(self):
+        """A stop is still eligible if the Hub stays offline through the next degraded cycle."""
+        gw, hub, status = self.recovery_gateway()
+        self.refuse_control(gw)
+        hub.now["now"] += 310
+        status.timestamp = int(gw.wall_time())
+        gw._recheck_export_on_recovery(status)
+        gw.base.inverters[0].allow_export_stop_retry.assert_called_once_with(DISCHARGE_ENABLED)
+        assert gw.base.update_pending
+
+    @hub_test
+    def test_two_export_stops_recover_on_successive_frames(self):
+        """Both units get their stop attempt even though only the first can trigger an extra plan."""
+        gw, hub, status = self.recovery_gateway()
+        second = status.inverters.add()
+        second.CopyFrom(status.inverters[0])
+        second.serial = "CE987654321"
+        second.connected = False
+        gw._inverter_slot_serials.append(second.serial)
+        gw.base.inverters.append(SimpleNamespace(id=1, inverter_type="GWMQTT", allow_export_stop_retry=MagicMock()))
+        self.refuse_control(gw)
+        other = DISCHARGE_ENABLED + "_2"
+        run(gw._send_control(other, "set_discharge_enable", enable=False, serial=second.serial))
+        name, ref, _ = gw._published[-1]
+        gw._process_ack(json.dumps({"command_id": f"PBAT{ref}", "command": name, "ok": False, "error": "recovering"}).encode())
+        for index, entity in enumerate((DISCHARGE_ENABLED, other)):
+            gw.base.update_pending = False
+            hub.now["now"] += 45
+            status.timestamp = int(gw.wall_time())
+            status.inverters[index].connected = True
+            gw._recheck_export_on_recovery(status)
+            assert gw.base.update_pending is (index == 0)
+            gw.base.inverters[index].allow_export_stop_retry.assert_called_once_with(entity)
+        gw.base.inverters[0].allow_export_stop_retry.assert_called_once_with(DISCHARGE_ENABLED)
+
+    @hub_test
+    def test_repeated_link_refusals_do_not_loop(self):
+        """Multiple transient refusals are bounded to one extra plan in five minutes."""
+        gw, hub, status = self.recovery_gateway()
+        for delay, expected in [(40, True), (40, False), (260, True)]:
+            gw.base.update_pending = False
+            self.refuse_control(gw)
+            hub.now["now"] += delay
+            status.timestamp = int(gw.wall_time())
+            gw._recheck_export_on_recovery(status)
+            assert gw.base.update_pending is expected
 
     @hub_test
     def test_unanswered_export_move_leaves_export_running(self):

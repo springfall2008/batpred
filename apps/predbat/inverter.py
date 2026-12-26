@@ -416,6 +416,8 @@ class Inverter(BatteryCurve):
         self.registers_moved = 0
         # Per-control write backoff state, keyed by entity_id - see _write_attempts().
         self.write_backoff = {}
+        self._export_stop_retry = (None, None)
+        self._used_export_stop_retry = None
         # The last eco toggle problem adjust_inverter_mode() warned about, so it is said once rather than every
         # cycle (#4909). Set here, not in refresh_config(), which runs every cycle and would reset it each time.
         self.eco_toggle_warned = None
@@ -2576,6 +2578,10 @@ class Inverter(BatteryCurve):
         self.base.record_status(message, had_errors=True)
         return False
 
+    def allow_export_stop_retry(self, entity_id):
+        """Signal a recovered transport without changing the planning thread's backoff state."""
+        self._export_stop_retry = (entity_id, object())
+
     def _write_attempts(self, name, entity_id, new_value):
         """
         How many times to send a write of new_value to this control before giving up on it.
@@ -2590,6 +2596,14 @@ class Inverter(BatteryCurve):
         """
         if not self.inv_write_backoff:
             return self.inv_write_max_retry
+        # Consume the current signal on the planning thread, including normal attempts.
+        # A new one arriving during this write must survive the failure recorded at its end.
+        retry_stop = False
+        if name == "scheduled_discharge_enable" and new_value is False:
+            retry_entity, token = self._export_stop_retry
+            if retry_entity == entity_id and token is not self._used_export_stop_retry:
+                self._used_export_stop_retry = token
+                retry_stop = True
         state = self.write_backoff.get(entity_id)
         if state is not None and state["value"] != new_value:
             if state["failures"] >= INVERTER_WRITE_BACKOFF_FAILURES:
@@ -2599,7 +2613,7 @@ class Inverter(BatteryCurve):
         if state is None or state["failures"] < INVERTER_WRITE_BACKOFF_FAILURES:
             return self.inv_write_max_retry
         now = time.monotonic()
-        if state.get("published_at") is not None and now - state["published_at"] < INVERTER_WRITE_DEGRADED_INTERVAL:
+        if not retry_stop and state.get("published_at") is not None and now - state["published_at"] < INVERTER_WRITE_DEGRADED_INTERVAL:
             return 0
         state["published_at"] = now
         return 1
