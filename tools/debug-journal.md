@@ -743,7 +743,7 @@ What a report or log shows, and where to start. Where a symptom belongs to one i
 - **"Predbat entities that won't go away" / a `[Disabled] ...` entity** — enable-gated config entities are never removed; disabling keeps the last state with a `[Disabled]` prefix. (GH#5922)
 - **`Watched event: <entity> = {...} will trigger re-plan` every refresh** — `watch_event()` replans unconditionally and an `event.*` entity's state changes on every refire; drop it from `watch_list`. (GH#6105 open, PR #6257 open)
 - **`watch_list` never fires on an attribute-only change, and logs nothing** — both gates before `trigger_watch_list()` compare the *state* (the websocket `state_changed` handler and `set_state_external()`), so the event is dropped. (GH#2773; PR #6257 review)
-- **`Warn: Regular expression argument: <arg> unable to match re:(...), now will disable` is permanent** — `auto_config(final=True)` moves the key from `self.args` to `unmatched_args`, so an entity appearing later never recovers (GH#6299; PR #4216 open). Normal on most installs (optional template `re:` entries such as `car_charging_planned`); a failed list/dict member is `None`, silently. (PR #6492 review)
+- **`Warn: Regular expression argument: <arg> unable to match re:(...), disabled for now; will retry up to four times`** — `auto_config(final=True)` disables an unmatched scalar and lists it in `unmatched_args`. Predbat retries after one minute, then every five minutes, and requests a new plan if an entity appears. After four attempts, reload the configuration to try again. Missing list/dict members are `None` while unresolved and do not get their own `unmatched_args` entries. This can be expected for optional template `re:` entries such as `car_charging_planned`. (GH#6299)
 
 ### Plan: charging and holding
 
@@ -817,7 +817,7 @@ What a report or log shows, and where to start. Where a symptom belongs to one i
 - **Too many inverter writes or replans while the car charges** — hour-bucket `grep "write_and_poll_value: Wrote"`. Causes: `Dynamic load adjustment changed, will recompute the plan`, `watch_event()` refires, low power rewrites. (GH#5434, open)
 - **"Hold for car" or a car-slot block that looks wrong** — see *Car charging* for the hold conditions (never blocks grid charging) and for `car_charging_cancel_for_export` (off by default keeps the hard export block).
 - **A dispatch stays cheap after the car is seen not charging, and the cancel never logs** — the check reads `car_charging_slots` (the car plan; `dynamic_load_car_dispatch()`, `dynamic_load_car_active()`) while `rate_add_io_slots()` prices from `octopus_slots`; with `octopus_intelligent_consider_full` and the car over its limit the car plan can hold only a zero-kWh placeholder. (GH#6474, open)
-- **`Regular expression ... unable to match ... now will disable` on `octopus_ready_time` + `octopus_charge_limit` with Ohme** — correct: the Octopus integration creates no charge-target entity for an Ohme device. Route the car plan through `ohme_automatic_octopus_intelligent: true`. (GH#5933)
+- **`Regular expression ... unable to match` on `octopus_ready_time` + `octopus_charge_limit` with Ohme** — retries won't help: the Octopus integration creates no charge-target entity for an Ohme device. Route the car plan through `ohme_automatic_octopus_intelligent: true`. (GH#5933)
 
 ### Inverter control and writes
 
@@ -994,7 +994,7 @@ What a report or log shows, and where to start. Where a symptom belongs to one i
 - **A `predbat_` entity id does not mean Predbat owns it** — the kostal/fronius/victron/anker_x1 templates bind user helpers. Match exact `config_index[name]["entity"]` ids (GH#6266).
 - **`inverter_source_active()` is fleet-wide** (asks the component registry); `create_missing_arg()` pads other inverters' slots with `None`.
 - **`re:` arg values are full-matched**; with a capture group the value becomes group 1 (hence `re:( ... )`). On a list or dict arg `matched` is always `True` (GH#5931).
-- **`templates/solis_local.yaml`'s slug group `(_[a-z0-9]{2}[a-z0-9]{1,6})?` cannot match a name with `_`** (`sensor.solis_s6_eh1p_...`): `unable to match ... now will disable`, `load_today` disabled. Open PR #6088.
+- **`templates/solis_local.yaml`'s slug group `(_[a-z0-9]{2}[a-z0-9]{1,6})?` cannot match a name with `_`** (`sensor.solis_s6_eh1p_...`): `unable to match`, `load_today` disabled. Retrying won't fix an incompatible regex. See PR #6088.
 - **Sign conventions.** `grid_power` is negative on import; `battery_power` is positive while discharging.
 - **`inverter_limit` is compared as DC-side throughput** in `get_total_inverted()`, despite the "AC limit" comment. Step series are keyed from `minutes_now`, `rate_*` dicts from midnight (PR #6456).
 - **Component entity events run on the caller's loop** (plan thread, HA socket or web); anything bound to the component's loop must go through `ComponentBase.on_component_loop()`.

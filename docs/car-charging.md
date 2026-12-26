@@ -197,8 +197,8 @@ The following `apps.yaml` configuration items are pre-defined with regular expre
 
 *Note:* if your Octopus Intelligent device is an **Ohme charger**, these defaults won't work. For Ohme devices the Octopus Energy integration does not create the
 [charge target or target time entities](https://bottlecapdave.github.io/HomeAssistant-OctopusEnergy/entities/intelligent/), and its 'intelligent dispatching' sensor never turns on.
-Predbat then logs `Regular expression argument: octopus_ready_time unable to match ..., now will disable` (and the same for `octopus_charge_limit`) and has no Octopus slots,
-ready time or charge limit for the car. Remove these three entries from `apps.yaml` and use the [Ohme car charger direct integration](ev-chargers.md#ohme-car-charger-direct-integration) instead,
+Predbat then logs `Regular expression argument: octopus_ready_time unable to match ..., disabled for now; will retry up to four times` (and the same for `octopus_charge_limit`).
+Predbat can't find these entities on retry either, so it has no Octopus slots, ready time or charge limit for the car. Remove these three entries from `apps.yaml` and use the [Ohme car charger direct integration](ev-chargers.md#ohme-car-charger-direct-integration) instead,
 with `ohme_automatic_octopus_intelligent: true` if Predbat has no [Octopus direct connection](energy-rates.md#octopus-energy-direct) of its own to detect your tariff from.
 Alternatively, let Predbat plan the charging itself (Predbat-led) using the Home Assistant Ohme integration's sensors - see [Ohme HA in-built integration](devices.md#ohme-ha-in-built-integration).
 

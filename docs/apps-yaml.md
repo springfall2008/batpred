@@ -170,6 +170,11 @@ Once you have completed your `apps.yaml` and started Predbat you may want to ope
 in a red background as those do not match (it's okay for a 2nd inverter not to match if you only have one configured). Regular expressions that do not
 match can be ignored if you are not supporting that feature (e.g. Car SoC if you don't have a car).
 
+If a `re:` pattern doesn't match at startup, Predbat retains it for up to four discovery retries: the first after one minute, then at five-minute intervals.
+Retries wait for any running prediction to finish and only search for patterns that haven't matched. Recovering a value requests a new plan without a restart.
+Until they match, missing standalone settings are disabled and shown on the Apps page, while missing list or dictionary members stay empty without hiding the other members.
+When the retries are used up, Predbat stops searching. Reload the configuration to try again.
+
 As an example these do not match and are shown in the web interface in red, I'm ignoring them as I only have one inverter and I'm using
 the Predbat internal Solcast rather than the external integration:
 
