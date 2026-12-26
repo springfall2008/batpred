@@ -49,6 +49,8 @@ def test_load_ml_component_quick(my_predbat=None):
         ("fine_tune_single_pass", _test_fine_tune_single_pass, "_do_training makes one full-dataset pass for a fine-tune and the curriculum for the initial training"),
         ("database_round_trip", _test_database_round_trip, "save_database_history writes NaN-sentinel channels and load restores them"),
         ("database_iboost_mismatch", _test_database_iboost_mismatch, "load_database_history discards a database saved under different iBoost subtraction"),
+        ("database_exclude_mismatch", _test_database_exclude_mismatch, "load_database_history discards the history and model when the loads taken out of it change"),
+        ("run_retrains_after_discard", _test_run_retrains_after_discard, "run() starts an initial training after the history and model are discarded"),
         ("reset_select", _test_reset_select, "the reset select is published, queues a valid option and returns to Off"),
         ("reset_retrain", _test_reset_retrain, "Retrain from scratch discards the model and keeps the history"),
         ("reset_list_unusual", _test_reset_list_unusual, "List unusual days reports and notifies but changes nothing"),
@@ -427,9 +429,87 @@ def _test_database_iboost_mismatch():
         {"load": [0.1, 0.2], "pv": [1.0], "temp": [10.0], "import_rate": [25.0], "export_rate": [5.0]},
     )
     assert component.iboost_subtract_active() is False
+    component.initial_training_done = True
+    component.model_valid = True
+    component.last_train_time = component.now_utc
     _run_async(component.load_database_history())
     assert component.load_data is None
     assert any("iBoost subtraction mismatch" in message for message in base.log_messages)
+    # The model learnt from the discarded rows, so it goes with them
+    assert component.model_valid is False and component.initial_training_done is False and component.last_train_time is None
+
+
+def _reload_database(name, before, after, old_file=False):
+    """Save a history under one set of settings and load it into a trained component under another; returns that component."""
+    directory = _fixture_dir(name)
+    component = LoadMLComponent(_make_base(config_root=directory, load_today=["sensor.load_today"], **before), load_ml_enable=True, load_ml_database_days=1)
+    component.load_data = {minute: 0.25 for minute in range(0, 1440, 5)}
+    component.load_data_age_days = 1.0
+    _run_async(component.save_database_history())
+    if old_file:
+        with np.load(component.database_filepath, allow_pickle=False) as data:
+            arrays = {key: data[key] for key in data.files}
+        metadata = json.loads(str(arrays["metadata_json"]))
+        for key in ("load_excluded", "load_car_subtracted", "load_iboost_subtracted"):
+            metadata.pop(key, None)
+        arrays["metadata_json"] = np.array(json.dumps(metadata))
+        np.savez_compressed(component.database_filepath, **arrays)
+    reloaded = LoadMLComponent(_make_base(config_root=directory, load_today=["sensor.load_today"], **after), load_ml_enable=True, load_ml_database_days=1)
+    reloaded.initial_training_done = True
+    reloaded.model_valid = True
+    reloaded.last_train_time = reloaded.now_utc
+    return reloaded
+
+
+def _test_database_exclude_mismatch():
+    """The saved history and model go when a load starts or stops being excluded: old rows would still hold, or lack, its energy."""
+    pump, car = "sensor.heat_pump_energy", "sensor.car_energy"
+    excluded = {"load_exclude_energy": {"heat_pump": pump}}
+    iboost = {"iboost_energy_today": "sensor.immersion"}
+    iboost_excluded = {"load_exclude_energy": {"hot_water": "sensor.immersion"}}
+    cases = [
+        ("nothing changed", excluded, excluded, False, True),
+        ("a load is excluded", {}, excluded, False, False),
+        ("a load is no longer excluded", excluded, {}, False, False),
+        ("a second load is excluded", excluded, {"load_exclude_energy": {"heat_pump": pump, "hot_water": "sensor.immersion"}}, False, False),
+        ("only the name changes", excluded, {"load_exclude_energy": {"ashp": pump}}, False, True),
+        ("a load moves from car_charging_energy", {"car_charging_energy": [car, pump]}, {"car_charging_energy": [car], **excluded}, False, True),
+        ("the car energy was not being subtracted", {"car_charging_energy": [car, pump], "car_charging_hold": False}, excluded, False, False),
+        ("the iBoost sensor is no longer excluded as well", {**iboost, **iboost_excluded}, iboost, False, True),
+        ("the iBoost sensor is excluded as well", {"iboost_energy_today": ["sensor.immersion"]}, {**iboost, **iboost_excluded}, False, True),
+        ("a load is excluded while iBoost is subtracted", iboost, {**iboost, **excluded}, False, False),
+        ("the iBoost energy is not being subtracted", {**iboost, "iboost_energy_subtract": False}, {**iboost, **iboost_excluded, "iboost_energy_subtract": False}, False, False),
+        ("a file from before this was recorded", {}, excluded, True, True),
+    ]
+    for name, before, after, old_file, keep in cases:
+        component = _reload_database("database_exclude_mismatch", before, after, old_file)
+        _run_async(component.load_database_history())
+        assert bool(component.load_data) == keep, "When {}: history kept should be {}".format(name, keep)
+        assert component.model_valid == keep and component.initial_training_done == keep, "When {}: model kept should be {}".format(name, keep)
+        warned = any("loads taken out of the history have changed" in message for message in component.base.log_messages)
+        assert warned != keep, "When {}: the change should be logged only when the history goes".format(name)
+
+
+def _test_run_retrains_after_discard():
+    """After a discard the first run() only fetches, waiting for the initial training rather than predicting, and the next one trains from scratch."""
+    component = _reload_database("run_retrains_after_discard", {}, {"load_exclude_energy": {"heat_pump": "sensor.heat_pump_energy"}})
+    component.last_train_time = component.now_utc
+
+    async def fetched():
+        """Stand in for a fetch that found enough history."""
+        component.load_data = {minute: 0.1 for minute in range(0, 3 * 1440, 5)}
+        component.load_data_age_days = 3.0
+        component.data_ready = True
+
+    component._do_fetch = AsyncMock(side_effect=fetched)
+    component._do_training = AsyncMock()
+    component._get_predictions = MagicMock(return_value={})
+    _run_async(component.run(0, True))
+    component._do_training.assert_not_called()
+    component._get_predictions.assert_not_called()
+    _run_async(component.run(60, False))
+    component._do_training.assert_called_once()
+    assert component._do_training.call_args.args[0] is True, "the training after a discard should be an initial one, got {}".format(component._do_training.call_args)
 
 
 RESET_SELECT = "select.predbat_load_ml_reset"

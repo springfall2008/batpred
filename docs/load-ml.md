@@ -581,15 +581,22 @@ This file is created when `load_ml_database_days` is set (default: 90). It conta
 
 On startup the history database is loaded, time-shifted to align with the current time, then merged with a fresh fetch from HA. This means the training dataset immediately benefits from all accumulated history even before any new data arrives.
 
+The saved load has any loads you take out of the history with `load_exclude_energy` already removed. If you change which loads are taken out, the saved history and the model are discarded and training starts again, because the older days would no longer match the new ones.
+The same happens when iBoost energy starts or stops being subtracted (`iboost_energy_today` and **switch.predbat_iboost_energy_subtract**).
+
+A history file saved by a version of Predbat that did not record which loads were taken out is kept, as there is nothing to compare, and the next save records your current settings against it.
+If you changed `load_exclude_energy` before updating, the older days may therefore still not match and Predbat will not notice: choose **Reset history and model** on [select.predbat_load_ml_reset](#repairing-or-resetting-the-history-and-model) to start again.
+
 Future PV forecast values (negative keys) are never persisted — they are always re-fetched fresh.
 
 **Resetting the database**: Use **select.predbat_load_ml_reset**, described [below](#repairing-or-resetting-the-history-and-model), which works while Predbat is running.
 To do it by hand instead, stop Predbat before you delete `predbat_ml_history.npz`: Predbat keeps the history in memory and saves all of it again after each fetch, so a file deleted while it is running comes back with the same data.
-The model file is independent and does not need to be deleted at the same time, but if you are clearing out bad data then delete `predbat_ml_model.npz` too, as the model has learnt from it.
+The model file is independent and does not need to be deleted at the same time, but if you are clearing out bad data, or the loads taken out of the history have changed, then delete `predbat_ml_model.npz` too.
+Otherwise the model that learnt from the old history is kept and only fine-tuned.
 
 ### Repairing or resetting the history and model
 
-The history can hold days that were stored wrongly, for example with car charging left in, a load that wasn't excluded yet, or a sensor with the wrong scale.
+The history can hold days that were stored wrongly, for example with car charging left in, or a sensor with the wrong scale.
 Once those days are older than Home Assistant's own history they can't be read again and corrected, so they stay for up to `load_ml_database_days`.
 
 **select.predbat_load_ml_reset** repairs or resets the history and model without you having to delete any files. Choose an option in Home Assistant, on the Predbat web interface, or from an automation with the `select.select_option` action.
