@@ -397,7 +397,7 @@ Multiple cars can be planned with Predbat, in which case you should set **num_ca
 - Each car will have its own Home Assistant slot sensor created e.g. **binary_sensor.predbat_car_charging_slot_1**,
 SoC planning sensor e.g **predbat.car_soc_1** and **predbat.car_soc_best_1** for car 1
 
-- **select.predbat_car_charging_plan_time**, **switch.predbat_car_charging_plan_smart** and **input_number.predbat_car_charging_plan_max_price** are single settings shared by all cars, so every car is planned to be ready by the same time and with the same price limit.
+- **select.predbat_car_charging_plan_time**, **select.predbat_car_charging_plan_date**, **switch.predbat_car_charging_plan_smart** and **input_number.predbat_car_charging_plan_max_price** are single settings shared by all cars, so every car is planned to be ready by the same time and with the same price limit.
 The exception is a car with Octopus Intelligent charging on: its ready time comes from **octopus_ready_time** if that is set for the car, and its charge limit is capped by **octopus_charge_limit** if that is set (see [Octopus-led charging](#octopus-led-charging)).
 
 You can optionally name cars in the modern Overview's EV card using **car_names** in `apps.yaml`, in the same order as the other car lists. Leave a name empty or omit trailing entries to use the default label, such as `Car 2`. The Overview counts from 1 while Predbat's car entities count from 0, so `Car 2` is car 1 (for example `predbat.car_soc_1` and `car_charging_soc(1)`). For example:
@@ -866,6 +866,12 @@ To set the starting values in `apps.yaml` instead, use either a key per car (`ca
 As with any Predbat setting these are only the initial values, once the input_number exists in Home Assistant its value is what Predbat uses.
 
 - Set **select.predbat_car_charging_plan_time** to the time you want the car charging to be completed by
+
+- If you won't need the car for a day or more, set **select.predbat_car_charging_plan_date** to the day it must be ready (at **select.predbat_car_charging_plan_time**), so Predbat can use the cheapest slots between now and then.
+Leave it on `Default` to have the car ready the next time that time comes round. The selector goes back to `Default` by itself when the chosen day arrives, and the car is still planned to be ready at the set time that day.
+    - The days offered run to the end of the forecast, so with the default 48 hours you can choose tomorrow or the day after. Raise [forecast_hours](apps-yaml.md#forecast_hours) in `apps.yaml` to choose a later day.
+    - Rates your supplier has not published yet are assumed to repeat the day before. On a tariff that changes daily, such as Octopus Agile, the plan for later days is an estimate that is updated as rates are published.
+    - It has no effect on a car charged by Octopus Intelligent, and [tariff comparisons](compare.md) ignore it.
 
 - **switch.predbat_car_charging_plan_smart** (On by default) makes Predbat use the cheapest slots before the charge-by time.
 When disabled (turned Off) all low-rate slots will be used in time order, so the car starts charging in the first low-rate slot after it is plugged in, even when cheaper slots come later.

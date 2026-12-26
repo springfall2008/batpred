@@ -142,6 +142,7 @@ COMPARE_RESTORED_STATE = (
         "manual_freeze_charge_times",
         "manual_freeze_export_times",
         "manual_demand_times",
+        "car_charging_plan_date",
         "cost_today_sofar",
         "carbon_today_sofar",
         "iboost_today",
@@ -899,6 +900,9 @@ class Compare:
         # Compare re-plans car charging on the rate-based path (plan_car_charging), where the real
         # fill clamp must hold - drop any model-facing limit override left by the live IOG fetch (#4967)
         my_predbat.car_charging_limit_model = None
+        # Tariffs are costed over the next 24 hours, so a later ready date would leave the car's energy out of
+        # the cost of whichever tariffs are cheapest after that
+        my_predbat.car_charging_plan_date = None
 
         for car_n in range(my_predbat.num_cars):
             total_car_kwh = 0

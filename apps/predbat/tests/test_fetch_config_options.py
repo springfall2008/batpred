@@ -8,6 +8,9 @@
 # pylint: disable=line-too-long
 # pylint: disable=attribute-defined-outside-init
 
+from datetime import timedelta
+
+from const import CAR_PLAN_DATE_FORMAT
 from tests.test_infra import MockConfigProvider
 
 
@@ -72,7 +75,7 @@ def test_fetch_config_options(my_predbat):
     # Mock expose_config
     exposed_config_calls = []
 
-    def mock_expose_config(key, value):
+    def mock_expose_config(key, value, **kwargs):
         exposed_config_calls.append((key, value))
 
     # Apply mocks
@@ -373,6 +376,17 @@ def test_fetch_config_options(my_predbat):
 
     # Restore num_cars for any tests appended after this one
     mock_config.config["num_cars"] = 2
+
+    # A chosen car ready date is read each cycle (#3890)
+    print("\n*** Test 14b: car_charging_plan_date is read as a date ***")
+    ready_date = (my_predbat.now_utc + timedelta(days=2)).date()
+    mock_config.config["car_charging_plan_date"] = ready_date.strftime(CAR_PLAN_DATE_FORMAT)
+    my_predbat.fetch_config_options()
+    assert my_predbat.car_charging_plan_date == ready_date, "car_charging_plan_date should be {}, got {}".format(ready_date, my_predbat.car_charging_plan_date)
+    del mock_config.config["car_charging_plan_date"]
+    my_predbat.fetch_config_options()
+    assert my_predbat.car_charging_plan_date is None, "car_charging_plan_date should be None by default, got {}".format(my_predbat.car_charging_plan_date)
+    print("✓ car_charging_plan_date test passed")
 
     # Restore original methods
     my_predbat.get_arg = original_get_arg
