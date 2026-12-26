@@ -21,7 +21,7 @@ import { formatChartTimestamp } from '../utils/chartZoom'
 import { useStoredState } from '../hooks/useStoredState'
 import { pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
 import { formatMajorCurrency } from '../utils/currency'
-import { alignedSavingsAxisBounds } from '../utils/savingsChart'
+import { alignedSavingsAxisBounds, savingsWindow } from '../utils/savingsChart'
 
 import './BatteryChart.css'
 
@@ -94,14 +94,14 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [rangeDays, setRangeDays] = useStoredState<number>('predbat-chart-savings-range', 28, [7, 14, 28])
   const themeRevision = useThemeRevision()
-  const window = useMemo(() => ({
-    start: Date.parse(data.generated_at) - rangeDays * 24 * 60 * 60 * 1000,
-    end: Date.parse(data.generated_at)
-  }), [data.generated_at, rangeDays])
+  const series = useMemo(() => Object.entries(data.series).map(([key, values]) => [key, toChartPoints(values)] as const), [data.series])
+  const window = useMemo(
+    () => savingsWindow(series.map(([, values]) => values), Date.parse(data.generated_at), rangeDays),
+    [data.generated_at, rangeDays, series]
+  )
   const points = useMemo(() => Object.fromEntries(
-    Object.entries(data.series).map(([key, series]) => [key, pointsInWindow(toChartPoints(series), window)])
-  ) as Record<keyof SavingsChartSeries, ChartPoint[]>, [data.series, window])
-
+    series.map(([key, values]) => [key, pointsInWindow(values, window)])
+  ) as Record<keyof SavingsChartSeries, ChartPoint[]>, [series, window])
 
   useEffect(() => {
     if (!canvasRef.current) {
@@ -153,9 +153,11 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
           x: {
             type: 'linear',
             afterBuildTicks: roundTimeTicks('UTC', true),
-            min: window.start,
+            // Chart.js pads a bar chart by a whole tick each side; half a day is enough for the first day's bars
+            offset: false,
+            min: window.start - 12 * 60 * 60 * 1000,
             max: window.end,
-            grid: { color: gridColour },
+            grid: { color: gridColour, offset: false },
             ticks: {
               color: textColour,
               maxTicksLimit: 10,
@@ -223,6 +225,12 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
         <div><span>Total Predbat saving</span><strong>{formatMajorCurrency(data.totals.predbat, data.currency_symbol, data.currency_code)}</strong></div>
         <div><span>Total solar and battery saving</span><strong>{formatMajorCurrency(data.totals.pv_battery, data.currency_symbol, data.currency_code)}</strong></div>
       </div>
+
+      {window.historyStart !== null && (
+        <p className="solar-chart-availability" role="status">
+          Recorded savings only go back to {formatChartTimestamp(window.historyStart, { day: 'numeric', month: 'short' }, 'UTC')}. Home Assistant keeps 10 days of history by default.
+        </p>
+      )}
 
       <div className="battery-chart-legend" role="group" aria-label="Chart series">
         {legendItems.map((item) => <SavingsLegend item={item} key={item.key} />)}

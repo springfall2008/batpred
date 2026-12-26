@@ -722,6 +722,8 @@ When [Predheat](predheat.md) is configured and its enable switch is on, the Char
 - **PredHeat cost** shows the heating cost so far today and the predicted cost, in the same units as your energy rates.
 - **PredHeat calibration** shows how well Predheat predicts. It draws the predictions made 1, 2 and 8 hours ahead at the time they were for, against what then happened, since midnight yesterday. Choose **Temperature** or **Energy**; energy has no 2-hour line.
 
+The **Savings** chart is drawn from Home Assistant's history, which keeps 10 days by default. When the recorded savings don't reach back over the range you chose, the chart starts at the first recorded day and a note above it says which day that is. To see more, [increase `purge_keep_days`](apps-yaml.md#days_previous); the extra days build up from then on.
+
 All modern Chart.js charts can be explored directly: zoom with the **+** and **−** buttons under the chart, by pinching, or by holding Ctrl while you turn the mouse wheel. Drag sideways to pan, and double-click the chart or select **Reset** to restore its original range. Scrolling or swiping up and down over a chart moves the page. **Show as table** swaps the chart for its values, one row for each time, and **Show as chart** goes back.
 
 ### Tariff helper
