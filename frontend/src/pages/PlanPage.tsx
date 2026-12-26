@@ -99,7 +99,7 @@ export default function PlanPage({
 
       <PlanSummary plan={plan} mode={mode} batterySoc={batterySoc} batteryStale={batteryStale} socBoundaries={socBoundaries} showPlanLink={false} />
 
-      <div className="plan-view-tabs" aria-label="Plan view">
+      <div className="plan-view-tabs" role="group" aria-label="Plan view">
         {([
           ['plan', 'Plan'],
           ['yesterday', 'History'],

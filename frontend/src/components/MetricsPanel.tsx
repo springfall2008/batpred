@@ -134,7 +134,7 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries, timezone
       <div className="metrics-section-row">
         <div className="metrics-section">
           <h3>API services</h3>
-          <div className="metrics-table-wrap">
+          <div className="metrics-table-wrap" tabIndex={0} role="region" aria-label="API services">
             {services.length ? (
               <table>
                 <thead><tr><th>Service</th><th>Requests</th><th>Failures</th><th>Last success</th></tr></thead>
@@ -154,7 +154,7 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries, timezone
             <div className="metrics-card metrics-quota-card">
               <span>Solcast API quota</span>
               <strong>{metrics.solcast_api_used.toFixed(0)} / {metrics.solcast_api_limit.toFixed(0)}</strong>
-              <div className="metrics-quota" aria-label={`${quotaPercent.toFixed(0)}% of Solcast quota used`}><span style={{ width: `${quotaPercent}%` }} /></div>
+              <div className="metrics-quota" role="img" aria-label={`${quotaPercent.toFixed(0)}% of Solcast quota used`}><span style={{ width: `${quotaPercent}%` }} /></div>
               <small>{metrics.solcast_api_remaining.toFixed(0)} remaining</small>
             </div>
             <MetricCard label="Worst-day scaling" value={metrics.pv_scaling_worst.toFixed(2)} />
@@ -171,7 +171,7 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries, timezone
           <MetricCard label="Repeatedly changed controls" value={metrics.control_conflicts_sustained_total.toFixed(0)} detail={metrics.control_conflicts_sustained_controls.join(', ')} tone={metrics.control_conflicts_sustained_total ? 'bad' : 'good'} />
         </div>
         {conflicts.length > 0 && (
-          <div className="metrics-table-wrap metrics-conflict-table">
+          <div className="metrics-table-wrap metrics-conflict-table" tabIndex={0} role="region" aria-label="Control conflicts">
             <table>
               <thead><tr><th>When</th><th>Control</th><th>Entity</th><th>Predbat set</th><th>Current value</th></tr></thead>
               <tbody>
@@ -192,7 +192,7 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries, timezone
           <MetricCard label="Failed slots · total" value={metrics.control_failures_total.toFixed(0)} />
         </div>
         {failures.length > 0 && (
-          <div className="metrics-table-wrap metrics-conflict-table">
+          <div className="metrics-table-wrap metrics-conflict-table" tabIndex={0} role="region" aria-label="Control failures">
             <table>
               <thead><tr><th>When</th><th>Inverter</th><th>Mode</th><th>Slot</th><th>Requested</th><th>Measured</th><th>Failed minutes</th></tr></thead>
               <tbody>

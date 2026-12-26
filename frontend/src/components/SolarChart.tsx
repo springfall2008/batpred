@@ -16,6 +16,7 @@ import {
 
 import type { SolarChartData } from '../types/charts'
 import { chartNowMarker } from '../utils/chartNowMarker'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { useStoredState } from '../hooks/useStoredState'
 import { latestValueAt, pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
@@ -290,6 +291,7 @@ export default function SolarChart({ data, timezone }: SolarChartProps) {
         scales: {
           x: {
             type: 'linear',
+            afterBuildTicks: roundTimeTicks(timezone),
             min: window.start,
             max: window.end,
             grid: { color: gridColour },
@@ -366,11 +368,11 @@ export default function SolarChart({ data, timezone }: SolarChartProps) {
         </div>
 
         <div className="solar-chart-controls">
-          <div className="battery-chart-range" aria-label="Solar measurement">
+          <div className="battery-chart-range" role="group" aria-label="Solar measurement">
             <button type="button" className={view === 'power' ? 'is-active' : ''} aria-pressed={view === 'power'} onClick={() => setView('power')}>Forecast power</button>
             <button type="button" className={view === 'accuracy' ? 'is-active' : ''} aria-pressed={view === 'accuracy'} onClick={() => setView('accuracy')}>Energy accuracy</button>
           </div>
-          <div className="battery-chart-range" aria-label="Solar chart range">
+          <div className="battery-chart-range" role="group" aria-label="Solar chart range">
             {[1, 3, 7].map((rangeDays) => (
               <button
                 type="button"
@@ -419,7 +421,7 @@ export default function SolarChart({ data, timezone }: SolarChartProps) {
         </p>
       )}
 
-      <div className="battery-chart-legend" aria-label="Chart series">
+      <div className="battery-chart-legend" role="group" aria-label="Chart series">
         {visibleLegendItems.map((item) => <SolarLegend item={item} key={item.key} />)}
       </div>
 

@@ -400,11 +400,11 @@ def _render_component_discovery(my_predbat, coordinator, name, names=("givtcp", 
     return asyncio.run(w.html_component_discovery(FakeRequest({"name": name})))
 
 
-def _render_components_page(my_predbat, coordinator, names):
-    """Render the Components page against a stub registry and return its HTML body."""
+def _render_components_page(my_predbat, coordinator, names, value=None):
+    """Render the Components page against a stub registry, with every setting holding value, and return its HTML body."""
     w = _make_web(my_predbat, coordinator, names)
     my_predbat.components = _StubComponentsPage(coordinator, names)
-    w.get_arg = lambda *args, **kwargs: None
+    w.get_arg = lambda *args, **kwargs: value
     w.count_entities_matching_filter = lambda event_filter: 0
     return asyncio.run(w.html_components(FakeRequest())).text
 
@@ -666,11 +666,11 @@ def test_component_discovery_route_is_registered(my_predbat):
     return failed
 
 
-def _api_components(my_predbat, coordinator, names):
-    """Call /api/components against a stub registry and return its decoded JSON body."""
+def _api_components(my_predbat, coordinator, names, value=None):
+    """Call /api/components against a stub registry, with every setting holding value, and return its decoded JSON body."""
     w = _make_web(my_predbat, coordinator, names)
     my_predbat.components = _StubComponentsPage(coordinator, names)
-    w.get_arg = lambda *args, **kwargs: None
+    w.get_arg = lambda *args, **kwargs: value
     w.count_entities_matching_filter = lambda event_filter: 0
     return json.loads(asyncio.run(w.html_api_components(FakeRequest())).text)
 
@@ -687,6 +687,8 @@ def test_api_components_carries_discovery_summary(my_predbat):
     print("**** test_api_components_carries_discovery_summary ****")
     failed = False
     saved = getattr(my_predbat, "components", None)
+    saved_args = my_predbat.args
+    my_predbat.args = dict(saved_args)
     try:
         data = _api_components(my_predbat, _real_coordinator(my_predbat), ("givtcp", "octopus", "web"))
         by_id = {component["id"]: component for component in data["components"]}
@@ -699,8 +701,17 @@ def test_api_components_carries_discovery_summary(my_predbat):
         if "discovery" not in by_id.get("web", {}) or by_id["web"]["discovery"] is not None:
             print(f"  ERROR: a component that never reports should carry discovery None, got {by_id.get('web')!r}")
             failed = True
+
+        # get_arg() fills in a setting such as "x-{octopus_api_key}", so neither page may show the result as it is (#6999)
+        my_predbat.args["octopus_api_key"] = "sk-component-1234"
+        api = json.dumps(_api_components(my_predbat, _real_coordinator(my_predbat), ("octopus", "web"), "x-sk-component-1234"))
+        page = _render_components_page(my_predbat, _real_coordinator(my_predbat), ("octopus", "web"), "x-sk-component-1234")
+        if "sk-component" in api + page or "x-<octopus_api_key>" not in api or "x-&lt;octopus_api_key&gt;" not in page:
+            print("  ERROR: the Components pages should name a credential a setting refers to, not show it")
+            failed = True
     finally:
         my_predbat.components = saved
+        my_predbat.args = saved_args
 
     if not failed:
         print("PASS: /api/components carries each component's discovery summary")

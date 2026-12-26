@@ -6,6 +6,7 @@ import { useStoredState } from '../hooks/useStoredState'
 import type { PredheatChartData } from '../types/charts'
 import { pointsInWindow } from '../utils/batteryChart'
 import { chartNowMarker } from '../utils/chartNowMarker'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { formatTwoDecimals } from '../utils/currency'
 import { gappedPoints, predheatLines, predheatWindow, type PredheatView } from '../utils/predheatChart'
@@ -78,7 +79,7 @@ export default function PredheatChart({ data, timezone }: { data: PredheatChartD
         interaction: { intersect: false, mode: 'nearest' },
         scales: {
           x: {
-            type: 'linear', min: window.start, max: window.end, grid: { color: grid },
+            type: 'linear', afterBuildTicks: roundTimeTicks(timezone), min: window.start, max: window.end, grid: { color: grid },
             ticks: { color: text, maxTicksLimit: 9, callback: (value) => formatChartTimestamp(value, { weekday: 'short', hour: '2-digit', minute: '2-digit' }, timezone) }
           },
           y: { display: mainDrawn, beginAtZero: cost, grid: { color: grid }, ticks: { color: text, callback: (value) => `${value}${suffix}` } },
@@ -108,16 +109,16 @@ export default function PredheatChart({ data, timezone }: { data: PredheatChartD
       <div className="battery-chart-header">
         <div><h2 id="predheat-chart-heading">{heading}</h2><p>{description}</p></div>
         {calibration ? (
-          <div className="battery-chart-range" aria-label="PredHeat calibration">
+          <div className="battery-chart-range" role="group" aria-label="PredHeat calibration">
             {(['temperature', 'energy'] as const).map((name) => <button type="button" className={quantity === name ? 'is-active' : ''} aria-pressed={quantity === name} onClick={() => setQuantity(name)} key={name}>{name === 'energy' ? 'Energy' : 'Temperature'}</button>)}
           </div>
         ) : (
-          <div className="battery-chart-range" aria-label="PredHeat forecast range">
+          <div className="battery-chart-range" role="group" aria-label="PredHeat forecast range">
             {[12, 24, 48].map((range) => <button type="button" className={hours === range ? 'is-active' : ''} aria-pressed={hours === range} onClick={() => setHours(range)} key={range}>{range}h</button>)}
           </div>
         )}
       </div>
-      <div className="battery-chart-legend" aria-label="Chart series">
+      <div className="battery-chart-legend" role="group" aria-label="Chart series">
         {lines.map(({ key, label, colour, forecast }) => (
           <span className={`battery-chart-legend-item is-line ${forecast ? 'is-hollow' : ''}`} key={key}>
             <span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': colour } as React.CSSProperties} aria-hidden="true" />{label}

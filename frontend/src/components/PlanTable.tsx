@@ -437,7 +437,13 @@ function RateCell({
 
   const carRate = showCarRate && type === 'import' && row.rate_split && typeof row.car_rate === 'number' ? row.car_rate : null
 
-  const rateLabel = `${type} rate ${formatTwoDecimals(rate)} ${currencyMinor} per kWh${carRate === null ? '' : `, car rate ${formatTwoDecimals(carRate)} ${currencyMinor} per kWh`}`
+  const showAdjusted = debugEnabled && Number.isFinite(adjustedRate)
+  // Holds every figure as it is shown, so voice control can use what is on the button
+  const rateLabel = `${[
+    `${type} rate ${formatTwoDecimals(rate)}${currencyMinor}`,
+    showAdjusted && `${formatTwoDecimals(adjustedRate)}${currencyMinor} with loss`,
+    carRate !== null && `car rate ${formatTwoDecimals(carRate)}${currencyMinor}`
+  ].filter(Boolean).join(', ')} per kWh`
 
   const { value, setValue, saving, error, setError, errorId, inputErrorProps, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
     row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, onSaveFailed, subject: 'rate'
@@ -516,6 +522,7 @@ function RateCell({
               {isPredicted && rateSource && (
                 <span
                   className="plan-rate-predicted plan-tooltip-trigger"
+                  role="img"
                   aria-label={rateSource.label}
                   onPointerDown={(event) => {
                     predictedPointerType.current = event.pointerType
@@ -549,7 +556,8 @@ function RateCell({
               )}
             </span>
 
-            {debugEnabled && Number.isFinite(adjustedRate) && (
+            {' '}
+            {showAdjusted && (
               <small title="Rate adjusted for conversion losses and battery cycling">
                 {formatTwoDecimals(adjustedRate)}{currencyMinor} with loss
               </small>
@@ -863,7 +871,7 @@ function TargetCell({
             toggleEditor(displayedTarget ?? row.soc_percent)
           }}
           aria-disabled={isPast}
-          aria-label={`Target SOC ${displayedTarget !== null ? `${displayedTarget}%` : 'not set'}${override ? ', manually overridden' : ''}${maximum ? `, maximum ${maximum.target}%` : ''}`}
+          aria-label={`Target SOC ${displayedTarget !== null ? `${displayedTarget}%` : 'not set'}${override ? ', manually overridden' : ''}${maximum ? `, max ${maximum.target}%` : ''}`}
         >
           <span>{displayedTarget !== null ? `${displayedTarget}%` : '—'}</span>
 
@@ -1676,7 +1684,7 @@ export default function PlanTable({
 
       {compactCss && <style>{compactCss}</style>}
       <div ref={scrollRef} className="plan-table-scroll">
-        <table ref={tableRef} className={['plan-table', debugEnabled ? 'is-debug' : '', colourCells ? 'is-cell-colours' : '', compact ? 'is-compact' : ''].filter(Boolean).join(' ')}>
+        <table ref={tableRef} className={['plan-table', debugEnabled ? 'is-debug' : '', colourCells ? 'is-cell-colours' : '', compact ? 'is-compact' : '', fitToWidth ? 'is-fit' : ''].filter(Boolean).join(' ')}>
           <colgroup>
             <col className="plan-time-column" />
             {/* Compact: one col per visible column, or fixed layout (phone landscape) shares the width with the hidden ones */}

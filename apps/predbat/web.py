@@ -38,6 +38,7 @@ import io
 from io import StringIO
 import hashlib
 import copy
+import yaml as pyyaml
 
 
 class LazyWebHelper:
@@ -77,6 +78,8 @@ from utils import (
     minute_data,
     prune_today,
     mask_secret_args,
+    MaskedArgs,
+    redact_log_line,
     mask_secret_yaml_text,
     read_predbat_log,
     classify_log_line,
@@ -308,6 +311,24 @@ def _apps_schema_value(spec):
     if "max" in spec:
         schema["maximum"] = spec["max"]
     return schema
+
+
+def component_field_type(config_key):
+    """Return the input the component editors use for one apps.yaml setting, which is also how a save converts its value.
+
+    A setting that takes several types is edited as a list if it can be one, otherwise as the first type declared.
+    """
+    types = APPS_SCHEMA.get(config_key, {}).get("type", "").split("|")
+    for list_type in ("string_list", "integer_list"):
+        if list_type in types:
+            return list_type
+    if types[0] in ("boolean", "integer", "float"):
+        return types[0]
+    if types[0] in ("dict", "dict_list"):
+        return "dict"
+    # A setting that is also a Home Assistant entity, such as pv_scaling, is declared in CONFIG_ITEMS instead
+    item_type = next((item.get("type") for item in CONFIG_ITEMS if item.get("name") == config_key), None)
+    return {"switch": "boolean", "input_number": "float"}.get(item_type, "text")
 
 
 def build_apps_json_schema():
@@ -4206,10 +4227,11 @@ chart.render();
         elif isinstance(value, str):
             details = self.apps_string_details(arg, value)
             resolved = details.get("resolved", value)
-            if not isinstance(resolved, str):
-                text = self.render_type(arg, resolved, parent_path, row_counter)
-            elif "state" in details:
-                text = '<a href="./entity?entity_id={}">{}</a> = {}{}'.format(urllib.parse.quote(details["entity_id"], safe=""), html_module.escape(resolved), html_module.escape(details["state"]), html_module.escape(details["unit"]))
+            if "state" in details:
+                name = html_module.escape(resolved)
+                if "hidden" not in details:
+                    name = '<a href="./entity?entity_id={}">{}</a>'.format(urllib.parse.quote(details["entity_id"], safe=""), name)
+                text = "{} = {}{}".format(name, html_module.escape(details["state"]), html_module.escape(details["unit"]))
             elif "missing" in details:
                 text = '<span style="background-color:#FFAAAA"> {}{} </span>'.format(html_module.escape(resolved), " = ?" if "entity_id" in details else "")
             else:
@@ -5894,8 +5916,7 @@ chart.render();
         unmasked /debug_apps download already exposes the same values behind the same access.
 
         The value is returned as stored, not passed through resolve_value_raw(): a credential is
-        literal text, and one holding a brace ("abc{def", "{0}") makes str.format() in
-        resolve_arg() raise ValueError/IndexError, which would surface as a 500 here.
+        literal text, and one holding a brace is not a template to fill in.
         """
         path = request.query.get("path", "")
         if not path:
@@ -5908,6 +5929,28 @@ chart.render();
         if not self.is_editable_value(value) or isinstance(value, list):
             return web.json_response({"success": False, "message": f"{path} is not a single value that can be edited here - edit apps.yaml directly"})
         return web.json_response({"success": True, "value": str(value)})
+
+    def resolve_template(self, value):
+        """
+        Fill in a {template} for display. Returns the text, and the same with any credential masked:
+        the template itself where that can't be filled in. Both are None when the text can't be.
+        """
+        # Filled in twice, as resolve_arg() does. It isn't used here as it also follows +[name], which can name a credential
+        text = masked = value
+        masked_args = MaskedArgs(self.base.args)
+        try:
+            for _repeat in range(2):
+                text = text.format_map(self.base.args) if "{" in text else text
+        except (ValueError, LookupError, AttributeError, TypeError):
+            # Free text can hold a brace that is not a template
+            return None, None
+        try:
+            for _repeat in range(2):
+                masked = masked.format_map(masked_args) if "{" in masked else masked
+        except (ValueError, LookupError, AttributeError, TypeError):
+            # The mask is not the same shape as the credential, such as a list the template takes an item of
+            masked = value
+        return text, masked
 
     async def html_apps_display(self, request):
         """
@@ -5924,29 +5967,17 @@ chart.render();
             return web.json_response({"success": False, "message": "No path given"})
         return web.json_response({"success": True, "html": self.render_type(names[-1], value)})
 
-    def resolve_template(self, arg, value):
-        """
-        Fill in the {template} in an apps.yaml string for the Apps pages, with any credential it names masked.
-
-        Returns the text, or None when it cannot be filled in, and whether a credential was masked in it.
-        """
-        masked_args = mask_secret_args(self.args)
-        try:
-            text = self.base.resolve_arg(arg, value, indirect=False, quiet=True)
-            masked = self.base.resolve_arg(arg, value, indirect=False, quiet=True, extra_args=masked_args)
-        except (ValueError, LookupError, AttributeError, TypeError):
-            # Free text can hold a brace that is not a template
-            return None, False
-        return masked, masked != text
-
     def resolve_value_raw(self, arg, value):
         """
         Return the value the classic Apps page's editor starts from: a {template} filled in, or as
         written when it names a credential, so that saving an edit cannot write the mask to apps.yaml.
         """
         if isinstance(value, str) and "{" in value:
-            text, masked = self.resolve_template(arg, value)
-            return value if text is None or masked else text
+            text, masked = self.resolve_template(value)
+            # Saving an edit of the masked text would lose the credential, so that template is kept as it is
+            if text is not None and text == masked:
+                value = text
+            return value
         elif isinstance(value, list):
             return [self.resolve_value_raw(arg, item) for item in value]
         elif isinstance(value, dict):
@@ -6035,7 +6066,7 @@ chart.render();
         for arg in args:
             value = args[arg]
             raw_value = self.resolve_value_raw(arg, value)
-            arg_errors = self.base.arg_errors.get(arg, "")
+            arg_errors = html_module.escape(str(self.base.arg_errors.get(arg, "")), quote=True)
             # The filter box and the editor both read the row back through data-arg-name, so an
             # apps.yaml key holding a quote must not be able to truncate the attribute
             arg_attr = html_module.escape(str(arg), quote=True)
@@ -6113,11 +6144,24 @@ chart.render();
                 if not isinstance(current, list) or index >= len(current):
                     raise KeyError(f"Index '{index}' out of range in path '{path}'")
                 current = current[index]
-            elif key in current:
-                current = current[key]
             else:
-                raise KeyError(f"Key '{key}' not found in path '{path}'")
+                current = current[self._yaml_dict_key(current, key, path)]
         return current
+
+    def _yaml_dict_key(self, container, key, path):
+        """
+        Return the key a path segment names, raising KeyError if there is none. YAML reads a key
+        such as 97 or -10 as a number, while a path is text
+        """
+        if key in container:
+            return key
+        try:
+            number = int(key)
+        except ValueError:
+            number = None
+        if number is None or not isinstance(container, dict) or number not in container:
+            raise KeyError(f"Key '{key}' not found in path '{path}'")
+        return number
 
     def _yaml_path_sort_key(self, path):
         """
@@ -6156,8 +6200,8 @@ chart.render();
             if not isinstance(current, list) or index >= len(current):
                 raise KeyError(f"Index '{index}' out of range in path '{path}'")
             del current[index]
-        elif isinstance(current, dict) and key in current:
-            del current[key]
+        elif isinstance(current, dict):
+            del current[self._yaml_dict_key(current, key, path)]
         else:
             raise KeyError(f"Final key '{key}' not found in path '{path}'")
 
@@ -6197,18 +6241,8 @@ chart.render();
             if not isinstance(current, list) or index >= len(current):
                 raise KeyError(f"Index '{index}' out of range in path '{path}'")
             current[index] = value
-        elif key in current:
-            current[key] = value
         else:
-            # If final key is numerical try it as an integer
-            if key.isdigit():
-                key = int(key)
-                if key not in current:
-                    raise KeyError(f"Final key '{key}' not found in path '{path}'")
-                else:
-                    current[key] = value
-            else:
-                raise KeyError(f"Final key '{key}' not found in path '{path}'")
+            current[self._yaml_dict_key(current, key, path)] = value
 
     def _validate_compare_list(self, compare_list):
         """
@@ -6220,6 +6254,38 @@ chart.render();
         _, problems = check_compare_list(compare_list)
         if problems:
             raise ValueError("; ".join(problems))
+
+    @staticmethod
+    def _setting_value_kind(arg):
+        """
+        Return "number" when a setting's plain values are read as numbers, "text" when only as text,
+        and None when either could be meant
+        """
+        spec = APPS_SCHEMA.get(arg, {})
+        types = set(spec.get("type", "").split("|"))
+        if types <= {"string", "string_list"} and "type" in spec:
+            return "text"
+        if types & {"string", "string_list"}:
+            return None
+        if types & {"integer", "integer_list", "float", "float_list", "int_float_dict"}:
+            return "number"
+        if types & {"sensor", "sensor_list"} and set((spec.get("sensor_type") or "").split("|")) & {"integer", "float"}:
+            return "number"
+        return None
+
+    @staticmethod
+    def _yaml_text(text):
+        """
+        Quote text that apps.yaml would be read back from as something else, such as yes or 12:30:
+        ruamel writes those bare, as they are text in YAML 1.2 but not in the YAML 1.1 Predbat reads
+        """
+        from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+
+        try:
+            loaded = pyyaml.safe_load(text)
+        except (pyyaml.YAMLError, ValueError):  # ValueError: a date that does not exist, such as 2026-02-30
+            return text
+        return text if isinstance(loaded, (str, dict, list)) else DoubleQuotedScalarString(text)
 
     async def html_apps_post(self, request):
         """
@@ -6299,6 +6365,14 @@ chart.render();
                     updated_args.append(f"added {path_or_arg}")
                     continue
 
+                # The browser takes the type from the old value, which is wrong when a rejected value is
+                # corrected: a number typed over a wrong entity name must not be saved as text
+                kind = self._setting_value_kind(self._split_yaml_path(path_or_arg)[0])
+                if change_type in ("string", "entity") and kind == "number" and re.fullmatch(r"-?([0-9]+\.?[0-9]*|\.[0-9]+)", new_value.strip()):
+                    change_type = "numerical"
+                elif change_type == "numerical" and kind == "text":
+                    change_type = "string"
+
                 # Convert the new value to appropriate type
                 try:
                     if change_type == "boolean":
@@ -6327,10 +6401,11 @@ chart.render();
                     return web.json_response({"success": False, "message": f"Refusing to overwrite the credential {path_or_arg} with the redaction placeholder '{SECRET_MASK}' - edit it in apps.yaml or secrets.yaml directly"})
 
                 # Update the value in the YAML data
+                yaml_value = self._yaml_text(converted_value) if isinstance(converted_value, str) else converted_value
                 if is_nested:
                     # Handle nested paths like "battery_charge_low.normal"
                     try:
-                        self._update_nested_yaml_value(data[ROOT_YAML_KEY], path_or_arg, converted_value)
+                        self._update_nested_yaml_value(data[ROOT_YAML_KEY], path_or_arg, yaml_value)
                         self._update_nested_yaml_value(live_args, path_or_arg, converted_value)
                         updated_args.append(f"{path_or_arg}={converted_value}")
                     except (KeyError, TypeError) as e:
@@ -6338,7 +6413,7 @@ chart.render();
                 else:
                     # Handle top-level arguments
                     if path_or_arg in data[ROOT_YAML_KEY]:
-                        data[ROOT_YAML_KEY][path_or_arg] = converted_value
+                        data[ROOT_YAML_KEY][path_or_arg] = yaml_value
                         live_args[path_or_arg] = converted_value
                         updated_args.append(f"{path_or_arg}={converted_value}")
                     else:
@@ -6372,6 +6447,9 @@ chart.render();
                 # self.base.args) never reflects a partially applied batch
                 self.args.clear()
                 self.args.update(live_args)
+                # What was wrong with these settings is checked again on the restart, so don't show it beside the new value
+                changed = {self._split_yaml_path(change.get("path") or key)[0] for key, change in changes.items()}
+                self.base.arg_errors = {arg: message for arg, message in self.base.arg_errors.items() if arg not in changed}
                 # A credential value or the redact_strings/redact_strings_labelled denylists
                 # themselves can change in this batch, so log()'s cached redaction pattern
                 # (log_secrets.py, held on self.base - the PredBat instance, not this web component)
@@ -6895,21 +6973,22 @@ chart.render();
         state of the entity it names. Both the classic and the modern Apps page show this.
         """
         details = {}
+        masked = value
         if "{" in value:
-            value, masked = self.resolve_template(arg, value)
+            value, masked = self.resolve_template(value)
             if value is None:
                 return {"missing": True}
-            details["resolved"] = value
-            # A masked text no longer names the entity it stands for
-            if masked or not isinstance(value, str):
-                return details
+            details["resolved"] = masked
         # Only a setting that can be a sensor names an entity: gateway_mqtt_host = "mqtt.predbat.com" does not
         types = APPS_SCHEMA.get(arg, {}).get("type", "")
         if arg == "service" or not re.match(r"^[a-zA-Z_]+\.\S+", value) or (types and not any(item.startswith("sensor") for item in types.split("|"))):
             return details
         entity_id, _, attribute = value.partition("$")
         state = self.get_state_wrapper(entity_id=entity_id, attribute=attribute or None, default=None)
-        details["entity_id"] = entity_id
+        details["entity_id"] = masked.partition("$")[0]
+        if masked != value:
+            # The name holds a credential, so it is masked and there is nothing to link to
+            details["hidden"] = True
         if state is None:
             details["missing"] = True
         else:
@@ -6930,14 +7009,14 @@ chart.render();
             return {"path": path, "type": "boolean", "value": value}
         if isinstance(value, (int, float)) and math.isfinite(value):
             return {"path": path, "type": "number", "value": value}
+        if value is None and path.endswith("]"):
+            # A blank list item, or a re: pattern that matched nothing, can be filled in without losing its place
+            return {"path": path, "type": "string", "value": ""}
         if not isinstance(value, str):
             return {"path": path, "type": "other", "value": str(value)}
         if value == SECRET_MASK and is_secret_key(arg):
             return {"path": path, "type": "string", "value": value, "secret": True}
-        details = self.apps_string_details(arg, value)
-        if "resolved" in details:
-            details["resolved"] = str(details["resolved"])
-        return dict(details, path=path, type="string", value=value)
+        return dict(self.apps_string_details(arg, value), path=path, type="string", value=value)
 
     async def html_api_apps(self, request):
         """Return the live apps.yaml settings, credentials masked, for the modern Apps page."""
@@ -6945,7 +7024,7 @@ chart.render();
             {
                 "settings": [dict(self.apps_node(arg, value, str(arg)), key=str(arg)) for arg, value in mask_secret_args(self.args).items()],
                 "unmatched": [dict(self.apps_node(arg, value, str(arg)), key=str(arg)) for arg, value in mask_secret_args(self.base.unmatched_args).items()],
-                "errors": {str(arg): str(message) for arg, message in self.base.arg_errors.items()},
+                "errors": {str(arg): str(message) for arg, message in dict(self.base.arg_errors).items()},
                 "plain_text_secrets": sorted(str(arg) for arg in self.base.arg_warnings),
             }
         )
@@ -7597,7 +7676,8 @@ location.replace(modern ? './ui/' : DESTINATION);
                 elif value is None or value == "":
                     value = "Not set"
                 else:
-                    value = str(value)
+                    # A setting can refer to a credential by name
+                    value = redact_log_line(str(value), self.base._log_secret_pattern())
                 settings.append({"name": config_key, "required": bool(arg_info.get("required")), "value": value})
 
             result.append(
@@ -8015,12 +8095,15 @@ location.replace(modern ? './ui/' : DESTINATION);
                         display_value = "Not set"
                     elif current_value == "":
                         display_value = "Empty"
+                    else:
+                        # A setting can refer to a credential by name
+                        display_value = redact_log_line(str(current_value), self.base._log_secret_pattern())
 
                     required_text = "Yes" if required else "No"
                     text += f'<tr class="{"required-arg" if required else "optional-arg"}">\n'
                     text += f"<td>{config_key}</td>\n"
                     text += f"<td>{required_text}</td>\n"
-                    text += f"<td>{display_value}</td>\n"
+                    text += f"<td>{html_module.escape(display_value)}</td>\n"
                     text += f"</tr>\n"
 
                 text += f"</table>\n"
@@ -8226,47 +8309,21 @@ document.addEventListener('DOMContentLoaded', function() {
                 # Get current value from self.args
                 current_value = self.args.get(config_key, None)
 
-                # Determine type from APPS_SCHEMA
-                field_type = "text"
-                if config_key in APPS_SCHEMA:
-                    schema_entry = APPS_SCHEMA[config_key]
-                    if isinstance(schema_entry, dict):
-                        schema_type_str = schema_entry.get("type", "text")
-                        if "boolean" in schema_type_str:
-                            field_type = "boolean"
-                        elif "integer" in schema_type_str or "int" in schema_type_str:
-                            field_type = "integer"
-                        elif "float" in schema_type_str:
-                            field_type = "float"
-                        elif "string_list" in schema_type_str:
-                            field_type = "string_list"
-                        elif "dict_list" in schema_type_str or "dict" == schema_type_str:
-                            field_type = "dict"
-                        else:
-                            field_type = "text"
-                else:
-                    # Infer from default value
-                    if isinstance(default, bool):
-                        field_type = "boolean"
-                    elif isinstance(default, int):
-                        field_type = "integer"
-                    elif isinstance(default, float):
-                        field_type = "float"
-                    elif isinstance(default, list):
-                        field_type = "string_list"
-                    elif isinstance(default, dict):
-                        field_type = "dict"
+                field_type = component_field_type(config_key)
 
                 # Check if in required_or list
                 is_required_or = config_key in required_or or arg_name in required_or
 
                 # A credential's registry default can itself be a credential (ha_key defaults to the
-                # add-on's SUPERVISOR_TOKEN), and both editors print the default, so withhold it
+                # add-on's SUPERVISOR_TOKEN), and both editors print the default, so withhold it.
+                # A dictionary (alerts) has no readable form in one line, so it is not sent either.
                 secret = bool(arg_info.get("secret"))
-                if secret:
+                if secret or isinstance(default, dict):
                     default = None
 
-                result_args.append({"config_key": config_key, "required": required, "required_or": is_required_or, "secret": secret, "current_value": current_value, "default": default, "type": field_type})
+                result_args.append(
+                    {"config_key": config_key, "required": required, "required_or": is_required_or, "secret": secret, "current_value": current_value, "default": default, "type": field_type, "options": APPS_SCHEMA.get(config_key, {}).get("allowed")}
+                )
 
             return web.json_response({"success": True, "component_name": component_name, "display_name": display_name, "args": result_args})
 
@@ -8311,22 +8368,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
             # Process changes
             for config_key, new_value in changes.items():
-                # Look up type in APPS_SCHEMA
-                field_type = "text"
-                if config_key in APPS_SCHEMA:
-                    schema_entry = APPS_SCHEMA[config_key]
-                    if isinstance(schema_entry, dict):
-                        schema_type_str = schema_entry.get("type", "text")
-                        if "boolean" in schema_type_str:
-                            field_type = "boolean"
-                        elif "integer" in schema_type_str or "int" in schema_type_str:
-                            field_type = "integer"
-                        elif "float" in schema_type_str:
-                            field_type = "float"
-                        elif "string_list" in schema_type_str:
-                            field_type = "string_list"
-                        elif "dict_list" in schema_type_str or "dict" == schema_type_str:
-                            field_type = "dict"
+                field_type = component_field_type(config_key)
 
                 # Convert value based on type
                 try:
@@ -8342,6 +8384,10 @@ document.addEventListener('DOMContentLoaded', function() {
                     elif field_type == "string_list":
                         # Already should be a list from JSON
                         converted_value = new_value if isinstance(new_value, list) else [new_value]
+                    elif field_type == "integer_list":
+                        # The classic editor sends its one text box: "1, 2, 7"
+                        items = new_value if isinstance(new_value, list) else str(new_value).split(",")
+                        converted_value = [int(item) for item in items]
                     elif field_type == "dict":
                         # Parse JSON/YAML string from frontend
                         if isinstance(new_value, dict):
@@ -8357,6 +8403,10 @@ document.addEventListener('DOMContentLoaded', function() {
                                 yaml_parser = YAML()
                                 stream = StringIO(str(new_value))
                                 converted_value = yaml_parser.load(stream)
+                        # Some, such as dummy_inverter, also take true for the defaults
+                        takes_boolean = "boolean" in APPS_SCHEMA[config_key]["type"].split("|")
+                        if not isinstance(converted_value, (dict, list)) and not (takes_boolean and isinstance(converted_value, bool)):
+                            raise ValueError("expected a dictionary or a list" + (", or true or false" if takes_boolean else ""))
                     else:
                         # String type - always quote strings for safety
                         from ruamel.yaml.scalarstring import DoubleQuotedScalarString
@@ -8365,11 +8415,8 @@ document.addEventListener('DOMContentLoaded', function() {
 
                     data[ROOT_YAML_KEY][config_key] = converted_value
 
-                    # Mask password values in log
-                    log_value = converted_value
-                    if any(sensitive in config_key.lower() for sensitive in ["password", "key", "secret", "token"]):
-                        log_value = "***"
-                    self.log(f"Setting {config_key} = {log_value}")
+                    # The log's own redaction only knows the values already in use, not this new one
+                    self.log(f"Setting {config_key} = {mask_secret_args({config_key: converted_value})[config_key]}")
 
                 except ValueError as e:
                     return web.json_response({"success": False, "message": f"Invalid {field_type} value for {config_key}: {str(e)}"}, status=400)

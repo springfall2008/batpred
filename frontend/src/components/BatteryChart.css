@@ -95,20 +95,16 @@
 
 .battery-chart-summary span,
 .battery-chart-summary small {
-  overflow: hidden;
   color: var(--color-text-muted);
   font-size: 0.75rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: break-word;
 }
 
 .battery-chart-summary strong {
-  overflow: hidden;
   margin-top: 0.2rem;
   color: var(--color-text);
   font-size: 0.88rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: break-word;
 }
 
 .battery-chart-summary small {
@@ -118,7 +114,6 @@
 .battery-chart-summary-help {
   position: relative;
   width: fit-content;
-  overflow: visible;
   cursor: help;
   text-decoration: underline dotted;
   text-underline-offset: 0.18rem;
