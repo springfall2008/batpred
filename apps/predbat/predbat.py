@@ -1618,6 +1618,14 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
 
         self.expose_config("active", True)
         self.fetch_config_options()
+        solar = self.components.get_component("solar") if self.components else None
+        if solar:
+            try:
+                if run_async(solar.refresh_scale_for_plan()):
+                    self.plan_valid = False
+            except Exception as e:
+                self.log("Warn: Failed to refresh the PV scaling before planning: {}".format(e))
+
         try:
             sensor_force_replan = self.fetch_sensor_data()
         except LoadSourceMissing:
