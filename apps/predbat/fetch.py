@@ -4210,8 +4210,11 @@ class Fetch:
             self.log("Export blocked where import is cheaper than export after losses: {}".format(", ".join("{} - {}".format(self.time_abs_str(start), self.time_abs_str(end)) for start, end, _ in runs)))
 
     def loss_adjusted_import_rate(self, rate):
-        """What a kWh bought at this import rate costs once stored and used from the battery: losses in, plus the cycle cost."""
-        return rate / self.battery_loss / self.inverter_loss + self.metric_battery_cycle
+        """
+        What a kWh bought at this import rate costs once stored and used from the battery: losses in, plus the cycle cost.
+        metric_battery_grid_charge_cost is paid on each kWh of grid energy charged into the battery, so it is added to the rate before the losses.
+        """
+        return (rate + self.metric_battery_grid_charge_cost) / self.battery_loss / self.inverter_loss + self.metric_battery_cycle
 
     def loss_adjusted_export_rate(self, rate):
         """What a kWh taken from the battery earns at this export rate: losses out, less the cycle cost."""
@@ -5595,6 +5598,7 @@ class Fetch:
         self.metric_min_improvement_plan = self.get_arg("metric_min_improvement_plan")
         self.metric_min_improvement_export_freeze = self.get_arg("metric_min_improvement_export_freeze")
         self.metric_battery_cycle = self.get_arg("metric_battery_cycle")
+        self.metric_battery_grid_charge_cost = self.get_arg("metric_battery_grid_charge_cost")
         self.metric_self_sufficiency = self.get_arg("metric_self_sufficiency")
         self.metric_future_rate_offset_import = self.get_arg("metric_future_rate_offset_import")
         self.metric_future_rate_offset_export = self.get_arg("metric_future_rate_offset_export")

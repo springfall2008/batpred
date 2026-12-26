@@ -163,6 +163,7 @@ SCENARIO_STATE_ATTRS = [
     "rate_import_saving_minutes",
     "rate_max_base",
     "car_charging_now_slots",
+    "metric_battery_grid_charge_cost",
 ]
 
 # The switch that lets an export cancel a car slot - a config item rather than an attribute, so it is
@@ -375,6 +376,9 @@ def apply_random_scenario(my_predbat, rng, cancel_rng=None):
             my_predbat.iboost_plan = plan
         else:
             my_predbat.iboost_plan = []
+
+    # Grid charge cost - drawn before the car cancel draws so the random sequence of every draw above is unchanged
+    my_predbat.metric_battery_grid_charge_cost = rng.choice([0.0, 0.0, round(rng.uniform(0.5, 10), 2)])
 
     # Last, and from a generator of its own, so every configuration rng drew before is unchanged
     if cancel_rng is None:
@@ -746,6 +750,8 @@ def run_edge_case_tests(my_predbat):
             4.0,
             forecast_minutes,
         ),
+        # The grid charge cost only counts the import the site import limit still lets into the battery
+        ("site_import_limit_grid_charge_cost", {"soc_kw": 5.0, "site_import_limit": 1.5 / 60.0, "metric_battery_grid_charge_cost": 5.0}, [100.0], full_window, [], [], 1.0, 0.5, forecast_minutes),
         ("small_inverter", {"soc_kw": 50.0, "inverter_limit": 0.5 / 60.0}, [], [], [], [], 2.0, 2.0, forecast_minutes),
         ("keep_metric", {"best_soc_keep": 10.0, "best_soc_keep_weight": 0.5, "soc_kw": 5.0}, [], [], [], [], 0, 1.0, forecast_minutes),
         ("end_record_zero", {"soc_kw": 20.0}, [], [], [], [], 1.0, 1.0, 0),

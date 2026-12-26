@@ -164,6 +164,19 @@ _NB: Setting this to a non-zero value will increase your daily cost, but will re
 
 Figures of around 0p-2p are recommended, the default is 0p per kWh.
 
+**input_number.predbat_metric_battery_grid_charge_cost** (_expert mode_) This sets an extra cost in pence per kWh on energy charged into the battery from the grid,
+on top of the import rate. It is for installations where grid charging costs more than the electricity itself - for example where a generation subsidy
+(such as green energy certificates) is paid on a generation meter between the inverter and the house, which counts grid energy going into the inverter as negative generation.
+In that case every kWh charged from the grid loses the subsidy on the energy that does not come back out, so the cost is roughly (1 - round trip efficiency) x the subsidy per kWh,
+e.g. (1 - 0.91) x 45p = 4.05p.
+
+Unlike **metric_battery_cycle** it only applies to grid import that ends up in the battery while Predbat force charges it: charging from solar, discharging, and grid import that supplies the house are not affected.
+It is a real cost, so unlike the cycle cost it is included in Predbat's cost predictions. It also raises the value of energy left in the battery at the end of the plan,
+as refilling it from the grid would cost the same extra, but never above what that energy can save by avoiding imports (the existing cap on the battery value).
+It is added to the loss-adjusted import rate shown in brackets in the plan's debug view too, and **switch.predbat_set_export_block_cheap_import** compares against that rate,
+so with a non-zero cost a slot is only blocked from export when refilling the battery at its import rate would still pay with the extra cost included.
+The default is 0p per kWh, which leaves Predbat's behaviour unchanged.
+
 **input_number.predbat_metric_battery_value_scaling** (_expert mode_) A percentage value that can be used to scale the value of the energy in the battery at the end of the plan.
 The battery value is accounted for in the optimisations at the lowest future import rate including charging and inverter losses.
 A value of 1.0 (the default) means no change to this, while lower than 1.0 means to value future battery levels less,
@@ -646,7 +659,7 @@ This is useful with tariffs that pay you for solar exports but don't allow force
 and selling at its export rate would make a profit after losses, for example a 7p Intelligent Octopus slot against a 15p export rate.
 Selling the battery in such a slot while the same slot sells you energy back cheaper is the kind of cycling some export tariffs don't intend.
 The check is made slot by slot against that slot's own prices, so an export in a dearer slot just before a cheap one is not blocked.
-The comparison uses the loss-adjusted rates shown in brackets in the plan's debug view: import / battery loss / inverter loss + **metric_battery_cycle**
+The comparison uses the loss-adjusted rates shown in brackets in the plan's debug view: (import + **metric_battery_grid_charge_cost**) / battery loss / inverter loss + **metric_battery_cycle**
 against export x battery discharge loss x inverter loss - **metric_battery_cycle**, so a slot where import is only a little cheaper than export is not blocked.
 Exporting energy charged overnight into a peak, where import costs more than export pays, is still allowed, and surplus solar is still exported once the battery is full.
 Manual export slots are not affected. The blocked periods are logged as "Export blocked where import is cheaper than export after losses". Off by default.

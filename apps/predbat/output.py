@@ -5002,6 +5002,8 @@ class Output:
         opts += "metric_min_improvement_export({}{}), ".format(self.metric_min_improvement_export, curr)
         opts += "metric_min_improvement_export_freeze({}{}), ".format(self.metric_min_improvement_export_freeze, curr)
         opts += "metric_battery_cycle({}{}/kWh), ".format(self.metric_battery_cycle, curr)
+        if self.metric_battery_grid_charge_cost:
+            opts += "metric_battery_grid_charge_cost({}{}/kWh), ".format(self.metric_battery_grid_charge_cost, curr)
         opts += "metric_battery_value_scaling({} x) ".format(self.metric_battery_value_scaling)
         if self.carbon_enable:
             opts += ", metric_carbon({}{}/kg) ".format(self.carbon_metric, curr)
