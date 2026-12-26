@@ -3168,9 +3168,9 @@ class Output:
                 },
             )
 
-    def record_status(self, message, debug="", had_errors=False, notify=False, extra=""):
+    def record_status(self, message, debug="", had_errors=False, notify=False, extra="", *, fatal=False):
         """
-        Records status to HA sensor
+        Record status to the HA sensor and retain the first fatal status until shutdown.
         """
         # Component threads (GE Cloud, Solis, ...) record status too, so the read-modify-write of
         # error_count and the current_status/status_warning pair must not interleave with the main loop.
@@ -3179,6 +3179,10 @@ class Output:
         # websocket it waits on another thread for up to two minutes, which would stall them far longer.
         notify_message = None
         with self.status_lock:
+            if self.fatal_error_reported or (self.fatal_error and not fatal):
+                return
+            if fatal:
+                self.log(message)
             if not extra:
                 extra = ""
 
@@ -3201,12 +3205,13 @@ class Output:
             self.status_detail = detail
             self.current_status = state_message + detail
             if notify and self.previous_status != message and self.set_status_notify:
-                if self.had_errors and had_errors:
+                if self.had_errors and had_errors and not fatal:
                     # Already in error state, do not notify second error in a single run (spam)
                     pass
                 else:
                     notify_message = f"{self.prefix.capitalize()} status change to: {message}{extra}"
-                    self.previous_status = message
+                    if not fatal:
+                        self.previous_status = message
 
             error_count = self.get_state_wrapper(self.prefix + ".status", attribute="error_count", default=0)
             try:
@@ -3250,6 +3255,12 @@ class Output:
                     "run_state": self.status_run_state or "",
                 },
             )
+
+            if fatal:
+                # A raised state write must leave the shutdown fallback able to retry.
+                self.fatal_error_reported = True
+                if notify_message:
+                    self.previous_status = message
 
             if had_errors:
                 self.log("Warn: record_status {}".format(message + extra))
@@ -3297,7 +3308,7 @@ class Output:
         """
         # Same lock as record_status() - see there.
         with self.status_lock:
-            if not self.status_warning:
+            if self.fatal_error or not self.status_warning:
                 return
             error_count = self.get_state_wrapper(self.prefix + ".status", attribute="error_count", default=0)
             try:

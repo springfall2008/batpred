@@ -155,7 +155,7 @@ class MockEnphaseAPI(EnphaseAPI):
         """Swallow health-tracking in tests."""
         pass
 
-    def fatal_error_occurred(self):
+    def fatal_error_occurred(self, reason=None):
         """Record that a fatal error was signalled, for test assertions."""
         self.fatal_signalled = True
 

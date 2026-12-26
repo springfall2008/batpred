@@ -812,7 +812,7 @@ class HAInterface(ComponentBase):
                 break
             if error_count >= 10:
                 self.log("Error: Web socket failed 10 times, stopping")
-                self.fatal_error_occurred()
+                self.fatal_error_occurred("Home Assistant WebSocket failed 10 times")
                 break
 
             url = "{}/api/websocket".format(self.ha_url)
@@ -1059,7 +1059,7 @@ class HAInterface(ComponentBase):
         if not self.api_stop:
             self.log("Error: Web Socket failed to reconnect, stopping....")
             self.websocket_active = False
-            self.fatal_error_occurred()
+            self.fatal_error_occurred("Home Assistant WebSocket failed to reconnect")
 
         self.log("Info: Web Socket stopped")
 
@@ -1593,7 +1593,7 @@ class HAInterface(ComponentBase):
             self.log("Warn: Home Assistant is unavailable ({}), will keep retrying for up to {} minutes".format(reason, HA_OUTAGE_LIMIT_SECONDS // 60))
         elif result == "expired" and not self.fatal_error:
             self.log("Error: Home Assistant has been unavailable for {} minutes ({}), stopping".format(HA_OUTAGE_LIMIT_SECONDS // 60, reason))
-            self.fatal_error_occurred()
+            self.fatal_error_occurred("Home Assistant has been unavailable for {} minutes".format(HA_OUTAGE_LIMIT_SECONDS // 60))
 
     def outage_success(self, timer):
         """
@@ -1672,7 +1672,7 @@ class HAInterface(ComponentBase):
                     self.outage_success(self.outage)  # it did answer
                 if self.auth_failures >= 10:
                     self.log("Error: Too many rejected API calls, stopping")
-                    self.fatal_error_occurred()
+                    self.fatal_error_occurred("Home Assistant repeatedly rejected the ha_key")
                 return None
             if core and response.status_code in HA_RESTARTING_STATUSES:
                 # A gateway in front of Home Assistant answering for it while it restarts, whatever the body says.
