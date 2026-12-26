@@ -500,6 +500,7 @@ maxsoc
 mbat
 mbuhansen
 mdat
+mdata
 mdi
 mdlrc
 measurand

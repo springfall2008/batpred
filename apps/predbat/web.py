@@ -105,11 +105,16 @@ from const import (
     BATTERY_RATE_GRID_TEMP_MAX,
     BATTERY_RATE_GRID_TEMP_MIN,
     BATTERY_RATE_GRID_UNKNOWN_TEMP,
+    EXPORT_STATUS_NONE,
+    EXPORT_STATUS_TARGET,
+    EXPORT_STATUS_FREEZE,
 )
 
 STARTUP_GRACE_MINUTES = 15  # /api/status: how long after a start Predbat may go without finishing a run before it counts as unhealthy
 CURVE_EVIDENCE_DAYS = 90  # Curves page: evidence segments up to this old are drawn on the grids
 CURVE_TEMPERATURE_MARGIN = 5  # Curves page: the grids are drawn this many degrees either side of the evidence
+RATES_CHART_IMPORT_COLOR = "#008FFB"  # Rates chart: the Import line and its forecast range (ApexCharts' first default colour)
+RATES_CHART_EXPORT_COLOR = "#00E396"  # Rates chart: the Export line and its forecast range (ApexCharts' second default colour)
 PLOTLY_GL3D_URL = "https://cdn.jsdelivr.net/npm/plotly.js-gl3d-dist-min@2.35.2/plotly-gl3d.min.js"  # loaded on the Curves page only
 PREDHEAT_CHARTS = ("PredHeat", "PredHeatCost", "PredHeatCalibration")  # Charts menu pages drawn from PredHeat's own entities, listed only while PredHeat is on
 from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
@@ -1378,10 +1383,10 @@ class WebInterface(ComponentBase):
             if len(str(value)) > 128:
                 display_value = str(full_value)[:128] + " ... "
                 # Escape HTML entities for tooltip
-                text += '<tr><td>{}</td><td title="{}">{}</td></tr>'.format(key, full_value, display_value)
+                text += '<tr><td>{}</td><td title="{}">{}</td></tr>'.format(html_module.escape(str(key)), full_value, display_value)
             else:
                 # Also escape HTML entities for short values
-                text += "<tr><td>{}</td><td>{}</td></tr>".format(key, full_value)
+                text += "<tr><td>{}</td><td>{}</td></tr>".format(html_module.escape(str(key)), full_value)
         text += "</table>"
         return text
 
@@ -1860,7 +1865,9 @@ class WebInterface(ComponentBase):
         return text
 
     def html_get_entity_text(self, entity):
-        text = ""
+        """
+        Return a table row showing an entity's name, state and attributes, escaped as the entity ID can come from the page address
+        """
         if entity in self.base.dashboard_values:
             state = self.base.dashboard_values.get(entity, {}).get("state", None)
             attributes = self.base.dashboard_values.get(entity, {}).get("attributes", {})
@@ -1871,13 +1878,16 @@ class WebInterface(ComponentBase):
             friendly_name = attributes.get("friendly_name", "")
             if state is None:
                 state = "None"
-            text += '<tr><td> {} </td><td> <a href="./entity?entity_id={}"> {} </a></td><td>{}</td><td>{} {}</td><td>{}</td></tr>\n'.format(icon, entity, friendly_name, entity, state, unit_of_measurement, self.get_attributes_html(entity))
+            attributes_html = self.get_attributes_html(entity)
         else:
             state = self.get_state_wrapper(entity_id=entity)
             unit_of_measurement = self.get_state_wrapper(entity_id=entity, attribute="unit_of_measurement")
             friendly_name = self.get_state_wrapper(entity_id=entity, attribute="friendly_name")
-            text += '<tr><td> {} </td><td> <a href="./entity?entity_id={}"> {} </a></td><td>{}</td><td>{} {}</td><td>{}</td></tr>\n'.format("", entity, friendly_name, entity, state, unit_of_measurement, self.get_attributes_html(entity, from_db=True))
-        return text
+            icon = ""
+            attributes_html = self.get_attributes_html(entity, from_db=True)
+        friendly_name, entity_text, state, unit_of_measurement = [html_module.escape(str(value)) for value in (friendly_name, entity, state, unit_of_measurement)]
+        entity_link = urllib.parse.quote(entity, safe="")
+        return '<tr><td> {} </td><td> <a href="./entity?entity_id={}"> {} </a></td><td>{}</td><td>{} {}</td><td>{}</td></tr>\n'.format(icon, entity_link, friendly_name, entity_text, state, unit_of_measurement, attributes_html)
 
     def get_entity_list_data(self):
         """
@@ -2200,8 +2210,8 @@ class WebInterface(ComponentBase):
 
         # Convert to array format for JavaScript
         selected_entities_data = [{"entity": entity_id, "attributes": attrs} for entity_id, attrs in entity_attr_groups.items()]
-        selected_entities_json = json.dumps(selected_entities_data)
-        entity_attributes_json = json.dumps(entity_attributes_map)
+        selected_entities_json = web_helper.json_for_script(selected_entities_data)
+        entity_attributes_json = web_helper.json_for_script(entity_attributes_map)
 
         # Add entity multi-select dropdown with checkboxes
         text += """<div style="margin-bottom: 20px;">
@@ -2244,8 +2254,8 @@ class WebInterface(ComponentBase):
 
         # Add hidden inputs for all selected entities with attributes
         for entity_id, attrs in entity_attr_groups.items():
-            attr_string = ",".join(attrs)
-            text += f'<input type="hidden" name="entity_id" value="{entity_id}" />'
+            attr_string = html_module.escape(",".join(attrs))
+            text += f'<input type="hidden" name="entity_id" value="{html_module.escape(entity_id)}" />'
             text += f'<input type="hidden" name="entity_attribute" value="{attr_string}" />'
 
         text += """
@@ -2344,7 +2354,7 @@ class WebInterface(ComponentBase):
                     unit = attributes.get("unit_of_measurement", "")
                     unit_display = f" ({unit})" if unit else ""
                     attr_display = f" - {attribute}" if attribute else ""
-                    text += f"<th>{friendly_name}{attr_display}{unit_display}</th>"
+                    text += "<th>{}</th>".format(html_module.escape(f"{friendly_name}{attr_display}{unit_display}"))
                 text += "</tr>\n"
 
                 # 30-minute rows with their 5-minute detail slots, laid out on the local clock
@@ -2368,7 +2378,7 @@ class WebInterface(ComponentBase):
                 for index, history_row in enumerate(history_rows):
                     if history_row_shown(history_rows, index):
                         csv_all_rows.append([history_row["time"].strftime(TIME_FORMAT)] + [str(value) for value, _ in history_row["cells"]])
-                csv_data_json = json.dumps({"headers": csv_col_headers, "rows": csv_all_rows})
+                csv_data_json = web_helper.json_for_script({"headers": csv_col_headers, "rows": csv_all_rows})
                 text += f"<script>var csvData = {csv_data_json};\n"
                 text += """function downloadEntityCSV() {
     var h = csvData.headers.map(function(v) { return '"' + String(v).replace(/"/g, '""') + '"'; });
@@ -2532,7 +2542,8 @@ class WebInterface(ComponentBase):
         html += web_helper.get_entity_control_css()
 
         html += f'<form method="post" action="./entity" style="display: flex; align-items: center; gap: 10px;">'
-        html += f'<input type="hidden" name="entity_id" value="{entity_id}">'
+        # The entity ID can come from the page address: any name in a writable domain gets a control, whether or not it exists
+        html += f'<input type="hidden" name="entity_id" value="{html_module.escape(entity_id)}">'
         html += f'<input type="hidden" name="days" value="{days}">'
 
         if control_type == "toggle":
@@ -2540,7 +2551,7 @@ class WebInterface(ComponentBase):
             toggle_class = "toggle-switch active" if is_active else "toggle-switch"
 
             html += f'<div style="display: flex; align-items: center; gap: 10px;">'
-            html += f'<button class="{toggle_class}" type="button" onclick="toggleEntitySwitch(this, \'{entity_id}\', {days})"></button>'
+            html += f'<button class="{toggle_class}" type="button" onclick="toggleEntitySwitch(this, \'{html_module.escape(web_helper.js_str(entity_id))}\', {days})"></button>'
             html += f"<span>Enable/Disable</span>"
             html += f"</div>"
 
@@ -2587,8 +2598,9 @@ class WebInterface(ComponentBase):
                     results[start] = sub
         return results
 
-    def get_entity_results(self, entity):
-        results = self.base.dashboard_values.get(entity, {}).get("attributes", {}).get("results", {})
+    def get_entity_results(self, entity, attribute="results"):
+        """The time series a published entity carries in attribute (results unless given), empty if none."""
+        results = self.base.dashboard_values.get(entity, {}).get("attributes", {}).get(attribute, {})
         return results
 
     def get_header(self, title, refresh=0, codemirror=False):
@@ -2759,7 +2771,9 @@ var options = {
         text += "        }\n"
         text += "        var units = [{}];\n".format(units_array)
         text += "        var unit = units[seriesIndex] !== undefined ? units[seriesIndex] : '{}';\n".format(yaxis_name)
-        text += "        var rounded = (Math.round((value + Number.EPSILON) * 100) / 100).toFixed(2);\n"
+        text += "        var round2 = function(v) { return (Math.round((v + Number.EPSILON) * 100) / 100).toFixed(2); };\n"
+        text += "        // A rangeArea point is [low, high]\n"
+        text += "        var rounded = Array.isArray(value) ? round2(value[0]) + ' - ' + round2(value[1]) : round2(value);\n"
         text += "        return unit ? rounded + ' ' + unit : rounded;\n"
         text += "      }\n"
         text += "    }\n"
@@ -2820,6 +2834,11 @@ var options = {
         text += "        var last = opts.w.globals.series[opts.seriesIndex].at(-1);\n"
         text += "        if (last === null || typeof last === 'undefined') {\n"
         text += "            return seriesName;\n"
+        text += "        }\n"
+        text += "        // globals.series holds only the high end of a rangeArea series\n"
+        text += "        var low = (opts.w.globals.seriesRangeStart || [])[opts.seriesIndex];\n"
+        text += "        if (Array.isArray(low) && low.length) {\n"
+        text += "            last = low.at(-1) + ' - ' + last;\n"
         text += "        }\n"
         text += "        return [last, ' ', unit, ' <br> ', seriesName]\n"
         text += "    }\n"
@@ -2952,9 +2971,7 @@ var options = {
         Shows horizontal bars with different states as colored segments
         """
 
-        # Escape a value for embedding inside a JS single-quoted string literal
-        def js_str(val):
-            return str(val).replace("\\", "\\\\").replace("'", "\\'")
+        js_str = web_helper.js_str
 
         # Build the initial template - use direct substitution, NOT .format(), to avoid
         # breakage when state values or entity names contain { or } characters
@@ -3920,13 +3937,13 @@ chart.render();
 
         # Embed initial data in script tags
         text += "<script>"
-        text += f"window.planData = {json.dumps(plan_json)};"
-        text += f"window.yesterdayData = {json.dumps(yesterday_json)};"
-        text += f"window.baselineData = {json.dumps(baseline_json)};"
-        text += f"window.overridesData = {json.dumps(overrides)};"
-        text += f"window.overridesHash = {json.dumps(overrides_hash)};"
-        text += f"window.historyDays = {json.dumps(self.history_day_names())};"
-        text += f"window.historyDayEvents = {json.dumps(self.history_day_events())};"
+        text += f"window.planData = {web_helper.json_for_script(plan_json)};"
+        text += f"window.yesterdayData = {web_helper.json_for_script(yesterday_json)};"
+        text += f"window.baselineData = {web_helper.json_for_script(baseline_json)};"
+        text += f"window.overridesData = {web_helper.json_for_script(overrides)};"
+        text += f"window.overridesHash = {web_helper.json_for_script(overrides_hash)};"
+        text += f"window.historyDays = {web_helper.json_for_script(self.history_day_names())};"
+        text += f"window.historyDayEvents = {web_helper.json_for_script(self.history_day_events())};"
         text += "</script>"
 
         # Include renderer JavaScript (which declares newestDataTimestamp variable)
@@ -4684,6 +4701,9 @@ chart.render();
             "import": rates_with_current_value(self.prefix + ".rates"),
             "export": rates_with_current_value(self.prefix + ".rates_export"),
             "gas": self.get_entity_results(self.prefix + ".rates_gas"),
+            # time -> [low, high] where the rate source gave a range with its prices (empty when none did)
+            "import_range": self.get_entity_results(self.prefix + ".rates", "results_range"),
+            "export_range": self.get_entity_results(self.prefix + ".rates_export", "results_range"),
             "actual_hourly": prune_today(hourly_history, self.now_utc, self.midnight_utc, prune=False, prune_future=False),
             "actual_today": prune_today(today_history, self.now_utc, self.midnight_utc, prune=False, prune_future=False),
         }
@@ -5178,12 +5198,18 @@ chart.render();
             rates_data = self.get_rates_chart_data()
             rates_series = rates_data["series"]
             series_data = [
-                {"name": "Import", "data": rates_series["import"], "opacity": "1.0", "stroke_width": "3", "stroke_curve": "stepline"},
-                {"name": "Export", "data": rates_series["export"], "opacity": "0.2", "stroke_width": "2", "stroke_curve": "stepline", "chart_type": "area"},
+                {"name": "Import", "data": rates_series["import"], "opacity": "1.0", "stroke_width": "3", "stroke_curve": "stepline", "color": RATES_CHART_IMPORT_COLOR},
+                {"name": "Export", "data": rates_series["export"], "opacity": "0.2", "stroke_width": "2", "stroke_curve": "stepline", "chart_type": "area", "color": RATES_CHART_EXPORT_COLOR},
                 {"name": "Gas", "data": rates_series["gas"], "opacity": "0.2", "stroke_width": "2", "stroke_curve": "stepline", "chart_type": "area"},
                 {"name": "Hourly {}/kWh".format(self.currency_symbols[1]), "data": rates_series["actual_hourly"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "stepline"},
                 {"name": "Today {}/kWh".format(self.currency_symbols[1]), "data": rates_series["actual_today"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "stepline"},
             ]
+            # The low/high range a rate source forecast around its prices, shaded behind the rate it belongs to, in
+            # its line's colour. The lines set theirs explicitly: render_chart skips an empty series, so palette
+            # positions would shift when there are no import rates
+            for name, key, color in (("Import forecast range", "import_range", RATES_CHART_IMPORT_COLOR), ("Export forecast range", "export_range", RATES_CHART_EXPORT_COLOR)):
+                if rates_series[key]:
+                    series_data.append({"name": name, "data": rates_series[key], "opacity": "0.15", "stroke_width": "0", "stroke_curve": "stepline", "chart_type": "rangeArea", "color": color})
             text += self.render_chart(series_data, self.currency_symbols[1], "Energy Rates", now_str)
         elif chart == "InDay":
             inday_series = self.get_inday_chart_data()["series"]
@@ -5727,7 +5753,7 @@ chart.render();
             }
             text += "<h3>{} rate grid</h3>\n".format(title)
             text += "<div id='curve_grid_{}' style='width:100%;height:560px;'></div>\n".format(kind)
-            text += "<script>\nvar curve_grid_{}_data = {};\n".format(kind, json.dumps(data))
+            text += "<script>\nvar curve_grid_{}_data = {};\n".format(kind, web_helper.json_for_script(data))
             text += """(function() {{
   var d = curve_grid_{kind}_data;
   var fg = getComputedStyle(document.body).color || '#888';
@@ -5789,7 +5815,7 @@ chart.render();
         text += '<script src="{}"></script>\n'.format(PLOTLY_GL3D_URL)
         text += "<h3>Half-hour slots</h3>\n<div id='pv_calibration_slots' style='width:100%;height:420px;'></div>\n"
         text += "<h3>Days</h3>\n<div id='pv_calibration_days' style='width:100%;height:320px;'></div>\n"
-        text += "<script>\nvar pv_calibration_slot_data = {};\nvar pv_calibration_day_data = {};\n".format(json.dumps(data["slots"]), json.dumps(data["days"]))
+        text += "<script>\nvar pv_calibration_slot_data = {};\nvar pv_calibration_day_data = {};\n".format(web_helper.json_for_script(data["slots"]), web_helper.json_for_script(data["days"]))
         text += """(function() {
   var s = pv_calibration_slot_data, d = pv_calibration_day_data;
   if (typeof Plotly === 'undefined') { document.getElementById('pv_calibration_slots').innerText = 'The chart library could not be loaded.'; return; }
@@ -6494,7 +6520,7 @@ chart.render();
                 unit = self.base.convert_currency_unit(item.get("unit", ""))
                 icon = self.icon2html(item.get("icon", ""))
 
-                if itemtype in ["input_number", "number"] and item.get("step", 1) == 1:
+                if itemtype in ["input_number", "number"] and item.get("step", 1) == 1 and isinstance(value, float) and value.is_integer():
                     value = int(value)
 
                 text += '<tr><td>{}</td><td><a href="./entity?entity_id={}">{}</a></td><td>{}</td><td>{}</td>'.format(icon, entity, friendly, entity, itemtype)
@@ -7156,7 +7182,20 @@ location.replace(modern ? './ui/' : DESTINATION);
         text += str(dp2(percent)) + "%"
 
         if is_exporting:
-            text += '<span class="mdi mdi-transmission-tower-export"></span>'
+            # Colour the export icon by which kind of export is running - both look identical otherwise, so
+            # freeze export (PV surplus only) reads as if stored capacity were being sold (#5125). An
+            # unrecognised/absent mode keeps the original uncoloured icon.
+            export_status = self.get_state_wrapper("binary_sensor." + self.prefix + "_exporting", attribute="export_status", default=EXPORT_STATUS_NONE)
+            if export_status == EXPORT_STATUS_TARGET:
+                export_class = " export-active"
+                export_title = "Active export - discharging stored battery capacity to the grid"
+            elif export_status == EXPORT_STATUS_FREEZE:
+                export_class = " export-freeze"
+                export_title = "Freeze export - exporting solar surplus only, stored battery capacity is held"
+            else:
+                export_class = ""
+                export_title = "Exporting"
+            text += '<span class="mdi mdi-transmission-tower-export{}" title="{}"></span>'.format(export_class, export_title)
         return text
 
     async def html_api_login(self, request):
@@ -8781,9 +8820,7 @@ document.addEventListener('DOMContentLoaded', function() {
             text += "</body></html>\n"
             return web.Response(text=text, content_type="text/html")
 
-        import json as _json
-
-        data_json = _json.dumps(metrics().to_dict())
+        data_json = web_helper.json_for_script(metrics().to_dict())
 
         text = self.get_header("Predbat Metrics", refresh=0)
         text += "<body>\n"
