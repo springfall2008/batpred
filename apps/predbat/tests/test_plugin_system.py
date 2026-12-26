@@ -310,8 +310,8 @@ def _test_discover_strategies(my_predbat):
         errors.append("the plugin's registered hook should fire, got {}".format(base.log_messages))
     # Each strategy logged its own discovery line
     for expected in [
-        "Initialising plugin class (name-based): NameBasedPlugin",
-        "Initialising plugin class (attribute-based): Widget",
+        "Initialising plugin class: NameBasedPlugin",
+        "Initialising plugin class: Widget",
         "Calling initialise_plugin function in function_plugin",
         "Successfully loaded plugin: namebased_plugin",
         "Successfully loaded plugin: attribute_plugin",
@@ -378,8 +378,8 @@ def _test_discover_init_failure(my_predbat):
         errors.append("a plugin that fails to initialise must not load, got {}".format(ps.plugins))
     if not any("Failed to initialise plugin class InitFailPlugin: init exploded" in message for message in base.log_messages):
         errors.append("expected an init-failure log, got {}".format(base.log_messages))
-    if not any("No plugin class or initialisation function found in initfail_plugin" in message for message in base.log_messages):
-        errors.append("expected the not-found log, got {}".format(base.log_messages))
+    if not any("Plugin initfail_plugin was found but could not be initialised" in message for message in base.log_messages):
+        errors.append("expected the found-but-not-initialised log, got {}".format(base.log_messages))
     if errors:
         for error in errors:
             print("ERROR: {}".format(error))
@@ -403,8 +403,8 @@ def _test_discover_second_stage_failures(my_predbat):
         errors.append("expected an attribute-strategy failure log, got {}".format(base.log_messages))
     if not any("Failed to call initialise_plugin in funcfail_plugin: factory exploded" in message for message in base.log_messages):
         errors.append("expected a factory failure log, got {}".format(base.log_messages))
-    if sum(1 for message in base.log_messages if "No plugin class or initialisation function found" in message) != 2:
-        errors.append("both plugins should log the not-found line, got {}".format(base.log_messages))
+    if sum(1 for message in base.log_messages if "was found but could not be initialised" in message) != 2:
+        errors.append("both plugins should log the found-but-not-initialised line, got {}".format(base.log_messages))
     # The discovery count tallies files whose module imported without raising, not instances loaded:
     # both failures are contained inside load_plugin(), so the summary counts two processed files
     if not any("Plugin discovery complete. Loaded 2 plugins." in message for message in base.log_messages):
