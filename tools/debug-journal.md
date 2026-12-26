@@ -611,6 +611,7 @@ Grep for the named symbol rather than trusting a line number.
 - `car_charging_energy` is subtracted only under `car_charging_hold`, forced off when `car_energy_reported_load` is off. Other loads still listed there work, with an Info when the list exceeds `num_cars` and a named warning when a charger integration replaced the list (GH#5445).
 - **A `car_charging_energy` series that stops advancing books the charge as house load, silently** — consumers difference the series, so a frozen tail is zero everywhere (Load kWh not Car kWh, `cost_total_car` 0.0, plan load doubled). `load_car_energy()` warns only when the summed series is empty, so a dead entry beside a live one is invisible; unsetting the key restores the threshold fallback. (GH#6258, open)
 - The docs' "energy today" advice is guidance: a lifetime counter works, a sensor that dips mid-day does not. With a Utility Meter helper the counter, its live state and its recorded history can disagree, so never settle it from a screenshot. (GH#6258)
+- Flexible named-load scheduling (PR #6326): a start-only request is not a daily done-by window, so do not scan yesterday's occurrence when `end_time` is absent. Fetch rebuilds run on fast cycles too: retain YAML selections and include future YAML/API suggestions in all prediction scenarios, then replace their previous profile when reselecting. A load-aware second optimisation must re-seed the full charge/export candidate windows; the first pass has already pruned and merged them. Regressions live in `test_additional_load_forecast.py`.
 
 ### Web, MCP and Chat (`web.py`, `web_mcp.py`, `chat.py`)
 
@@ -731,6 +732,7 @@ Grep for the named symbol rather than trusting a line number.
 ### Manual load adjust (`fetch.py` `step_data_history()`)
 
 - `manual_load_adjust` (the manual select, kWh per plan slot) is still live: `step_data_history()` adds it to the forecast, floored so the slot's load never goes negative, and the plan HTML marks the slot `&#8526;`. Named additional load forecasts (PR #3885) sit beside it, not in place of it. Free-event load still enters history (GH#4942, open).
+- Flexible YAML selections are runtime-only: they survive fast/full update cycles but not a Predbat restart. Flexible API requests persist their absolute request and selected window in the HA selector. A deadline-less YAML window covers the remaining forecast horizon rather than repeating daily.
 
 ### Status health (`output.py`, `predbat.py`)
 

@@ -576,12 +576,12 @@ class Compare:
     def run_scenario(self, end_record):
         my_predbat = self.pb
 
+        my_predbat.calculate_plan(recompute=True, debug_mode=False, publish=False)
+
         pv_step = my_predbat.pv_forecast_minute_step
         pv10_step = my_predbat.pv_forecast_minute10_step
         load_step = my_predbat.load_minutes_step
         load10_step = my_predbat.load_minutes_step10
-
-        my_predbat.calculate_plan(recompute=True, debug_mode=False, publish=False)
 
         cost, import_kwh_battery, import_kwh_house, export_kwh, soc_min, soc, soc_min_minute, battery_cycle, metric_keep, final_iboost, final_carbon_g = my_predbat.run_prediction(
             my_predbat.charge_limit_best, my_predbat.charge_window_best, my_predbat.export_window_best, my_predbat.export_limits_best, False, end_record=end_record, save="compare"

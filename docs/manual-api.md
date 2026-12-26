@@ -180,19 +180,162 @@ data:
 
 The **energy** value is the total kWh across the full duration. Predbat divides it across the generated plan slots.
 
-Forecasts created through **select.predbat_load_forecast_delta_api** are one-shot dynamic loads. Predbat publishes a delete button for each of these forecasts, for example **button.predbat_load_forecast_delta_dishwasher_delete**, and automatically removes the forecast after its finish time. If you want the same forecast again, send the select command again.
+Forecasts created through **select.predbat_load_forecast_delta_api** are one-shot dynamic loads. Predbat publishes a delete button for each of these forecasts, for example **button.predbat_load_forecast_delta_dishwasher_delete**. A fixed request is removed at the end of its fixed window; a flexible request is removed at the end of its first selected run. If you want the same forecast again, send the select command again.
 
-When a one-shot forecast is received, Predbat fixes its start time and stores it in the selector option, so the window survives Home Assistant or Predbat restarts and does not move at midnight. The forecast expires at the end of that window.
+When a one-shot forecast is received, Predbat stores its requested window in the selector option, so it survives Home Assistant or Predbat restarts and does not move at midnight. For a fixed request that is also its run window. For a flexible request it is the window in which Predbat chooses the first suggested run.
 An omitted **start_time** means the current Predbat plan slot when the API request is received. Sending an active command again preserves that frozen request time; delete the forecast first if you need a fresh window.
 
 A **start_time** of just a time, such as `13:00`, means the next 13:00 window that has not finished, which is today if it is still to come. To schedule a load on a later day, put the day in front of the time in the same format as the manual override selectors, for example `dishwasher?start_time=Mon 13:00&duration=2&energy=1.2`. Use the three-letter day names Mon, Tue, Wed, Thu, Fri, Sat and Sun. Predbat uses that day's window if it has not finished yet, which includes one running now. If the window has already finished, it uses the same day next week.
 
 Predbat only plans as far ahead as [forecast_hours](apps-yaml.md#forecast_hours), which defaults to 48 hours. A load that starts further ahead is kept, and is planned once it comes within range. A day can only be given in the **start_time** of an API command. Give **end_time** as a time only, or use **duration**. A daily `house_load_additional_forecast` entry in `apps.yaml` with a day in its **start_time** is rejected.
 
-Predbat publishes each named load as a binary sensor, for example **binary_sensor.predbat_load_forecast_delta_dishwasher**, with **target_times**, **total_energy**, **requested_start**, **requested_end**, and **expires_at** attributes.
-These forecasts describe fixed future demand. They do not choose an appliance start time or start the appliance.
+Predbat publishes each named load as a binary sensor, for example **binary_sensor.predbat_load_forecast_delta_dishwasher**. Common attributes include **target_times**, **total_energy**, **requested_start**, **requested_end**, and **expires_at**; flexible forecasts also publish **suggested_start**, **suggested_end**, **selection_reason**, **candidate_count**, **selected_metric**, **baseline_metric**, and **selection_locked**.
+Fixed forecasts describe future demand at a supplied time; flexible forecasts additionally choose a suggested start time. Predbat never starts the appliance itself - use **suggested_start** in your automation.
 
-Use `enabled: false` in `apps.yaml` to keep static load injection profiles visible but inactive. An automation turns one on by sending an API forecast with the same name that includes `enabled=true` (for example `heating?enabled=true`); a command without it keeps the profile disabled.
+While a one-shot forecast is active, Predbat preserves hidden request and selected-window metadata in the stored selector option so the schedule survives Home Assistant or Predbat restarts. Sending the same command again while it is still active does not reset the frozen request time or move a locked/running forecast. Sending a flexible request with a different deadline, duration or energy before its run starts keeps the frozen request time, but works out the deadline and suggested start again. To force a fresh schedule, press the forecast delete button first and then send the request again.
+
+If the appliance can run at any time before a deadline, send `mode=flexible`. For flexible loads, `start_time` is the earliest allowed start and `end_time` means done by. Predbat chooses the best block using the full prediction metric, so the selection considers solar, battery state, import/export rates, losses, and the current plan rather than just the import rate:
+
+```yaml
+action: select.select_option
+target:
+  entity_id: select.predbat_load_forecast_delta_api
+data:
+  option: "dishwasher?enabled=true&mode=flexible&start_time=22:00&end_time=07:00&duration=2.0&energy=1.2"
+```
+
+To allow the dishwasher to start any time from now but be done by 07:00, omit `start_time`:
+
+```yaml
+action: select.select_option
+target:
+  entity_id: select.predbat_load_forecast_delta_api
+data:
+  option: "dishwasher?enabled=true&mode=flexible&end_time=07:00&duration=2.0&energy=1.2"
+```
+
+For one-shot forecasts created through **select.predbat_load_forecast_delta_api**, an omitted `start_time` is frozen to the current Predbat plan slot when the command is received. This prevents the published `requested_start` moving forward on later replans. If the forecast is still active, sending the same command again preserves that frozen request time and any selected or locked window. A request whose duration does not fit between `start_time` and `end_time` is refused, with a warning in the log. Delete the active forecast first if you need a fresh request time. An omitted `end_time` uses the forecast horizon at receipt, without dropping an explicit earliest `start_time` or extending the deadline on later updates. An unselected static YAML load with no `start_time` instead uses the current plan slot. Its selected window is retained across updates while Predbat keeps running, but unlike one-shot API metadata it is not restored after a Predbat restart.
+
+For a one-shot flexible API request, the deadline bounds the **first** suggested run; it is not an automatic retry period. When `suggested_start` is reached, Predbat locks and consumes the request, assumes the automation started the appliance, and removes the request at that selected run's end. If the appliance fails to start, press its delete button and send the request again. Automatic retries would need an explicit appliance-start confirmation so a successful run is not modelled or triggered twice.
+
+A typical dishwasher automation can therefore send a one-shot flexible request when the dishwasher is ready:
+
+```yaml
+action: select.select_option
+target:
+  entity_id: select.predbat_load_forecast_delta_api
+data:
+  option: "dishwasher?enabled=true&mode=flexible&end_time=07:00&duration=5&energy=0.7"
+```
+
+Use **suggested_start** from **binary_sensor.predbat_load_forecast_delta_dishwasher** to trigger the appliance start automation. Use **button.predbat_load_forecast_delta_dishwasher_delete** if you need to cancel the one-shot request before it expires.
+
+### Example dishwasher scheduling automations
+
+The following example uses two Home Assistant automations:
+
+- Request a Predbat flexible load schedule when the dishwasher is ready.
+- Start the dishwasher when Predbat reaches the published **suggested_start**.
+
+Replace the switch, sensor, device ID, program, and option names with the entities and values for your dishwasher.
+
+```yaml
+alias: Dishwasher - Request Predbat Schedule
+description: Request cheapest dishwasher run window from Predbat
+triggers:
+  - trigger: state
+    entity_id: switch.dishwasher_power
+    to: "on"
+conditions: []
+actions:
+  - delay:
+      seconds: 300
+  - condition: state
+    entity_id: sensor.dishwasher_operation_state
+    state: ready
+  - wait_template: |
+      {{ is_state('sensor.dishwasher_door', 'closed') }}
+    timeout: "00:01:00"
+    continue_on_timeout: false
+  - action: select.select_option
+    target:
+      entity_id: select.predbat_load_forecast_delta_api
+    data:
+      option: >-
+        dishwasher?enabled=true&mode=flexible&end_time=07:00&duration=5&energy=0.7
+mode: single
+```
+
+The next automation checks every 5 minutes and starts the dishwasher once the current time reaches Predbat's **suggested_start**.
+
+```yaml
+alias: Dishwasher - Start On Predbat Schedule
+description: Start dishwasher at Predbat suggested start time
+triggers:
+  - trigger: time_pattern
+    minutes: /5
+conditions:
+  - condition: template
+    value_template: |
+      {{
+        state_attr(
+          'binary_sensor.predbat_load_forecast_delta_dishwasher',
+          'suggested_start'
+        ) is not none
+      }}
+  - condition: template
+    value_template: |
+      {% set start = state_attr(
+        'binary_sensor.predbat_load_forecast_delta_dishwasher',
+        'suggested_start'
+      ) %}
+      {% if start %}
+        {{ now().timestamp() >= as_timestamp(start) }}
+      {% else %}
+        false
+      {% endif %}
+actions:
+  - if:
+      - condition: state
+        entity_id: switch.dishwasher_power
+        state: "off"
+    then:
+      - action: switch.turn_on
+        target:
+          entity_id: switch.dishwasher_power
+        data: {}
+      - delay:
+          seconds: 20
+  - condition: state
+    entity_id: sensor.dishwasher_operation_state
+    state: ready
+  - condition: state
+    entity_id: sensor.dishwasher_door
+    state: closed
+  - choose:
+      - conditions:
+          - condition: time
+            after: "22:00:00"
+            before: "06:00:00"
+        sequence:
+          - action: home_connect.set_program_and_options
+            data:
+              device_id: YOUR_DISHWASHER_DEVICE_ID
+              affects_to: active_program
+              program: dishcare_dishwasher_program_eco_50
+              dishcare_dishwasher_option_silence_on_demand: true
+    default:
+      - action: home_connect.set_program_and_options
+        data:
+          device_id: YOUR_DISHWASHER_DEVICE_ID
+          affects_to: active_program
+          program: dishcare_dishwasher_program_eco_50
+mode: single
+```
+
+You can add appliance-specific options, such as quiet or night mode, inside the Home Connect action if your appliance supports them.
+
+Use `enabled: false` in `apps.yaml` to keep static load injection profiles visible but inactive. An automation turns one on by sending an API forecast with the same name that includes `enabled=true` (for example `heating?enabled=true`); a command without it keeps the profile disabled. Sending `mode=fixed` for a flexible profile runs it for its `duration` from `start_time`; the profile's done-by `end_time` is not used.
 
 A command removed with square brackets, for example `[heating?start_time=17:00&duration=2&energy=2]`, is matched by name, so it does not need to repeat the arguments exactly.
 
