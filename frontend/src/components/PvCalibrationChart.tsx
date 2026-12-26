@@ -85,7 +85,7 @@ function EvidenceChart({ lines, axis, label }: { lines: EvidenceLine[]; axis: 't
   }, [lines, axis, themeRevision])
 
   return <>
-    <div className="battery-chart-legend" aria-label="Chart series">
+    <div className="battery-chart-legend" role="group" aria-label="Chart series">
       {lines.filter((line) => line.points.length > 0).map(({ label, colour, kind }) => (
         <span className={`battery-chart-legend-item power-chart-legend-item ${kind === 'line' || kind === 'dotted' ? 'is-line' : ''} ${kind === 'hollow' ? 'is-hollow' : ''} ${kind === 'dotted' ? 'is-dotted' : ''}`} key={label}>
           <span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': colour } as React.CSSProperties} aria-hidden="true" />{label}
@@ -118,7 +118,7 @@ export default function PvCalibrationChart({ data }: { data: PvCalibrationChartD
       {slots && <><h3>Half-hour slots</h3><EvidenceChart lines={slots} axis="time" label="Actual against forecast solar for every stored half hour, with the unshrunk and applied factors" /></>}
       {days && <><h3>Days</h3><EvidenceChart lines={days} axis="day" label="Actual against forecast solar for each stored day, with the unshrunk and applied day factors" /></>}
       {data.bands && data.bands.length > 0 && (
-        <div className="pv-calibration-bands">
+        <div className="pv-calibration-bands" tabIndex={0} role="region" aria-label="Calibration bands">
           <table>
             <thead><tr>{['Time', 'Forecast kWh', 'Actual kWh', 'Unshrunk', 'Applied', 'Points'].map((heading) => <th scope="col" key={heading}>{heading}</th>)}</tr></thead>
             <tbody>

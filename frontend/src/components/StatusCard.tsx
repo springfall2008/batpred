@@ -195,14 +195,14 @@ function StatusCard({
             <span className="status-control-description">{active ? 'Calculating' : 'Idle'}</span>
           </div>
 
-          <label className="toggle-switch">
+          <label className="switch-label">
             <input
               type="checkbox"
+              className="switch"
               aria-label="Predbat Active"
               checked={active}
               onChange={(event) => onActiveChange(event.target.checked)}
             />
-            <span className="toggle-slider" />
           </label>
         </div>
 
@@ -214,14 +214,14 @@ function StatusCard({
             <span className="status-control-description">{readOnly ? 'Enabled' : 'Disabled'}</span>
           </div>
 
-          <label className="toggle-switch">
+          <label className="switch-label">
             <input
               type="checkbox"
+              className="switch"
               aria-label="Read Only"
               checked={readOnly}
               onChange={(event) => onReadOnlyChange(event.target.checked)}
             />
-            <span className="toggle-slider" />
           </label>
         </div>
 
@@ -233,14 +233,14 @@ function StatusCard({
             <span className="status-control-description">{statusNotify ? 'Enabled' : 'Disabled'}</span>
           </div>
 
-          <label className="toggle-switch">
+          <label className="switch-label">
             <input
               type="checkbox"
+              className="switch"
               aria-label="Status Notify"
               checked={statusNotify}
               onChange={(event) => onStatusNotifyChange(event.target.checked)}
             />
-            <span className="toggle-slider" />
           </label>
         </div>
       </div>

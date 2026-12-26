@@ -15,6 +15,7 @@ import {
 
 import type { PowerChartData } from '../types/charts'
 import { chartPlanOverlay } from '../utils/chartPlanOverlay'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import type { Plan } from '../types/plan'
 import { useStoredState } from '../hooks/useStoredState'
@@ -188,6 +189,7 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
         scales: {
           x: {
             type: 'linear',
+            afterBuildTicks: roundTimeTicks(plan.timezone),
             min: window.start,
             max: window.end,
             grid: { color: gridColour },
@@ -254,7 +256,7 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
           <p>{hasActual ? "Actual power since midnight, then Predbat's optimised forecast." : "Predbat's optimised forecast for generation, demand and energy flow."}</p>
         </div>
 
-        <div className="battery-chart-range" aria-label="Forecast range">
+        <div className="battery-chart-range" role="group" aria-label="Forecast range">
           {[12, 24, 48].map((hours) => (
             <button
               type="button"
@@ -276,7 +278,7 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
         <div><span>Peak grid export</span><strong>{formatPower(gridPeaks.export)}</strong><small>Forecast</small></div>
       </div>
 
-      <div className="battery-chart-legend" aria-label="Chart series">
+      <div className="battery-chart-legend" role="group" aria-label="Chart series">
         {visibleItems.map((item) => <PowerLegendItem item={item} key={item.key} />)}
       </div>
 
@@ -284,7 +286,7 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
         <canvas ref={canvasRef} role="img" aria-label={`${hasActual ? 'Actual and predicted' : 'Predicted'} solar, home, battery and grid power`} />
       </div>
 
-      <div className="battery-chart-band-key" aria-label="Plan action shading">
+      <div className="battery-chart-band-key" role="group" aria-label="Plan action shading">
         <PowerLegendItem
           square
           item={{

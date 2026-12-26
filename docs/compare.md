@@ -171,6 +171,10 @@ Because the conversion folds several characters into one underscore, two differe
 both become **predbat.compare_tariff_igo_prime**. Only the first of them is published, and a warning naming both IDs is written to the Predbat log;
 rename one of them so each tariff gets its own sensor and its own history.
 
+If a tariff can't be set up, for example because of a mistake in its `rates_import` or because its rates can't be fetched, the comparison carries on with the other tariffs.
+The failed tariff's sensor reads `unknown` and the Compare tab shows no figures for it, although its earlier history is kept, until a later comparison of it works.
+The reason is shown in **predbat.status** and in the Predbat log.
+
 You can create charts from these sensors to show how the different tariffs compare on a daily basis.
 
 The day-by-day history on the Compare tab is read back from Home Assistant's recorded history of these sensors, so they must be kept by the recorder.
@@ -189,6 +193,9 @@ The file holds a single `comparisons:` dictionary keyed by the tariff ID from `c
 scenario - the predicted `cost`, `metric`, `import_kwh`, `export_kwh`, the ending `soc`, the `date` it was computed, the `entity_id` it was
 published to, and the rendered `html` of that tariff's plan. The starting SoC (`soc_start`) is also kept so a repeated comparison on the same day
 starts from the same point, and yesterday's ending SoC carries into today.
+
+If a tariff could not be set up, its entry keeps only its name, its `entity_id` and `best` set to false. Its old figures are dropped so that they are not compared with today's costs,
+and its next comparison starts from your battery's actual SoC at midnight, as it does for a new tariff.
 
 You do not need to edit this file, and nothing is lost by deleting it - the next comparison run simply recreates it, though the Compare page will
 be empty until then. Predbat discards stored results whose tariff ID is no longer listed in `compare_list`, so when you rename or remove a tariff in

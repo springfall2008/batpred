@@ -53,36 +53,6 @@
   gap: 0.5rem;
 }
 
-.log-page-actions button,
-.log-page-actions a,
-.log-filter button {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0.45rem 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  background: var(--color-surface);
-  color: var(--color-text);
-  font: inherit;
-  font-size: 0.78rem;
-  font-weight: 700;
-  text-decoration: none;
-  cursor: pointer;
-}
-
-.log-page-actions button:hover,
-.log-page-actions a:hover,
-.log-filter button:hover,
-.log-filter button.is-active {
-  border-color: var(--color-current);
-  color: var(--color-current);
-}
-
-.log-filter button.is-active {
-  background: color-mix(in srgb, var(--color-current) 8%, var(--color-surface));
-}
-
 .log-page-toolbar {
   flex-wrap: wrap;
   padding: 0.7rem;
@@ -116,8 +86,8 @@
   overflow: auto;
   border: 1px solid var(--color-border);
   border-radius: 10px;
-  background: #0d1117;
-  color: #d1d5db;
+  background: var(--color-console-bg);
+  color: var(--color-console-text);
   font: 0.74rem/1.55 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
@@ -134,12 +104,12 @@
 }
 
 .log-line-number {
-  color: #64748b;
+  color: var(--color-console-muted);
   user-select: none;
 }
 
 .log-line time {
-  color: #94a3b8;
+  color: var(--color-console-muted);
   text-wrap: nowrap;
 }
 
@@ -148,15 +118,15 @@
 }
 
 .log-line.is-error .log-line-message {
-  color: #fca5a5;
+  color: var(--color-console-error);
 }
 
 .log-line.is-warning .log-line-message {
-  color: #fcd34d;
+  color: var(--color-console-warning);
 }
 
 .log-line.is-info .log-line-message {
-  color: #86efac;
+  color: var(--color-console-success);
 }
 
 .log-page-error,
@@ -168,12 +138,12 @@
   border: 1px solid var(--color-danger);
   border-radius: 8px;
   background: var(--color-surface);
-  color: var(--color-danger);
+  color: var(--color-danger-text);
   font-size: 0.8rem;
 }
 
 .log-page-empty {
-  color: #94a3b8;
+  color: var(--color-console-muted);
 }
 
 @media (max-width: 700px) {

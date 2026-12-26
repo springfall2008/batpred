@@ -4,13 +4,11 @@
 .compare-page-header h1, .compare-page-header p, .compare-charts h2, .compare-charts p { margin: 0; }
 .compare-page-header h1 { color: var(--color-text); font-size: 1.5rem; }
 .compare-page-header p, .compare-charts p { margin-top: .2rem; color: var(--color-text-muted); font-size: .8rem; }
-.compare-page-header button { display: inline-flex; align-items: center; gap: .45rem; padding: .55rem .8rem; border: 0; border-radius: 8px; background: var(--color-current); color: var(--color-semantic-contrast); font: inherit; font-size: .75rem; font-weight: 700; cursor: pointer; }
-.compare-page-header button:disabled { opacity: .55; cursor: wait; }
 .compare-message { padding: 1rem; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface); color: var(--color-text-secondary); font-size: .82rem; }
 .compare-message.is-warning { border-color: var(--color-warning); }
 .compare-message p { margin: .3rem 0 0; }
 .compare-message ul { margin: .3rem 0 0; padding-left: 1.2rem; }
-.compare-message.is-error { border-color: var(--color-danger); color: var(--color-danger); }
+.compare-message.is-error { border-color: var(--color-danger); color: var(--color-danger-text); }
 .compare-table-card, .compare-charts article, .compare-plans details { border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface); box-shadow: var(--shadow-card); }
 .compare-table-scroll { overflow-x: auto; }
 
@@ -30,7 +28,7 @@
 .compare-table-card th, .compare-table-card td { padding: .7rem .75rem; border-bottom: 1px solid var(--color-border); text-align: right; }
 .compare-table-card thead th { color: var(--color-text-muted); font-size: 0.75rem; text-transform: none; }
 .compare-table-card tr:last-child > * { border-bottom: 0; }
-.compare-table-card tbody th { text-align: left; }
+.compare-table-card th:first-child { text-align: left; }
 .compare-table-card tbody th a { color: var(--color-text); text-decoration: none; }
 .compare-table-card tbody th small { font-size: .75rem; display: block; margin-top: .15rem; color: var(--color-text-muted); font-weight: 400; }
 .compare-table-card tr.is-best { background: color-mix(in srgb, var(--color-success) 7%, transparent); }
@@ -40,7 +38,12 @@
 .compare-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 .compare-charts article { min-width: 0; padding: 1rem; }
 .compare-charts h2 { color: var(--color-text); font-size: .95rem; }
-.compare-chart { height: 20rem; margin-top: .8rem; }
+.compare-chart { height: 20rem; margin-top: .4rem; }
+.compare-chart-legend { gap: .15rem 1rem; padding: .6rem 0 0; }
+.compare-chart-legend button { min-height: 28px; padding: 0 .25rem; border: 0; background: none; cursor: pointer; }
+.compare-chart-legend button[aria-pressed='false'] { text-decoration: line-through; }
+.compare-chart-legend button[aria-pressed='false'] .battery-chart-legend-marker { opacity: .3; }
+@media (pointer: coarse) { .compare-chart-legend button { min-height: 32px; } }
 .compare-plans { display: grid; gap: .75rem; }
 .compare-plans details { min-width: 0; overflow: hidden; }
 .compare-plans summary { display: flex; align-items: center; gap: .5rem; padding: .9rem 1rem; color: var(--color-text); font-size: .85rem; font-weight: 700; cursor: pointer; }
