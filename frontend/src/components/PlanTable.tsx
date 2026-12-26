@@ -1779,7 +1779,7 @@ export default function PlanTable({
               {showHeatPump && (
                 <th>
                   <ColumnHeading
-                    label="Heat pump"
+                    label="Heat Pump"
                     help="The heat pump forecast for this plan slot, already included in Load, in kWh. In brackets when the forecast is read-only, so not included."
                   />
                 </th>

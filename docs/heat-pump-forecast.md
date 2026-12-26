@@ -151,7 +151,7 @@ When you turn read-only mode off (or back on), ML load prediction discards its s
 This doesn't happen if the same heat pump sensor was already being taken out through `load_exclude_energy` or `car_charging_energy`.
 
 In the plan, this forecast is part of the **Load kWh** column. It isn't in the debug column **XLoad kWh**, which with ML load prediction shows its forecast for the rest of the house.
-With **switch.predbat_plan_debug** on, the plan in the web interface also has a **Heat pump kWh** column showing this forecast on its own. It is in brackets in read-only mode, as it is then not part of **Load kWh**.
+With **switch.predbat_plan_debug** on, the plan in the web interface also has a **Heat Pump kWh** column showing this forecast on its own. It is in brackets in read-only mode, as it is then not part of **Load kWh**.
 
 The heat pump forecast is added on top of the plan's load in the same way as [additional house loads](apps-yaml-forecasts.md#additional-house-load-forecast), after `load_scaling` and the in-day adjustment, so the rest of the house running high or low doesn't scale the heat pump's forecast.
 

@@ -7563,7 +7563,7 @@ def get_plan_renderer_js():
                 html += th('xload', 'XLoad kWh');
             }
             if (showHeatPump) {
-                html += th('heatpump', 'Heat pump kWh');
+                html += th('heatpump', 'Heat Pump kWh');
             }
             if (jsonData.num_cars > 0) {
                 html += th('car', 'Car kWh');

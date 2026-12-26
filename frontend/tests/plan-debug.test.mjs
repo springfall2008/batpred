@@ -887,7 +887,7 @@ test('heat pump forecast has its own debug column, in brackets while it is read-
     totals: { ...plan.totals, heat_pump_load: 3.1 }
   }
   const applied = renderPlanTable(true, heatPumpPlan)
-  assert.match(applied, /Heat pump/)
+  assert.match(applied, /Heat Pump/)
   assert.match(applied, />0\.27</)
   assert.match(applied, />3\.10</)
 
@@ -895,6 +895,6 @@ test('heat pump forecast has its own debug column, in brackets while it is read-
   assert.match(readOnly, />\(0\.27\)</)
   assert.match(readOnly, />\(3\.10\)</)
 
-  assert.doesNotMatch(renderPlanTable(false, heatPumpPlan), /Heat pump/)
-  assert.doesNotMatch(renderPlanTable(true), /Heat pump/)
+  assert.doesNotMatch(renderPlanTable(false, heatPumpPlan), /Heat Pump/)
+  assert.doesNotMatch(renderPlanTable(true), /Heat Pump/)
 })

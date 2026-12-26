@@ -598,7 +598,7 @@ PLAN_COLUMNS = (
     ("Load kWh (10%)", "load_forecast", "load_forecast10", "house consumption in this slot; bracketed is the 10% (pessimistic) forecast"),
     ("Clip kWh", "clipped", None, "solar lost to inverter clipping in this slot"),
     ("XLoad kWh", "extra_load", None, "additional forecast load in this slot, such as a scheduled appliance"),
-    ("Heat pump kWh", "heat_pump_load", None, "forecast heat pump energy in this slot, already part of Load unless the plan's heat_pump_in_load is false (read-only)"),
+    ("Heat Pump kWh", "heat_pump_load", None, "forecast heat pump energy in this slot, already part of Load unless the plan's heat_pump_in_load is false (read-only)"),
     ("Car kWh", "car_charging", None, "energy delivered to the car in this slot"),
     ("iBoost kWh", "iboost", "iboost_change", "energy diverted to iBoost, cumulative; bracketed is this slot alone"),
     ("SoC % (chg kWh)", "soc_percent", "soc_change", "battery charge at the end of the slot; bracketed is the change across it"),
