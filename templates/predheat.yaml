@@ -16,7 +16,7 @@ predbat:
     days_previous:
       - 7
 
-    # Gas or heatpump mode ('gas' or 'pump')
+    # Gas boiler, heat pump or electric boiler mode ('gas', 'pump' or 'electric')
     mode: gas
 
     # External temperature sensor
@@ -72,12 +72,12 @@ predbat:
     # Add up radiator volume + any pipework or expansion vessel
     heat_volume: 75
 
-    # Heating max power in Watts
+    # Heating max and min power (heat output) in Watts. For an electric boiler use its own rating, such as 9000 and 0
     heat_max_power: 30000
     heat_min_power: 7000
 
     # Maximum COP; in heat-pump mode scaled by outdoor temperature using heat_pump_efficiency
-    # put 1.0 for condensing gas boilers, or around 4.0 for heat pumps
+    # put 1.0 for condensing gas boilers and electric boilers, or around 4.0 for heat pumps
     heating_cop: 1.0
 
     # Current flow temperature setting

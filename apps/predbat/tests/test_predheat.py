@@ -399,6 +399,121 @@ def test_predheat_pr5767_regressions(my_predbat):
     return failed
 
 
+def _constant_heating_energy(my_predbat, mode, external_temp, heat_cop=1.0, flat_efficiency=False):
+    """Heating energy in kWh that run_simulation() forecasts for a steady 20 °C target at one outside temperature."""
+    predheat = _make_simulation(my_predbat, [(0, SIM_MINUTES, 20.0)], smart_thermostat=False)
+    predheat.mode = mode
+    predheat.external_temperature = {0: external_temp}
+    predheat.flow_temp = 55.0
+    predheat.flow_difference_target = 20.0
+    predheat.heat_max_power = 9000
+    predheat.heat_min_power = 0
+    predheat.heat_cop = heat_cop
+    if flat_efficiency:
+        predheat.heat_pump_efficiency = {key: 1.0 for key in predheat.heat_pump_efficiency}
+        predheat.heat_pump_efficiency_max = 1.0
+    predheat.run_simulation(BASE_TEMP, False)
+    return predheat.published["predheat.heat_energy"]["external"][-1]["energy"]
+
+
+def _update_with_config(my_predbat, config, import_rate=30.0, gas_rate=6.0):
+    """Run the real update_pred() on a Predheat config, at 5 °C outside and constant rates, capturing what it publishes, logs and reports."""
+    my_predbat.args["predheat"] = dict(config, forecast_days=2, days_previous=[7])
+    minutes = range(0, 4 * 24 * 60)
+    my_predbat.rate_import = {minute: import_rate for minute in minutes}
+    my_predbat.rate_gas = {minute: gas_rate for minute in minutes}
+    predheat = PredHeat(my_predbat)
+    predheat.reset()
+    predheat.logged = []
+    predheat.statuses = []
+    predheat.published = {}
+    predheat.log = predheat.logged.append
+    predheat.record_status = lambda message, **kwargs: predheat.statuses.append((message, kwargs))
+    predheat.set_state = lambda entity_id, state=None, attributes=None: predheat.published.__setitem__(entity_id, (state, attributes or {}))
+    histories = {
+        "external_temperature": ({0: 5.0}, 7),
+        "internal_temperature": ({0: 18.0}, 7),
+        "target_temperature": ({index: 20.0 for index in range(0, 8 * 24 * 60)}, 7),
+        "heating_energy": ({}, 0),
+    }
+    predheat.minute_data_entity = lambda now, key, **kwargs: histories[key]
+    predheat.get_weather_data = lambda now: setattr(predheat, "temperatures", {})
+    predheat.update_pred(scheduled=False)
+    return predheat
+
+
+def test_predheat_electric_mode(my_predbat):
+    """An electric boiler turns each kWh of electricity into heat at a fixed efficiency, costed at the import rate."""
+    failed = False
+
+    print("Test: electric mode does not follow the heat pump or gas efficiency curves")
+    for external_temp in (-10.0, 0.0, 10.0):
+        electric = _constant_heating_energy(my_predbat, "electric", external_temp)
+        resistance = _constant_heating_energy(my_predbat, "pump", external_temp, flat_efficiency=True)
+        if electric <= 0 or electric != resistance:
+            print("  ERROR: at {} °C electric mode forecast {} kWh, expected {} kWh".format(external_temp, electric, resistance))
+            failed = True
+    electric = _constant_heating_energy(my_predbat, "electric", 0.0)
+    pump = _constant_heating_energy(my_predbat, "pump", 0.0)
+    if abs(pump / electric - 4.3 / 2.9) > 0.01:
+        print("  ERROR: pump mode at 0 °C should still be scaled by its efficiency curve, got {} kWh against {} kWh".format(pump, electric))
+        failed = True
+
+    print("Test: electric mode divides the heat output by heating_cop")
+    lossy = _constant_heating_energy(my_predbat, "electric", 0.0, heat_cop=0.8)
+    if abs(lossy * 0.8 - electric) > 0.05:
+        print("  ERROR: at COP 0.8 electric mode forecast {} kWh, expected {} kWh".format(lossy, electric / 0.8))
+        failed = True
+
+    print("Test: each mode is costed at the rate of its own fuel")
+    for mode, rate in [("electric", 30.0), ("pump", 30.0), ("gas", 6.0)]:
+        predheat = _update_with_config(my_predbat, {"mode": mode})
+        # Read from the two series at the same time, as the state of the cost sensor runs one step past them
+        stamp, energy = list(predheat.published["predheat.heat_energy"][1]["results"].items())[-1]
+        cost = predheat.published["predheat.cost"][1]["results"][stamp]
+        if energy <= 0 or abs(cost - energy * rate) > 0.01 * rate:
+            print("  ERROR: {} mode costed {} kWh at {} p, expected {} p/kWh".format(mode, energy, cost, rate))
+            failed = True
+
+    print("Test: defaults suit the heat source, and those of gas and pump are unchanged")
+    for config, expected in [
+        ({"mode": "electric"}, ("electric", 1.0, 20.0, 9000, 0)),
+        ({"mode": "gas"}, ("gas", 0.9, 20.0, 30000, 7000)),
+        ({"mode": "pump"}, ("pump", 0.9, 5, 30000, 7000)),
+        ({}, ("pump", 0.9, 5, 30000, 7000)),
+        ({"mode": "electric", "heating_cop": 0.97, "flow_difference_target": 10, "heat_max_power": 12000, "heat_min_power": 3000}, ("electric", 0.97, 10, 12000, 3000)),
+    ]:
+        predheat = _update_with_config(my_predbat, config)
+        got = (predheat.mode, predheat.heat_cop, predheat.flow_difference_target, predheat.heat_max_power, predheat.heat_min_power)
+        if got != expected or predheat.statuses:
+            print("  ERROR: config {} gave {} with statuses {}, expected {}".format(config, got, predheat.statuses, expected))
+            failed = True
+
+    print("Test: the mode is read whatever its case, and an unknown one is reported")
+    for mode, expected, warned in [("Electric", "electric", False), (" GAS ", "gas", False), ("Pump", "pump", False), ("oil", "pump", True), (None, "pump", True)]:
+        predheat = _update_with_config(my_predbat, {"mode": mode})
+        warnings = [line for line in predheat.logged if line.startswith("Warn:") and "mode" in line]
+        reported = [status for status, kwargs in predheat.statuses if kwargs.get("had_errors")]
+        if predheat.mode != expected or bool(warnings) != warned or bool(reported) != warned:
+            print("  ERROR: mode {!r} gave {}, warnings {} and statuses {}".format(mode, predheat.mode, warnings, predheat.statuses))
+            failed = True
+
+    print("Test: electric mode limits heating_cop to 1.0, pump mode does not")
+    for config, expected, warned in [
+        ({"mode": "electric", "heating_cop": 4.0}, 1.0, True),
+        ({"mode": "electric", "heat_cop": 3.0}, 1.0, True),
+        ({"mode": "electric", "heating_cop": 1.0}, 1.0, False),
+        ({"mode": "pump", "heating_cop": 4.0}, 4.0, False),
+    ]:
+        predheat = _update_with_config(my_predbat, config)
+        warnings = [line for line in predheat.logged if line.startswith("Warn:") and "heating_cop" in line]
+        if predheat.heat_cop != expected or bool(warnings) != warned:
+            print("  ERROR: config {} gave COP {} with warnings {}, expected {}".format(config, predheat.heat_cop, warnings, expected))
+            failed = True
+
+    return failed
+
+
 def test_predheat_volume_temp(my_predbat):
     """Check sensor, numeric and fallback volume temperature initialisation."""
     failed = False

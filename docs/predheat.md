@@ -1,6 +1,6 @@
 # Predheat
 
-Predheat attempts to model water-based central heating systems based on a boiler or a heat pump.
+Predheat attempts to model water-based central heating systems based on a gas boiler, an electric boiler or a heat pump.
 
 Further details can be found in the [Predheat YouTube video](https://youtu.be/_-KIQen67zI)
 
@@ -81,7 +81,13 @@ Temperatures you type in as numbers (**flow_temp**, **volume_temp**,
 The temperatures Predheat publishes (predheat.internal_temp and so on) are in the unit of your internal temperature sensor, or Home Assistant's if it has none.
 If they change to °F after an update, Home Assistant may report a one-off change of unit for their long-term statistics, which you can fix in Developer Tools > Statistics.
 
-Set the mode (**mode**) to 'gas' or 'pump' depending on if you have a gas boiler or heat pump.
+Set the mode (**mode**) to match what heats your water:
+
+- `gas` - a gas boiler. Its efficiency follows the water temperature (**gas_efficiency**) and its cost uses your gas rates.
+- `pump` - a heat pump, which is the default. Its COP follows the outdoor temperature (**heat_pump_efficiency**) and its cost uses your electricity import rates.
+- `electric` - an electric boiler, which heats the water with an element. Its efficiency is the same at any temperature and its cost uses your electricity import rates. See [Electric boilers](#electric-boilers).
+
+Any other value is modelled as `pump`, with a warning in the Predbat log and status.
 
 Set the external temperature sensor (**external_temperature**) either to a real sensor or create one from the open weather map by adding this sensor to your `configuration.yaml` file for HA:
 
@@ -134,12 +140,13 @@ Add up all the BTUs and divide by 3.41 to gain the heat output in Watts and set 
 Add up all the litres of water, add in some extra for the piping and an expansion vessel if present (e.g. 5-10 litres) and set **heat_volume** accordingly.
 
 Set **heat_min_power** and **heat_max_power** to the minimum and maximum **thermal output** of the boiler or heat pump in watts, not electrical input. For example, a heat pump delivering 7 kW of heat at COP 4 consumes approximately 1.75 kW of electricity.
+When they are not set, the defaults are 7000 and 30000 watts, or 0 and 9000 watts in `electric` mode.
 
 Set **hysteresis** (default 0.5°C) to the amount below target at which the model turns heating **on**. Set **hysteresis_off** (default 0.1°C) to the amount above target at which heating turns **off**.
 
-Set **heating_cop** to the maximum COP used by the model (existing configurations using **heat_cop** are still supported). For a gas boiler, use 1.0; gas efficiency is adjusted separately. For a heat pump, use an appropriate best-case COP for your installation. Predheat scales this using **heat_pump_efficiency** according to outdoor temperature. The code default is 0.9 when neither key is set, so heat-pump users should set this explicitly.
+Set **heating_cop** to the maximum COP used by the model (existing configurations using **heat_cop** are still supported). For a gas boiler, use 1.0; gas efficiency is adjusted separately. For a heat pump, use an appropriate best-case COP for your installation. Predheat scales this using **heat_pump_efficiency** according to outdoor temperature. The code default is 0.9 when neither key is set, so heat-pump users should set this explicitly. For an electric boiler, leave it unset to use 1.0; a higher value is treated as 1.0, with a warning in the Predbat log.
 
-Set **flow_temp** To the target flow temperature of your system, either via a sensor or as a fixed value. E.g. gas boilers are often set to say 60 or 70 degrees while heat pumps are much lower e.g. 30 or 40.
+Set **flow_temp** To the target flow temperature of your system, either via a sensor or as a fixed value. E.g. gas and electric boilers are often set to say 60 or 70 degrees while heat pumps are much lower e.g. 30 or 40.
 
 Set **flow_difference_target** to the difference between the target flow temperature and Predheat's modelled heating-water temperature (`volume_temp`) at which the model reaches full heating power. This is **not** the measured flow-minus-return temperature difference. A boiler might use approximately 40°C, while a heat pump generally needs a smaller value.
 
@@ -233,6 +240,25 @@ Predheat will fill in the gaps between the points provided.
 
 IMPORTANT: The weather compensation curve must have a low value of -20 degrees C and a high value of 20 degrees C. You can have whatever other points you want between the upper and lower bounds and Predheat will fill in the gaps, but if you don't have -20 and 20 Predheat will error when it tries to calculate the weather-adjusted flow temperature.
 
+### Electric boilers
+
+An electric boiler turns each kWh of electricity into about 1 kWh of heat whatever the weather, so use `mode: electric` rather than `pump`, which would raise its predicted energy use in cold weather:
+
+```yaml
+  predheat:
+    mode: electric
+    # Most heat the boiler can deliver, in watts
+    heat_max_power: 9000
+    heat_min_power: 0
+    flow_temp: 60
+```
+
+Set **heat_max_power** to your own boiler's rating, along with the rest of the [configuration](#configuration-guide) for your home.
+
+Predheat predicts what the boiler will use and cost, so that Predbat can plan your battery around it. It does not switch the boiler on or off or choose when it runs.
+
+To include the prediction in your battery plan, [link Predheat to Predbat](#link-predheat-to-predbat), and if **load_today** includes the boiler, also [exclude it](#exclude-electric-boiler-load) so that it isn't counted twice.
+
 ### Link Predheat to Predbat
 
 Add a **load_forecast** entry in `apps.yaml` to configure Predbat to use the [Predheat load forecast](apps-yaml-forecasts.md#load-forecast):
@@ -252,3 +278,15 @@ To resolve this you need to use **load_exclude_energy** to [exclude heat pump lo
   load_exclude_energy:
     heat_pump: sensor.ashp_energy_today
 ```
+
+### Exclude electric boiler load
+
+The same applies to an electric boiler. If your **load_today** sensor already contains it, exclude its energy in the same way:
+
+```yaml
+  load_exclude_energy:
+    electric_boiler: sensor.electric_boiler_energy_today
+```
+
+Predheat only models space heating. If the boiler also heats your hot water and one sensor measures both, excluding it takes the hot water out of the load forecast too, and Predheat does not add it back.
+Use a sensor that measures only the space heating if you have one.

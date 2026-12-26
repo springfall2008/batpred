@@ -375,8 +375,8 @@ def build_apps_json_schema():
             "properties": {
                 "mode": {
                     "type": "string",
-                    "enum": ["gas", "pump"],
-                    "description": "Heating-system type modelled by PredHeat. Pump mode also enables the Overview heat-pump card.",
+                    "enum": ["gas", "pump", "electric"],
+                    "description": "Heating-system type modelled by PredHeat: a gas boiler, a heat pump or an electric boiler. Pump mode also enables the Overview heat-pump card.",
                 },
                 "weather": {
                     "type": "string",
