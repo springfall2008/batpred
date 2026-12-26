@@ -1613,7 +1613,13 @@ def test_web_config_save_handlers(my_predbat):
         if status != 200 or _load_scratch_apps_yaml()["pred_bat"]["days_previous"] != [2, 14]:
             print("  ERROR: a comma separated integer list should be saved as a list of integers")
             failed = True
-        for bad in ({"days_previous": ["x"]}, {"chat": "just text"}):
+        # dummy_inverter takes true for the defaults as well as a dictionary
+        for value in ("true", True):
+            status, payload = _save_component_config(web_iface, {"component_name": "task6", "changes": {"dummy_inverter": value}})
+            if status != 200 or _load_scratch_apps_yaml()["pred_bat"]["dummy_inverter"] is not True:
+                print(f"  ERROR: dummy_inverter {value!r} should be saved as true, got {status} {payload}")
+                failed = True
+        for bad in ({"days_previous": ["x"]}, {"chat": "just text"}, {"chat": "true"}, {"dummy_inverter": "just text"}):
             status, payload = _save_component_config(web_iface, {"component_name": "task6", "changes": bad})
             if status != 400 or payload.get("success") is not False:
                 print(f"  ERROR: {bad} should 400, got {status} {payload}")

@@ -8403,8 +8403,10 @@ document.addEventListener('DOMContentLoaded', function() {
                                 yaml_parser = YAML()
                                 stream = StringIO(str(new_value))
                                 converted_value = yaml_parser.load(stream)
-                        if not isinstance(converted_value, (dict, list)):
-                            raise ValueError("expected a dictionary or a list")
+                        # Some, such as dummy_inverter, also take true for the defaults
+                        takes_boolean = "boolean" in APPS_SCHEMA[config_key]["type"].split("|")
+                        if not isinstance(converted_value, (dict, list)) and not (takes_boolean and isinstance(converted_value, bool)):
+                            raise ValueError("expected a dictionary or a list" + (", or true or false" if takes_boolean else ""))
                     else:
                         # String type - always quote strings for safety
                         from ruamel.yaml.scalarstring import DoubleQuotedScalarString
