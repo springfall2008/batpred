@@ -344,8 +344,8 @@ Grep for the named symbol rather than trusting a line number.
 - Largely unverified on hardware; GH#5664–#5668 come from one live-hardware reporter, so search them first. HC-HY-SL-*-G2 is missing from `HANCHU_MODELS` and takes the fallback.
 - **"Won't write over 5000 W on a 10 kW unit"**: the planner's limits come from override, `HANCHU_MODELS`, then `ranges_for()`; the `CHG_PWR_LMT`/`DSCHG_PWR_LMT` write clamp is the cloud menu range or highest value seen held, with no apps.yaml override (GH#6044, open).
 - `CHG_PWR_LMT` limits grid charging only, so no freeze export. Floors: `CHG_BAT_SOC_LMT` ≥ 50, `DTU_AC_CHG_SOC_LMT` ≥ 20, `DSCHG_BAT_SOC_LMT` ≤ 45; a 10% hold target stops at 21%, deliberately (GH#6133).
-- One batched `iotSet` per change; overlapping writes fail with 300004. Presses are debounced (`hanchu_write_debounce`, 10 s; `hanchu_min_write_interval` 60 s), so expect two `iotSet`s a minute apart at a window start (GH#6190, open).
-- Read-only is checked where a write is queued (`_reconcile_control()`), not in `_debounced_write()` → `apply_schedule()`, so a write armed before read-only can still fire (PR #6216 review).
+- One batched `iotSet` per change; overlapping writes fail with 300004. Presses are debounced (`hanchu_write_debounce`, 10 s; `hanchu_min_write_interval` 60 s), so expect two `iotSet`s a minute apart at a window start. Under Predbat control a schedule change with nothing pending starts the debounce itself, rather than waiting for the reconcile tick (GH#6190, PR #6216).
+- Read-only is checked where a write is queued (`_reconcile_control()`) and again when `_debounced_write()` fires, unless the write button was pressed (`write_debounce_pressed`): a manual press is sent in read-only, as on AlphaESS and Sunsynk (PR #6216).
 
 ### Growatt Cloud OpenAPI (`growatt.py`, `growatt_const.py`)
 
