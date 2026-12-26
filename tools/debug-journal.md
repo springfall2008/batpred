@@ -342,6 +342,9 @@ Grep for the named symbol rather than trusting a line number.
 ### Hanchu Cloud (`hanchu.py`, `hanchu_const.py`)
 
 - Largely unverified on hardware; GH#5664–#5668 come from one live-hardware reporter, so search them first. HC-HY-SL-*-G2 is missing from `HANCHU_MODELS` and takes the fallback.
+- Battery health (SoH and full-charge capacity) is available only through `/gateway/platform/` `bmsInfo/queryAllList` and `bmsInfo/queryBatteryDataDivisions`. These endpoints require an AES-encrypted body; plain JSON returns HTTP 403 code 433. `bmsDesignCap` is the design capacity. Use `hanchu.py --battery-health` to inspect it (PR #5715, verified live 2026-10-24).
+- The battery endpoints return 403 "Permission Denied" until the account signs into the Hanchu web portal once. That sign-in unlocks them for later API calls (PR #5715).
+- `station/detail` returns code 100 "This API has been deprecated." Supply `--battery-serial` to name packs instead (PR #5715).
 - **"Won't write over 5000 W on a 10 kW unit"**: the planner's limits come from override, `HANCHU_MODELS`, then `ranges_for()`; the `CHG_PWR_LMT`/`DSCHG_PWR_LMT` write clamp is the cloud menu range or highest value seen held, with no apps.yaml override (GH#6044, open).
 - `CHG_PWR_LMT` limits grid charging only, so no freeze export. Floors: `CHG_BAT_SOC_LMT` ≥ 50, `DTU_AC_CHG_SOC_LMT` ≥ 20, `DSCHG_BAT_SOC_LMT` ≤ 45; a 10% hold target stops at 21%, deliberately (GH#6133).
 - One batched `iotSet` per change; overlapping writes fail with 300004. Presses are debounced (`hanchu_write_debounce`, 10 s; `hanchu_min_write_interval` 60 s), so expect two `iotSet`s a minute apart at a window start (GH#6190, open).
