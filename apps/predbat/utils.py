@@ -2484,6 +2484,23 @@ def in_car_slot(minute, num_cars, car_charging_slots, slot_cap=None, slot_cap_pe
     return load_amount, rate_amount
 
 
+def yaml_time_to_string(value):
+    """
+    Turn a time read from apps.yaml back into the text the user wrote.
+
+    YAML 1.1 reads an unquoted time whose hour has no leading zero as a base 60 integer: 16:00:00 becomes
+    57600 (seconds) and 23:30 becomes 1410 (minutes), while 06:00:00 stays a string. The two forms can't
+    overlap, as HH:MM gives 60 to 1440 and HH:MM:SS gives 3600 to 86400. Any other value is returned as
+    a plain string, for the caller's own checks to reject.
+    """
+    if isinstance(value, int) and not isinstance(value, bool):
+        if 60 <= value <= 24 * 60:
+            return "{:02d}:{:02d}".format(value // 60, value % 60)
+        if 60 * 60 <= value <= 24 * 60 * 60:
+            return "{:02d}:{:02d}:{:02d}".format(value // 3600, value // 60 % 60, value % 60)
+    return str(value)
+
+
 def time_string_to_stamp(time_string):
     """
     Convert a time string to a timestamp

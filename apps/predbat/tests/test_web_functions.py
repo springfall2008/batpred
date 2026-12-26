@@ -521,6 +521,34 @@ def run_compare_empty_state_tests(my_predbat, web):
     finally:
         my_predbat.comparison = original_comparison
 
+    # -------------------------------------------------------------------------
+    print("Test: a tariff whose rates could not be fetched has no figures on either Compare page")
+
+    class _FailedComparison:
+        """Stand-in for Compare holding the entry run_all() keeps for a tariff that failed."""
+
+        def get_comparison(self, tariff_id):
+            """Return the name and entity_id only, with no cost, metric or date."""
+            return {"name": "Failed tariff", "best": False, "entity_id": "predbat.compare_tariff_failed"}
+
+    my_predbat.comparison = _FailedComparison()
+    my_predbat.args["compare_list"] = [{"id": "failed", "name": "Failed tariff"}]
+    try:
+        text = asyncio.run(web.html_compare(None)).text
+        if "Failed tariff" not in text:
+            print("  ERROR: expected the failed tariff to still be listed on the classic Compare page")
+            failed += 1
+        data = web.get_compare_data()
+        if not data["ready"]:
+            print("  ERROR: the modern Compare page should show the tariffs when they all failed, not say that no comparison has run")
+            failed += 1
+        tariff = data["tariffs"][0]
+        if [tariff[key] for key in ("true_cost", "cost", "cost10")] != [None, None, None]:
+            print(f"  ERROR: a failed tariff should have no costs, rather than 0, got {tariff}")
+            failed += 1
+    finally:
+        my_predbat.comparison = original_comparison
+
     my_predbat.args = original_args
 
     print("**** Compare empty state tests completed ****")
