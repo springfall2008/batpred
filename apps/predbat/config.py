@@ -3224,6 +3224,7 @@ APPS_SCHEMA = {
         "description": "Named Home Assistant energy entities (kWh, counting up through the day) for loads other than EV chargers, such as a heat pump or hot-water tank, removed from the house load history so the load forecast leaves them out.",
     },
     "car_charging_power": {"type": "sensor|sensor_list", "sensor_type": "float", "transient_ok": True, "description": "Live EV-charger power entity or list of entities, used to show charging power and separate EV demand from household load."},
+    "car_charging_power_invert": {"type": "boolean|boolean_list", "description": "Flips a car_charging_power sensor that reads negative while charging: one value for every charger, or a list by position."},
     "car_charging_status": {
         "type": "sensor|sensor_list",
         "sensor_type": "string",
