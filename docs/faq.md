@@ -247,10 +247,12 @@ Conversely, if you find Predbat is letting the battery exhaust too early, set pr
 
 Predbat performs a lowest-cost battery optimisation so a key part of deciding whether to charge, discharge or feed the house from the battery are the loss rates
 **input_number.predbat_battery_loss**, **input_number.predbat_battery_loss_discharge** and **input_number.predbat_inverter_loss**.
-Typical values could be 4, 4, 4 or 5, 5, 5.  It is tempting to set these inverter loss figures lower to encourage Predbat to use the battery more,
+These are entered as decimal fractions, not whole percentages: typical values could be 0.04, 0.04, 0.04 (a 4% loss each) or 0.05, 0.05, 0.05 (5% each).
+Don't enter 4 meaning 4%: Predbat reads that as a 400% loss and the plan will be badly wrong.
+It is tempting to set these inverter loss figures lower to encourage Predbat to use the battery more,
 but this should be resisted as experience from the GivEnergy community forum suggests total energy conversion losses are in the range of 10-20%.
 
-Putting these losses into context and assuming you have an AC-coupled battery and have set the losses to 4, 4 and 4;
+Putting these losses into context and assuming you have an AC-coupled battery and have set all three losses to 0.04 (4%);
 then for every kWh charged from the grid, you will only get 0.92kWh stored in the battery (4% charge + 4% inverter conversion loss)
 and similarly when that 0.92kWh is discharged to the home you will only receive 0.85kWh (0.92 x 0.92).
 
@@ -263,7 +265,7 @@ Predbat makes cost optimisation decisions so unless the current import rate is m
 If you turn [debug mode on for the Predbat plan](predbat-plan-card.md#debug-mode-for-predbat-plan) then you can see the
 effective import and export rates after losses that Predbat calculates in the Predbat plan.
 
-Predbat also uses **input_number.predbat_metric_battery_cycle** (*expert mode* setting) to apply a 'virtual cost' in pence per kWh for charging and discharging the battery.
+Predbat also uses **input_number.predbat_metric_battery_cycle** (*expert mode* setting) to apply a 'virtual cost' in currency minor unit (pence, cents, etc) per kWh for charging and discharging the battery.
 The default value is 0 (feature disabled), but it can be set to a value such as 1p to recognise the 'cost of using the battery'.
 
 So if the metric battery cycle is set to 1p, and continuing the example above, each kWh of battery charge will be costed at 22.7p (21.7p + 1p battery metric to charge),
@@ -282,8 +284,9 @@ or to encourage discharging just before import rates fall overnight.
 You may see warning messages in the Home Assistant Core log about the size of a number of Predbat entities, the message will be "State attributes for predbat.*XXXX* exceed maximum size of 16384 bytes".
 
 This is just a warning from the Home Assistant recorder, but note that Predbat entity attributes are stored in the recorder database and can take up a significant amount of space.
-The history of most of Predbat's entities isn't needed so to limit the size of the recorder database the following filters can be added to `configuration.yaml`,
-but pay attention to the [order in which inclusion and exclusion rules are applied](https://www.home-assistant.io/integrations/recorder/#configure-filter) if you have existing filters:
+The history of most of Predbat's entities isn't needed so to limit the size of the recorder database the following filters can be added to `configuration.yaml`, and note that you will need to add the entity ids for the compare tariffs configured in `apps.yaml`.
+
+Pay attention to the [order in which inclusion and exclusion rules are applied](https://www.home-assistant.io/integrations/recorder/#configure-filter) if you have existing filters:
 
 ```yaml
 recorder:
@@ -291,30 +294,40 @@ recorder:
     domains:
       - predbat
       - predheat
+    entity_globs:
+      # Exclude Octopus Integration Octoplus, Octopus rate and Predbat Kraken sensors, Predbat only needs the current record
+      - sensor.octopus_energy_*_octoplus_points
+      - sensor.octopus_energy_*_next_rate
+      - sensor.octopus_energy_*_previous_rate
+      - sensor.predbat_octopus_*
+      - sensor.predbat_kraken_*
+      - binary_sensor.predbat_kraken_*
     entities:
       - sensor.predbat_load_ml_forecast
-      - sensor.predbat_pv_tomorrow
-      - sensor.predbat_pv_forecast_raw
       - sensor.predbat_pv_d2
       - sensor.predbat_pv_d3
+      - sensor.predbat_pv_forecast_raw
+      - sensor.predbat_pv_tomorrow
       - sensor.predbat_temperature
   include:
-    entity_globs: #The history of these entities is used by Predbat's Compare tab
-      - predbat.compare_tariff_*
-    entities: #The history of these entities is used by Predbat
+    entities:
+      # The history of these entities is used by Predbat & Predheat
       - predbat.battery_power
       - predbat.car_charging_power
+      - predbat.carbon_now
       - predbat.carbon_today
       - predbat.cost_today
       - predbat.cost_today_car
+      - predbat.cost_today_import
       - predbat.cost_yesterday
       - predbat.cost_yesterday_car
       - predbat.grid_power
-      - predbat.load_ml_stats
+      - predbat.inverter_register_writes
       - predbat.load_power
       - predbat.load_energy_actual
       - predbat.load_energy_predicted
       - predbat.load_energy_adjusted
+      - predbat.load_energy_h0
       - predbat.load_inday_adjustment
       - predbat.ppkwh_today
       - predbat.ppkwh_hour
@@ -329,25 +342,38 @@ recorder:
       - predbat.status
       - predbat.savings_total_predbat
       - predbat.savings_total_pvbat
+      - predbat.savings_total_actual
+      - predbat.savings_total_soc
+      - predbat.cost_total_car
+      - predbat.carbon_total
+      - predbat.control_conflicts
+      - predbat.control_failures
+      - predbat.control_failures_total
       - predheat.external_temperature
       - predheat.heating_energy
       - predheat.internal_temperature
       - predheat.target_temperature
-
+      - sensor.predbat_load_ml_stats
+      # The history of these entities is used by Predbat's Compare tab (list the actual entity IDs from Developer Tools > States, filter "predbat.compare_tariff")
+      - predbat.compare_tariff_current
+      - predbat.compare_tariff_<name1>
+      - predbat.compare_tariff_<name2>
 ```
 
-Two things to be careful of if you adapt the example above:
+Things to be careful of if you adapt the example above:
 
 - Don't drop entries from the `include` list without checking what reads them. Predbat needs the recorded history of
 every entity listed there and quietly loses a feature for each one it can no longer read - `predbat.cost_today`, for
 instance, is what the Plan tab's *History* and *Yesterday Without Predbat* views are built from, and the Power chart's actual lines are
-read from `predbat.battery_power`, `predbat.pv_power`, `predbat.grid_power` and `predbat.load_power`. Likewise the `predbat.compare_tariff_*`
+read from `predbat.battery_power`, `predbat.pv_power`, `predbat.grid_power` and `predbat.load_power`. Likewise the `predbat.compare_tariff_<name>`
 sensors are what the [Compare tab](compare.md) builds its day-by-day history from; without them it only ever shows the latest run.
 - Don't add further Predbat sensors to the `exclude` list for the same reason. `sensor.predbat_pv_forecast_h0`,
 `sensor.predbat_pv_forecast_h0_uncalibrated` and `sensor.predbat_pv_today` are deliberately left out of it because PV
-calibration, the PV chart and the PV accuracy chart compare against their history. Adding a `sensor.*` entity to
-`exclude` and to `include` does not rescue it either - an entry under `include` only overrides the exclusion of its
-whole *domain*, which here is `predbat`, not `sensor`.
+calibration, the PV chart and the PV accuracy chart compare against their history. An entity named under `include` is
+always recorded, whether it is excluded by *domain* (here `predbat`), by `entity_globs` or by name in `exclude.entities`,
+which is how the `predbat.*` entities above are kept
+- Do not be tempted to use a `domains` or an `entity_globs` configuration on the `include` list as this will flip the whole config into allowlist mode.
+  All sensors that are not explicitly listed in the recorder configuration (e.g. inverter data) then won't match any include rule, so they're excluded, along with nearly everything else.
 
 When the serialized attributes payload for a Predbat entity state exceeds 16384 bytes, the recorder will not store any attributes for that state (only the state value itself is stored). States whose serialized attributes payload is below this limit are stored normally.
 You can suppress these warnings by adding the following to your `configuration.yaml` file:
@@ -360,6 +386,7 @@ logger:
     homeassistant.components.recorder.db_schema:
       - "State attributes for predbat.cost_yesterday exceed maximum size of 16384 bytes. This can cause database performance issues; Attributes will not be stored"
       - "State attributes for predbat.savings_yesterday_predbat exceed maximum size of 16384 bytes. This can cause database performance issues; Attributes will not be stored"
+      - "State attributes for predbat.soc_kw_best exceed maximum size of 16384 bytes. This can cause database performance issues; Attributes will not be stored"
 ```
 
 ## Error - metric_octopus_import not set correctly in apps.yaml, or no energy rates can be read

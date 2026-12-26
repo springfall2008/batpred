@@ -159,7 +159,7 @@ If the plan expects to lose solar to your inverter or export limit, a **pv forec
 The two are the same while the battery can take the solar above the limit, and the line is left out if nothing is clipped (see [Systems that clip](customisation.md#systems-that-clip))
 An actual line only appears if Home Assistant's recorder keeps that sensor's history: if you use a `recorder:` filter that excludes the `predbat` domain, include all four sensors again as shown in the [recorder example in the FAQ](faq.md#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log)
 - **Cost** - Shows the historic import, export and net total cost incurred for today and the predicted cost for the plan duration under the Base/Base10/Best and Best10 scenarios
-- **Rates** - Shows historic and future import and export rates along with historic hourly and today pence per kWh so you can see where you have earned or spent the most on electricity during today.
+- **Rates** - Shows historic and future import and export rates along with historic hourly and today currency minor unit (pence, cents, etc) per kWh so you can see where you have earned or spent the most on electricity during today.
   Where a rate source forecasts a low/high range around its prices ([AgilePredict](energy-rates.md#agilepredict-forecast), or `low` / `high` keys on a [spot rate sensor](energy-rates.md#forecast-range-optional)), the range is shaded behind the rate on the classic Rates chart (the new interface does not draw it yet). It is for information only: the plan uses the rate itself
 - **InDay** - Shows Predbat's predicted house load for today, the actual house load that has occurred so far today, and then Predbat's adjusted house load prediction based on the variance of today's actual load to predicted load
 - **PV** - Shows today's predicted solar power generation under the PV, PV10 and PV90 scenarios alongside today's actual solar power generation
@@ -177,6 +177,12 @@ An actual line only appears if Home Assistant's recorder keeps that sensor's his
     - Each grid drawn in 3D (SoC, battery temperature and the rate as a fraction of the rated rate), with the evidence from the last 90 days as dots; drag to turn it
     - A short table of each grid at every 10% SoC and 5 degrees
     See [Checking the grids](apps-yaml-advanced.md#checking-the-grids)
+- **Savings** - Shows, as bars for each of the last 28 days, the daily Predbat saving (`predbat.savings_yesterday_predbat`), the daily PV/Battery saving (`predbat.savings_yesterday_pvbat`) and the daily actual cost (`predbat.cost_yesterday`), with the running Predbat and PV/Battery saving totals drawn as lines against a second axis on the right.
+The **Daily Actual Cost** bar is what your electricity actually cost that day: the import cost less export income, including the standing charge.
+It is `predbat.cost_today` as it stood at 23:59, which Predbat publishes as `predbat.cost_yesterday` from midnight; the chart puts it back on the day it covers, so today has no bar until tomorrow.
+A negative bar is a day on which you earned more from export than you spent on import
+- **BatteryDegradation** - Shows, for each inverter, the battery's nominal capacity, the usable capacity Predbat has calculated from your charging history (`sensor.predbat_soc_max_calculated`) and the difference as a degradation percentage, over the last 28 days.
+Below the chart it says whether [battery_scaling_auto](apps-yaml-advanced.md#battery-size-scaling) is enabled, which is what makes Predbat plan with the calculated capacity
 - **PredHeat**, **PredHeatCost** and **PredHeatCalibration** - Shown only when [Predheat](predheat.md) is configured and **switch.predbat_predheat_enable** is on. These are the charts in the [Predheat chart template](https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/example_chart_predheat.yaml_template):
     - **PredHeat** - actual and predicted internal, external, target and volume temperatures, the predicted heat-to temperature, and actual and predicted heating energy on a second kWh axis
     - **PredHeatCost** - the heating cost so far today against Predheat's predicted cost, in the same units as your energy rates
@@ -213,9 +219,16 @@ If a chart starts later than the range you chose, Home Assistant has no older hi
 
 ### Compare View
 
-The Compare View provides access to Predbat's [Compare Energy Tariff feature](compare.md) which enables you compare what Predbat predicts it would cost you (or you'd gain from export) on different energy tariffs with your predicted load and solar generation.
+The Compare View provides access to Predbat's [Compare Energy Tariff feature](compare.md), which lets you compare what Predbat predicts it would cost you (or you'd gain from export) on different energy tariffs with your predicted load and solar generation.
 
 ![image](images/web-interface-compare-view.png)
+
+The view gives four sets of data:
+
+- a table of compared tariffs, when the comparison was last run, the true cost (which includes valuing stored battery charge at the end of the plan), forecast cost, 10% case cost, 7 day average cost, import and export kWh, final SoC, etc.  The 'Compare now' button enables you to start running a full comparison
+- a chart showing each of the compared tariffs' true cost over up to 28 days of history, along with the actual cost per day
+- a 7 day rolling average comparing each tariff
+- each of the Predbat plans produced by the last Compare run.
 
 ### WhatIf View
 

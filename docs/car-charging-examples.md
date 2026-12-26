@@ -162,7 +162,7 @@ Max = 10000
 Step = 0.01
 ```
 
-  Predbat accumulates cost in pence/cents, etc so the Max value should be big enough to hold the maximum car charging cost per day (e.g. £10/$10/€10).
+  Predbat accumulates cost in currency minor unit (pence/cents, etc) so the Max value should be big enough to hold the maximum car charging cost per day (e.g. £10/$10/€10).
 
 - Create an automation that triggers when **predbat.cost_today_car** changes value. Then, based upon which car is connected (sensor.car1_connected or sensor.car2_connected in this case), delta of predbat_cost to the appropriate car cost today sensor:
 
