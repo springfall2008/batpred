@@ -31,7 +31,7 @@ from inverter import Inverter
 from teslemetry import TeslemetryAPI
 from tests.component_sim_harness import ComponentRoutingHAInterface, MemoryStorage, no_sleep, reset_config_to_defaults
 from tests.gecloud_budget_harness import TEMPLATE_INVERTER_ARGS
-from tests.teslemetry_fake_cloud import FakeTeslemetry
+from tests.teslemetry_fake_cloud import DEFAULT_RESERVE_FILL_W, FakeTeslemetry
 from tests.test_infra import reset_inverter, run_async
 from tests.test_random_scenarios import RANDOM_TEMPLATE
 
@@ -140,10 +140,11 @@ class HoldResult:
 class TeslemetryHoldHarness:
     """One scripted run of a TESLA inverter driven by teslemetry against the fake Powerwall."""
 
-    def __init__(self, soc_percent, windows, reserve=4, capacity_kwh=13.5, load_w=None, pv_w=None, tbc_control=True, extra_args=None, restart_at=None, percent_refresh_minutes=1, percent_refresh_offset=0):
-        """soc_percent is the battery at the start, windows the scripted PlanWindow list, reserve Predbat's set_reserve_min; restart_at restarts teslemetry at that minute, percent_refresh_* say when the cloud's SoC moves on (FakeTeslemetry)."""
+    def __init__(self, soc_percent, windows, reserve=4, capacity_kwh=13.5, load_w=None, pv_w=None, tbc_control=True, extra_args=None, restart_at=None, percent_refresh_minutes=1, percent_refresh_offset=0, reserve_fill_w=DEFAULT_RESERVE_FILL_W):
+        """soc_percent is the battery at the start, windows the scripted PlanWindow list, reserve Predbat's set_reserve_min; restart_at restarts teslemetry at that minute, percent_refresh_* say when the cloud's SoC moves on and reserve_fill_w how fast the battery fills to a reserve above it (FakeTeslemetry)."""
         self.percent_refresh_minutes = percent_refresh_minutes
         self.percent_refresh_offset = percent_refresh_offset
+        self.reserve_fill_w = reserve_fill_w
         self.initial_soc_percent = soc_percent
         self.windows = windows
         self.reserve_min = reserve
@@ -254,6 +255,7 @@ class TeslemetryHoldHarness:
             pv_w=self.pv_w,
             percent_refresh_minutes=self.percent_refresh_minutes,
             percent_refresh_offset=self.percent_refresh_offset,
+            reserve_fill_w=self.reserve_fill_w,
         )
         with self.patched():
             self.start_teslemetry(start_minute)
