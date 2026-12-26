@@ -253,6 +253,8 @@ class Prediction(PredictionBatch):
             self.car_charging_battery_size = base.car_charging_battery_size
             self.rate_import = base.rate_import
             self.rate_export = base.rate_export
+            # Curtailment goes by the planner's rates, also while the plan is published on the saving session display rates
+            self.curtail_rate_import, self.curtail_rate_export = base.planner_rates()
             self.io_adjusted = base.io_adjusted
             self.io_confirmed_credit = base.io_confirmed_credit
             # The tariff's own highest import rate, without event rewards - the floor for a dispatch that goes away
@@ -705,6 +707,8 @@ class Prediction(PredictionBatch):
 
         rate_import = self.rate_import
         rate_export = self.rate_export
+        curtail_rate_import = self.curtail_rate_import
+        curtail_rate_export = self.curtail_rate_export
         io_adjusted = self.io_adjusted
         io_confirmed_credit = self.io_confirmed_credit
 
@@ -903,12 +907,14 @@ class Prediction(PredictionBatch):
             band_hold = False
             force_charging = False
             import_rate = rate_import.get(minute_absolute, 0)
+            curtail_import_rate = curtail_rate_import.get(minute_absolute, 0)
             dispatch_rate = import_rate
             dispatch_gone = io_adjusted.get(minute_absolute, 0) and pv_scenario == PV_SCENARIO_PV10 and minute > 30
             dispatch_risk = 0
             if car_cancel is not None and step_reverted(car_cancel, minute // PREDICT_STEP, cancel_mask):
                 # Every dispatch here is cancelled, so the half hour is billed at peak, and it is no longer a dispatch that can go away
                 import_rate = car_cancel.revert_rate[minute // PREDICT_STEP]
+                curtail_import_rate = import_rate
                 dispatch_rate = import_rate
                 dispatch_gone = False
             if dispatch_gone and io_confirmed_credit.get(minute_absolute, 0):
@@ -920,14 +926,16 @@ class Prediction(PredictionBatch):
             if dispatch_gone:
                 # Worst case the slot goes away: the tariff's highest rate, or the slot's own if an event makes it dearer
                 import_rate = max(self.rate_max, import_rate)
+                curtail_import_rate = max(self.rate_max, curtail_import_rate)
             export_rate = rate_export.get(minute_absolute, 0)
 
             # Model curtailment of export when the export price is negative (issue #3986). In curtail_excess
             # mode the export is modelled as curtailed to net-zero while PV still charges the battery and serves
             # the house; in solar_production_off mode the PV is modelled as fully off (see where pv_now is read).
             # The curtailed limit applies everywhere the export limit does, including Freeze Export.
-            # Predbat does not drive the curtailment, it only models it.
-            export_curtailed = curtail_mode != CURTAIL_MODE_OFF and export_rate < 0
+            # Predbat does not drive the curtailment, it only models it. The price is the planner's (planner_rates()):
+            # the saving session display rates the plan is published on can be negative when it is not.
+            export_curtailed = curtail_mode != CURTAIL_MODE_OFF and curtail_rate_export.get(minute_absolute, 0) < 0
             effective_export_limit = 0 if export_curtailed else export_limit
 
             # Alert?
@@ -1046,7 +1054,7 @@ class Prediction(PredictionBatch):
             # On a negative import rate during a charge window (charging from the grid, or holding/freezing the battery
             # once it reaches its limit), PV off means the house and battery import more at a rate that pays.
             # Outside a charge window the PV stays on and keeps filling the battery.
-            elif curtail_mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY and import_rate < 0 and charge_window_active:
+            elif curtail_mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY and curtail_import_rate < 0 and charge_window_active:
                 # Charging a hybrid whose battery takes more on its DC side than the grid can supply through the AC side:
                 # PV can fill that DC headroom, so the battery charges at its DC limit with the grid at the AC limit. That
                 # only pays when the grid alone cannot reach the charge limit before the window ends - otherwise each kWh of

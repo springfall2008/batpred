@@ -29,7 +29,7 @@ import sys
 import weakref
 
 from car_cancel import CAR_CANCEL_MAX_SLOTS
-from const import PREDICT_STEP, PREDBAT_MAX_CARS, EXPORT_MODE_TARGET, FULL_EXPORT_POWER
+from const import CURTAIL_MODE_OFF, PREDICT_STEP, PREDBAT_MAX_CARS, EXPORT_MODE_TARGET, FULL_EXPORT_POWER
 from utils import in_car_slot, in_iboost_slot
 
 # Expected ABI/parity revisions of the shared library (see prediction_kernel.cpp)
@@ -816,6 +816,11 @@ def create_kernel_context(pred, static_cache=None):
     """
     lib = load_kernel(log=pred.log)
     if not lib:
+        return 0
+
+    # The kernel curtails by the rates it bills with, so a Prediction built while the saving session display rates are
+    # swapped in (planner_rates()) runs in Python when curtailment is on
+    if pred.curtail_mode != CURTAIL_MODE_OFF and (pred.curtail_rate_import is not pred.rate_import or pred.curtail_rate_export is not pred.rate_export):
         return 0
 
     try:

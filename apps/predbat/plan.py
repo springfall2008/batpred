@@ -6391,11 +6391,13 @@ class Plan:
         step = PREDICT_STEP
         dc_headroom_w = max(self.battery_rate_max_charge_dc - self.battery_rate_max_charge, 0) * MINUTE_WATT
         grid_rate = self.battery_rate_max_charge * self.battery_rate_max_scaling * self.battery_loss
+        # As the model: the planner's rates, not the saving session display rates in force while publishing
+        planner_import, planner_export = self.planner_rates()
         slots = []
         for minute_rel in range(0, min(hours * 60, self.forecast_minutes), step):
             minute_abs = self.minutes_now + minute_rel
-            rate_export = self.rate_export.get(minute_abs, 0)
-            rate_import = self.rate_import.get(minute_abs, 0)
+            rate_export = planner_export.get(minute_abs, 0)
+            rate_import = planner_import.get(minute_abs, 0)
             window_n = self.in_charge_window(self.charge_window_best, minute_abs)
             if window_n >= 0 and self.charge_limit_best[window_n] == 0:
                 window_n = -1

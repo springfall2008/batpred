@@ -1879,12 +1879,13 @@ class Output:
             # a rate that turns negative part-way through a row tints it with the badge. With the feature off this never
             # triggers, leaving the plan unchanged.
             if self.curtail_mode != CURTAIL_MODE_OFF and raw_pv_forecast > 0:
+                planner_import, planner_export = self.planner_rates()
                 for offset in range(minute_relative_start, minute_relative_slot_end, PREDICT_STEP):
                     step_minute = offset + self.minutes_now
                     step_window_n = self.in_charge_window(self.charge_window_best, step_minute)
                     step_in_charge_window = step_window_n >= 0 and self.charge_limit_best[step_window_n] != 0
                     step_clipped = self.predict_clipped_best.get(offset + PREDICT_STEP, 0) - self.predict_clipped_best.get(offset, 0)
-                    if curtailed_pv_slot(self.curtail_mode, pv_forecast_minute_step.get(offset, 0.0), self.rate_export.get(step_minute, 0), self.rate_import.get(step_minute, 0), step_in_charge_window, round(step_clipped, 4)):
+                    if curtailed_pv_slot(self.curtail_mode, pv_forecast_minute_step.get(offset, 0.0), planner_export.get(step_minute, 0), planner_import.get(step_minute, 0), step_in_charge_window, round(step_clipped, 4)):
                         pv_color = PV_COLOR_CURTAILED
                         break
 

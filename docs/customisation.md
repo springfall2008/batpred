@@ -371,6 +371,7 @@ When **curtail_on_negative_export_price** is not **off**, Predbat publishes what
 - **sensor.predbat_curtail_solar**: `off`, `headroom` or `off_full`. Its `pv_limit_w` attribute is the PV limit to write: the DC charge limit minus the AC charge limit for `headroom`, or 0 for `off_full`.
 
 Both sensors carry `rate_export`, `rate_import`, `next_change` and `planned` (the curtailed periods in the next 24 hours).
+The rates are the ones Predbat makes its plan with. With **switch.predbat_octopus_event_baseline** On, they can differ from `predbat.rates` and `predbat.rates_export` during a joined Octopus event, because those two show the event at [the reward Predbat expects from it](energy-rates.md#predbats-power-down-baseline).
 
 Keep the live price as your automation's trigger and fallback. Amber-style 5-minute prices can change part-way through an interval, before Predbat's next cycle. Use the sensor only when it is fresh (for example `last_updated` within the last 15 minutes), and fall back to a price-only rule otherwise, so a Predbat restart never leaves your solar off.
 

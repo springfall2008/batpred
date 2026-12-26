@@ -27,6 +27,7 @@ from const import (
     CURTAIL_SOLAR_OFF_FULL,
 )
 from prediction import Prediction
+from saving_baseline import SavingBaseline
 from tests.test_infra import reset_inverter, reset_rates
 from utils import curtail_control_slot, pack_export_limit
 from const import EXPORT_MODE_FREEZE
@@ -138,6 +139,89 @@ def _check_rows(name, rows, key, first, later):
         return True
     print("Test: {} - OK".format(name))
     return False
+
+
+def _publish_on_display_rates(my_predbat, pv_kw, load_kw, import_rate, export_rate):
+    """
+    Publish the plan _plan_sensors() just made again as calculate_plan() does with a joined saving session (#2090):
+    saving_display_begin() swaps in display rates, here import_rate and export_rate over the first NEGATIVE_MINUTES.
+    Returns the curtail sensors, the first plan row, the textual plan, the plan's export by minute, and the export of a
+    Prediction built during the swap, as calculate_marginal_costs() builds them.
+    """
+    names = ("saving_baseline", "octopus_saving_slots", "saving_plan_force_replan", "saving_display_saved", "rate_import_display", "rate_export_display", "prediction_kernel_enable")
+    saved = {name: getattr(my_predbat, name) for name in names}
+    real_get_arg = my_predbat.get_arg
+    minutes = range(my_predbat.minutes_now, my_predbat.minutes_now + NEGATIVE_MINUTES)
+    rate_import = {**my_predbat.rate_import, **{minute: import_rate for minute in minutes}}
+    rate_export = {**my_predbat.rate_export, **{minute: export_rate for minute in minutes}}
+    planner = (my_predbat.rate_import, my_predbat.rate_export)
+    pv_step = {minute: pv_kw / (60 / 5) for minute in range(0, my_predbat.forecast_minutes, 5)}
+    load_step = {minute: load_kw / (60 / 5) for minute in range(0, my_predbat.forecast_minutes, 5)}
+    plan = (my_predbat.charge_limit_best, my_predbat.charge_window_best, [], [], False)
+    try:
+        my_predbat.get_arg = lambda name, *args, **kwargs: True if name == "octopus_event_baseline" else real_get_arg(name, *args, **kwargs)
+        my_predbat.saving_display_rates = lambda import_kwh_time, export_kwh_time: (rate_import, rate_export)
+        my_predbat.saving_baseline = SavingBaseline()
+        my_predbat.octopus_saving_slots = [{"rate": 16.0}]
+        my_predbat.saving_plan_force_replan = False
+        my_predbat.prediction_kernel_enable = True
+        my_predbat.saving_display_begin()
+        if my_predbat.rate_export is not rate_export or my_predbat.prediction.rate_export is not rate_export:
+            raise AssertionError("the display rates should be swapped in")
+        my_predbat.run_prediction(*plan, end_record=my_predbat.end_record, save="best")
+        row = _plan_rows(my_predbat, pv_kw, load_kw)[0]
+        text = _plan_text(my_predbat)
+        built_during = Prediction(my_predbat, pv_step, pv_step, load_step, load_step).run_prediction(*plan, end_record=my_predbat.end_record)[3]
+    finally:
+        my_predbat.saving_display_end()
+        for name in ("get_arg", "saving_display_rates"):
+            my_predbat.__dict__.pop(name, None)
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+    if (my_predbat.rate_import, my_predbat.rate_export) != planner:
+        raise AssertionError("the planner's rates should be put back")
+    sensors = [my_predbat.dashboard_values.get("sensor." + my_predbat.prefix + entity) for entity in ("_curtail_export", "_curtail_solar")]
+    return sensors[0], sensors[1], row, text, dict(my_predbat.predict_export_best), built_during
+
+
+def _check_display_rates(my_predbat):
+    """
+    Curtailment follows the rates the plan was made with, not the saving session display rates swapped in while it is
+    published (#2090), whose sign comes from spreading the session's reward over the net import: the sensors, plan row,
+    textual plan and energy flows are the same as without the swap, whichever way the display rates go.
+    """
+    failed = False
+    for name, mode, soc_kw, hybrid, prices, display, expected_export, expected_solar in (
+        ("positive price, export", CURTAIL_MODE_EXCESS, 10.0, False, {}, (10.0, -1.0), CURTAIL_EXPORT_OFF, CURTAIL_SOLAR_OFF),
+        ("positive price, solar_production_off", CURTAIL_MODE_SOLAR_OFF, 10.0, True, {}, (10.0, -1.0), CURTAIL_EXPORT_OFF, CURTAIL_SOLAR_OFF),
+        ("positive price, negative buy", CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 10.0, True, {"charge_window": True}, (-3.0, -1.0), CURTAIL_EXPORT_OFF, CURTAIL_SOLAR_OFF),
+        ("negative price, export", CURTAIL_MODE_EXCESS, 10.0, False, {"negative_export": True}, (10.0, 3.0), CURTAIL_EXPORT_BLOCK, CURTAIL_SOLAR_OFF),
+        ("negative price, negative buy", CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 10.0, True, {"negative_import": True, "charge_window": True}, (3.0, 5.0), CURTAIL_EXPORT_OFF, CURTAIL_SOLAR_OFF_FULL),
+    ):
+        _plan_sensors(my_predbat, mode, soc_kw, 3.0, 0.5, hybrid, **prices)
+        planned_export = dict(my_predbat.predict_export_best)
+        planned_row = _plan_rows(my_predbat, 3.0, 0.5)[0]
+        final_export = my_predbat.prediction.run_prediction(my_predbat.charge_limit_best, my_predbat.charge_window_best, [], [], False, end_record=my_predbat.end_record)[3]
+        planner_rates = (my_predbat.rate_import[my_predbat.minutes_now], my_predbat.rate_export[my_predbat.minutes_now])
+        export, solar, row, text, published_export, built_during = _publish_on_display_rates(my_predbat, 3.0, 0.5, *display)
+        name = "saving session display rates, " + name
+        failed |= _check(name + ", curtail_export", export, expected_export, rate_import=planner_rates[0], rate_export=planner_rates[1])
+        failed |= _check(name + ", curtail_solar", solar, expected_solar)
+        for key in ("curtail_export", "curtail_solar", "pv_color"):
+            if row.get(key) != planned_row.get(key):
+                print("ERROR: {}: row {} {} expected {}".format(name, key, row.get(key), planned_row.get(key)))
+                failed = True
+        curtailed = (expected_export, expected_solar) != (CURTAIL_EXPORT_OFF, CURTAIL_SOLAR_OFF)
+        if ("because the" in text) != curtailed:
+            print("ERROR: {}: textual plan {!r}".format(name, text))
+            failed = True
+        if published_export != planned_export:
+            print("ERROR: {}: the published run exports {} kWh, the plan {}".format(name, max(published_export.values()), max(planned_export.values())))
+            failed = True
+        if abs(built_during - final_export) > 0.01:
+            print("ERROR: {}: a Prediction built during the swap exports {} kWh, the plan {}".format(name, built_during, final_export))
+            failed = True
+    return failed
 
 
 def _plan_text(my_predbat):
@@ -337,6 +421,8 @@ def test_plan_curtail_control(my_predbat):
     if "curtail" in text.lower() or "Solar is" in text or "Solar will" in text:
         print("ERROR: positive prices put curtailment in the text: {!r}".format(text))
         failed = True
+
+    failed |= _check_display_rates(my_predbat)
 
     # On a clock-change day the sensor times follow the wall clock of each slot, as the plan rows do (GH#1566): at 00:30 BST
     # on 25 Oct 2026 a 2-hour negative-export span ends at 01:30 GMT, after the clocks go back, not 02:30 at BST's offset

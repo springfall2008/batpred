@@ -6799,8 +6799,8 @@ class Octopus:
     def saving_display_begin(self):
         """
         Switch the rates to saving_display_rates() for the runs that publish the plan (calculate_plan()), keeping
-        the planner's own rates to put back with saving_display_end(). The plan's energy flows don't depend on
-        its rates, so they are predicted once with the planner's rates to work out the display rates.
+        the planner's own rates to put back with saving_display_end(). The plan's energy flows are the same on either
+        (curtailment keeps to planner_rates()), so they are predicted once to work out the display rates.
         """
         self.rate_import_display = None
         self.rate_export_display = None
@@ -6830,6 +6830,17 @@ class Octopus:
             return
         self.rate_import, self.rate_export, self.prediction.rate_import, self.prediction.rate_export = self.saving_display_saved
         self.saving_display_saved = None
+
+    def planner_rates(self):
+        """
+        The (import, export) rates the plan is made with, also while saving_display_begin() has the display rates swapped in.
+
+        For what goes by the price itself, such as curtailment at a negative one (#3986): a display rate spreads a session's
+        reward over the net import, so it can be negative while the price is not.
+        """
+        if self.saving_display_saved is not None:
+            return self.saving_display_saved[0], self.saving_display_saved[1]
+        return self.rate_import, self.rate_export
 
     def saving_session_unpriced(self, start):
         """True when the plan is made without the session that starts at start priced into the rates (#2090)."""
