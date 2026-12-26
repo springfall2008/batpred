@@ -150,6 +150,8 @@ If however, you want the service to be called on each Predbat run then you shoul
       repeat: True
 ```
 
+With **repeat** set, the service is sent every time Predbat asks for it, even when nothing has changed. Several services can be sent in one run: for example, starting a charge sends **discharge_stop_service** and then **charge_start_service**. If several of your services write the same helper or mode, make sure the one sent last in a run leaves it in the state you want.
+
 With more than one inverter, each inverter keeps its own record of what it last called, so a service is called once per inverter, even when the calls are identical (e.g. a stop for each inverter).
 If one script controls every inverter, give it a per-inverter value so it only changes the inverter that is calling it.
 Otherwise each inverter's call is applied to all of them, and because an inverter only calls again when its own call changes, whichever inverter changed most recently sets the mode of every inverter.
