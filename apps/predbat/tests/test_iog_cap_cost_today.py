@@ -19,13 +19,14 @@ the reporter's system, when the car drew 3.4 kWh before midnight).
 """
 
 import copy
+from datetime import timedelta
 
 from tests.test_octopus_dispatch_hold import STATE_FIELDS, _check, _cycle, _dispatch, _reset
 
 RATE_OFF_PEAK = 6.60
 RATE_PEAK = 36.28
 CAR_KWH_PER_MINUTE = 0.12  # 7.2 kW
-EXTRA_FIELDS = ("rate_export", "soc_kwh_history", "metric_standing_charge", "carbon_enable", "octopus_intelligent_consider_full")
+EXTRA_FIELDS = ("rate_import_replicated", "octopus_free_slots", "load_scaling_dynamic", "rate_export", "soc_kwh_history", "metric_standing_charge", "carbon_enable", "octopus_intelligent_consider_full")
 
 
 def _friday_dispatches(my_predbat):
@@ -148,6 +149,17 @@ def _run(my_predbat):
     # 23:30-23:55 is the held half hour, which carries no energy of its own and so is taken at the car's 7.4 kW
     expected = house + 7.4 / 60.0 * (my_predbat.minutes_now - 1410) * (RATE_PEAK - RATE_OFF_PEAK)
     failed |= _check("t4 cost at 23:55 without a car sensor", abs(cost - expected) < 0.5, "got {:.2f}p expected {:.2f}p".format(cost, expected))
+
+    print("Test 5: a free session credits charging beyond the cap as well as the house rate")
+    start = my_predbat.midnight_utc + timedelta(minutes=1410)
+    my_predbat.octopus_free_slots = [{"start": start.isoformat(), "end": (start + timedelta(hours=1)).isoformat(), "rate": 0}]
+    my_predbat.rate_import_replicated = {}
+    my_predbat.load_scaling_dynamic = {}
+    my_predbat.load_free_slot(my_predbat.octopus_free_slots, my_predbat.rate_import)
+    expected = _expected_cost(my_predbat, car, 1440)
+    for sensor in (energy, None):
+        cost, _ = my_predbat.today_cost(energy, {}, sensor, energy, save=False)
+        failed |= _check("t5 no premium in a free session", abs(cost - expected) < 0.5, "got {:.2f}p expected {:.2f}p".format(cost, expected))
 
     return failed
 

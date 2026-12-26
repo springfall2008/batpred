@@ -2539,6 +2539,10 @@ class Output:
         for car_n in range(min(self.num_cars, len(self.octopus_slots))):
             for minute, kwh in self.octopus_over_cap_minutes(car_n, self.octopus_slots[car_n]).items():
                 over_cap_minutes[minute] = over_cap_minutes.get(minute, 0.0) + kwh
+        if over_cap_minutes:
+            # A Happy Hour credits the car's full unit price, including the premium above the house rate.
+            for minute in self.free_car_rates():
+                over_cap_minutes.pop(minute, None)
 
         for minute_back in range(60):
             minute = self.minutes_now - minute_back
