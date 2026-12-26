@@ -138,9 +138,7 @@ class DebugRedactionTests(unittest.TestCase):
         dump_debug_yaml({"direct": plain, "dumped": {**plain, "when": when, "rate": 10240.5}}, stream, pattern)
         loaded = yaml.safe_load(stream.getvalue())
         self.assertEqual(loaded["direct"], masked)
-        dumped = loaded["dumped"]
-        self.assertEqual((dumped["minutes"], dumped["offset"], dumped["pin"], dumped["note"]), (10240, -1024, "<pin>", "pin <pin>"))
-        self.assertEqual((dumped["when"], dumped["rate"]), (when, 10240.5))
+        self.assertEqual(loaded["dumped"], {**masked, "when": when, "rate": 10240.5})
 
     def test_native_context_rejects_invalid_soc(self):
         """Non-finite sensor values must fall back before a native pointer is constructed."""

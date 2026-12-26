@@ -322,9 +322,20 @@ class DebugYamlDumper(yaml.Dumper):
         """Redact scalar contents before YAML quoting, escaping or wrapping can hide a match."""
         redact = redact_log_line if tag == "tag:yaml.org,2002:str" else redact_whole_scalar
         redacted = redact(value, self.secret_pattern)
-        if redacted != value:
-            tag = "tag:yaml.org,2002:str"
-        return super().represent_scalar(tag, redacted, style)
+        if redacted == value:
+            return super().represent_scalar(tag, value, style)
+        node = super().represent_scalar("tag:yaml.org,2002:str", redacted, style)
+        if redact is redact_whole_scalar:
+            node.unredacted = (tag, value)
+        return node
+
+    def represent_mapping(self, tag, mapping, flow_style=None):
+        """Keep non-string keys as they were, as redact_debug_value() does: they are indexes, not credentials."""
+        node = super().represent_mapping(tag, mapping, flow_style)
+        for key_node, _ in node.value:
+            if hasattr(key_node, "unredacted"):
+                key_node.tag, key_node.value = key_node.unredacted
+        return node
 
     def generate_anchor(self, node):
         """Name the next anchor from the shared counter rather than this dumper's own"""
@@ -643,7 +654,7 @@ def redact_debug_value(value, secret_pattern, active=None):
         active.discard(id(value))
 
 
-def dump_debug_yaml(debug, stream, secret_pattern=None):
+def dump_debug_yaml(debug, stream, secret_pattern):
     """
     Write the debug dict to stream as one YAML document, one top-level key at a time.
 
@@ -661,6 +672,8 @@ def dump_debug_yaml(debug, stream, secret_pattern=None):
 
     A packed rate series (PackedRates) is written as the minute -> rate dict it stands for, by either path, so the
     dump reads exactly as it did when those series were dicts.
+
+    secret_pattern has no default, so a caller cannot forget it and write an unredacted dump; None means nothing to redact.
     """
     dumper = functools.partial(DebugYamlDumper, anchor_ids=itertools.count(1), secret_pattern=secret_pattern)
     for key in sorted(debug):
