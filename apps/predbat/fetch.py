@@ -30,6 +30,7 @@ from utils import (
     dp3,
     dp4,
     time_string_to_stamp,
+    yaml_time_to_string,
     minute_data,
     get_now_from_cumulative,
     MinuteArray,
@@ -3870,6 +3871,10 @@ class Fetch:
                 end_str = this_rate.get("end") or "00:00:00"
                 end_str = self.resolve_arg("end", end_str, "00:00:00") or "00:00:00"
                 load_scaling = this_rate.get("load_scaling", None)
+
+                # An unquoted time such as 16:00:00 arrives from apps.yaml as an integer
+                start_str = yaml_time_to_string(start_str)
+                end_str = yaml_time_to_string(end_str)
 
                 if start_str.count(":") < 2:
                     start_str += ":00"
