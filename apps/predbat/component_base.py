@@ -450,6 +450,18 @@ class ComponentBase(ABC):
         """
         return self.base.car_rate_capped(car_n, rate)
 
+    def car_dispatch_list(self, entity_id, attribute):
+        """
+        A dispatch list of an Octopus Intelligent sensor under either attribute spelling, as Fetch.car_dispatch_list() reads it.
+        """
+        return self.base.car_dispatch_list(entity_id, attribute)
+
+    def car_planned_slot_entity(self, car_n, slot):
+        """
+        The sensor car car_n's planned dispatches come from in place of its slot sensor, or None, as Fetch.car_planned_slot_entity() decides it.
+        """
+        return self.base.car_planned_slot_entity(car_n, slot)
+
     def car_arg_configured(self, arg, car_n, entity=False):
         """
         Whether apps.yaml sets arg for car car_n, as Fetch.car_arg_configured() decides - with entity, only when it

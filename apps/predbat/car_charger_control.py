@@ -710,15 +710,20 @@ class CarChargerControl:
         stops the charger holding the car off for the first minutes of a new dispatch. With
         octopus_intelligent_charging off Predbat follows only its own plan.
 
+        The planned dispatches come from octopus_intelligent_planned_slot where it is set, as they
+        do for the car's plan, so a dispatch that sensor leaves out does not run the charger.
+
         The dispatch times on the sensor are judged against the clock rather than its on/off
         state, which only refreshes every couple of minutes and would run the charger on past
-        the end of a dispatch. A sensor with no dispatch times falls back to its state.
+        the end of a dispatch. With no planned sensor set, a sensor with no dispatch times falls
+        back to its state.
 
         While Octopus Smart Control is off the sensor goes on listing the plan Octopus made
         before, which nothing will act on (#5339), so of the planned dispatches only a charger's
         own schedule is followed - a bump charge included, Octopus dispatches nothing to a
         suspended device - and the sensor's state, which reflects that plan too, is not fallen
-        back on.
+        back on. Dispatches from octopus_intelligent_planned_slot are the charger's own schedule,
+        which still runs, so they are followed, as they are kept for the car's plan.
         """
         if not self.get_arg("octopus_intelligent_charging", True):
             return False
@@ -726,15 +731,20 @@ class CarChargerControl:
         if not slot:
             return False
         smart_control_off = self.base.octopus_smart_control_off(car_n, save=False)
+        planned_slot = self.car_planned_slot_entity(car_n, slot)
+        reads = [(planned_slot or slot, "planned_dispatches"), (slot, "completed_dispatches")]
+        if planned_slot:
+            reads.append((planned_slot, "completed_dispatches"))
         dispatches = []
-        for attribute in ("planned_dispatches", "completed_dispatches"):
-            value = self.get_state_wrapper(slot, attribute=attribute)
-            if isinstance(value, list):
+        for entity_id, attribute in reads:
+            value = self.car_dispatch_list(entity_id, attribute)
+            if value is not None:
                 if smart_control_off and attribute == "planned_dispatches":
-                    value = self.base.smart_control_off_slots(value, False)
+                    value = self.base.smart_control_off_slots(value, bool(planned_slot))
                 dispatches.extend(value)
         if not dispatches:
-            return not smart_control_off and self.get_state_wrapper(slot) == "on"
+            # The slot sensor's state would put back the dispatches the planned sensor left out
+            return False if planned_slot else (not smart_control_off and self.get_state_wrapper(slot) == "on")
         for dispatch in dispatches:
             if not isinstance(dispatch, dict):
                 continue
