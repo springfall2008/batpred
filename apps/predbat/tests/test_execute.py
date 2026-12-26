@@ -5241,6 +5241,32 @@ def run_execute_tests(my_predbat):
     if failed:
         return failed
 
+    # The same export, but discharge_time_snap leaves no whole step in the window (GH#4947). adjust_force_export() writes it as no
+    # export, so execute_plan() must not start an immediate export for it either: it stays in Demand with the idle export target.
+    collapse_checks = []
+    for inverter in my_predbat.inverters:
+        inverter.export_window_collapses = lambda start, end: collapse_checks.append((start, end)) or True
+    try:
+        failed |= run_execute_test(
+            my_predbat,
+            "discharge_collapsed_by_time_snap",
+            export_window_best=export_window_best,
+            export_limits_best=export_limits_best,
+            set_charge_window=True,
+            set_export_window=True,
+            soc_kw=10,
+            assert_status="Hold exporting",
+        )
+    finally:
+        for inverter in my_predbat.inverters:
+            del inverter.export_window_collapses
+    expected_check = (my_predbat.midnight_utc + timedelta(minutes=my_predbat.minutes_now), my_predbat.midnight_utc + timedelta(minutes=my_predbat.minutes_now + 60 + 1))
+    if not collapse_checks or any(check != expected_check for check in collapse_checks):
+        print("ERROR: discharge_collapsed_by_time_snap: the collapse check should be given the written export window {}, got {}".format(expected_check, collapse_checks))
+        failed = True
+    if failed:
+        return failed
+
     # A 6.3 kW inverter can use more than the remaining 0.325 kWh before the next plan.
     saved_efficiency = my_predbat.battery_loss_discharge
     my_predbat.battery_loss_discharge = 1.0

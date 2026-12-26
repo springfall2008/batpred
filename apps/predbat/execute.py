@@ -46,7 +46,23 @@ from const import (
     RESERVE_HOLD_HYSTERESIS_PERCENT,
 )
 from battery_rate_grid import COLUMNS, rate_grid_curve
-from utils import services_send_power, dp0, dp2, dp3, calc_percent_limit, find_charge_rate, balance_inverters, learn_rate_ceilings, allocate_export_rates, export_mode_of, export_power_of, export_target_of, get_charge_rate_curve, get_discharge_rate_curve
+from utils import (
+    services_send_power,
+    dp0,
+    dp2,
+    dp3,
+    calc_percent_limit,
+    find_charge_rate,
+    balance_inverters,
+    learn_rate_ceilings,
+    allocate_export_rates,
+    export_mode_of,
+    export_power_of,
+    export_target_of,
+    get_charge_rate_curve,
+    get_discharge_rate_curve,
+    snap_window_times,
+)
 from predbat_metrics import metrics
 from inverter import Inverter, calibration_reported
 import time
@@ -621,7 +637,8 @@ class Execute:
 
         Args:
             status_per_inverter (dict): inverter id -> final core status from execute_plan()
-            monitor_slots (dict): inverter id -> (mode, slot start minutes, slot end minutes, target percent)
+            monitor_slots (dict): inverter id -> (mode, slot start minutes, slot end minutes, target percent[, written end minutes]),
+                the optional last item being the end handed to the write path when it differs from the plan's (an export's extra minute)
             now (float): epoch seconds, defaults to time.time()
         """
         # getattr: partial Execute stubs in the tests never create a monitor
@@ -638,12 +655,37 @@ class Execute:
             if slot is None or slot[0] != status_per_inverter.get(inverter.id):
                 monitor.clear_expectation(inverter.id)
                 continue
-            mode, start_minutes, end_minutes, target_percent = slot
-            slot_start = (self.midnight_utc + timedelta(minutes=start_minutes)).timestamp()
-            slot_end = (self.midnight_utc + timedelta(minutes=end_minutes)).timestamp()
+            mode, start_minutes, end_minutes, target_percent = slot[:4]
+            write_end_minutes = slot[4] if len(slot) > 4 else end_minutes
+            planned_start = self.midnight_utc + timedelta(minutes=start_minutes)
+            planned_end = self.midnight_utc + timedelta(minutes=end_minutes)
+            write_end = self.midnight_utc + timedelta(minutes=write_end_minutes)
+            # Judge the window the inverter was actually written, which charge_time_snap / discharge_time_snap can start later and
+            # end earlier than planned (GH#4947). Freeze exporting writes no window. getattr: the test fleet's inverter stubs lack the steps
+            step = 1
+            skew_start = skew_end = 0
+            if mode in (MODE_CHARGING, MODE_FREEZE_CHARGING):
+                step = getattr(inverter, "inv_charge_time_snap", 1)
+                skew_start, skew_end = self.inverter_clock_skew_start, self.inverter_clock_skew_end
+            elif mode == MODE_EXPORTING:
+                step = getattr(inverter, "inv_discharge_time_snap", 1)
+                skew_start, skew_end = self.inverter_clock_skew_discharge_start, self.inverter_clock_skew_discharge_end
+            # The write path snaps after adding the clock skew, so the grid is on the inverter's clock: snap the skewed times the same
+            # way, then take the skew back off to get the window in Predbat's time. The end snapped is the one the write path was
+            # handed (an export's carries a 1-minute margin, so a plan end of 21:14 is written 21:15 at step 15, not 21:00), but the
+            # deadline never runs past the plan's own end. With no step this is the planned window unchanged
+            snapped_start, snapped_end = snap_window_times(planned_start + timedelta(minutes=skew_start), write_end + timedelta(minutes=skew_end), step)
+            written_start = snapped_start - timedelta(minutes=skew_start)
+            # A window the step collapsed is written start == end and never runs, so it stays empty here whatever the skews
+            written_end = written_start if snapped_start == snapped_end else max(written_start, min(snapped_end - timedelta(minutes=skew_end), planned_end))
+            slot_start = written_start.timestamp()
+            slot_end = written_end.timestamp()
             # An inverter read less often than every GRACE_S (GE Cloud above its 5-minute default, #6471) is given until a
             # reading taken after the command; at 5 minutes or less the usual grace already covers one poll
             grace_s = inverter.inv_reading_interval_s + 60 if inverter.inv_reading_interval_s and inverter.inv_reading_interval_s > GRACE_S else GRACE_S
+            if written_start != planned_start and slot_start > now:
+                # The inverter idles until the written start, so the grace runs from there, not from this plan run
+                grace_s = max(grace_s, slot_start - now + GRACE_S)
             monitor.set_expectation(inverter.id, mode, slot_start, slot_end, target_percent, now, grace_s=grace_s)
 
     def expected_battery_rates(self, inverter):
@@ -1273,7 +1315,13 @@ class Execute:
                         if safe_rate < export_rate:
                             export_cap = inverter.limit_export_rate(safe_rate)
                             self.log("Inverter {} export reduced from {}W to {}W near the target SoC".format(inverter.id, dp0(export_rate), export_cap))
-                    if target_export and export_cap != 0:
+                    # A window discharge_time_snap collapses is written as no export, so do not start an immediate export for it
+                    # either: that would put a discharge_start_service inverter into forced export with no window (GH#4947)
+                    window_collapses = getattr(inverter, "export_window_collapses", None)
+                    export_collapsed = target_export and export_cap != 0 and window_collapses is not None and window_collapses(discharge_start_time, discharge_end_time)
+                    if export_collapsed:
+                        self.log("Inverter {} export window {} - {} holds no whole step the inverter accepts, so it stays in Demand rather than exporting".format(inverter.id, discharge_start_time, discharge_end_time))
+                    if target_export and export_cap != 0 and not export_collapsed:
                         discharge_rate = min(export_rate, export_cap) if export_cap is not None else export_rate
                         rate_owner = "export"
                         if export_cap is None:
@@ -1296,7 +1344,7 @@ class Execute:
                         # adjust_reserve() clamps to each inverter's own minimum, so an inverter with
                         # a higher reserve rightly stops above the fleet target - judge it at its own
                         monitor_target = max(calc_percent_limit(discharge_soc, self.soc_max), inverter.reserve_percent or 0)
-                        monitor_slots[inverter.id] = (MODE_EXPORTING, window["start"], window["end"], monitor_target)
+                        monitor_slots[inverter.id] = (MODE_EXPORTING, window["start"], window["end"], monitor_target, minutes_end + export_adjust)
                         status_extra_parts.append((inverter.id, "target", status, "{}%-{}%".format(inverter.soc_percent, int(target))))  # append multi-inverter target SoC's together
                         # Immediate export mode
                     else:
@@ -1335,7 +1383,8 @@ class Execute:
                                 target = export_target_percent_or_zero(self.export_limits_best[0])
                             status_extra_parts.append((inverter.id, "target", status, "{}%-{}%".format(inverter.soc_percent, inverter.soc_percent)))  # append multi-inverter target SoC's together
                             self.isExporting_Target = inverter.soc_percent
-                            self.log("Export Hold (Demand mode) as export is now at/below target or freeze only is set - current SoC {}kWh and target {}kWh".format(self.soc_kw, discharge_soc))
+                            if not export_collapsed:
+                                self.log("Export Hold (Demand mode) as export is now at/below target or freeze only is set - current SoC {}kWh and target {}kWh".format(self.soc_kw, discharge_soc))
                 else:
                     if (self.minutes_now < minutes_end) and ((minutes_start - self.minutes_now) <= self.set_window_minutes) and (export_mode_of(self.export_limits_best[0]) == EXPORT_MODE_TARGET):
                         # We can't schedule freeze export only full export

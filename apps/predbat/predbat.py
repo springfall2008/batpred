@@ -121,6 +121,8 @@ from utils import (
     export_limits_to_stored,
     export_limits_from_stored,
     next_aligned_run,
+    TIME_SNAP_KEYS,
+    time_snap_error,
 )
 from octopus import Octopus
 from energydataservice import Energidataservice
@@ -2511,6 +2513,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                     self.log("Warn: Validation of apps.yaml found configuration item '{}' is not of type '{}' value was {}".format(name, expected_type, value))
                     self.arg_errors[name] = "Invalid type, expected {}".format(expected_type)
                     errors += 1
+        errors += self.validate_inverter_definition()
         if errors:
             self.log("Error: Validation of apps.yaml found {} configuration errors".format(errors))
         else:
@@ -2518,6 +2521,32 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
 
         self.check_apps_yaml_secrets()
 
+        return errors
+
+    def validate_inverter_definition(self):
+        """
+        Check the window time steps (charge_time_snap / discharge_time_snap) in apps.yaml's inverter definition,
+        one dict or a list with one per inverter, and return the number of errors found (GH#4947).
+
+        The rest of the definition is not checked here. An invalid step is ignored by the inverter, so it
+        writes unsnapped times, which is why it is reported as a configuration error.
+        """
+        definitions = self.args.get("inverter", None)
+        if not isinstance(definitions, list):
+            definitions = [definitions]
+        errors = 0
+        for index, definition in enumerate(definitions):
+            if not isinstance(definition, dict):
+                continue
+            for key in TIME_SNAP_KEYS:
+                if key not in definition:
+                    continue
+                error = time_snap_error(definition[key])
+                if error:
+                    where = "inverter definition" if len(definitions) == 1 else "inverter definition {}".format(index)
+                    self.log("Warn: Validation of apps.yaml found {} item '{}' is invalid, {}".format(where, key, error))
+                    self.arg_errors["inverter"] = "Invalid {} in {}, {}".format(key, where, error)
+                    errors += 1
         return errors
 
     def check_apps_yaml_secrets(self, apps_yaml_path=None):

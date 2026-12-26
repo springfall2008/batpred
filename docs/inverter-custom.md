@@ -410,4 +410,30 @@ When True, Predbat holds the battery at the reserve by setting the discharge rat
 
 Optional, defaults to 5. The shortest export window, in minutes, that the inverter can act on. Predbat never plans an export window shorter than this, and with several inverters the largest value applies. The built-in Tesla Powerwall `TESLA` type uses 10, because a Powerwall takes a couple of minutes to start exporting (#6434).
 
+### charge_time_snap and discharge_time_snap
+
+Optional, both default to 1, which writes window times to the minute as before. Set them to the minute step your inverter accepts charge (**charge_time_snap**) and export (**discharge_time_snap**) window times on, when that is coarser than the 5 minutes Predbat plans in.
+For example, a Solar Assistant time select that offers only `:00`, `:15`, `:30` and `:45` rejects a 20:55 start, and Predbat would retry the same time on every cycle (#4947).
+
+The value must be a number of minutes that divides an hour evenly: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30 or 60. Anything else is reported as an apps.yaml validation error and ignored, so the times are written unsnapped.
+
+Predbat rounds the start of a window up and its end down onto that step, so the inverter never charges or exports outside the planned window: an export planned for 20:55 - 21:31 is written as 21:00 - 21:30. The planned target SoC is not changed.
+A window that does not contain a whole step starting on that grid is written with the same start and end time and with scheduled charge or export turned off, so it does not run although the plan still shows it.
+For such an export Predbat also does not start an immediate export (for example a **discharge_start_service**): the inverter stays in Demand mode until the next window it can write.
+Length alone does not decide this: with a 30-minute step a 45-minute charge planned for 02:05 - 02:50 holds no whole 30-minute step from :00 or :30, so it is written as 02:30 - 02:30. With a 15-minute step the 5 and 10 minute export windows Predbat often plans never run.
+To stop Predbat planning those short exports in the first place, set **min_export_minutes** (above) in the same `inverter` block, for example to 15. That does not prevent every collapse: a 20-minute export from 20:50 to 21:10 still holds no whole 15-minute step from :00, :15, :30 or :45.
+Predbat logs a warning, once per window, when this happens. The step is applied only when the times are written, so the plan itself does not know about it.
+An end time of 23:59, which Predbat uses for midnight on an inverter that cannot span midnight, is also rounded down, to 23:45 with a 15-minute step.
+
+You can set these for a built-in inverter type without redefining it, by giving just these keys in an `inverter` block:
+
+```yaml
+  inverter_type: SA
+  inverter:
+    charge_time_snap: 15
+    discharge_time_snap: 15
+```
+
+With several inverters, give `inverter` as a list with one block per inverter. Inverters of the same type share one definition, so give them the same values.
+
 <!-- markdownlint-enable MD046 -->
