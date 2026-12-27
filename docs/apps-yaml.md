@@ -1060,6 +1060,7 @@ Details of configuring `apps.yaml` for EV charging are described in [Configure a
 - **car_energy_reported_load** - Set to False if your EV charger is wired outside the inverter's CT clamp (see [car charging documentation](car-charging.md#filtering-car-charging-energy-from-house-load))
 - **car_charging_energy** - Energy consumed by your EV charger
 - **car_charging_power** - Live power drawn by your EV charger, used for display only
+- **car_charging_power_invert** - Set to `true` if your **car_charging_power** sensor reads negative while charging; with several chargers, a list with one entry per sensor (see [car charging documentation](car-charging.md#filtering-car-charging-energy-from-house-load))
 - **octopus_intelligent_slot** - Octopus Energy integration 'intelligent dispatching' sensor that indicates
 whether you are within an Octopus Energy "smart charge" slot
 - **octopus_intelligent_smart_control** - Octopus Energy integration 'intelligent smart charge' switch, planned Octopus slots are ignored while it is off (see [car charging](car-charging.md#planned-car-charging))
@@ -1406,4 +1407,4 @@ If you want to set days_previous to take an average of the house load over all t
 
 ## Use the modern interface
 
-Both web interfaces are always available. Use **Try the new interface** or **Classic interface** in the menu to switch; your browser remembers your choice. The `web_ui` setting is no longer needed. See [Use the modern interface](web-interface.md#use-the-modern-interface) for the optional EV and heat-pump entities used by Overview.
+The modern interface is the default. The classic interface is still available from **Classic interface** in the menu, but will be removed in a future release. Your browser remembers your choice. The `web_ui` setting is no longer needed. See [Use the modern interface](web-interface.md#use-the-modern-interface) for the optional EV and heat-pump entities used by Overview.

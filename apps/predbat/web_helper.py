@@ -5284,16 +5284,20 @@ body.dark-mode mark.search-highlight {
 def get_editor_css():
     text = """
 <style>
-.editor-container {
-    position: fixed;
-    top: 70px; /* Account for fixed header */
-    left: 0;
-    right: 0;
-    bottom: 0;
+/* The editor fills the window below the menu bar and the removal notice, however many lines that takes */
+body {
     display: flex;
     flex-direction: column;
-    background-color: inherit;
-    z-index: 10;
+    box-sizing: border-box; /* So the padding that clears the fixed menu bar is part of the height */
+    height: calc(100vh - 10px); /* The body's own 5px margins */
+    overflow: hidden;
+}
+
+.editor-container {
+    flex: 1 1 auto;
+    min-height: 0; /* Shrink to fit rather than push the buttons off the window */
+    display: flex;
+    flex-direction: column;
 }
 
 .editor-header {
@@ -9364,7 +9368,35 @@ white-space: nowrap;
 background-color: #e0e0e0;
 }
 
+/* Notice on every classic page that this interface is going away */
+.classic-removal-notice {
+flex: none; /* The chat page lays its body out as a column that fills the window */
+margin: 5px 0 10px;
+padding: 8px 12px;
+border-left: 4px solid #b06a00;
+background-color: #fff4d6;
+color: #4a3200;
+font-size: 14px;
+line-height: 1.4;
+white-space: normal;
+}
+
+.classic-removal-notice a {
+color: #0b57a4;
+font-weight: bold;
+}
+
 /* Dark mode menu styles */
+body.dark-mode .classic-removal-notice {
+border-left-color: #ffb84d;
+background-color: #3a2e14;
+color: #ffe7b8;
+}
+
+body.dark-mode .classic-removal-notice a {
+color: #9ccaff;
+}
+
 body.dark-mode .menu-bar {
 background-color: #1e1e1e;
 border-bottom: 1px solid #333;
@@ -9818,7 +9850,7 @@ setTimeout(function() {
 <button class="menu-dropdown-toggle" type="button" data-menu="advanced-menu" onclick="toggleMenuDropdown(event, 'advanced-menu')">Advanced &#9662;</button>
 </div>
 <a href='https://springfall2008.github.io/batpred/'>Docs</a>
-<a href='./ui/'>Try the new interface</a>
+<a href='./ui/'>New interface</a>
 <div class="dark-mode-toggle">
     """
         + THIS_VERSION
@@ -9844,6 +9876,10 @@ setTimeout(function() {
 <a href='./browse'>Browse</a>
 <a href='./internals'>Internals</a>
 <a href='./kraken_key'>Kraken API Key</a>
+</div>
+<div class="classic-removal-notice" role="note">
+The classic interface will be removed in a future release. <a href="./ui/">Switch to the new interface</a>,
+and <a href="https://github.com/springfall2008/batpred/issues" target="_blank" rel="noopener">tell us</a> if it is missing something you need.
 </div>
 """
     )
