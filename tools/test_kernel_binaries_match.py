@@ -40,9 +40,21 @@ echo "$target" >> "$FAKE_ZIG_LOG"
 """
 
 
+def isolated_env(**extra):
+    """
+    The environment for git here and for the script: no GIT_* variables (a pre-commit hook exports GIT_DIR and
+    GIT_INDEX_FILE, which would point git at the caller's repository) and no global or system config (a developer's
+    commit.gpgsign would sign or block the commits, and core.hooksPath would run their hooks on them).
+    """
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", **extra)
+    return env
+
+
 def git(cwd, *args):
-    """Run git in cwd and return its stdout."""
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+    """Run git in cwd, isolated from the caller's git config and environment, and return its stdout."""
+    command = ["git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args]
+    return subprocess.run(command, cwd=cwd, check=True, capture_output=True, text=True, env=isolated_env()).stdout.strip()
 
 
 class KernelBinariesMatchTests(unittest.TestCase):
@@ -63,7 +75,7 @@ class KernelBinariesMatchTests(unittest.TestCase):
         zig.write_text(FAKE_ZIG)
         zig.chmod(0o755)
         self.zig_log = self.tmp / "zig.log"
-        self.env = dict(os.environ, PATH="{}:{}".format(bin_dir, os.environ["PATH"]), FAKE_ZIG_LOG=str(self.zig_log))
+        self.env = isolated_env(PATH="{}:{}".format(bin_dir, os.environ["PATH"]), FAKE_ZIG_LOG=str(self.zig_log))
         self.env.pop("ZIG", None)
 
     def build_with_fake_zig(self):
@@ -215,6 +227,8 @@ class KernelBinariesMatchTests(unittest.TestCase):
             "tools/helper.dylib",
             "apps/predbat/extra.so.1",
             "apps/predbat/component.pyd",
+            "apps/predbat/helper.SO",
+            "apps/predbat/helper.Dylib",
         ]:
             with self.subTest(extra=extra):
                 self.zig_log.unlink(missing_ok=True)
@@ -225,7 +239,7 @@ class KernelBinariesMatchTests(unittest.TestCase):
                 git(self.repo, "commit", "-q", "-m", "adds a library")
                 result = self.run_check(git(self.repo, "rev-parse", "HEAD"))
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn("::error file={}::".format(extra), result.stdout)
+                self.assertIn("::error::{} is a native library".format(extra), result.stdout)
                 self.assertEqual(self.builds_run(), [])
 
     def test_genuine_rebuild_beside_other_library_still_fails(self):
@@ -237,7 +251,7 @@ class KernelBinariesMatchTests(unittest.TestCase):
         self.assertEqual(self.run_check(commit_without).returncode, 0)
         result = self.run_check(git(self.repo, "rev-parse", "HEAD"))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("::error file=apps/predbat/prediction_kernel_lib.so::", result.stdout)
+        self.assertIn("::error::apps/predbat/prediction_kernel_lib.so is a native library", result.stdout)
 
     def test_deleting_an_unrelated_library_is_not_flagged(self):
         """Removing a native library the base had is not an addition, so it alone needs no check."""
@@ -254,6 +268,55 @@ class KernelBinariesMatchTests(unittest.TestCase):
         git(self.repo, "commit", "-q", "-m", "removes it")
         result = self.run_check(git(self.repo, "rev-parse", "HEAD"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def add_and_check(self, name, content):
+        """Commit one extra file on top of a fresh base and run the check on it."""
+        self.zig_log.unlink(missing_ok=True)
+        self.base = self.commit_base()
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        git(self.repo, "add", "-f", "-A")
+        git(self.repo, "commit", "-q", "-m", "adds a file")
+        return self.run_check(git(self.repo, "rev-parse", "HEAD"))
+
+    def test_library_with_a_name_git_would_quote_is_caught(self):
+        """A library whose name git quotes (a backslash, a quote or non-ASCII) is still seen, as paths are read NUL-separated."""
+        for name in ["apps/predbat/evil\\.so", 'apps/predbat/odd"name.so', "apps/predbat/caf\u00e9.so"]:
+            with self.subTest(name=name):
+                result = self.add_and_check(name, b"\x7fELF not a real library")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("is a native library", result.stdout)
+                self.assertEqual(self.builds_run(), [])
+
+    def test_library_with_an_innocent_name_is_caught_by_its_header(self):
+        """A compiled library is caught by its first bytes whatever it is called: ELF, both Mach-O orders, a fat Mach-O and a Windows MZ."""
+        for header in [b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"MZ\x90\x00"]:
+            with self.subTest(header=header):
+                result = self.add_and_check("apps/predbat/data.bin", header + b"rest of the file")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("::error::apps/predbat/data.bin is a native library", result.stdout)
+
+    def test_ordinary_files_are_not_flagged(self):
+        """Text, JSON and an image are not mistaken for libraries, so the PR passes without building."""
+        for name, content in [("docs/new.md", b"# Title\n"), ("apps/predbat/rates.json", b"{}\n"), ("docs/images/card.png", b"\x89PNG\r\n\x1a\n")]:
+            with self.subTest(name=name):
+                result = self.add_and_check(name, content)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.builds_run(), [])
+
+    def test_git_is_isolated_from_the_callers_config(self):
+        """Commits work under a developer's global config that signs every commit and sets a hooks path, as a pre-commit run may have."""
+        home = self.tmp / "home"
+        home.mkdir()
+        (home / ".gitconfig").write_text("[commit]\n    gpgsign = true\n[gpg]\n    program = /bin/false\n[core]\n    hooksPath = /bin/false-hooks\n")
+        saved = os.environ.get("HOME")
+        os.environ["HOME"] = str(home)
+        try:
+            commit = self.commit()
+            self.assertEqual(self.run_check(commit).returncode, 0)
+        finally:
+            os.environ["HOME"] = saved
 
 
 class WorkflowTests(unittest.TestCase):
@@ -276,7 +339,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_token_is_read_only(self):
         """The token can read and nothing more, and checkout keeps no credentials."""
-        self.assertEqual(self.workflow["permissions"], {"contents": "read", "pull-requests": "read"})
+        self.assertEqual(self.workflow["permissions"], {"contents": "read"})
         steps = self.workflow["jobs"]["kernel-binaries-match"]["steps"]
         checkouts = [step for step in steps if str(step.get("uses", "")).startswith("actions/checkout")]
         self.assertTrue(checkouts)
@@ -298,20 +361,23 @@ class WorkflowTests(unittest.TestCase):
         skill = (REPO / ".claude" / "skills" / "pr-review" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("`kernel binaries match`", skill)
 
-    def test_fast_path_pattern_covers_every_kernel_file(self):
-        """The workflow's quick skip matches the source, the build script and any native library, and not ordinary files."""
-        pattern = re.search(r"grep -qE '([^']+)'", self.text).group(1)
-        native = ["apps/predbat/prediction_kernel_lib.so", "apps/predbat/utils.cpython-313-x86_64-linux-gnu.so", "tools/helper.dylib", "x/extra.so.1", "x/component.pyd", "x/thing.dll"]
-        for path in ["apps/predbat/prediction_kernel.cpp", "apps/predbat/build_kernel_cross.sh"] + BINARIES + native:
-            self.assertRegex(path, pattern)
-        for path in ["apps/predbat/prediction_kernel.py", "apps/predbat/prediction.py", "docs/developing.md", "apps/predbat/solar.json"]:
-            self.assertNotRegex(path, pattern)
+    def test_every_fork_pr_goes_through_the_script(self):
+        """No shortcut from the API's file list, which stops at 3000 files and only gives names: only a branch in this repository skips."""
+        decide = self.workflow["jobs"]["kernel-binaries-match"]["steps"][0]["run"]
+        self.assertIn('[ "$HEAD_REPO" = "$REPO" ]', decide)
+        self.assertIn('echo "needed=true"', decide)
+        self.assertNotIn("pulls/", decide)
+        self.assertNotIn("grep", decide)
 
-    def test_fast_path_only_trusts_a_complete_file_list(self):
-        """The quick skip needs the listed files to match the PR's changed_files count and stay under the API's 3000 cap."""
-        self.assertIn("github.event.pull_request.changed_files", self.text)
-        self.assertIn('[ "$listed" -eq "$CHANGED_COUNT" ]', self.text)
-        self.assertIn('[ "$listed" -lt 3000 ]', self.text)
+    def test_kernel_binaries_posts_the_status_on_its_own_commit(self):
+        """kernel-binaries records a kernel binaries match status on the commit it pushes, which no workflow run will check."""
+        code_quality = yaml.safe_load((REPO / ".github" / "workflows" / "code-quality.yml").read_text(encoding="utf-8"))
+        job = code_quality["jobs"]["kernel-binaries"]
+        self.assertEqual(job["permissions"].get("statuses"), "write")
+        commit_step = [step for step in job["steps"] if "git push" in step.get("run", "")][0]
+        self.assertRegex(commit_step["run"], r"git push\n\s*gh api -X POST \"repos/\$GITHUB_REPOSITORY/statuses/\$\(git rev-parse HEAD\)\"")
+        self.assertIn('context="kernel binaries match"', commit_step["run"])
+        self.assertEqual(commit_step["env"]["GH_TOKEN"], "${{ github.token }}")
 
     def test_script_gets_the_merge_base_not_a_file_list(self):
         """The script is handed the head commit and its merge base, so it decides from git, not from the API's list."""

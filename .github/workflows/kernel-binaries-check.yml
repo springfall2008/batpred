@@ -5,17 +5,18 @@ name: kernel binaries check
 # anyone can set. The cross-build is reproducible, so this rebuilds from the PR's source and fails if any of
 # the six differs by a byte. The PR review accepts kernel binaries on a fork PR only when this has passed.
 #
-# A fork PR may add or change no other native library (any .so, .dylib, .pyd or .dll): prediction_kernel.py loads
+# A fork PR may add or change no other native library (a .so, .so.N, .dylib, .pyd or .dll name in any case, or any
+# file whose first bytes are an ELF, Mach-O or Windows MZ header, whatever its name): prediction_kernel.py loads
 # a local prediction_kernel_lib.so before the per-architecture binary, and Python imports an extension module
 # ahead of the .py of the same name, so anything else would run unchecked.
 #
-# Cheap for everything else: it lists the PR's files first and stops within seconds when the PR changes no
-# kernel source or build script and no native library. That list is only trusted when it is complete: the API returns at
-# most 3000 files, so when its length does not match the PR's changed_files count (or reaches the cap) the
-# job goes on, and the script decides from the PR's head commit and its merge base, never from the list. On a branch in this repository it passes at once, as kernel-binaries
-# rebuilds the binaries from source on every push there and commits any that differ (and a commit pushed
-# with the workflow token starts no new run, so a check here would stay failed after that commit). It always
-# finishes, so it can be a required status without leaving unrelated PRs at "Expected".
+# Every fork PR goes through the script, which works out from git which files the PR changes (no API list, which
+# stops at 3000 files and only gives names) and compiles only when a kernel file changed, so a fork PR that touches
+# no kernel file and adds no native library finishes in about a minute. On a branch in this repository it passes
+# at once, as kernel-binaries rebuilds the binaries from source on every push there and commits any that differ.
+# A commit pushed with the workflow token starts no new run, so kernel-binaries also posts a "kernel binaries
+# match" commit status on the commit it pushes, and the check can be a required status without leaving that head
+# at "Expected".
 #
 # pull_request_target, so the job runs this file and the check script as they are on main, which a PR cannot
 # change. It never runs code from the PR: it checks out main, reads the PR's prediction_kernel.cpp and
@@ -38,7 +39,6 @@ on:
     types: [opened, synchronize, reopened]
 permissions:
   contents: read
-  pull-requests: read
 concurrency:
   group: kernel-binaries-check-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -51,20 +51,11 @@ jobs:
     - name: Decide whether there is anything to check
       id: files
       env:
-        GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
-        PR: ${{ github.event.pull_request.number }}
         HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-        CHANGED_COUNT: ${{ github.event.pull_request.changed_files }}
       run: |
         if [ "$HEAD_REPO" = "$REPO" ]; then
           echo "A branch in $REPO: the kernel-binaries job rebuilds its binaries from source, so there is nothing to check here."
-          exit 0
-        fi
-        gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename' > "$RUNNER_TEMP/changed.txt"
-        listed=$(wc -l < "$RUNNER_TEMP/changed.txt")
-        if [ "$listed" -eq "$CHANGED_COUNT" ] && [ "$listed" -lt 3000 ] && ! grep -qE '^apps/predbat/(prediction_kernel\.cpp|build_kernel_cross\.sh)$|\.(so|dylib|pyd|dll)$|\.so\.[0-9]' "$RUNNER_TEMP/changed.txt"; then
-          echo "This PR changes no prediction kernel source or build script and no native library ($listed files listed), so there is nothing to check."
         else
           echo "needed=true" >> "$GITHUB_OUTPUT"
         fi

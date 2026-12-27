@@ -60,6 +60,10 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      # A push with the workflow token starts no new run, so the commit pushed below would have no
+      # "kernel binaries match" result (kernel-binaries-check.yml) and a required status would wait forever.
+      # This job has just rebuilt the binaries from source, so it records that result on its own commit
+      statuses: write
     if: github.event.pull_request.head.repo.full_name == github.repository
     steps:
     - uses: actions/checkout@v4
@@ -80,7 +84,10 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git commit -m "chore: update prediction kernel binaries for all platforms"
           git push
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$(git rev-parse HEAD)" -f state=success -f context="kernel binaries match" -f description="Rebuilt from source by kernel-binaries" > /dev/null
         fi
+      env:
+        GH_TOKEN: ${{ github.token }}
 
   # Nightly statement-coverage floor for the top-level apps/predbat modules, measured by the
   # coverage campaign to >=90% each (docs/superpowers/specs/2026-12-05-module-coverage-floor-design.md).

@@ -39,22 +39,39 @@ done
 
 # Any other native library the PR adds or changes is unverifiable here, and dangerous: prediction_kernel.py loads
 # a local prediction_kernel_lib.so before the per-architecture binary, and Python imports an extension module
-# (name.cpython-*.so, name.abi3.so) ahead of name.py. So a fork PR may add or change no native library but the six
-others=""
-while IFS= read -r path; do
-    [ -n "$path" ] || continue
-    case " $KERNEL_FILES " in
-        *" $path "*) ;;
-        *) others="$others $path" ;;
+# (name.cpython-*.so, name.abi3.so) ahead of name.py. So a fork PR may add or change no native library but the six.
+# A file counts by its name (.so, .so.N, .dylib, .pyd, .dll, in any case) or by its first bytes (ELF, Mach-O or a
+# Windows MZ header), whatever it is called. Paths are read NUL-separated, so git never quotes an odd name.
+is_native() {
+    local path="$1" lower magic
+    lower=$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')
+    case "$lower" in
+        *.so | *.so.[0-9]* | *.dylib | *.pyd | *.dll) return 0 ;;
     esac
-done < <(git diff --no-renames --diff-filter=d --name-only "$BASE_COMMIT" "$PR_COMMIT" | grep -E '\.(so|dylib|pyd|dll)$|\.so\.[0-9]' || true)
-if [ -n "$others" ]; then
-    for path in $others; do
-        echo "::error file=$path::$path is a native library this check cannot verify"
+    magic=$(git cat-file -p "$PR_COMMIT:$path" 2>/dev/null | head -c 4 | od -An -tx1 | tr -d ' \n')
+    # ELF; Mach-O 64 and 32 bit, either byte order; fat Mach-O; Windows MZ
+    case "$magic" in
+        # cspell:disable-next-line
+        7f454c46 | cffaedfe | cefaedfe | feedfacf | feedface | cafebabe | 4d5a*) return 0 ;;
+    esac
+    return 1
+}
+others=()
+while IFS= read -r -d '' path; do
+    case " $KERNEL_FILES " in
+        *" $path "*) continue ;;
+    esac
+    if is_native "$path"; then
+        others+=("$path")
+    fi
+done < <(git diff -z --no-renames --diff-filter=d --name-only "$BASE_COMMIT" "$PR_COMMIT")
+if [ "${#others[@]}" -gt 0 ]; then
+    for path in "${others[@]}"; do
+        printf '::error::%q is a native library this check cannot verify\n' "$path"
     done
     echo
     echo "A pull request from a fork may add or change no native library other than the six prediction kernel binaries,"
-    echo "which this check rebuilds from source. Remove:$others"
+    echo "which this check rebuilds from source. Remove the files listed above."
     exit 1
 fi
 
