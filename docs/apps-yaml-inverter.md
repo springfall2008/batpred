@@ -76,7 +76,7 @@ Use this if you have a separate PV-only inverter alongside your battery inverter
 
 - **ge_cloud_automatic_evc** - Optional, defaults to false. When set to `true`, any GivEnergy EV charger on your account is wired into
 Predbat's car planning, so **car_charging_energy**, **car_charging_planned** and **num_cars** need no `apps.yaml` entries of your own.
-Chargers are taken in serial order, so charger N is car N, and this happens whether or not you have a GivEnergy battery.
+Your GivEnergy chargers are taken in serial number order, alongside any Ohme, GivEnergy Gateway, Hypervolt, myenergi and Wallbox chargers (the Ohme first, then the GivEnergy Gateway's, GivEnergy Cloud, Hypervolt, myenergi and Wallbox), and this happens whether or not you have a GivEnergy battery.
 Everything else about your car - **car_charging_battery_size**, **car_charging_limit** and **car_charging_soc** - still comes from
 `apps.yaml` as usual.
 This is a separate setting from **ge_cloud_automatic** because it registers a car and changes **num_cars**, so turning on inverter
@@ -84,7 +84,7 @@ auto-configuration does not silently change your car setup. The charger's own en
 See [Components - GivEnergy Cloud Direct](components-inverters.md#ev-chargers-gecloud) for the entities this publishes.
 
 - **ge_cloud_evc_control** - Optional, defaults to false. When set to `true`, Predbat starts and stops your GivEnergy EV charger from its
-car charging plan, in the same way it can drive a myenergi Zappi or an Ohme charger. Charger N follows car N. Needs **ge_cloud_automatic_evc**,
+car charging plan, in the same way it can drive a myenergi Zappi or an Ohme charger. Each charger follows its own car. Needs **ge_cloud_automatic_evc**,
 since it is that setting which maps each charger to a car.
 A `switch.predbat_gecloud_evc_control` entity appears when control is on, on by default, so you can hand the charger back without editing
 `apps.yaml`; releasing sends a start command if Predbat had stopped the charger, so a car is never left unable to charge.
@@ -517,7 +517,7 @@ Keep `alphaess_app_id` and `alphaess_app_secret` in `secrets.yaml` rather than i
 
 Regardless of `alphaess_control_enable`, `switch.predbat_set_read_only` holds back Predbat's own automatic writes - **including Predbat's periodic re-apply** of a schedule it already believes is correct, not just new plan changes. It does **not** hold back a manual press of a schedule write button in Home Assistant - that matches Sunsynk's behaviour. A press is not forced, though: it applies the schedule through the same path Predbat's own cycle uses, so it sends nothing if the payload is unchanged since the last successful write, and is held until the next eligible cycle if it falls inside `alphaess_min_write_interval`. A press can therefore reach the inverter, but is not guaranteed to. If you want to be completely sure nothing is written, avoid pressing a write button while read-only is set, as well as checking the switch.
 
-An AlphaESS-connected EV charger is detected automatically.** `getLastPowerData` reports its per-charger power as `null` when no charger is fitted, which is the one documented signal that one physically exists. For a system that has one, Predbat publishes `ev_power` (W) and `ev_energy_today` (kWh) and, when `automatic` is enabled, points `car_charging_energy` at the charger energy of every system that has one. That mapping is inert on its own - Predbat only subtracts car energy from house load once `car_charging_hold` is enabled. Systems with no charger are left out, because their EV energy reads a permanent zero that is indistinguishable from a charger nobody uses. Controlling the charger is not supported
+**An AlphaESS-connected EV charger is detected automatically.** `getLastPowerData` reports its per-charger power as `null` when no charger is fitted, which is the one documented signal that one physically exists. For a system that has one, Predbat publishes `ev_power` (W) and `ev_energy_today` (kWh) and, when `automatic` is enabled, adds the charger of every system that has one to `car_charging_energy` and `car_charging_power`, after any charger that has a car, in place of what `apps.yaml` gives. The settings follow the systems whose load is counted, and your own values come back when no charger is left. The charger does not add a car or raise `num_cars`, because AlphaESS does not say whether a car is plugged in. `car_charging_hold`, which is on by default, takes the charger energy out of the house load. Systems with no charger are left out, because their EV energy reads a permanent zero that is indistinguishable from a charger nobody uses. Controlling the charger is not supported
 
 Settings changes do not reach the inverter immediately: they land on the AlphaESS cloud straight away, but the inverter only picks them up on its next poll of the cloud, typically one to five minutes after Predbat writes them. Reading the settings back immediately after a write showing the old values is expected during that window, not a failure.
 
@@ -529,7 +529,7 @@ Charge/discharge rate handling differs by system entitlement. Systems entitled t
 
 `battery_rate_max` is not reported by the API at all, so Predbat estimates it from the inverter's nominal AC power (`poinv`) rather than leave it unset - an unset value would silently fall back to a generic 2600W internal default instead. On a well-matched AlphaESS package `poinv` is close to the real battery rate, but where it isn't, correct it either with `battery_rate_max_scaling` (Predbat will suggest a value in the log once it has measured your actual achieved rate) or by setting `alphaess_battery_rate_max` directly to your pack's real limit in Watts.
 
-The API does not report a grid export limit either, and Predbat defaults `export_limit` to 99999W in its absence. If your site's grid connection is capped below the inverter's rating (a G98/G99 limitation notice), you **must** set `export_limit` by hand in `apps.yaml` - otherwise Predbat will plan exports your connection cannot actually deliver.
+The API does not report a grid export limit either, and Predbat defaults `export_limit` to 99999W in its absence. If your site's grid connection is capped below the inverter's rating (a G98/G99 limitation notice), you **must** set `export_limit` by hand in `apps.yaml` - otherwise Predbat will plan exports your connection cannot actually deliver. With more than one inverter, give `export_limit` as a list with one entry per inverter adding up to your site's limit (see [export_limit](#export_limit)).
 
 With `alphaess_automatic` on, discovery sets `switch.predbat_inverter_hybrid` from what each system reports (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). A system is reported as AC-coupled (switch off) only on agreeing evidence - no DC PV strings reported alongside PV energy with no PV nameplate rating - and as a hybrid (switch on) when it reports DC PV strings. Until either has been seen it reports neither, since most AlphaESS units are DC-coupled hybrids; once decided, the answer is kept (across restarts too) rather than dropped each night or on a reading that leaves the strings out. If you have retrofitted an AC-coupled AlphaESS battery onto an existing PV system, check this switch by hand rather than relying on automatic detection.
 
@@ -538,6 +538,8 @@ AlphaESS also sells plug-in solar products with no battery (the VT1000 family, f
 Not every system serves live power data (`getLastPowerData`). If a system doesn't, Predbat automatically falls back to five-minute history data (`getOneDayPowerBySn`) instead, so it keeps working with slightly coarser timing. It's re-probed for live data on every config refresh, so it moves back to live data by itself if the system starts serving it again - no configuration change is needed either way.
 
 Unbinding a system (available via a per-serial `switch.predbat_alphaess_<serial>_unbind` entity) is **one-way** from Home Assistant: Predbat can ask AlphaESS to unbind a system, but it cannot bind one back. Re-binding needs a verification code emailed to the system's registered owner, and has to be done outside Predbat - either with the standalone CLI (`python3 alphaess.py --verify` to request the emailed code, then `python3 alphaess.py --bind` once you have it) or via the AlphaESS portal.
+
+With `alphaess_automatic` on, discovery drops an unbound system from the plan while your other systems remain. If `apps.yaml` itself configures the unbound system, remove it there, as its slot is kept otherwise. If it was your only system, Predbat's configuration is left as it was.
 
 When **alphaess_automatic** is set to `true`, Predbat will discover every battery system registered against your AppID and automatically create and configure all required sensors and schedule control entities for each one - no manual entity configuration is required.
 
@@ -818,6 +820,16 @@ This is used by Predbat in calculating the plan to emulate your inverter's softw
 approval was lower than your maximum inverter power (check your install information for details).
 
 If you do not set an export limit then it is assumed to be unlimited (and thus limited by your inverter or PV system).
+
+With more than one inverter, give every one of them an entry. Predbat adds the entries together, so for a limit on your whole grid connection they must add up to it. For 3680 W across two inverters that is 1840 W each, not 3680 W each:
+
+```yaml
+  export_limit:
+    - 1840
+    - 1840
+```
+
+When [discovery](discovery-catalogue.md#automatic-configuration) configures more than one inverter, do not give your whole site's limit as a single value. With Fox, GE Cloud, GivTCP, Growatt, Sigenergy, Solis, Teslemetry and the PredBat Hub it counts once for every inverter, so two inverters with `export_limit: 3680` are planned as 7360 W. With SolaX, Enphase, Deye, AlphaESS and Hanchu it applies to the first inverter only, and unless its integration reports a limit (see below), an inverter left without an entry counts as unlimited, so the total is too. Sunsynk uses the inverter's own export setting instead of your value when it reports one (otherwise it behaves like SolaX).
 
 When the limit is below the battery's export rate, the plan's explanation for an export slot shows both figures, for example "discharging at up to 10.00kW (grid export limited to 3.68kW)", so you can see that the grid export, not the battery, sets the pace.
 

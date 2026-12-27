@@ -97,14 +97,3 @@
   justify-content: space-between;
   border-color: var(--color-danger);
 }
-
-.charts-page-error button {
-  padding: 0.4rem 0.65rem;
-  border: 1px solid var(--color-border);
-  border-radius: 6px;
-  background: var(--color-surface);
-  color: var(--color-text);
-  font: inherit;
-  font-weight: 700;
-  cursor: pointer;
-}

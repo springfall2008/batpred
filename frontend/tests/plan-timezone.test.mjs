@@ -64,10 +64,10 @@ test('chart times use the plan zone, and every chart and the Overview clock are 
   // Daily charts are keyed by YYYY-MM-DD, which parses as UTC midnight: a zone west of UTC would show the day before.
   const day = { day: 'numeric', month: 'short' }
   assert.equal(formatChartTimestamp(Date.parse('2026-12-07'), day, 'America/New_York'), formatChartTimestamp(Date.parse('2026-12-06'), day, 'UTC'))
-  for (const chart of ['Savings', 'BatteryDegradation']) {
+  for (const [chart, dates] of [['Savings', 3], ['BatteryDegradation', 2]]) {
     const component = readFileSync(new URL(`../src/components/${chart}Chart.tsx`, import.meta.url), 'utf8')
     assert.doesNotMatch(component, /Intl\.DateTimeFormat\(undefined|timezone/, `${chart}Chart dates must not shift with a zone`)
-    assert.equal(component.match(/formatChartTimestamp\([^\n]*'UTC'\)/g)?.length, 2)
+    assert.equal(component.match(/formatChartTimestamp\([^\n]*'UTC'\)/g)?.length, dates)
   }
   const overview = readFileSync(new URL('../src/pages/OverviewPage.tsx', import.meta.url), 'utf8')
   // The clock lives in OverviewClock, which is given the plan zone and uses it for both the time and the date

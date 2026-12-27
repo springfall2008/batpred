@@ -25,7 +25,7 @@ The state is held in immutable class attributes, replaced (never mutated) on the
 component built without initialize(), as test mocks are.
 """
 
-from bindings import COMPACT_SETTINGS, INVERT_SETTINGS, SUMMED_SETTINGS, slot_value
+from bindings import COMPACT_SETTINGS, INVERT_SETTINGS, LIMITED_SETTINGS, SUMMED_SETTINGS, slot_value
 
 
 class DiscoveryConfigMixin:
@@ -219,8 +219,8 @@ class DiscoveryConfigMixin:
         device_list[i], found in discovery_slot_map() by its device_id (slots, the coordinator's per-record list, is
         accepted for the interface and not needed). An inverter with no slot that is not on standby is one Warn line.
         Per-inverter settings are compared at that slot, the invert flags as bools, a summed setting by content, and
-        num_inverters not at all, as hand-configured slots keep their place. A skipped setting is not compared, and a
-        total that is the user's is one Info line. With no Warn it logs once that the two match.
+        num_inverters not at all, as hand-configured slots keep their place. A skipped setting and a LIMITED_SETTINGS
+        member are not compared, and a total that is the user's is one Info line. With no Warn it logs once that the two match.
 
         Synchronous, with no I/O: it never calls refresh_discovery() or allow_automatic_config(), changes no
         configuration and no health, and never raises - a failure is one Info line and gives []. Each distinct line is
@@ -290,7 +290,9 @@ class DiscoveryConfigMixin:
         options = self.automatic_options_sent if self.automatic_options_sent is not None else self._automatic_options()
         user_totals = self.user_energy_totals()
         for setting, value in legacy.items():
-            if setting == "num_inverters":
+            # A limited setting differs from the old fleet-wide value on purpose (the coordinator takes the lower of each
+            # inverter's limit and the user's value), so the component's _check_extra() checks it
+            if setting == "num_inverters" or setting in LIMITED_SETTINGS:
                 continue
             if setting in user_totals:
                 self._log_automatic_once("Info: {}: {} keeps your apps.yaml value, as the previous automatic configuration did".format(name, setting))

@@ -18,6 +18,7 @@ function render(states, fetch, props = {}) {
     if (name === 'react') return react
     if (name === 'react/jsx-runtime') return require(name)
     if (name.endsWith('.css')) return {}
+    if (name.endsWith('/useDebugSnapshots')) return { useDebugSnapshots: () => [] }
     if (name === '../utils/plan') return { selectPlanView: (view, plan, yesterday, baseline) => view === 'plan' ? plan : view === 'yesterday' ? yesterday : baseline, shouldShowPlanDebug: () => false }
     return { __esModule: true, default: Object.assign(() => null, { module: name }) }
   } }).default({ plan: { rows: [] }, yesterday: { rows: [] }, historyDays: ['2026-12-03', '2026-12-05'], historyDayEvents: { '2026-12-05': ['Free electricity'] }, baseline: null, overrides: {}, socBoundaries: {}, onOverrideSubmitted() {}, ...props })

@@ -70,7 +70,7 @@ test('the Debug panel Restart opens the shared restart dialog instead of window.
   const render = () => { cursor = 0; return nodes(Panel(props)) }
 
   assert.ok(!render().some(node => node.type === RestartDialog))
-  render().find(node => node.props?.className === 'debug-restart-button').props.onClick()
+  render().find(node => node.type === 'button' && [node.props.children].flat(Infinity).includes('Restart')).props.onClick()
   const dialog = render().find(node => node.type === RestartDialog)
   assert.ok(dialog)
   dialog.props.onClose()

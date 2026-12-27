@@ -61,7 +61,7 @@ test('a missing or invalid plan timestamp has unavailable status', () => {
 const metricsSource = fs.readFileSync(new URL('../src/components/MetricsPanel.tsx', import.meta.url), 'utf8')
 const helpers = runTs(fs.readFileSync(new URL('../src/utils/metrics.ts', import.meta.url), 'utf8'))
 function renderMetrics(timestamp, time, failed, fields = {}) {
-  const data = new Proxy({ last_update_timestamp: timestamp, up: {}, errors_total: {}, api_services: {}, control_conflicts_events: [], control_conflicts_sustained_controls: [], config_errors: {}, ...fields }, {
+  const data = new Proxy({ last_update_timestamp: timestamp, up: {}, errors_total: {}, api_services: {}, control_conflicts_events: [], control_conflicts_sustained_controls: [], control_failures_events: [], config_errors: {}, ...fields }, {
     get: (target, key) => key in target ? target[key] : 0
   })
   let slot = 0
@@ -71,6 +71,7 @@ function renderMetrics(timestamp, time, failed, fields = {}) {
       if (specifier.endsWith('.css')) return {}
       if (specifier === './MetricsCharts') return { __esModule: true, default: () => null }
       if (specifier.endsWith('/polling')) return { pollWhileVisible() {} }
+      if (specifier.endsWith('/planTime')) return { formatPlanTime: String }
       if (specifier.endsWith('/metrics')) return helpers
       if (specifier.endsWith('/currency')) return { formatMajorCurrency: value => String(value) }
       return require(specifier)

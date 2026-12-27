@@ -1,4 +1,5 @@
 @import './styles/theme.css';
+@import './styles/controls.css';
 
 * {
   box-sizing: border-box;
@@ -161,4 +162,37 @@ main {
   height: 100%;
   border-radius: inherit;
   transition: width 0.3s ease;
+}
+
+/*
+ * High-contrast modes (forced colours) drop background colours, which are all that show
+ * a switch's state or the selected button, so redraw them in the system's own colours.
+ */
+@media (forced-colors: active) {
+  .switch {
+    border: 1px solid ButtonText !important;
+  }
+
+  .switch::after {
+    background: ButtonText !important;
+  }
+
+  .switch:checked,
+  [aria-pressed='true'],
+  [aria-current='page'] {
+    forced-color-adjust: none;
+    outline-color: CanvasText !important;
+    background: Highlight !important;
+    color: HighlightText !important;
+  }
+
+  [aria-pressed='true'] *,
+  [aria-current='page'] * {
+    background: transparent !important;
+    color: inherit !important;
+  }
+
+  .switch:checked::after {
+    background: HighlightText !important;
+  }
 }

@@ -124,7 +124,7 @@ test('clicking Restart Predbat in the System menu opens the restart dialog and c
     assert.ok(!nodes(tree).some(node => node.type === RestartDialog), `${layout}: dialog starts closed`)
     const restart = nodes(tree).find(node => node.props?.className?.includes('navigation-item-button'))
     const removed = []
-    restart.props.onClick({ currentTarget: { closest: () => ({ removeAttribute: name => removed.push(name) }) } })
+    restart.props.onClick({ currentTarget: { closest: () => ({ querySelector: () => null, removeAttribute: name => removed.push(name) }) } })
 
     tree = render()
     assert.ok(nodes(tree).some(node => node.type === RestartDialog), `${layout}: clicking opens the dialog`)

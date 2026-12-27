@@ -38,7 +38,7 @@ import copy
 import re
 from datetime import timedelta
 
-from bindings import SITE_SETTINGS, SUMMED_SETTINGS, slot_value
+from bindings import SITE_SETTINGS, SUMMED_SETTINGS, slot_value, user_named_totals
 from component_base import ComponentBase
 from const import EXPORT_LIMIT_DEFAULT_W
 from coordinator import ONLINE_MAX_AGE, inverter_record
@@ -349,19 +349,10 @@ def givtcp_user_total_keys(apps_yaml):
     """
     The energy totals apps.yaml names, which GivTCP leaves to the user as a whole (skip_settings). Pure.
 
-    Each GIVTCP_ENERGY_TODAY_FIELDS key apps_yaml gives a value with any entry. Such a list is the user's whole total, as
-    set_arg_auto(overwrite=False) kept it before discovery: the coordinator's kept-setting rule is per slot, so keeping it
-    would pad a list shorter than the inverter count with the other inverters' own counters - one whole-house load_today
-    on a two-inverter plant gained the second inverter's load (#6562). A key apps.yaml leaves out is still bound per inverter.
+    Each GIVTCP_ENERGY_TODAY_FIELDS key apps_yaml gives a value with any entry (user_named_totals(), which says why as a
+    whole). A key apps.yaml leaves out is still bound per inverter.
     """
-    snapshot = apps_yaml or {}
-    found = []
-    for key in GIVTCP_ENERGY_TODAY_FIELDS:
-        value = snapshot.get(key)
-        entries = value if isinstance(value, (list, tuple)) else [value]
-        if any(entry is not None for entry in entries):
-            found.append(key)
-    return tuple(found)
+    return user_named_totals(apps_yaml, GIVTCP_ENERGY_TODAY_FIELDS)
 
 
 # Where the configuration the coordinator builds from GivTCP's records knowingly differs from _legacy_bindings(), with the

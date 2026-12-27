@@ -119,23 +119,23 @@ export default function LogPage() {
           <p>{searchMatches === null ? `${lines.length} of ${totalLines} lines` : `${searchMatches} matches`}{paused ? ' · Updates paused' : ' · Live updates'}</p>
         </div>
         <div className="log-page-actions">
-          <button type="button" onClick={() => setPaused((value) => !value)}>
+          <button type="button" className="button" onClick={() => setPaused((value) => !value)}>
             <FontAwesomeIcon icon={paused ? faPlay : faPause} />
             {paused ? 'Resume' : 'Pause'}
           </button>
-          <button type="button" onClick={() => setRefreshKey((value) => value + 1)}>
+          <button type="button" className="button" onClick={() => setRefreshKey((value) => value + 1)}>
             <FontAwesomeIcon icon={faRotate} />
             Refresh
           </button>
-          <a href="../debug_log">
+          <a className="button" href="../debug_log">
             <FontAwesomeIcon icon={faDownload} />
             Download log
           </a>
-          <a href="../debug_yaml">
+          <a className="button" href="../debug_yaml">
             <FontAwesomeIcon icon={faDownload} />
             Download debug YAML
           </a>
-          <a href="../debug_history_download_recent">
+          <a className="button" href="../debug_history_download_recent">
             <FontAwesomeIcon icon={faDownload} />
             Download debug history
           </a>
@@ -143,11 +143,11 @@ export default function LogPage() {
       </header>
 
       <div className="log-page-toolbar">
-        <div className="log-filter" aria-label="Log level">
+        <div className="log-filter" role="group" aria-label="Log level">
           {FILTERS.map((item) => (
             <button
               type="button"
-              className={filter === item.value ? 'is-active' : ''}
+              className="button"
               aria-pressed={filter === item.value}
               key={item.value}
               onClick={() => setFilter(item.value)}
@@ -172,7 +172,7 @@ export default function LogPage() {
       </div>
 
       {error && <div className="log-page-error" role="alert">Unable to refresh the log: {error}</div>}
-      <div className="log-viewer" ref={viewerRef} aria-busy={loading}>
+      <div className="log-viewer" ref={viewerRef} tabIndex={0} role="region" aria-label="Log lines" aria-busy={loading}>
         {loading && !lines.length ? (
           <div className="log-page-empty">Loading log…</div>
         ) : !lines.length ? (

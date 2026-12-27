@@ -30,6 +30,7 @@ from utils import (
     dp3,
     dp4,
     time_string_to_stamp,
+    yaml_time_to_string,
     minute_data,
     get_now_from_cumulative,
     MinuteArray,
@@ -44,6 +45,7 @@ from utils import (
 )
 from battery_rate_grid import clean_rate_grid_samples, combine_rate_grid, fit_rate_grid, manual_rate_grid, merge_rate_grid_samples, rate_grid_table
 from battery_curve import charge_day
+from car_bindings import hand_wired_note
 from heating_load import normalise_setting
 from const import (
     MINUTE_WATT,
@@ -83,6 +85,7 @@ from const import (
 )
 from predbat_metrics import metrics
 from futurerate import FutureRate
+from rate_band import RateBand
 from axle import fetch_axle_sessions, load_axle_slot, fetch_axle_active
 
 import ast
@@ -94,6 +97,9 @@ import re
 BATTERY_TEMPERATURE_HISTORY_DAYS = 2
 # A battery temperature history reading exactly 0 for this long is taken as a dead sensor (GH#6193)
 BATTERY_TEMPERATURE_STUCK_MINUTES = 24 * 60
+
+# The settings that say a car is there to plan for (Fetch.count_wired_car())
+CAR_WIRING_SETTINGS = ("car_charging_planned", "car_charging_now", "octopus_intelligent_slot")
 
 # Car state that changes at run time and that the plan reads (the rest is configuration, which a debug yaml holds)
 REPLAY_CAR_FIELDS = (
@@ -1666,7 +1672,7 @@ class Fetch:
             self.spot_rates_warned.add(key)
             self.log(message)
 
-    def fetch_spot_rates(self, entity_id):
+    def fetch_spot_rates(self, entity_id, band_out=None):
         """
         Fetch generic spot energy rates (import or export) from a Home Assistant sensor.
 
@@ -1683,7 +1689,11 @@ class Fetch:
         - from / to / rate           - rate is already in pence/cents, no scaling
         - valid_from / valid_to / value_inc_vat - already in pence/cents, no scaling
 
+        A slot may also carry low / high keys, in the same units as its price: the provider's own low and high
+        forecast for the slot. They are given to band_out when there is one (rate_band.py).
+
         :param entity_id: The entity_id of the sensor
+        :param band_out: optional RateBand, given the low/high range of any slots that carry one
         :return: dict of rate (pence/cents per kWh) keyed by minutes from midnight_utc, empty if nothing can be read
         """
         data_all = []
@@ -1706,6 +1716,8 @@ class Fetch:
         if data_all:
             rate_key, from_key, to_key, scale = rate_slot_keys(data_all[0])
             rate_data, _ = minute_data(data_all, self.forecast_days + 1, self.midnight_utc, rate_key, from_key, backwards=False, to_key=to_key, scale=scale)
+            if band_out is not None:
+                band_out.merge(RateBand.from_slots(data_all, self.forecast_days + 1, self.midnight_utc, rate_key, from_key, to_key, scale))
             if not rate_data:
                 self.spot_rates_warn_once(
                     "layout:" + str(entity_id),
@@ -1716,13 +1728,14 @@ class Fetch:
 
         return rate_data
 
-    def fetch_import_rates(self):
+    def fetch_import_rates(self, band_out=None):
         """
         Fetch the import rates from whichever rate source is configured.
 
         The rate source is the first of RATE_SOURCES that is set in apps.yaml, see rate_source(). Then the
         basic rates_import list is the fallback when that source gave no rates.
 
+        :param band_out: optional RateBand, given the low/high range the rate sensor's slots carry, if any
         :return: dict of import rates keyed by minutes from midnight_utc, empty if there are none
         """
         import_rates = {}
@@ -1738,14 +1751,14 @@ class Fetch:
             if "metric_spot_import" in self.args:
                 self.spot_rates_warn_once("both:import", "Warn: Both metric_octopus_import and metric_spot_import are set in apps.yaml, metric_octopus_import is used and metric_spot_import is ignored")
             entity_id = self.get_arg("metric_octopus_import", None, indirect=False)
-            import_rates = self.fetch_octopus_rates(entity_id, adjust_key="is_intelligent_adjusted", spot_arg="metric_spot_import")
+            import_rates = self.fetch_octopus_rates(entity_id, adjust_key="is_intelligent_adjusted", spot_arg="metric_spot_import", band_out=band_out)
             if not import_rates:
                 self.log("Error: metric_octopus_import is not set correctly in apps.yaml, or no energy rates can be read")
                 self.record_status(message="Error: metric_octopus_import not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
         elif source == "metric_spot_import":
             # Generic spot import rates (raw_today / raw_tomorrow), never seen by Agile / AgilePredict
             entity_id = self.get_arg("metric_spot_import", None, indirect=False)
-            import_rates = self.fetch_spot_rates(entity_id)
+            import_rates = self.fetch_spot_rates(entity_id, band_out=band_out)
             if not import_rates:
                 self.log("Error: metric_spot_import is not set correctly in apps.yaml, or no energy rates can be read")
                 self.record_status(message="Error: metric_spot_import not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
@@ -1774,13 +1787,14 @@ class Fetch:
 
         return import_rates
 
-    def fetch_export_rates(self):
+    def fetch_export_rates(self, band_out=None):
         """
         Fetch the export rates from whichever rate source is configured.
 
         The rate source is the first of RATE_SOURCES that is set in apps.yaml, see rate_source(). Then the
         basic rates_export list is the fallback when that source gave no rates.
 
+        :param band_out: optional RateBand, given the low/high range the rate sensor's slots carry, if any
         :return: dict of export rates keyed by minutes from midnight_utc, empty if there are none
         """
         export_rates = {}
@@ -1796,14 +1810,14 @@ class Fetch:
             if "metric_spot_export" in self.args:
                 self.spot_rates_warn_once("both:export", "Warn: Both metric_octopus_export and metric_spot_export are set in apps.yaml, metric_octopus_export is used and metric_spot_export is ignored")
             entity_id = self.get_arg("metric_octopus_export", None, indirect=False)
-            export_rates = self.fetch_octopus_rates(entity_id, spot_arg="metric_spot_export")
+            export_rates = self.fetch_octopus_rates(entity_id, spot_arg="metric_spot_export", band_out=band_out)
             if not export_rates:
                 self.log("Warning: metric_octopus_export is not set correctly in apps.yaml, or no energy rates can be read")
                 self.record_status(message="Error: metric_octopus_export not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
         elif source == "metric_spot_export":
             # Generic spot export rates (raw_today / raw_tomorrow), never seen by Agile / AgilePredict
             entity_id = self.get_arg("metric_spot_export", None, indirect=False)
-            export_rates = self.fetch_spot_rates(entity_id)
+            export_rates = self.fetch_spot_rates(entity_id, band_out=band_out)
             if not export_rates:
                 self.log("Warning: metric_spot_export is not set correctly in apps.yaml, or no energy rates can be read")
                 self.record_status(message="Error: metric_spot_export not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
@@ -1995,7 +2009,10 @@ class Fetch:
         m.data_age_days.set(self.load_minutes_age)
         m.data_age_required_days.set(max(self.max_days_previous - 1, 0))
 
-        import_rates = self.fetch_import_rates()
+        # The low/high range the rate sources give with their prices, if any (rate_band.py)
+        band_import = RateBand()
+        band_export = RateBand()
+        import_rates = self.fetch_import_rates(band_out=band_import)
 
         # Gas rates if set
         if "metric_octopus_gas" in self.args:
@@ -2059,7 +2076,7 @@ class Fetch:
                 self.update_pending = True
         octopus_surplus_changed = False
 
-        export_rates = self.fetch_export_rates()
+        export_rates = self.fetch_export_rates(band_out=band_export)
 
         # Fetch Axle sessions first so Octopus auto-join can skip saving sessions that overlap an Axle VPP session
         self.axle_sessions = fetch_axle_sessions(self)
@@ -2080,6 +2097,9 @@ class Fetch:
         self.future_energy_rates_import = PackedRates.pack(future_energy_rates_import)
         self.future_energy_rates_export = PackedRates.pack(future_energy_rates_export)
         del future_energy_rates_import, future_energy_rates_export
+        # The forecast only fills minutes the fetched rates have no price for, so only those take its range
+        band_import.merge(futurerate.band_import.without(import_rates))
+        band_export.merge(futurerate.band_export.without(export_rates))
 
         # Replicate and scan import rates
         if import_rates:
@@ -2152,6 +2172,8 @@ class Fetch:
         self.reprice_charger_schedule_slots()
         # Needs this cycle's dispatch decision and the final io_adjusted
         io_confirmed_changed = self.io_confirmed_credit_update(save=save)
+        # Likewise: a dispatch the supplier has withdrawn from under the plan in force
+        io_withdrawn_changed = self.io_dispatch_withdrawn_update(save=save)
 
         # Replicate and scan export rates
         if export_rates:
@@ -2182,6 +2204,9 @@ class Fetch:
             self.log("Warning: No export rate data provided")
             self.record_status(message="Error: No export rate data provided", had_errors=True)
         self.rate_export = export_rates
+        # Each range stays only on the minutes whose final rate is still the price it came with
+        self.rate_import_band = band_import.reconcile(self.rate_import, self.rate_import_replicated)
+        self.rate_export_band = band_export.reconcile(self.rate_export, self.rate_export_replicated)
         # Not for the tariff comparison, which fetches with save off and would log every tariff it tries
         if save:
             self.log_replay_rates()
@@ -2297,7 +2322,7 @@ class Fetch:
             self.load_inday_adjustment = 1.0
             self.load_inday_carry = 0.0
 
-        force_replan = dynamic_load_car_changed or octopus_surplus_changed or io_confirmed_changed
+        force_replan = dynamic_load_car_changed or octopus_surplus_changed or io_confirmed_changed or io_withdrawn_changed
         # Compare on the change-detection signature, not the raw slots, so the per-cycle re-clocking
         # of an in-progress dispatch (start advanced to now, energy scaled to remaining time) does not
         # force a replan every cycle while a slot is active - only genuine slot changes do
@@ -2455,6 +2480,17 @@ class Fetch:
                 return False
             return is_entity_id(value) if entity else True
         return value is not None and not entity
+
+    def car_soc_percent(self, car_n):
+        """
+        The level car car_n's car_charging_soc gives, in percent, or 0 when it has none.
+
+        As in car_arg_configured(), a single value is car 0's, not every car's. An API override applies to its own car, with or without an entry.
+        """
+        overridden = any((override.get("index") or 0) == car_n for override in self.get_manual_api("car_charging_soc"))
+        if not overridden and not self.car_arg_configured("car_charging_soc", car_n):
+            return 0.0
+        return self.get_arg("car_charging_soc", 0.0, index=car_n)
 
     def car_manual_soc_config(self):
         """
@@ -2821,7 +2857,7 @@ class Fetch:
             if car_n < len(self.car_charging_manual_soc) and self.car_charging_manual_soc[car_n]:
                 self.car_charging_soc[car_n] = self.car_manual_soc_kwh(car_n)
             else:
-                self.car_charging_soc[car_n] = (self.get_arg("car_charging_soc", 0.0, index=car_n) * self.car_charging_battery_size[car_n]) / 100.0
+                self.car_charging_soc[car_n] = (self.car_soc_percent(car_n) * self.car_charging_battery_size[car_n]) / 100.0
 
         # Get octopus intelligent slot configuration - could be single value or list for multiple cars
         entity_id_config = self.get_arg("octopus_intelligent_slot", indirect=False)
@@ -2956,7 +2992,7 @@ class Fetch:
                     self.car_charging_battery_size[car_n] = size
                     # Recalculate car SoC now that battery size has been updated from Octopus data
                     if car_n < len(self.car_charging_manual_soc) and not self.car_charging_manual_soc[car_n]:
-                        self.car_charging_soc[car_n] = (self.get_arg("car_charging_soc", 0.0, index=car_n) * self.car_charging_battery_size[car_n]) / 100.0
+                        self.car_charging_soc[car_n] = (self.car_soc_percent(car_n) * self.car_charging_battery_size[car_n]) / 100.0
                     elif car_n < len(self.car_charging_manual_soc):
                         # Clamped again to Octopus's battery size, which can be larger than the configured one
                         self.car_charging_soc[car_n] = self.car_manual_soc_kwh(car_n)
@@ -3836,6 +3872,10 @@ class Fetch:
                 end_str = self.resolve_arg("end", end_str, "00:00:00") or "00:00:00"
                 load_scaling = this_rate.get("load_scaling", None)
 
+                # An unquoted time such as 16:00:00 arrives from apps.yaml as an integer
+                start_str = yaml_time_to_string(start_str)
+                end_str = yaml_time_to_string(end_str)
+
                 if start_str.count(":") < 2:
                     start_str += ":00"
                 if end_str.count(":") < 2:
@@ -4677,7 +4717,7 @@ class Fetch:
                 if cap > 0:
                     self.car_charging_max_rate_held[car_n] = cap
             self.car_charging_max_rate_saved = {str(car_n): cap for car_n, cap in self.car_charging_max_rate_held.items()}
-        num_cars = min(self.get_arg("num_cars", 1), PREDBAT_MAX_CARS)
+        num_cars = min(self.get_arg("num_cars", 0), PREDBAT_MAX_CARS)
         self.car_charging_max_rate = [self.car_max_rate_cap(car_n) for car_n in range(max(num_cars, 1))]
 
     def battery_rate_grid_update(self, inverter, discharge):
@@ -5462,6 +5502,25 @@ class Fetch:
             self.log("Site import limit configured: {:.0f} W".format(limit_w))
         return limit_w / MINUTE_WATT
 
+    def count_wired_car(self):
+        """
+        Set num_cars to 1 when nothing has set it and a setting a car is planned from names a sensor.
+
+        A missing num_cars is no car. The integrations that find cars raise it themselves, but one wired in apps.yaml has
+        nothing to count it: often a sensor the shipped re: patterns matched (a Zappi, or an Octopus Intelligent slot).
+        A pattern that has matched nothing is no car. Run every cycle, as an integration can wire a car after start up.
+        """
+        if self.args.get("num_cars") is not None:
+            return
+        for setting in CAR_WIRING_SETTINGS:
+            value = self.args.get(setting)
+            for entry in value if isinstance(value, list) else [value]:
+                if is_entity_id(entry) and not entry.startswith("re:"):
+                    # setdefault, as an integration may be setting it on its own thread
+                    self.args.setdefault("num_cars", 1)
+                    self.log("Info: num_cars is not set in apps.yaml, counting one car as {} is set to {}".format(setting, entry))
+                    return
+
     def fetch_config_options(self):
         """
         Fetch all the configuration options
@@ -5472,7 +5531,8 @@ class Fetch:
         self.previous_status = self.get_state_wrapper(self.prefix + ".status")
         forecast_hours = max(self.get_arg("forecast_hours", 48), 24)
 
-        self.num_cars = self.get_arg("num_cars", 1)
+        self.count_wired_car()
+        self.num_cars = self.get_arg("num_cars", 0)
         if self.num_cars > PREDBAT_MAX_CARS:
             self.log("Warn: num_cars {} exceeds the {} cars Predbat supports - clamping to {}".format(self.num_cars, PREDBAT_MAX_CARS, PREDBAT_MAX_CARS))
             self.record_status("Warn: num_cars {} clamped to the maximum of {} supported cars".format(self.num_cars, PREDBAT_MAX_CARS), had_errors=True)
@@ -5834,6 +5894,8 @@ class Fetch:
           usually written - the shipped templates have one - and one that matched nothing removed nothing, so it
           is no load to move.
         - Replaced but nothing judged dropped: the usual "auto-discovery wins" note.
+        - When the discovery coordinator kept entries for cars wired by hand, those are read by place, so an entry
+          before them must be replaced with the discovered sensor and never deleted, and both messages say so.
         - Otherwise, more entries than num_cars means some are no car's and are only removed while
           car_charging_hold is on. A second charger for one car lands here too, so that is information.
 
@@ -5856,8 +5918,28 @@ class Fetch:
         replaced = "car_charging_energy" in (getattr(self, "apps_yaml_overridden", None) or set())
         dropped = [entry for entry in entries if named(entry) and entry not in live] if replaced else []
         extra = [entry for entry in entries[self.num_cars :] if named(entry)]
+        coordinator = getattr(getattr(self, "components", None), "coordinator", None)
+        chargers = coordinator.hand_wired_after("car_charging_energy") if coordinator and replaced else None
+        # (the entry in a discovered charger's place, that charger's own sensor)
+        swaps = [(old, new) for old, new in zip(raw[:chargers], live) if old in dropped] if chargers and isinstance(raw, list) else []
         message = None
-        if dropped:
+        if swaps:
+            one = len(dropped) == 1
+            others = [entry for entry in dropped if entry not in [old for old, _ in swaps]]
+            message = (
+                "Warn: apps.yaml lists {} in car_charging_energy but auto-discovery has replaced the list with {}, so {} no longer removed from the load history when car_charging_hold is on. "
+                "Do not delete {}, as your later entries for the cars you wired up by hand are kept by their place in the list: in apps.yaml put {}. "
+                "If {} another load (a heat pump or hot water tank, say), also add it to load_exclude_energy{}".format(
+                    dropped,
+                    live,
+                    "it is" if one else "they are",
+                    "it" if len(swaps) == 1 else "them",
+                    " and ".join("{} in place of {}".format(new, old) for old, new in swaps),
+                    "it is" if len(swaps) == 1 else "either is" if len(swaps) == 2 else "any is",
+                    ". {} can be deleted, or moved to load_exclude_energy if it is another load".format(others) if others else "",
+                )
+            )
+        elif dropped:
             one = len(dropped) == 1
             message = (
                 "Warn: apps.yaml lists {} in car_charging_energy but auto-discovery has replaced the list with {}, so {} no longer removed from the load history when car_charging_hold is on. "
@@ -5867,7 +5949,11 @@ class Fetch:
             )
         elif replaced:
             # Nothing judged dropped, so the usual note ComponentBase leaves to this check
-            message = "Note: apps.yaml sets 'car_charging_energy: {}' but auto-discovery is using '{}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message".format(raw, live)
+            message = (
+                hand_wired_note("car_charging_energy", chargers)
+                if chargers is not None
+                else "Note: apps.yaml sets 'car_charging_energy: {}' but auto-discovery is using '{}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message".format(raw, live)
+            )
         elif extra:
             message = (
                 "Info: apps.yaml lists {} car_charging_energy entries but num_cars is {}, so {} {} not used for any car, only removed from the load history while car_charging_hold is on. "

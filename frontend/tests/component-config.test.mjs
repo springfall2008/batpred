@@ -7,7 +7,7 @@ import { runTs } from './load-ts.mjs'
 const source = readFileSync(new URL('../src/utils/componentConfig.ts', import.meta.url), 'utf8')
 const { initialFieldState, validateFieldValue, buildConfigSave } = runTs(source, { JSON, Number, Array, String, Object, isFinite })
 
-const arg = (config_key, type, current_value, extra = {}) => ({ config_key, type, current_value, required: false, required_or: false, secret: false, default: null, ...extra })
+const arg = (config_key, type, current_value, extra = {}) => ({ config_key, type, current_value, required: false, required_or: false, secret: false, default: null, options: null, ...extra })
 
 test('starts each field from its current value', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(initialFieldState(arg('wallbox_username', 'text', 'me@example.com')))), { present: true, text: 'me@example.com', checked: false, items: [] })
@@ -78,4 +78,25 @@ test('clearing a set value deletes it; clearing an unset one does nothing', () =
   const result = buildConfigSave(args, states)
   assert.deepEqual({ ...result.changes }, {})
   assert.deepEqual([...result.deletions], ['a', 'c', 'd'])
+})
+
+test('edits an integer list one number at a time and saves numbers', () => {
+  const days = arg('days_previous', 'integer_list', [1, 7])
+  const state = initialFieldState(days)
+  assert.deepEqual([...state.items], ['1', '7'])
+  assert.deepEqual({ ...buildConfigSave([days], { days_previous: state }).changes }, {})
+  assert.equal(validateFieldValue('integer_list', 'x'), 'Must be a valid integer')
+  const result = buildConfigSave([days], { days_previous: { ...state, items: ['1', '14', ''] } })
+  assert.equal(JSON.stringify(result.changes), '{"days_previous":[1,14]}')
+})
+
+test('reads the same words as on that Predbat does', () => {
+  for (const value of ['on', 'True', 'yes', 'enable']) assert.equal(initialFieldState(arg('mcp_enable', 'boolean', value)).checked, true)
+  for (const value of ['off', 'False', 'no', false]) assert.equal(initialFieldState(arg('mcp_enable', 'boolean', value)).checked, false)
+})
+
+test('an on/off setting that is not set starts at its default', () => {
+  assert.equal(initialFieldState(arg('solax_enable_controls', 'boolean', null, { default: true })).checked, true)
+  assert.equal(initialFieldState(arg('solax_enable_controls', 'boolean', false, { default: true })).checked, false)
+  assert.equal(initialFieldState(arg('solax_automatic', 'boolean', null, { default: false })).checked, false)
 })

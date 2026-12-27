@@ -10,6 +10,10 @@
 
 from datetime import datetime
 
+import yaml
+
+from utils import yaml_time_to_string
+
 
 def assert_rates(rates, start_minute, end_minute, expect_rate):
     """
@@ -386,6 +390,36 @@ def test_basic_rates(my_predbat):
     for day in range(3):
         failed |= assert_rates(results, day * 24 * 60 + 17 * 60, day * 24 * 60 + 19 * 60, 15.0)
         failed |= assert_rates(results, day * 24 * 60 + 19 * 60, day * 24 * 60 + 20 * 60, 10.0)
+
+    # Test 17: unquoted times in apps.yaml. YAML 1.1 reads 16:00:00 as the integer 57600 and 23:30 as 1410, but
+    # leaves 06:00:00 a string, and basic_rates() raised on the integers. That aborted every update cycle for a
+    # live rate, and the whole tariff comparison for a compare_list entry
+    print("*** Running test: Unquoted times that YAML reads as integers")
+    unquoted = yaml.safe_load("[{rate: 9, start: 00:00:00, end: 16:00:00}, {rate: 16, start: 16:00:00, end: 19:00:00}, {rate: 9, start: 19:00, end: 24:00:00}]")
+    if not isinstance(unquoted[1]["start"], int):
+        print("ERROR: this test needs YAML to read an unquoted 16:00:00 as an integer, got {!r}".format(unquoted[1]["start"]))
+        failed = 1
+    quoted = [{"rate": 9, "start": "00:00:00", "end": "16:00:00"}, {"rate": 16, "start": "16:00:00", "end": "19:00:00"}, {"rate": 9, "start": "19:00", "end": "24:00:00"}]
+    results = my_predbat.basic_rates(unquoted, "rates_export")
+    failed |= assert_rates(results, 0, 16 * 60, 9)
+    failed |= assert_rates(results, 16 * 60, 19 * 60, 16)
+    failed |= assert_rates(results, 19 * 60, 24 * 60, 9)
+    if results != my_predbat.basic_rates(quoted, "rates_export"):
+        print("ERROR: unquoted times should give the same rates as quoted ones")
+        failed = 1
+
+    # Every time YAML turns into an integer converts back to the time that was written
+    for minute in range(60, 24 * 60 + 1):
+        for text in ("{}:{:02d}".format(minute // 60, minute % 60), "{}:{:02d}:00".format(minute // 60, minute % 60)):
+            expected = "{:02d}:{:02d}".format(minute // 60, minute % 60) + (":00" if text.count(":") == 2 else "")
+            value = yaml.safe_load(text)
+            if yaml_time_to_string(value) != expected:
+                print("ERROR: time {} read by YAML as {!r} should convert to {} got {}".format(text, value, expected, yaml_time_to_string(value)))
+                failed = 1
+
+    # An integer that is not a time is warned about and skipped, not raised on
+    results = my_predbat.basic_rates([{"rate": 5}, {"rate": 10, "start": 8, "end": 2000}], "import")
+    failed |= assert_rates(results, 0, 24 * 60, 5)
 
     # A missing forecast still uses the established empty-forecast placeholders.
     start = my_predbat.minutes_now

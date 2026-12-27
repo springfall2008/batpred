@@ -155,7 +155,7 @@
 
 .plan-history-picker button.is-active {
   background: var(--color-primary);
-  color: white;
+  color: var(--color-semantic-contrast);
 }
 
 .plan-history-event {
