@@ -138,7 +138,7 @@ For example, for a thermostat that starts heating up to 60 minutes early:
     smart_thermostat_max_minutes: 60
 ```
 
-Set **heating_energy** to a cumulative kWh sensor measuring energy consumed by the boiler or heat pump, rather than instantaneous power or delivered thermal energy. Use **heating_energy_scaling** where a unit conversion or correction is required.
+Set **heating_energy** to a cumulative kWh sensor measuring energy consumed by the boiler or heat pump, rather than instantaneous power or delivered thermal energy. Choose one that leaves out hot water if you can, as Predheat doesn't model it. Use **heating_energy_scaling** where a unit conversion or correction is required.
 You can also comment this line out if you don't have a sensor, but no historical cost information will be produced.
 
 Now you need to make a list of all your radiators in the house, measure them and look up their BTU output at Delta 50 and their volume in Litres. The links below may be useful for various standard radiators:

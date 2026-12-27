@@ -3658,10 +3658,10 @@ PREDHEAT_SETTINGS = {
         "section": "sensors",
         "type": "entity",
         "label": "Heating energy",
-        "description": "Cumulative heating-energy entity used by Predheat to calculate today's heat-pump energy for Overview. It is the gas or electricity used in kWh, not the heat delivered.",
+        "description": "Cumulative heating-energy entity used by Predheat to calculate today's heat-pump energy for Overview. It is the gas or electricity used in kWh, not the heat delivered, and ideally without hot water.",
     },
     "heating_energy_scaling": {"section": "sensors", "type": "number", "default": 1.0, "above": 0, "label": "Heating energy scaling", "description": "Multiplies the heating energy sensor, to convert or correct its units."},
-    "heating_active": {"section": "sensors", "type": "entity", "label": "Heating active", "description": "Sensor that is on while the heating is running."},
+    "heating_active": {"section": "sensors", "type": "entity", "label": "Heating active", "description": "Sensor that is on while the central heating is running, not for hot water. Not used with weather compensation only."},
     "volume_temp": {"section": "sensors", "type": "entity", "label": "Radiator water temperature", "description": "Sensor on the heating water close to the radiators, not at the boiler or heat pump. Without one, Predheat estimates it."},
     "mode": {
         "section": "system",
