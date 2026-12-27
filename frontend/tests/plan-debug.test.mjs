@@ -43,7 +43,7 @@ function loadPlanTable(globals = {}) {
       }
 
       if (specifier.endsWith('/utils/plan')) {
-        return loadTypeScriptModule(planUtilityPath)
+        return runTs(fs.readFileSync(planUtilityPath, 'utf8'), globals)
       }
 
       if (specifier.endsWith('/utils/numberInput')) {
@@ -699,8 +699,7 @@ test('in the sheet layout a past slot opens a dialog, and the layout query match
   assert.match(pastButton[0], /aria-expanded="false"/)
 
   // The component's sheet-layout query must be the one under which the CSS hides the tooltip.
-  const source = fs.readFileSync(componentPath, 'utf8')
-  const query = source.match(/const ACTION_SHEET_QUERY = '([^']+)'/)?.[1]
+  const { PHONE_QUERY: query } = loadTypeScriptModule(planUtilityPath)
   assert.equal(query, '(max-width: 700px)')
   const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
   const sheetBlock = css.split(`@media ${query} {`).slice(1).find(block => /\.plan-action-tooltip \{\s*display: none;/.test(block.split(/\n\}/)[0]))
@@ -869,8 +868,17 @@ test('the Compact phone layout hides every column but Time, Action, Import, Expo
   assert.deepEqual([...billedStyle.matchAll(/:is\(thead, tbody\) > tr > :nth-child\((\d+)\)/g)].map(match => Number(match[1])), [5, 6, 7, 11])
   assert.equal([...renderPlanTable(false, { ...plan, rows: [{ ...row, billed: 0.1, billing_diff: 0 }] }, { window, localStorage }).match(/<colgroup>(.*?)<\/colgroup>/)[1].matchAll(/<col/g)].length, 8)
 
-  // Fit to width is the default and adds no column rules.
-  assert.doesNotMatch(renderPlanTable(false, plan, { window }), /is-compact|<style>/)
+  // Compact is the default on phones and Fit to width on tablets, unless another layout was chosen
+  const storing = stored => ({ getItem: key => stored[key] ?? null, setItem() {} })
+  const layoutOf = (query, stored = {}) => renderPlanTable(false, plan, { window: { ...window, matchMedia: q => ({ ...window.matchMedia(q), matches: query.includes(q) }) }, localStorage: storing(stored) }).match(/class="plan-table (?:is-cell-colours )?(is-compact|is-fit)?/)?.[1]
+  const phone = ['(max-width: 700px)', '(max-width: 1024px)'], tablet = ['(max-width: 1024px)']
+  assert.equal(layoutOf(phone), 'is-compact')
+  assert.equal(layoutOf(tablet), 'is-fit')
+  assert.equal(layoutOf([]), undefined)
+  assert.equal(layoutOf(phone, { 'predbat-plan-small-screen-layout': 'fit' }), 'is-fit')
+  assert.equal(layoutOf(phone, { 'predbat-plan-phone-layout': 'fit' }), 'is-compact', 'the old default, saved without a choice, does not count')
+  assert.equal(layoutOf(tablet, { 'predbat-plan-phone-layout': 'compact' }), 'is-compact', 'an old choice is kept')
+  assert.equal(layoutOf(phone, { 'predbat-plan-phone-layout': 'scroll' }), undefined)
 })
 
 test('Fit to width zooms the table into its scroll box, correcting text that shrinks less than the zoom', () => {
@@ -908,8 +916,8 @@ test('two fingers enlarge a fitted plan, and a refresh keeps it enlarged until t
     removeEventListener: type => { delete listeners[type] },
   }
   const pinch = { current: 1 }
-  const { fit, stop } = pinchToZoom(scroll, table, pinch)
-  let prevented = 0
+  let prevented = 0, saved = 0
+  const { fit, stop } = pinchToZoom(scroll, table, pinch, () => { saved++ })
   const touch = (type, ...xs) => listeners[type]({ touches: xs.map(clientX => ({ clientX, clientY: 0 })), cancelable: true, preventDefault() { prevented++ } })
   const zoom = () => Number(table.style.zoom)
   fit()
@@ -929,6 +937,9 @@ test('two fingers enlarge a fitted plan, and a refresh keeps it enlarged until t
   assert.equal(zoom(), 1, 'a refreshed plan stays enlarged')
   touch('touchmove', 0, 1000)
   assert.equal(zoom(), 2, 'there is a largest size')
+  touch('touchend')
+  touch('touchend')
+  assert.equal(saved, 1, 'the size is saved once, when the fingers lift')
 
   touch('touchstart', 0, 400)
   touch('touchmove', 100, 110)

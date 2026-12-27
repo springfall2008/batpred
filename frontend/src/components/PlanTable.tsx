@@ -47,6 +47,8 @@ import {
   getSocColour,
   pastSlotClickOpensExplanation,
   debugSnapshotAt,
+  chosenPhoneLayout,
+  PHONE_QUERY,
   pinchToZoom,
   pickBatchSlot,
   scenarioText,
@@ -60,11 +62,6 @@ import { getActionIcon } from './planActionIcon'
 
 import './PlanTable.css'
 
-/*
- * Below this width PlanTable.css hides the action tooltip and shows the
- * action menu as a bottom sheet. Keep the two in step.
- */
-const ACTION_SHEET_QUERY = '(max-width: 700px)'
 const SMALL_SCREEN_QUERY = '(max-width: 1024px)'
 
 function useMediaQuery(query: string): boolean {
@@ -1346,7 +1343,7 @@ export default function PlanTable({
   const [openOverrideTime, setOpenOverrideTime] = useState<string | null>(null)
 
   const tooltipIdPrefix = useId()
-  const actionSheetLayout = useMediaQuery(ACTION_SHEET_QUERY)
+  const actionSheetLayout = useMediaQuery(PHONE_QUERY)
   const lastActionPointerType = useRef('')
 
   const [savingOverrideTime, setSavingOverrideTime] = useState<string | null>(null)
@@ -1457,21 +1454,23 @@ export default function PlanTable({
 
   const colourCells = colourStyle === 'cells'
 
-  // Phone layout, also set on the Theme & UI page: shrink the whole table to fit (default), show only the key columns, or scroll
-  const [phoneLayout] = useState<'fit' | 'compact' | 'scroll'>(() => {
-    try {
-      const stored = localStorage.getItem('predbat-plan-phone-layout')
-      return stored === 'compact' || stored === 'scroll' ? stored : 'fit'
-    } catch {
-      return 'fit'
-    }
-  })
+  // Also set on the Theme & UI page: show only the key columns (the default on phones), shrink the whole table to fit, or scroll
+  const [chosenLayout] = useState(chosenPhoneLayout)
+  const phoneLayout = chosenLayout ?? (actionSheetLayout ? 'compact' : 'fit')
   const smallScreen = useMediaQuery(SMALL_SCREEN_QUERY)
   const fitToWidth = smallScreen && phoneLayout === 'fit'
   const touchScreen = useMediaQuery('(pointer: coarse)')
   const compact = smallScreen && phoneLayout === 'compact'
   const scrollRef = useRef<HTMLDivElement>(null)
-  const pinchRef = useRef(1)
+  // How far a pinch has enlarged the fitted table, kept for the next visit
+  const [savedPinch] = useState(() => {
+    try {
+      return Math.max(1, Number(localStorage.getItem('predbat-plan-pinch')) || 1)
+    } catch {
+      return 1
+    }
+  })
+  const pinchRef = useRef(savedPinch)
 
   // Columns in table order, so Compact can hide the rest; the totals row's first cell spans Time to Export
   const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : []), ...(showSnapshots ? ['snapshot'] : [])]
@@ -1493,7 +1492,13 @@ export default function PlanTable({
       table.style.removeProperty('--plan-fit-zoom')
       return
     }
-    const { fit, stop } = pinchToZoom(scroll, table, pinchRef)
+    const { fit, stop } = pinchToZoom(scroll, table, pinchRef, () => {
+      try {
+        localStorage.setItem('predbat-plan-pinch', String(pinchRef.current))
+      } catch {
+        // Browsers may disable storage; the size still lasts until the page is left
+      }
+    })
     fit()
     let active = true
     // A theme font that loads after the first fit changes the table's width

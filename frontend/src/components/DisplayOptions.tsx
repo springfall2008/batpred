@@ -1,5 +1,7 @@
+import { useState } from 'react'
 import type { ThemePreference } from './theme'
 import { useStoredState } from '../hooks/useStoredState'
+import { chosenPhoneLayout, PHONE_QUERY, type PhoneLayout } from '../utils/plan'
 
 export type Appearance = {
   theme: ThemePreference
@@ -11,7 +13,6 @@ export type Appearance = {
 }
 
 const PLAN_COLOUR_STYLES = ['cells', 'dots'] as const
-const PLAN_PHONE_LAYOUTS = ['fit', 'compact', 'scroll'] as const
 
 function Choice<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: readonly (readonly [T, string])[]; onChange: (value: T) => void }) {
   return (
@@ -42,13 +43,23 @@ export function PlanOptions() {
   // The plan tables read the same key when they mount
   // Not the old 'predbat-plan-colour-style' key: opening this page saved its default, dots, there even when nobody chose it
   const [colourStyle, setColourStyle] = useStoredState('predbat-plan-colours', 'cells', PLAN_COLOUR_STYLES)
-  const [phoneLayout, setPhoneLayout] = useStoredState('predbat-plan-phone-layout', 'fit', PLAN_PHONE_LAYOUTS)
+  const [chosenLayout, setChosenLayout] = useState(chosenPhoneLayout)
+  const phoneLayout = chosenLayout ?? (window.matchMedia(PHONE_QUERY).matches ? 'compact' : 'fit')
+  // Saved only when chosen, so a phone turned on its side still gets the default for its width
+  const setPhoneLayout = (layout: PhoneLayout) => {
+    setChosenLayout(layout)
+    try {
+      localStorage.setItem('predbat-plan-small-screen-layout', layout)
+    } catch {
+      // Browsers may disable storage; nothing else can keep the choice
+    }
+  }
   return (
     <section id="plan-options" className="theme-section">
       <h2>Plan</h2>
-      <p>Choose how the Detailed Plan shows each slot's colours, and how it fits a phone or tablet screen (up to 1024 px wide): <strong>Fit to width</strong> shrinks the whole table to fit, and you can pinch to enlarge it, <strong>Compact</strong> shows only Time, Action, Import, Export, SOC, Cost and Total, and <strong>Scroll</strong> keeps full size and scrolls sideways. These apply on this device only.</p>
+      <p>Choose how the Detailed Plan shows each slot's colours, and how it fits a phone or tablet screen (up to 1024 px wide): <strong>Compact</strong> shows only Time, Action, Import, Export, SOC, Cost and Total, <strong>Fit to width</strong> shrinks the whole table to fit, and you can pinch to enlarge it, and <strong>Scroll</strong> keeps full size and scrolls sideways. Until you choose, phones use Compact and wider screens use Fit to width. These apply on this device only.</p>
       <Choice label="Plan colours" value={colourStyle} options={[['cells', 'Cells'], ['dots', 'Dots']]} onChange={setColourStyle} />
-      <Choice label="On phones and tablets" value={phoneLayout} options={[['fit', 'Fit to width'], ['compact', 'Compact'], ['scroll', 'Scroll']]} onChange={setPhoneLayout} />
+      <Choice label="On phones and tablets" value={phoneLayout} options={[['compact', 'Compact'], ['fit', 'Fit to width'], ['scroll', 'Scroll']]} onChange={setPhoneLayout} />
     </section>
   )
 }
