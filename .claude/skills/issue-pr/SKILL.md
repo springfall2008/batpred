@@ -45,7 +45,7 @@ A `bug` label can arrive without that statement: the split and evidence gates (`
 The Modern UI is built from `frontend/` into the committed `apps/predbat/predbat_ui*` files, and the `Frontend build` CI check fails a PR whose built files don't match its source. A UI fix therefore ships its rebuilt files with it:
 
 - Edit the source under `frontend/src/`, never the generated `predbat_ui*` files. Add a regression test under `frontend/tests/` (Node's test runner, `*.test.mjs`; the tests read the source, not the build). Read `frontend/README.md` and the docs it links before changing a page.
-- Install, test and build from `frontend/`:
+- Install, test and build from `frontend/`. Run each line below as its own command: the permission check refuses the block run as one command, and refuses a `cd` combined with `tee` or an output redirect:
 
   ```bash
   cd frontend
@@ -56,8 +56,8 @@ The Modern UI is built from `frontend/` into the committed `apps/predbat/predbat
   ```
 
   `npm ci` installs exactly what `package-lock.json` names. Never run `npm install`, which rewrites the lockfile; other npm commands are refused. `npm run lint` is allowed but is not a CI check, and it already reports problems on main: if you run it, look only at what it says about the files you changed.
-- Commit the source, the test, and every changed or new `apps/predbat/predbat_ui*` file the build wrote; `git status` lists them.
-- Step 4's red/green check uses `npm test` in place of `tools/triage_test.sh`: stash the `frontend/src/` change only, run `npm test` (expect a failure), pop, and run it again (expect a pass). `./run_pre_commit` still runs as well.
+- Commit the source, the test, and every changed or new `apps/predbat/predbat_ui*` file the build wrote; `git status` lists them. If you change anything under `frontend/` after building, in step 4 or 5 included, run `npm run build` again before you commit, or the `Frontend build` check fails on the out-of-date files.
+- Step 4's red/green check uses `npm test` in place of `tools/triage_test.sh`: stash the `frontend/src/` change only (`git stash push -u -- frontend/src` from the repo root; `-u` because a fix often adds a file), run `npm test` (expect a failure), pop, and run it again (expect a pass). `./run_pre_commit` still runs as well.
 
 ## 4. Quality gate
 
