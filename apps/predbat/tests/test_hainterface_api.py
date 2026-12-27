@@ -1107,6 +1107,14 @@ def test_hainterface_get_history_from_time(my_predbat=None):
                 failed += 1
             else:
                 print("✓ from_time parameter used correctly")
+            if "significant_changes_only" in call_args[1]["params"]:
+                print("ERROR: get_history should leave out changes to the attributes alone")
+                failed += 1
+
+        ha_interface.get_history_window("weather.home", from_time, now, significant_changes_only=False)
+        if mock_get.call_args[1]["params"].get("significant_changes_only") != "0":
+            print(f"ERROR: every change should be asked for, got {mock_get.call_args[1]['params']}")
+            failed += 1
 
     return failed
 

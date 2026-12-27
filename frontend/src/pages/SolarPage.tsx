@@ -40,14 +40,17 @@ function DaySection({ day, data, generated, weather, timezone }: { day: SolarFor
 
   const peak = (slot: (typeof columns)[number]['slot']) => day.slots.reduce((best, item) => item[slot] > best[slot] ? item : best)
   const rows: { label: string; value: (column: (typeof columns)[number]) => string }[] = [{ label: 'Total (kWh)', value: ({ total }) => solarNumber(day[total], 2) }]
-  if (day.so_far && day.now) {
-    const { so_far: soFar, now } = day
+  if (day.so_far) {
+    const soFar = day.so_far
     const remaining = (total: Total) => day[total] == null || soFar[total] == null ? null : Math.max(0, day[total] - soFar[total])
     rows.push(
       { label: 'Expected by now (kWh)', value: ({ total }) => solarNumber(soFar[total], 2) },
-      { label: 'Still to come (kWh)', value: ({ total }) => solarNumber(remaining(total), 2) },
-      { label: 'Power now (kW)', value: ({ total }) => solarNumber(now[total], 2) }
+      { label: 'Still to come (kWh)', value: ({ total }) => solarNumber(remaining(total), 2) }
     )
+  }
+  if (day.now) {
+    const { now } = day
+    rows.push({ label: 'Power now (kW)', value: ({ total }) => solarNumber(now[total], 2) })
   }
   rows.push({ label: 'Peak power (kW)', value: ({ slot }) => solarNumber(peak(slot)[slot], 2) })
   const headings = columns.map((column) => <th scope="col" key={column.total}>{column.label}</th>)

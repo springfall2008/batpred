@@ -3748,10 +3748,9 @@ chart.render();
         The recorded weather at the end of each hour from midnight today until the given time, as hourly forecast items.
         """
         start = self.midnight_utc
-        # get_history leaves out changes to the attributes alone, which is most of a weather entity's
-        params = {"filter_entity_id": entity_id, "end_time": self.now_utc_exact.strftime(TIME_FORMAT_HA), "significant_changes_only": "0"}
-        history = self.base.ha_interface.api_call("/api/history/period/" + start.strftime(TIME_FORMAT_HA), params)
-        records = history[0] if isinstance(history, list) and history else []
+        # Most of a weather entity's changes are to its attributes alone
+        history = self.base.ha_interface.get_history_window(entity_id, start, self.now_utc_exact, significant_changes_only=False)
+        records = history[0] if history else []
         records = [(str2time(record["last_updated"]), record) for record in records if record.get("state") not in (None, "unknown", "unavailable")]
         items = []
         while start < end:
@@ -3780,9 +3779,10 @@ chart.render();
         data = {"hourly": cache["hourly"], "daily": cache["daily"], "temperature_unit": temperature_unit, "precipitation_unit": precipitation_unit}
         return web.Response(content_type="application/json", text=json.dumps(data))
 
-    def get_solar_hours(self, slots, starts, estimate):
+    def get_solar_hours(self, slots, starts, estimate, from_dawn):
         """
         Today's forecast slots averaged into local hours, in kW, leaving out hours without sun, each with the average generated in it so far.
+        from_dawn says that the slots reach back to first light, so the first hour isn't part-way through the day.
         """
         hours = {}
         for slot, start in zip(slots, starts):
@@ -3803,7 +3803,7 @@ chart.render();
             if length >= PREDICT_STEP and age in generated and age - length in generated:
                 power = max(generated[age - length] - generated[age], 0) * 60 / length
                 midnight = int((now - self.midnight_utc).total_seconds() / 60)
-                if not result and midnight in generated:
+                if from_dawn and not result and midnight in generated:
                     # A counter's first step of the day is spread back over the night, so the first hour takes in what came before it
                     power += max(generated[age] - generated[midnight], 0)
                 power = dp2(power)
@@ -3833,16 +3833,20 @@ chart.render();
             day = {"entity_id": entity_id, "offset": offset, "date": date.isoformat(), "slots": slots, **{total: attributes.get(total) for total in estimates}}
             if offset == 0:
                 # Worked out here rather than read from the entity's remaining attributes, which are only refreshed every plan interval
-                period = (starts[1] - starts[0]).total_seconds() if len(starts) > 1 else 30 * 60
+                period = min([(later - start).total_seconds() for start, later in zip(starts, starts[1:])], default=30 * 60)
                 elapsed = [min(max((now - start).total_seconds(), 0), period) for start in starts]
-                # As a share of the day's total, since the rounded slots don't quite add up to it
-                day["so_far"] = {}
-                for total, key in estimates.items():
-                    passed = sum(slot[key] * seconds / period for slot, seconds in zip(slots, elapsed))
-                    day["so_far"][total] = dp2((day[total] or 0) * passed / (sum(slot[key] for slot in slots) or 1))
+                estimate = "pv_estimateCL" if calibrated else "pv_estimate"
+                # A source can list only the periods still to come, or start at sunrise, so what tells them apart is starting with real power
+                from_dawn = slots[0][estimate] <= max(slot[estimate] for slot in slots) / 10
+                if from_dawn:
+                    # As a share of the day's total, since the rounded slots don't quite add up to it
+                    day["so_far"] = {}
+                    for total, key in estimates.items():
+                        passed = sum(slot[key] * seconds / period for slot, seconds in zip(slots, elapsed))
+                        day["so_far"][total] = dp2((day[total] or 0) * passed / (sum(slot[key] for slot in slots) or 1))
                 current = next((slot for slot, start in zip(slots, starts) if 0 <= (now - start).total_seconds() < period), None)
                 day["now"] = {total: current[key] if current else 0 for total, key in estimates.items()}
-                day["hours"] = self.get_solar_hours(slots, starts, "pv_estimateCL" if calibrated else "pv_estimate")
+                day["hours"] = self.get_solar_hours(slots, starts, estimate, from_dawn)
             days.append(day)
         return {
             "calibrated": calibrated,

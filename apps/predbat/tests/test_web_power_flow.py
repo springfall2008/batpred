@@ -347,7 +347,7 @@ def run_weather_forecast_api_tests(my_predbat, web_interface):
     original_args = my_predbat.args.copy()
     original_call_service = my_predbat.call_service_wrapper
     # The test interface has no Home Assistant to ask for the hours that have passed
-    my_predbat.ha_interface.api_call = lambda *args, **kwargs: None
+    my_predbat.ha_interface.get_history_window = lambda *args, **kwargs: None
     calls = []
     hourly_from = 0
 
@@ -393,15 +393,15 @@ def run_weather_forecast_api_tests(my_predbat, web_interface):
         original_now = my_predbat.now_utc
         history_requests = []
 
-        def fake_api_call(endpoint, data_in=None, **kwargs):
+        def fake_history_window(sensor, start, end, **kwargs):
             """Answer the history request like Home Assistant, whose first record is the state at the start."""
-            history_requests.append((endpoint, data_in))
+            history_requests.append((sensor, kwargs))
             records = [("00:00:00", "cloudy", 5, 90), ("01:10:00", "rainy", 6, 100), ("01:50:00.5", "sunny", 7, 10), ("02:20:00", "unavailable", None, None)]
             return [[{"state": state, "last_updated": f"2026-12-16T{time}+00:00", "attributes": {"temperature": temperature, "cloud_coverage": cloud}} for time, state, temperature, cloud in records]]
 
         try:
             my_predbat.now_utc = datetime(2026, 12, 16, 3, 0, tzinfo=timezone.utc)
-            my_predbat.ha_interface.api_call = fake_api_call
+            my_predbat.ha_interface.get_history_window = fake_history_window
             web_interface.weather_forecast_cache = None
             hourly_from = 3
             data = json.loads(asyncio.run(web_interface.html_api_weather_forecast(None)).text)
@@ -409,10 +409,10 @@ def run_weather_forecast_api_tests(my_predbat, web_interface):
             if got != [("00", "cloudy", 5, 90), ("01", "sunny", 7, 10), ("02", "sunny", 7, 10), ("03", "rainy", 11, None)]:
                 print(f"  ERROR: today's earlier hours should come from the recorder, got {got!r}")
                 failed += 1
-            if len(history_requests) != 1 or history_requests[0][1].get("significant_changes_only") != "0":
+            if len(history_requests) != 1 or history_requests[0] != ("weather.card_test", {"significant_changes_only": False}):
                 print(f"  ERROR: the history should be asked for once, with every attribute change, got {history_requests!r}")
                 failed += 1
-            my_predbat.ha_interface.api_call = lambda *args, **kwargs: None
+            my_predbat.ha_interface.get_history_window = lambda *args, **kwargs: None
             web_interface.weather_forecast_cache = None
             data = json.loads(asyncio.run(web_interface.html_api_weather_forecast(None)).text)
             if data["hourly"][0]["datetime"][11:13] != "03":
@@ -441,7 +441,7 @@ def run_weather_forecast_api_tests(my_predbat, web_interface):
             failed += 1
     finally:
         my_predbat.call_service_wrapper = original_call_service
-        del my_predbat.ha_interface.api_call
+        del my_predbat.ha_interface.get_history_window
         my_predbat.args = original_args
         my_predbat.ha_interface.dummy_items.pop("weather.card_test", None)
         web_interface.weather_forecast_cache = None
@@ -504,6 +504,20 @@ def run_solar_forecast_api_tests(my_predbat, web_interface):
         fetch(midnight + timedelta(hours=12, minutes=45))
         my_predbat.pv_today = {}
         failed += check("generation while a run fetches", fetch(midnight + timedelta(hours=12, minutes=50))["days"][0]["hours"][0]["generated"], 2.0)
+
+        # A forecast that starts part-way through the day can't say what was expected before then, and its first hour isn't the day's
+        attributes = my_predbat.dashboard_values[names[0]]["attributes"]
+        whole = attributes["detailedForecast"]
+        attributes["detailedForecast"] = whole[2:]
+        my_predbat.pv_today = {minute: value - 0.2 if minute >= 765 else value for minute, value in full.items()}
+        day = fetch(midnight + timedelta(hours=12, minutes=45))["days"][0]
+        failed += check("expected without the morning's forecast", ("so_far" in day, day["now"]["totalCL"]), (False, 4))
+        failed += check("first hour without the morning's forecast", day["hours"][0]["generated"], 2.0)
+        # One that starts at sunrise misses nothing
+        attributes["detailedForecast"] = whole[1:]
+        failed += check("expected from sunrise", fetch(midnight + timedelta(hours=12, minutes=45))["days"][0]["so_far"]["totalCL"], 2.0)
+        attributes["detailedForecast"] = whole
+        my_predbat.pv_today = full
 
         # The slots are rounded, so by the end of the day they can add up to more than its total
         my_predbat.dashboard_values[names[0]]["attributes"]["total90"] = 8.99

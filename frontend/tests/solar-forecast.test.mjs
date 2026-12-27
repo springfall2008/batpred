@@ -139,3 +139,13 @@ test('an hour without a weather condition shows a dash, not a sun', () => {
   const { default: WeatherIcon } = loadTs(new URL('../src/components/WeatherIcon.tsx', import.meta.url))
   assert.equal(WeatherIcon({ condition: null }), '–')
 })
+
+test('a forecast that misses the morning makes no claim about what was expected by now', async () => {
+  const [today, ...rest] = forecast.days
+  const data = { ...forecast, days: [{ ...today, so_far: undefined }, ...rest] }
+  const { text: card } = await renderCard({ data })
+  assert.match(card, /of 12\.1 kWh forecast\|Tomorrow/)
+  const { text: page } = await renderPage({ data })
+  assert.doesNotMatch(page, /Expected by now|Still to come/)
+  assert.match(page, /Power now \(kW\)\|1\.50/)
+})
