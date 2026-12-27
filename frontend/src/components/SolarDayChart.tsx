@@ -16,8 +16,8 @@ import './SolarDayChart.css'
 
 Chart.register(LineController, LineElement, PointElement, LinearScale, Tooltip)
 
-/** The row headings' width, which the chart's axis matches so that each point sits above its hour. */
-const AXIS_WIDTH = 48
+/** The row headings' width, which the chart's axis matches so that each point sits above its hour. Fits "0.08 kW". */
+const AXIS_WIDTH = 60
 
 const percent = (value: number | null | undefined) => value == null ? '–' : `${Math.round(value)}%`
 
@@ -66,6 +66,8 @@ export default function SolarDayChart({ hours, measured, weather, timezone }: { 
           x: { type: 'linear', min: -0.5, max: values.length - 0.5, display: false },
           y: {
             beginAtZero: true,
+            // Keeps the labels to two decimals on the dullest days
+            suggestedMax: 0.1,
             afterFit: (scale) => { scale.width = AXIS_WIDTH },
             grid: { color: colour('--color-border') },
             ticks: { color: colour('--color-text-secondary'), maxTicksLimit: 5, callback: (value) => `${value} kW` }

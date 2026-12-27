@@ -61,8 +61,7 @@ function DaySection({ day, data, generated, weather, timezone }: { day: SolarFor
 
       {daily && (
         <p className="solar-day-weather">
-          <FontAwesomeIcon icon={conditionIcon(daily.condition)} aria-hidden="true" />
-          <strong>{formatWeatherStatus(daily.condition)}</strong>
+          {daily.condition && <><FontAwesomeIcon icon={conditionIcon(daily.condition)} aria-hidden="true" /><strong>{formatWeatherStatus(daily.condition)}</strong></>}
           <span>High {formatForecastTemperature(daily.temperature)} · Low {formatForecastTemperature(daily.templow)}</span>
           {daily.precipitation_probability != null && <span>{Math.round(daily.precipitation_probability)}% chance of rain</span>}
           {!!daily.precipitation && <span>{daily.precipitation} {weather?.precipitation_unit || 'mm'} of rain or snow</span>}

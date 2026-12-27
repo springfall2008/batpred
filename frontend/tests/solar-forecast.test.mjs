@@ -123,3 +123,19 @@ test("today has a graph by the hour with the weather below it, and every day's s
   assert.match(plain, /Time\|11:00\|12:00\|/)
   assert.doesNotMatch(plain, /Sky/)
 })
+
+test('the solar chart link leaves Solar as the chart the Charts page opens on', () => {
+  const stored = {}
+  const { default: SolarDayChart } = loadTs(new URL('../src/components/SolarDayChart.tsx', import.meta.url), {
+    mocks: { react: { ...React, ...fakeHooks().react }, '/useThemeRevision': { useThemeRevision: () => 0 } },
+    localStorage: { setItem: (key, value) => { stored[key] = value } }, Intl
+  })
+  const find = node => Array.isArray(node) ? node.map(find).find(Boolean) : node?.props?.href === './charts' ? node : node?.props && find(node.props.children)
+  find(SolarDayChart({ hours: [], measured: true, weather: null })).props.onClick()
+  assert.deepEqual(stored, { 'predbat-chart-selected': 'solar' })
+})
+
+test('an hour without a weather condition shows a dash, not a sun', () => {
+  const { default: WeatherIcon } = loadTs(new URL('../src/components/WeatherIcon.tsx', import.meta.url))
+  assert.equal(WeatherIcon({ condition: null }), '–')
+})

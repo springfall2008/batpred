@@ -68,3 +68,13 @@
   color: var(--color-text-secondary);
   font-size: 1.1rem;
 }
+
+@media (pointer: coarse) {
+  .solar-day-chart-header {
+    margin-block: -0.5rem 0;
+  }
+
+  .solar-day-chart-header a {
+    min-height: 44px;
+  }
+}

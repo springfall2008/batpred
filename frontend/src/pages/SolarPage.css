@@ -197,6 +197,13 @@
 }
 
 @media (pointer: coarse) {
+  /* 44px targets, without moving what is around them */
+  .solar-page-header a,
+  .solar-day > header a {
+    margin-block: -13px;
+    padding-block: 13px;
+  }
+
   .solar-day summary {
     padding: 0.8rem 0;
   }
