@@ -69,7 +69,25 @@ Create a new Apex chart for each chart in this template and copy the YAML code i
 
 ## Configuration guide
 
-You need to edit your Predbat `apps.yaml` to configure your system.
+There are two ways to configure your system. Both change the `predheat` section of `apps.yaml`, so you can switch between them:
+
+- In the modern web interface, open **Configuration** > **Predheat**. See [Change the settings in the web interface](#change-the-settings-in-the-web-interface).
+- Edit `apps.yaml` yourself, as described below.
+
+The rest of this page explains how to work out each value, and applies to both.
+
+### Change the settings in the web interface
+
+The **Predheat** page lists every setting with a short description and its default. The search button beside a sensor finds it by name.
+Change as many settings as you like, then press **Save**. They are all written to `apps.yaml` together and Predbat restarts once.
+If any value is not valid, nothing is saved and the page marks what to correct.
+
+- Leave a setting empty to remove it from `apps.yaml` and use its default.
+- Most settings that take a number can also take a Home Assistant entity, such as `number.boiler_flow_temperature`.
+- To set Predheat up for the first time, choose the weather forecast and the outdoor and indoor temperature sensors, fill in what you know about your heating, turn **Predheat** on at the top and press **Save**.
+- Anything else in the `predheat` section is left as it is, and so are your comments, except any inside a table such as **weather_compensation** when you change it. The previous file is kept as `apps.yaml.backup`.
+
+### Edit apps.yaml
 
 Copy the following [predheat.yaml](https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/predheat.yaml) template and append it to the end of Predbat's `apps.yaml`, after your existing inverter/battery configuration.
 
@@ -223,15 +241,13 @@ If your heat source makes use of weather compensation then add the following to 
 
 ```yaml
   weather_compensation:
-    -20: 45.0
     -3: 45.0
     15: 25.0
-    20: 25.0
 ```
 
 Predheat will fill in the gaps between the points provided.
 
-IMPORTANT: The weather compensation curve must have a low value of -20 degrees C and a high value of 20 degrees C. You can have whatever other points you want between the upper and lower bounds and Predheat will fill in the gaps, but if you don't have -20 and 20 Predheat will error when it tries to calculate the weather-adjusted flow temperature.
+When it is colder than the lowest point or warmer than the highest, Predheat uses the flow temperature at that end of the curve. The outdoor temperatures must be whole degrees.
 
 ### Link Predheat to Predbat
 

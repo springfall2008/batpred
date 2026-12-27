@@ -727,7 +727,8 @@ class PredHeat:
                 heat_to = target_temp
 
                 if self.weather_compensation_enabled:
-                    flow_temp = self.weather_compensation.get(out_temp)
+                    # Beyond the ends of the curve the flow temperature stays at its end value (#6880)
+                    flow_temp = self.weather_compensation[min(max(out_temp, min(self.weather_compensation)), max(self.weather_compensation))]
                 else:
                     flow_temp = self.flow_temp
 

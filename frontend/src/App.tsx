@@ -30,6 +30,7 @@ const ComparePage = lazy(reloadOnChunkError(() => import('./pages/ComparePage'))
 const AnnualPage = lazy(reloadOnChunkError(() => import('./pages/AnnualPage')))
 const ChatPage = lazy(reloadOnChunkError(() => import('./pages/ChatPage')))
 const AppsPage = lazy(reloadOnChunkError(() => import('./pages/AppsPage')))
+const PredheatPage = lazy(reloadOnChunkError(() => import('./pages/PredheatPage')))
 const EntitiesPage = lazy(reloadOnChunkError(() => import('./pages/EntitiesPage')))
 const EntityHistoryPage = lazy(reloadOnChunkError(() => import('./pages/EntityHistoryPage')))
 const DiscoveryPage = lazy(reloadOnChunkError(() => import('./pages/DiscoveryPage')))
@@ -677,6 +678,7 @@ function App() {
     annual: <AnnualPage />,
     chat: <ChatPage />,
     apps: <AppsPage />,
+    predheat: <PredheatPage />,
     // The entity list, or one entity's history when the address names it
     entity: new URLSearchParams(window.location.search).get('entity_id') ? <EntityHistoryPage /> : <EntitiesPage timezone={planData?.plan?.timezone} />,
     plugin: <PluginPage pages={pluginPages} />

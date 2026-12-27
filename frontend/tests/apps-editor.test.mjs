@@ -51,7 +51,7 @@ config = ast.parse((root / 'apps/predbat/config.py').read_text())
 config.body = [node for node in config.body if not isinstance(node, (ast.Import, ast.ImportFrom))]
 exec(compile(config, 'config.py', 'exec'), namespace)
 web = ast.parse((root / 'apps/predbat/web.py').read_text())
-names = {'_apps_schema_value', '_apps_schema_case_insensitive', 'APPS_SCHEMA_BOOLEAN_TEXT', 'APPS_SCHEMA_SWITCH_TEXT', '_apps_schema_description', 'build_apps_json_schema', 'APPS_SCHEMA_DESCRIPTIONS', 'INTEGRATION_NAMES', 'INTEGRATION_SETTING_DESCRIPTIONS'}
+names = {'_apps_schema_value', 'predheat_json_schema', '_apps_schema_case_insensitive', 'APPS_SCHEMA_BOOLEAN_TEXT', 'APPS_SCHEMA_SWITCH_TEXT', '_apps_schema_description', 'build_apps_json_schema', 'APPS_SCHEMA_DESCRIPTIONS', 'INTEGRATION_NAMES', 'INTEGRATION_SETTING_DESCRIPTIONS'}
 selected = [node for node in web.body if isinstance(node, ast.FunctionDef) and node.name in names or isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id in names for target in node.targets)]
 exec(compile(ast.Module(body=selected, type_ignores=[]), 'web.py', 'exec'), namespace)
 print(json.dumps({'schema': namespace['build_apps_json_schema'](), 'specs': namespace['APPS_SCHEMA'], 'config_items': namespace['CONFIG_ITEMS']}))

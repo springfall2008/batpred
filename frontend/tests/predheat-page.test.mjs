@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { fakeHooks, loadTs, nodes, settle, text } from './load-ts.mjs'
+
+const url = name => new URL(`../src/${name}`, import.meta.url)
+const { draftOf, predheatChanges } = loadTs(url('utils/predheatSettings.ts'))
+const same = (actual, expected) => assert.deepEqual(JSON.parse(JSON.stringify(actual)), expected)
+
+const settings = [
+  { name: 'heat_volume', type: 'number', section: 'system', label: 'Water volume', description: '', value: '75', default: 200 },
+  { name: 'mode', type: 'choice', section: 'system', label: 'Type', description: '', value: null, default: 'pump', allowed: ['gas', 'pump'] },
+  { name: 'smart_thermostat', type: 'boolean', section: 'system', label: 'Smart', description: '', value: false },
+  { name: 'days_previous', type: 'integer_list', section: 'system', label: 'Days', description: '', value: ['7'] },
+  { name: 'internal_temperature', type: 'entity_list', section: 'system', label: 'Indoor', description: '', value: ['sensor.in'] },
+  { name: 'weather_compensation', type: 'table', section: 'system', label: 'Curve', description: '', value: null, columns: ['Outdoor', 'Flow'] }
+]
+
+test('only settings that differ are saved, without blank rows', () => {
+  const saved = draftOf(settings)
+  same(predheatChanges(settings, saved, saved), {})
+  same(predheatChanges(settings, saved, { ...saved, heat_volume: ' 75 ', internal_temperature: ['sensor.in', ''], weather_compensation: [['', '']] }), {})
+  same(predheatChanges(settings, saved, { ...saved, heat_volume: '', mode: 'gas', smart_thermostat: true, days_previous: '7, 14', internal_temperature: ['sensor.in', 'sensor.b'], weather_compensation: [['-3', '45'], ['', '']] }), {
+    heat_volume: null, mode: 'gas', smart_thermostat: true, days_previous: ['7', '14'], internal_temperature: ['sensor.in', 'sensor.b'], weather_compensation: [['-3', '45']]
+  })
+  same(predheatChanges(settings, saved, { ...saved, weather_compensation: [['5', '']] }), { weather_compensation: [['5', '']] })
+})
+
+test('several edits are saved in one request, and a refused save keeps them', async () => {
+  const hooks = fakeHooks(), posts = [], replies = [{ success: false, message: 'Nothing was saved.', errors: { heat_volume: 'Enter a number.' } }, { success: true, restarting: true }]
+  const { default: PredheatPage } = loadTs(url('pages/PredheatPage.tsx'), {
+    Error, Promise, Object,
+    window: { addEventListener() {}, removeEventListener() {}, scrollTo() {} },
+    fetch: async (_address, options) => {
+      if (!options.method) return { ok: true, json: async () => ({ configured: true, enabled: false, sections: [{ id: 'system', title: 'System' }], settings }) }
+      posts.push(JSON.parse(options.body))
+      return { ok: true, json: async () => replies.shift() }
+    },
+    mocks: { react: hooks.react }
+  })
+  const render = () => { hooks.begin(); const tree = PredheatPage(); hooks.flush(); return tree }
+  const button = label => nodes(render()).find(node => node.type === 'button' && text(node) === label).props
+  const setting = name => nodes(render()).find(node => node.props?.setting?.name === name).props
+  const confirm = async () => { button('Save').onClick(); nodes(render()).find(node => node.props?.confirmLabel === 'Save').props.onConfirm(); await settle() }
+  render()
+  await settle()
+  assert.equal(button('Save').disabled, true)
+
+  setting('heat_volume').onChange('lots')
+  setting('mode').onChange('gas')
+  nodes(render()).find(node => node.props?.role === 'switch').props.onChange({ target: { checked: true } })
+  assert.match(text(render()), /3 unsaved changes/)
+  await confirm()
+  same(posts, [{ changes: { heat_volume: 'lots', mode: 'gas' }, enabled: true }])
+  assert.match(text(render()), /Nothing was saved.*Enter a number\./s)
+  assert.match(text(render()), /3 unsaved changes/)
+
+  setting('heat_volume').onChange('80')
+  assert.doesNotMatch(text(render()), /Enter a number/)
+  await confirm()
+  assert.equal(posts[1].changes.heat_volume, '80')
+  assert.match(text(render()), /Predbat is restarting/)
+  assert.match(text(render()), /No unsaved changes/)
+})

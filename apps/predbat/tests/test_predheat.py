@@ -885,3 +885,27 @@ def test_predheat_heat_to_temp_off_marker(my_predbat):
         failed = True
 
     return failed
+
+
+def test_predheat_weather_compensation_ends(my_predbat):
+    """A curve that doesn't cover the forecast holds its end values instead of crashing (#6880)."""
+    print("**** Running Predheat weather compensation curve tests ****")
+    failed = False
+
+    def water(outside, curve=None, flow_temp=0.0):
+        """Return the water temperature after two days of constant heating, from a curve or a fixed flow temperature."""
+        predheat = _make_simulation(my_predbat, [(0, SIM_MINUTES, 50.0)], smart_thermostat=False)
+        predheat.external_temperature = {0: outside}
+        predheat.flow_temp = flow_temp
+        if curve:
+            predheat.weather_compensation = predheat.fill_table_gaps(curve)
+            predheat.weather_compensation_enabled = True
+        return predheat.run_simulation(BASE_TEMP, True)[0]
+
+    curve = {-2: 47.0, 16: 23.0}
+    for outside, flow_temp in ((-15.0, 47.0), (-2.0, 47.0), (7.0, 35.0), (16.0, 23.0), (19.0, 23.0)):
+        got, expected = water(outside, curve), water(outside, flow_temp=flow_temp)
+        if got != expected:
+            print("  ERROR: at {} °C outside the curve should give a flow temperature of {}, water {} not {}".format(outside, flow_temp, got, expected))
+            failed = True
+    return failed

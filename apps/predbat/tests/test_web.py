@@ -350,8 +350,14 @@ def test_yaml_path_editing_helpers(my_predbat):
     if data.get("fresh") != 1:
         print("ERROR: add should set a new dictionary key")
         failed = True
-    for bad_path in ("battery.charge_low[0]", "flag", "battery.charge_low.0"):
-        data2 = {"battery": {"charge_low": [10]}, "flag": True}
+    # A point added to a table keyed by numbers must be keyed by a number too, as YAML reads it, or it can't be sorted
+    data = {"curve": {-20: 45.0, 20: 25.0}}
+    w._add_nested_yaml_value(data, "curve.-3", 40.0)
+    if sorted(data["curve"]) != [-20, -3, 20]:
+        print("ERROR: add should give a numeric key as a number: {}".format(data))
+        failed = True
+    for bad_path in ("battery.charge_low[0]", "flag", "battery.charge_low.0", "curve.20"):
+        data2 = {"battery": {"charge_low": [10]}, "flag": True, "curve": {20: 25.0}}
         try:
             w._add_nested_yaml_value(data2, bad_path, 1)
             print("ERROR: add of {!r} should raise KeyError".format(bad_path))

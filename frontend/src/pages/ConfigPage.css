@@ -14,7 +14,7 @@
   border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface);
 }
 .config-toolbar { padding: 0.75rem; }
-.config-toolbar input { width: min(30rem, 100%); padding: 0.55rem 0.7rem; border: 1px solid var(--color-field-border); border-radius: 7px; background: var(--color-bg); color: var(--color-text); font: inherit; }
+.config-toolbar input[type='search'] { width: min(30rem, 100%); padding: 0.55rem 0.7rem; border: 1px solid var(--color-field-border); border-radius: 7px; background: var(--color-bg); color: var(--color-text); font: inherit; }
 .config-toolbar span { color: var(--color-text-muted); font-size: 0.75rem; white-space: nowrap; }
 .tariff-helper {
   min-width: 0; max-width: 100%; overflow: hidden; border: 1px solid color-mix(in srgb, var(--color-current) 35%, var(--color-border));
@@ -103,6 +103,6 @@
 
 @media (max-width: 650px) {
   .config-page-header, .config-toolbar { align-items: flex-start; flex-direction: column; }
-  .config-toolbar input { width: 100%; }
+  .config-toolbar input[type='search'] { width: 100%; }
 }
 .tariff-helper-review .button { justify-self: start; }

@@ -657,6 +657,10 @@ Overview uses `predheat.weather` when PredHeat is configured. Otherwise it uses 
 
 The modern `apps.yaml` editor validates these settings and suggests entity IDs from Home Assistant. Open **Configuration > Editor**, enter one of the entity settings, then choose the matching entity from the suggestions. Hover over a setting to read its schema description.
 
+### Predheat settings
+
+**Predheat**, in the **Configuration** menu, holds all the [Predheat](predheat.md#change-the-settings-in-the-web-interface) settings, with a switch to turn Predheat on or off. Change as many as you like, then press **Save** to write them to `apps.yaml` together. Predbat restarts once.
+
 ### Overview settings
 
 Select the settings button at the bottom right of Overview, which opens the **Overview** section of the **Theme & UI** page, to choose what Overview shows. These switches apply straight away and are saved in this browser only, so a wall tablet can show something different from a desktop. You can also open **Theme & UI** from the menu and scroll down to **Overview**. The same section holds the [custom house images](#customise-the-overview-house), which every browser shares.

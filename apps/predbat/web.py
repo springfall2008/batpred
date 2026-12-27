@@ -119,7 +119,7 @@ PLOTLY_GL3D_URL = "https://cdn.jsdelivr.net/npm/plotly.js-gl3d-dist-min@2.35.2/p
 PREDHEAT_CHARTS = ("PredHeat", "PredHeatCost", "PredHeatCalibration")  # Charts menu pages drawn from PredHeat's own entities, listed only while PredHeat is on
 from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
 from component_base import ComponentBase
-from config import APPS_SCHEMA, CONFIG_ITEMS
+from config import APPS_SCHEMA, CONFIG_ITEMS, PREDHEAT_SETTINGS
 from battery_curve import charge_day
 from battery_rate_grid import rate_grid_curve, rate_grid_table
 from compare import check_compare_list
@@ -128,6 +128,7 @@ from web_metrics_dashboard import get_metrics_dashboard_css, get_metrics_dashboa
 from predbat_metrics import metrics_handler, metrics_json_handler, metrics, PROMETHEUS_AVAILABLE
 from web_theme import WebTheme
 from web_house import WebHouse
+from web_predheat import WebPredheat
 from web_pv_calibration_data import pv_calibration_chart_data
 from marginal import MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS
 
@@ -313,6 +314,22 @@ def _apps_schema_value(spec):
     return schema
 
 
+def predheat_json_schema():
+    """Describe the predheat section for the apps.yaml editor, which offers entity names where x-ha-entity is set."""
+    entity = {"type": "string", "x-ha-entity": True}
+    kinds = {
+        "entity": entity,
+        "entity_list": {"type": ["string", "array"], "x-ha-entity": True, "items": entity},
+        "number": {"type": ["number", "string"]},
+        "integer": {"type": ["integer", "string"]},
+        "boolean": {"type": ["boolean", "string"]},
+        "integer_list": {"type": "array", "items": {"type": "integer"}},
+        "number_list": {"type": "array", "items": {"type": "number"}},
+        "table": {"type": "object"},
+    }
+    return {name: {**({"type": "string", "enum": item["allowed"]} if item["type"] == "choice" else kinds[item["type"]]), "description": item["description"]} for name, item in PREDHEAT_SETTINGS.items()}
+
+
 def component_field_type(config_key):
     """Return the input the component editors use for one apps.yaml setting, which is also how a save converts its value.
 
@@ -388,31 +405,9 @@ def build_apps_json_schema():
         if isinstance(item.get("default"), (str, int, float, bool, list, dict)):
             value_schema["default"] = item["default"]
 
-    # PredHeat already owns these entity mappings. Describing the nested keys
-    # here lets the editor offer the same Home Assistant entity autocomplete inside
-    # the predheat block instead of encouraging duplicate Overview settings.
-    properties["predheat"].update(
-        {
-            "properties": {
-                "mode": {
-                    "type": "string",
-                    "enum": ["gas", "pump"],
-                    "description": "Heating-system type modelled by PredHeat. Pump mode also enables the Overview heat-pump card.",
-                },
-                "weather": {
-                    "type": "string",
-                    "x-ha-entity": True,
-                    "description": "Home Assistant weather entity used by PredHeat and by Overview for current conditions and weather effects.",
-                },
-                "heating_energy": {
-                    "type": "string",
-                    "x-ha-entity": True,
-                    "description": "Cumulative heating-energy entity used by PredHeat to calculate today's heat-pump energy for Overview.",
-                },
-            },
-            "additionalProperties": True,
-        }
-    )
+    # Describing the nested keys lets the editor offer the same Home Assistant entity autocomplete inside
+    # the predheat block, instead of encouraging duplicate Overview settings.
+    properties["predheat"].update({"properties": predheat_json_schema(), "additionalProperties": True})
 
     # Only the AppDaemon loader keys must be written in the file. APPS_SCHEMA "required" items such as
     # load_today are often bound at runtime by a cloud integration (GE Cloud, Fox, Solis, ...), so their
@@ -911,6 +906,7 @@ WEB_AUTH_PROTECTED_PREFIXES = (
     "/api/discovery",
     "/api/browse",
     "/api/internals",
+    "/api/predheat",
     "/kraken_key",
     "/ui/kraken_key",
     "/download",
@@ -948,6 +944,7 @@ class WebInterface(ComponentBase):
         self.chat_page = LazyPage(lambda: make_chat_page(self))
         self.theme_page = WebTheme(self)
         self.house_page = WebHouse(self)
+        self.predheat_page = WebPredheat(self)
 
     def web_auth_enabled(self):
         """Return True when a web username or password is configured, so the login gate is active."""
@@ -4407,6 +4404,8 @@ chart.render();
         """Mount modern pages and their assets alongside the classic interface."""
         app.router.add_get("/api/theme", self.theme_page.get)
         app.router.add_post("/api/theme", self.theme_page.post)
+        app.router.add_get("/api/predheat", self.predheat_page.get)
+        app.router.add_post("/api/predheat", self.predheat_page.post)
         app.router.add_get("/api/house", self.house_page.get)
         app.router.add_delete("/api/house", self.house_page.reset)
         app.router.add_put("/api/house/positions", self.house_page.put_positions)
@@ -4415,7 +4414,7 @@ chart.render();
         app.router.add_delete("/api/house/image/{variant}", self.house_page.delete_image)
         app.router.add_get("/ui", self.html_modern_ui_redirect)
         app.router.add_get("/ui/", self.html_modern_ui)
-        for page in ("dash", "plan", "overview", "charts", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme", "kraken_key"):
+        for page in ("dash", "plan", "overview", "charts", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme", "kraken_key", "predheat"):
             app.router.add_get("/ui/" + page, self.html_modern_ui)
         # Plugin pages: a flat /ui/plugin?id=<page_id> keeps relative asset and API URLs one level under /ui/
         app.router.add_get("/ui/plugin", self.html_modern_ui)
@@ -6229,9 +6228,12 @@ chart.render();
             raise KeyError(f"Cannot add at an existing list index, use [] to append in path '{path}'")
         elif not isinstance(current, dict):
             raise KeyError(f"Path '{path}' does not refer to a dictionary")
-        elif key in current:
-            raise KeyError(f"Key '{key}' already exists in path '{path}'")
         else:
+            # YAML reads a key such as -3 as a number, so a point added to a table must be one too or it can't be sorted
+            if re.fullmatch(r"-?[0-9]+", key):
+                key = int(key)
+            if key in current or str(key) in current:
+                raise KeyError(f"Key '{key}' already exists in path '{path}'")
             current[key] = value
 
     def _update_nested_yaml_value(self, data, path, value):
