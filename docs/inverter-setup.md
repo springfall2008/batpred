@@ -1514,6 +1514,20 @@ When Predbat charges or exports, it sets the forced charge/discharge power, puts
 The order matters: the EMS mode has to be in "Forced mode" before the forced command is sent, and the command has to be stopped before leaving forced mode.
 Thanks @shelldor, @A-ssson and @fllash333 for this configuration.
 
+**Which version of mkaiser's package this covers:** the template and these instructions were written for mkaiser's YAML Modbus package, up to its last release ([yaml-package-2026-12-21](https://github.com/mkaiser/Sungrow-SHx-Inverter-Modbus-Home-Assistant/tree/yaml-package-2026-12-21)).
+From v1.0.0 (22 December 2026) mkaiser's project is a Home Assistant integration instead, and the template hasn't been tested with it yet. If you use the integration, two things change.
+The **EMS mode** and **Battery forced charge discharge** options have new names, so change them in the template's services:
+
+| YAML package | Integration v1.0.0 and later |
+| --- | --- |
+| `Self-consumption mode (default)` | `self_consumption` |
+| `Forced mode` | `forced` |
+| `Stop (default)` | `stop` |
+| `Forced charge` | `charge` |
+| `Forced discharge` | `discharge` |
+
+The integration also gives its entities new IDs that include the inverter model (e.g. `select.sh10rt_ems_mode`), unless you choose to keep the old IDs when you set it up. If you take the new IDs, change every entity ID in the template to match.
+
 - Install mkaiser's Modbus package as described in its README and confirm that its sensors are working, and that you can change the **EMS mode**, **Battery forced charge discharge**, **Battery forced charge discharge power** and **Battery max charge/discharge power** controls from Home Assistant
 - Copy the template [sungrow_sh.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sungrow_sh.yaml) over your `apps.yaml`
 - Set **soc_max** to the *usable* size of your battery in kWh. The package's `sensor.battery_level` runs from 0 to 100% across the range between the inverter's minimum and maximum SoC settings, so usable size = capacity × (max SoC - min SoC) / 100
