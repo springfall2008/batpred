@@ -544,6 +544,17 @@ The status card at the top of the modern Dashboard shows Predbat's current state
 The **Compare** page's **Last compared** column shows when each tariff's results were calculated. If an entry in `compare_list` can't be used, for example because it has no `id` or repeats another tariff's, the page lists it under **Skipped tariffs** with the reason.
 Fix the entry in `apps.yaml` and run the comparison again. See [Comparing Energy Tariffs](compare.md) for how to set up your tariffs.
 
+### Read the Dashboard Solar Forecast card
+
+The **Solar Forecast** card shows today and the next three days. The figures are the ones Predbat plans with: calibrated while `switch.predbat_metric_pv_calibration_enable` is on, otherwise your provider's own forecast.
+
+- **Generated today** is the energy your panels have produced so far, with today's whole forecast below it. The line under that says how far you are above or below what the forecast expected by now. Without a **pv_today** sensor in `apps.yaml`, the box shows only today's forecast.
+- **Low** and **High** on the following days are the 10% and 90% forecasts. Generation is expected to fall between them on most days.
+
+Select **+** in the bottom right corner for every figure Predbat publishes: all the days in the forecast, what is expected by now and still to come today, and the forecast power through any of the days. A day's name opens the history of its [solar forecast sensor](output-data.md#solar-forecast-data).
+
+The card is hidden if Predbat has no solar forecast.
+
 ### Read the Dashboard Power Flow diagram
 
 **Refresh** asks Predbat to read the inverter now, instead of at its next scheduled read. Use it after changing something on the inverter. The diagram updates by itself once the new readings arrive.

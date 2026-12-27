@@ -6,6 +6,7 @@ import { useThemePreference } from './hooks/useThemePreference'
 import PlanSummary from './components/PlanSummary'
 import { PlanDescription } from './components/PlanDescription'
 import StatusCard from './components/StatusCard'
+import SolarForecastCard from './components/SolarForecastCard'
 import PowerFlow from './components/PowerFlow'
 import DebugPanel from './components/DebugPanel'
 import MetricsPanel from './components/MetricsPanel'
@@ -779,6 +780,8 @@ function App() {
           <PlanSummary plan={planData.plan} mode={statusData.mode} batterySoc={livePowerFlow?.soc_percent ?? null} batteryStale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />
 
           <PlanDescription description={planData.plan?.description} />
+
+          <SolarForecastCard generatedToday={livePowerFlow?.totals.pv_today ?? null} timezone={planData.plan?.timezone} />
 
           {livePowerFlow ? (
             <PowerFlow data={livePowerFlow} stale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />

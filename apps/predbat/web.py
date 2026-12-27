@@ -1328,6 +1328,7 @@ class WebInterface(ComponentBase):
         app.router.add_post("/api/dashboard_control", self.html_api_dashboard_control)
         app.router.add_get("/api/power_flow", self.html_api_power_flow)
         app.router.add_get("/api/weather_forecast", self.html_api_weather_forecast)
+        app.router.add_get("/api/solar_forecast", self.html_api_solar_forecast)
         app.router.add_get("/overview", self.html_dash_legacy)
         app.router.add_get("/metrics", metrics_handler)
         app.router.add_get("/metrics/json", metrics_json_handler)
@@ -3749,6 +3750,47 @@ chart.render();
         precipitation_unit = self.get_state_wrapper(entity_id=entity_id, attribute="precipitation_unit", default="") or ""
         data = {"hourly": cache["hourly"], "daily": cache["daily"], "temperature_unit": temperature_unit, "precipitation_unit": precipitation_unit}
         return web.Response(content_type="application/json", text=json.dumps(data))
+
+    def get_solar_forecast_data(self):
+        """
+        The published solar forecast by day for the Dashboard card, from today onwards, with today's forecast split at the present time.
+        """
+        estimates = {"total": "pv_estimate", "total10": "pv_estimate10", "total90": "pv_estimate90", "totalCL": "pv_estimateCL"}
+        now = self.now_utc_exact
+        days = []
+        for name in ("today", "tomorrow", "d2", "d3", "d4", "d5", "d6"):
+            entity_id = "sensor.{}_pv_{}".format(self.prefix, name)
+            attributes = self.base.dashboard_values.get(entity_id, {}).get("attributes", {})
+            slots = attributes.get("detailedForecast")
+            if not slots:
+                continue
+            starts = [str2time(slot["period_start"]) for slot in slots]
+            # Dated by its own slots, as just after midnight the entities still hold the days they were published for
+            date = starts[0].astimezone(self.local_tz).date()
+            offset = (date - now.date()).days
+            if offset < 0:
+                continue
+            day = {"entity_id": entity_id, "offset": offset, "date": date.isoformat(), "slots": slots, **{total: attributes.get(total) for total in estimates}}
+            if offset == 0:
+                # Worked out here rather than read from the entity's remaining attributes, which are only refreshed every plan interval
+                period = (starts[1] - starts[0]).total_seconds() if len(starts) > 1 else 30 * 60
+                elapsed = [min(max((now - start).total_seconds(), 0), period) for start in starts]
+                day["so_far"] = {total: dp2(sum(slot[key] * seconds / 3600 for slot, seconds in zip(slots, elapsed))) for total, key in estimates.items()}
+                current = next((slot for slot, start in zip(slots, starts) if 0 <= (now - start).total_seconds() < period), None)
+                day["now"] = {total: current[key] if current else 0 for total, key in estimates.items()}
+            days.append(day)
+        return {
+            "calibrated": self.get_arg("metric_pv_calibration_enable", default=True),
+            # Without a generation sensor today's total stays at 0, which would read as a failed array
+            "measured": "pv_today" in self.base.args or bool(self.get_arg("ge_cloud_data", default=False)),
+            "days": days,
+        }
+
+    async def html_api_solar_forecast(self, request):
+        """
+        JSON API - the solar forecast for the Dashboard's Solar forecast card
+        """
+        return web.json_response(self.get_solar_forecast_data())
 
     async def html_api_post_service(self, request):
         """

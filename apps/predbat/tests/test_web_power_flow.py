@@ -13,11 +13,14 @@ import copy
 import json
 import math
 import re
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from tests.test_clock_change_day import CHANGE_DAYS, LONDON, PER_MINUTE, _cumulative_back, _london
 
 from config import APPS_SCHEMA
+from const import TIME_FORMAT
 from web import WebInterface, build_apps_json_schema
 
 # Where each node is drawn in the diagram's SVG, keyed by the colour of the arm that reaches it
@@ -395,6 +398,67 @@ def run_weather_forecast_api_tests(my_predbat, web_interface):
         my_predbat.args = original_args
         my_predbat.ha_interface.dummy_items.pop("weather.card_test", None)
         web_interface.weather_forecast_cache = None
+    return failed
+
+
+def run_solar_forecast_api_tests(my_predbat, web_interface):
+    """The Dashboard's Solar forecast card gets each day from today onwards, with today's forecast split at the present time."""
+    failed = 0
+    print("**** Running solar forecast API tests ****")
+    prefix = "sensor." + my_predbat.prefix
+    names = [prefix + "_pv_today", prefix + "_pv_tomorrow", prefix + "_pv_d2"]
+    original_args = my_predbat.args.copy()
+    original_values = {name: my_predbat.dashboard_values.get(name) for name in names}
+    midnight = datetime(2026, 6, 10, tzinfo=web_interface.local_tz)
+
+    def slot(day, hour, minute, power):
+        """A published half-hour slot, stamped in UTC as the solar component does."""
+        start = (midnight + timedelta(days=day, hours=hour, minutes=minute)).astimezone(timezone.utc).strftime(TIME_FORMAT)
+        return {"period_start": start, "pv_estimate": power * 2, "pv_estimate10": power / 2, "pv_estimate90": power * 3, "pv_estimateCL": power}
+
+    def fetch(now):
+        """The endpoint's answer at the given time."""
+        with patch.object(WebInterface, "now_utc_exact", new=now):
+            return json.loads(asyncio.run(web_interface.html_api_solar_forecast(None)).text)
+
+    def check(label, actual, expected):
+        """Report a value that is not the expected one."""
+        if actual != expected:
+            print(f"  ERROR: solar forecast {label}: expected {expected!r}, got {actual!r}")
+            return 1
+        return 0
+
+    try:
+        for day, name in enumerate(names):
+            slots = [slot(day, 0, 0, 0), slot(day, 0, 30, 0), slot(day, 12, 0, 2), slot(day, 12, 30, 4)]
+            my_predbat.dashboard_values[name] = {"state": 3 + day, "attributes": {"total": 6 + day, "total10": 1.5, "total90": 9, "totalCL": 3 + day, "detailedForecast": slots}}
+        my_predbat.args["pv_today"] = ["sensor.pv_today"]
+        my_predbat.args.pop("ge_cloud_data", None)
+
+        # A quarter of an hour into the second slot: 2 kW for half an hour, then 4 kW for a quarter
+        data = fetch(midnight + timedelta(hours=12, minutes=45))
+        failed += check("days", [(day["offset"], day["date"], day["totalCL"]) for day in data["days"]], [(0, "2026-06-10", 3), (1, "2026-06-11", 4), (2, "2026-06-12", 5)])
+        failed += check("so far", data["days"][0]["so_far"], {"total": 4.0, "total10": 1.0, "total90": 6.0, "totalCL": 2.0})
+        failed += check("now", data["days"][0]["now"], {"total": 8, "total10": 2.0, "total90": 12, "totalCL": 4})
+        failed += check("split on a later day", "so_far" in data["days"][1], False)
+        failed += check("measured", data["measured"], True)
+
+        # Just after midnight the entities still hold the days they were published for
+        data = fetch(midnight + timedelta(days=1, minutes=1))
+        failed += check("days after midnight", [(day["offset"], day["totalCL"]) for day in data["days"]], [(0, 4), (1, 5)])
+        failed += check("now at night", data["days"][0]["now"]["totalCL"], 0)
+
+        my_predbat.args.pop("pv_today")
+        failed += check("measured without a sensor", fetch(midnight)["measured"], False)
+        for name in names:
+            my_predbat.dashboard_values.pop(name)
+        failed += check("days without a forecast", fetch(midnight)["days"], [])
+    finally:
+        my_predbat.args = original_args
+        for name, value in original_values.items():
+            my_predbat.dashboard_values.pop(name, None)
+            if value is not None:
+                my_predbat.dashboard_values[name] = value
     return failed
 
 
@@ -1202,6 +1266,7 @@ def run_web_power_flow_tests(my_predbat):
     failed += run_power_flow_geometry_tests(my_predbat, web)
     failed += run_overview_api_tests(my_predbat, web)
     failed += run_weather_forecast_api_tests(my_predbat, web)
+    failed += run_solar_forecast_api_tests(my_predbat, web)
 
     my_predbat.args = original_args
     my_predbat.load_power = original_load_power

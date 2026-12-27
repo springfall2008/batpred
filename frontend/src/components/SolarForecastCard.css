@@ -1,0 +1,139 @@
+.solar-forecast {
+  display: flex;
+  flex-direction: column;
+}
+
+.solar-forecast p,
+.solar-forecast small {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+}
+
+.solar-forecast-value {
+  color: var(--color-solar-text);
+}
+
+.solar-forecast-bar {
+  width: 100%;
+  max-width: 140px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--color-battery-track);
+}
+
+.solar-forecast-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--color-flow-solar);
+}
+
+.solar-forecast-expand {
+  align-self: flex-end;
+  width: 2.1rem;
+  padding: 0;
+  margin-top: 0.5rem;
+}
+
+.solar-forecast-details {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-top: 1.25rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--color-border);
+}
+
+.solar-forecast-details h3 {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.solar-forecast-details h3:not(:first-child) {
+  margin-top: 0.75rem;
+}
+
+.solar-forecast-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.solar-forecast-table {
+  overflow-x: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.solar-forecast-table table {
+  width: 100%;
+  /* The same column widths in every table, so the figures line up down the card */
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.solar-forecast-table th,
+.solar-forecast-table td {
+  padding: 0.5rem 0.65rem;
+  border-bottom: 1px solid var(--color-border);
+  text-align: right;
+}
+
+.solar-forecast-table th:first-child {
+  width: 24%;
+  text-align: left;
+}
+
+/* Room for the longest heading, Uncalibrated, on a phone */
+.solar-forecast-table th:last-child {
+  width: 24%;
+}
+
+.solar-forecast-table thead th {
+  background: var(--color-bg);
+  color: var(--color-text-muted);
+}
+
+.solar-forecast-table tbody th {
+  font-weight: 600;
+}
+
+.solar-forecast-table td:nth-child(2) {
+  color: var(--color-solar-text);
+  font-weight: 700;
+}
+
+.solar-forecast-table a {
+  color: var(--color-charge-text);
+}
+
+.solar-forecast-table tr:last-child > * {
+  border-bottom: 0;
+}
+
+@media (max-width: 700px) {
+  .solar-forecast-table th,
+  .solar-forecast-table td {
+    padding: 0.5rem 0.3rem;
+  }
+
+  .solar-forecast-table thead th {
+    font-size: 0.65rem;
+  }
+}
+
+@media (pointer: coarse) {
+  .solar-forecast-expand {
+    width: 44px;
+    min-height: 44px;
+  }
+
+  .solar-forecast-days .button {
+    min-height: 44px;
+  }
+}
