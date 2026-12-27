@@ -1468,6 +1468,7 @@ export default function PlanTable({
   })
   const smallScreen = useMediaQuery(SMALL_SCREEN_QUERY)
   const fitToWidth = smallScreen && phoneLayout === 'fit'
+  const touchScreen = useMediaQuery('(pointer: coarse)')
   const compact = smallScreen && phoneLayout === 'compact'
   const scrollRef = useRef<HTMLDivElement>(null)
   const pinchRef = useRef(1)
@@ -1637,7 +1638,7 @@ export default function PlanTable({
         <div>
           <h2 tabIndex={-1}>Detailed Plan</h2>
 
-          <p>Forecast actions and energy use for each plan slot.</p>
+          <p>Forecast actions and energy use for each plan slot.{fitToWidth && touchScreen && ' Pinch the table to enlarge it.'}</p>
         </div>
       </header>
 

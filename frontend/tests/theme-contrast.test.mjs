@@ -167,6 +167,11 @@ test('text on the filled action cells is readable in every built-in theme, on pl
     }
   }
   assert.deepEqual(faint, [])
+  // A custom colour can be any lightness, so the browser picks black or white against the same fill
+  for (const action of ['charge', 'export']) {
+    assert.ok(css.includes(`color: contrast-color(var(--plan-${action}-fill));`), action)
+    assert.ok(css.includes(`background-color: var(--plan-${action}-fill);`), action)
+  }
 })
 
 test('the plan\'s event badges, focus ring and light Retro car text keep enough contrast', () => {

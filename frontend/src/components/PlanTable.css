@@ -410,6 +410,8 @@
 .plan-table.is-cell-colours {
   --plan-action-strength: 100%;
   --plan-action-secondary-strength: 30%;
+  --plan-charge-fill: color-mix(in srgb, var(--color-charge) var(--plan-action-strength), var(--color-surface));
+  --plan-export-fill: color-mix(in srgb, var(--color-export) var(--plan-action-strength), var(--color-surface));
 }
 
 :root[data-theme='dark'] .plan-table.is-cell-colours {
@@ -419,12 +421,12 @@
 
 .plan-table.is-cell-colours .plan-row:not(.is-batch-selected) td:has(> .plan-action-control > .plan-action-charge),
 .plan-table.is-cell-colours .plan-action-badge.plan-action-charge {
-  background-color: color-mix(in srgb, var(--color-charge) var(--plan-action-strength), var(--color-surface));
+  background-color: var(--plan-charge-fill);
 }
 
 .plan-table.is-cell-colours .plan-row:not(.is-batch-selected) td:has(> .plan-action-control > .plan-action-export),
 .plan-table.is-cell-colours .plan-action-badge.plan-action-export {
-  background-color: color-mix(in srgb, var(--color-export) var(--plan-action-strength), var(--color-surface));
+  background-color: var(--plan-export-fill);
 }
 
 .plan-table.is-cell-colours .plan-row:not(.is-batch-selected) td:has(> .plan-action-control > .plan-action-charge-secondary),
@@ -452,6 +454,19 @@
 .plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action:is(.plan-action-charge, .plan-action-export),
 .plan-table.is-cell-colours .plan-action-badge:is(.plan-action-charge, .plan-action-export) {
   color: #fff;
+}
+
+/* White suits the built-in themes, but a custom charge or export colour can be too light for it */
+@supports (color: contrast-color(red)) {
+  .plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action.plan-action-charge,
+  .plan-table.is-cell-colours .plan-action-badge.plan-action-charge {
+    color: contrast-color(var(--plan-charge-fill));
+  }
+
+  .plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action.plan-action-export,
+  .plan-table.is-cell-colours .plan-action-badge.plan-action-export {
+    color: contrast-color(var(--plan-export-fill));
+  }
 }
 
 .plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action:is(.plan-action-charge-secondary, .plan-action-export-secondary),
