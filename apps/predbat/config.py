@@ -3660,6 +3660,12 @@ PREDHEAT_SETTINGS = {
         "label": "Heating energy",
         "description": "Cumulative heating-energy entity used by Predheat to calculate today's heat-pump energy for Overview. It is the gas or electricity used in kWh, not the heat delivered, and ideally without hot water.",
     },
+    "heat_delivered": {
+        "section": "sensors",
+        "type": "entity",
+        "label": "Heat delivered",
+        "description": "Cumulative kWh sensor of the heat your heat pump puts out. With heating energy, Predheat works out the COP itself and uses it instead of the Efficiency (COP) setting. Both must cover the same thing, with or without hot water.",
+    },
     "heating_energy_scaling": {"section": "sensors", "type": "number", "default": 1.0, "above": 0, "label": "Heating energy scaling", "description": "Multiplies the heating energy sensor, to convert or correct its units."},
     "heating_active": {"section": "sensors", "type": "entity", "label": "Heating active", "description": "Sensor that is on while the central heating is running, not for hot water. Not used with weather compensation only."},
     "volume_temp": {"section": "sensors", "type": "entity", "label": "Radiator water temperature", "description": "Sensor on the heating water close to the radiators, not at the boiler or heat pump. Without one, Predheat estimates it."},
@@ -3672,7 +3678,7 @@ PREDHEAT_SETTINGS = {
         "label": "Heating type",
         "description": "Heating-system type modelled by Predheat. Pump mode also enables the Overview heat-pump card.",
     },
-    "flow_temp": {"section": "system", "type": "number", "unit": "°C", "default": 40, "label": "Flow temperature", "description": "Target flow temperature, as a number or a sensor. Not used when there is a weather compensation curve."},
+    "flow_temp": {"section": "system", "type": "number", "sensor": True, "unit": "°C", "default": 40, "label": "Flow temperature", "description": "Target flow temperature, as a number or a sensor. Not used when there is a weather compensation curve."},
     "flow_difference_target": {
         "section": "system",
         "type": "number",
@@ -3682,7 +3688,15 @@ PREDHEAT_SETTINGS = {
         "label": "Full power difference",
         "description": "How far the water must be below the flow temperature for the heating to run at full power. This is not the flow minus return difference.",
     },
-    "heating_cop": {"section": "system", "type": "number", "above": 0, "default": 0.9, "label": "Efficiency (COP)", "description": "Highest COP of a heat pump, often around 4. It is reduced for colder weather. Use 1 for a gas boiler."},
+    "heating_cop": {
+        "section": "system",
+        "type": "number",
+        "sensor": True,
+        "above": 0,
+        "default": 0.9,
+        "label": "Efficiency (COP)",
+        "description": "Highest COP of a heat pump, often around 4, as a number or a sensor. It is reduced for colder weather, so a seasonal average (SCOP) reads too low. Use 1 for a gas boiler.",
+    },
     "heat_max_power": {"section": "system", "type": "number", "unit": "W", "above": 0, "default": 30000, "label": "Maximum heat output", "description": "Most heat the boiler or heat pump can deliver, not the power it uses."},
     "heat_min_power": {"section": "system", "type": "number", "unit": "W", "min": 0, "default": 7000, "label": "Minimum heat output", "description": "Least heat the boiler or heat pump delivers while it runs."},
     "heat_output": {

@@ -63,7 +63,7 @@ function SettingInput({ setting, value, invalid, onChange }: InputProps) {
     )
   }
 
-  if (type === 'entity' || type === 'entity_list') {
+  if (type === 'entity' || type === 'entity_list' || setting.sensor) {
     const isList = type === 'entity_list'
     const rows = isList ? (value as string[]).length ? value as string[] : [''] : [String(value)]
     const change = (row: number, text: string) => onChange(isList ? rows.map((entry, index) => index === row ? text : entry) : text)
@@ -74,6 +74,7 @@ function SettingInput({ setting, value, invalid, onChange }: InputProps) {
           return (
             <div className="predheat-entity" key={row}>
               <input {...field} id={row ? undefined : field.id} type="text" autoComplete="off" spellCheck={false} aria-label={rowLabel} value={entry} onChange={(event) => change(row, event.target.value)} />
+              {setting.unit && <span>{setting.unit}</span>}
               <button type="button" className="button" aria-label={`Find an entity for ${rowLabel}`} title="Find an entity" onClick={() => setPicking(row)}><FontAwesomeIcon icon={faMagnifyingGlass} /></button>
               {isList && rows.length > 1 && <button type="button" className="button" aria-label={`Remove ${rowLabel}`} title="Remove" onClick={() => onChange(rows.filter((_, index) => index !== row))}><FontAwesomeIcon icon={faXmark} /></button>}
             </div>

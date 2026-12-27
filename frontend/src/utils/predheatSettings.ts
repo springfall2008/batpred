@@ -10,6 +10,8 @@ export type PredheatSetting = {
   value: string | boolean | string[] | [string, string][] | null
   default?: string | number | boolean
   unit?: string
+  /** A number that a sensor can also supply. */
+  sensor?: boolean
   domain?: string
   required?: boolean
   allowed?: string[]

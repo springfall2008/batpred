@@ -62,3 +62,15 @@ test('several edits are saved in one request, and a refused save keeps them', as
   assert.match(text(render()), /Predbat is restarting/)
   assert.match(text(render()), /No unsaved changes/)
 })
+
+test('a number a sensor can supply offers to find one, and other numbers do not', () => {
+  const hooks = fakeHooks()
+  const { default: PredheatPage } = loadTs(url('pages/PredheatPage.tsx'), { Error, Promise, Object, window: {}, fetch: async () => ({ ok: true, json: async () => ({ configured: true, enabled: false, sections: [{ id: 'system', title: 'System' }], settings: [{ name: 'heating_cop', section: 'system', type: 'number', sensor: true, label: 'Efficiency (COP)', description: '', value: '4' }, settings.find(({ name }) => name === 'heat_volume')] }) }), mocks: { react: hooks.react } })
+  const render = () => { hooks.begin(); const tree = PredheatPage(); hooks.flush(); return tree }
+  render()
+  return settle().then(() => {
+    const inputs = nodes(render()).filter(node => node.props?.setting?.name)
+    const finds = inputs.map(node => { hooks.begin(); return nodes(node.type(node.props)).some(child => /^Find an entity/.test(child.props?.['aria-label'] ?? '')) })
+    same(finds, [true, false])
+  })
+})

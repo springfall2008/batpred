@@ -1000,3 +1000,56 @@ def test_predheat_weather_controlled(my_predbat):
         else:
             my_predbat.args["predheat"] = saved
     return False
+
+
+def test_predheat_measured_cop(my_predbat):
+    """The COP comes from heat delivered and electricity used when both are known, or from a sensor (#6879)."""
+    print("**** Running Predheat measured COP tests ****")
+    saved, get_state, record_status = my_predbat.args.get("predheat"), my_predbat.get_state_wrapper, my_predbat.record_status
+    warnings, states = [], {"sensor.cop": "3.9"}
+    my_predbat.record_status = lambda message, **kwargs: warnings.append(message)
+    my_predbat.get_state_wrapper = lambda entity_id=None, default=None, **kwargs: states.get(entity_id, default)
+    try:
+        my_predbat.args["predheat"] = {"heat_delivered": "sensor.heat"}
+        predheat = _make_simulation(my_predbat, [])
+        predheat.max_days_previous, predheat.minutes_now = 8, 600
+
+        def measure(cop, outside=0.0, days=2, rate=0.01):
+            """Return the COP to use after steady running at one COP and outdoor temperature."""
+            minutes = range(0, 2 * 24 * 60 + 1)
+            predheat.external_temperature = {minute: outside for minute in minutes}
+            predheat.heating_energy, predheat.heating_energy_days = {minute: (minutes[-1] - minute) * rate for minute in minutes}, 2
+            predheat.heat_energy_today = 600 * rate
+            predheat.minute_data_entity = lambda now, key, **kwargs: ({minute: (minutes[-1] - minute) * rate * cop for minute in minutes}, days)
+            return predheat.get_measured_cop(None)
+
+        # The model must use the electricity that was really used, so the COP at 0C is the measured one
+        best = measure(3.0)
+        assert abs(best * predheat.heat_pump_efficiency[0] / predheat.heat_pump_efficiency_max - 3.0) < 0.001, best
+        published = predheat.published["predheat.heating_cop"]
+        assert (published["today"], published["days"], published["highest_cop"]) == (3.0, 2, round(best, 2)), published
+        assert abs(measure(4.0, outside=20.0) - 4.0) < 0.001 and not warnings
+
+        # Too little heat or history is normal, but an impossible COP is reported
+        assert measure(3.0, rate=0.0001) is None and measure(3.0, days=0) is None and not warnings
+        assert measure(3000) is None and len(warnings) == 1
+        predheat.mode = "gas"
+        assert measure(3.0) is None
+        warnings.clear()
+
+        # A sensor gives a number, and its last value is kept while it is unavailable
+        my_predbat.args["predheat"] = {"heating_cop": "sensor.cop"}
+        predheat = PredHeat(my_predbat)
+        predheat.mode = "pump"
+        assert predheat.get_measured_cop(None) is None
+        predheat.heat_cop = predheat.get_heating_cop()
+        assert predheat.heat_cop == 3.9
+        states["sensor.cop"] = "unavailable"
+        assert predheat.get_heating_cop() == 3.9 and warnings
+    finally:
+        my_predbat.record_status, my_predbat.get_state_wrapper = record_status, get_state
+        if saved is None:
+            my_predbat.args.pop("predheat", None)
+        else:
+            my_predbat.args["predheat"] = saved
+    return False

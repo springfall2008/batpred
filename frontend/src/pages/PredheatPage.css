@@ -8,7 +8,7 @@
 .predheat-page .apps-setting input[aria-invalid='true'] { border-color: var(--color-danger); }
 .predheat-page .apps-setting select { justify-self: start; }
 .predheat-entities, .predheat-table { display: grid; justify-items: start; gap: 0.4rem; min-width: 0; }
-.predheat-entity { display: flex; gap: 0.4rem; width: min(30rem, 100%); }
+.predheat-entity { display: flex; align-items: center; gap: 0.4rem; width: min(30rem, 100%); }
 .predheat-entity input { flex: 1; }
 .predheat-number { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; min-width: 0; }
 .predheat-number input { width: min(16rem, 100%); }

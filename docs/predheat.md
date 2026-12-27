@@ -157,6 +157,10 @@ Set **hysteresis** (default 0.5°C) to the amount below target at which the mode
 
 Set **heating_cop** to the maximum COP used by the model (existing configurations using **heat_cop** are still supported). For a gas boiler, use 1.0; gas efficiency is adjusted separately. For a heat pump, use an appropriate best-case COP for your installation. Predheat scales this using **heat_pump_efficiency** according to outdoor temperature. The code default is 0.9 when neither key is set, so heat-pump users should set this explicitly.
 
+**heating_cop** can also be a sensor. It must be the best-case COP, not a seasonal average (SCOP), because Predheat lowers it again for colder weather. If the sensor is unavailable, Predheat keeps the last value it read.
+
+Set **heat_delivered** to a cumulative kWh sensor of the heat your heat pump puts out, if it has one, and Predheat works out the COP for you. It divides the heat delivered by **heating_energy**, over the same days of history it reads for everything else (8 days by default), and allows for how cold it was. The result is used instead of **heating_cop** once there are 10 kWh of heat to go on; until then, and in summer, **heating_cop** is used. Both sensors must cover the same thing, either both with hot water or both without. The measured COP is published as **predheat.heating_cop**, with today's COP in its **today** attribute and the best-case COP used by the model in **highest_cop**. It covers recent days, so it is not a SCOP.
+
 Set **flow_temp** To the target flow temperature of your system, either via a sensor or as a fixed value. E.g. gas boilers are often set to say 60 or 70 degrees while heat pumps are much lower e.g. 30 or 40.
 
 Set **flow_difference_target** to the difference between the target flow temperature and Predheat's modelled heating-water temperature (`volume_temp`) at which the model reaches full heating power. This is **not** the measured flow-minus-return temperature difference. A boiler might use approximately 40°C, while a heat pump generally needs a smaller value.

@@ -90,6 +90,10 @@ GAS_EFFICIENCY = {0: 0.995, 10: 0.995, 20: 0.99, 30: 0.98, 40: 0.95, 50: 0.90, 6
 HEAT_PUMP_EFFICIENCY = {-20: 2.10, -18: 2.15, -16: 2.2, -14: 2.25, -12: 2.3, -10: 2.4, -8: 2.5, -6: 2.6, -4: 2.7, -2: 2.8, 0: 2.9, 2: 3.1, 4: 3.3, 6: 3.6, 8: 3.8, 10: 3.9, 12: 4.1, 14: 4.3, 16: 4.3, 18: 4.3, 20: 4.3}
 
 
+# Heat delivered (kWh) needed before the measured COP is used, so a few warm days can't swing it
+MIN_COP_HEAT = 10
+
+
 class PredHeat:
     """
     The heating prediction class itself
@@ -170,6 +174,7 @@ class PredHeat:
         self.emitter_exponent = None
         self.emitter_rating_delta = DEFAULT_EMITTER_RATING_DELTA
         self.target_configured = False
+        self.heat_cop = 0.9
         # Plan-axis minute of the real start of today: 0 except on a clock-change day (GH#5760), set by update_pred()
         self.day_start_minute = 0
         self.hysteresis_on = abs(self.get_arg("hysteresis", 0.5, domain="predheat"))
@@ -979,11 +984,52 @@ class PredHeat:
         return min(output, flow_delta * WATTS_TO_DEGREES * self.heat_volume * 60.0 / PREDICT_STEP)
 
     def get_heating_cop(self):
-        """Return the configured COP, preferring the documented key and retaining the legacy key."""
-        heating_cop = self.get_arg("heating_cop", None, domain="predheat")
-        if heating_cop is None:
-            heating_cop = self.get_arg("heat_cop", 0.9, domain="predheat")
-        return heating_cop
+        """Return the configured COP, preferring the documented key and retaining the legacy key. Keeps the last one if its sensor is unavailable."""
+        return self.get_optional_number("heating_cop", above=0) or self.get_optional_number("heat_cop", above=0) or self.heat_cop
+
+    def get_measured_cop(self, now_utc):
+        """
+        Work out the heat pump's COP from the heat it delivered and the electricity it used, and publish it.
+        Returns the highest COP that makes the model use the same electricity for the same heat at the outdoor
+        temperatures there were, or None when there is no heat sensor or too little history.
+        """
+        if self.mode == "gas" or not self.get_arg("heat_delivered", None, indirect=False, domain="predheat"):
+            return None
+
+        delivered, delivered_days = self.minute_data_entity(now_utc, "heat_delivered", incrementing=True, smoothing=True)
+        days = min(delivered_days, self.heating_energy_days, self.max_days_previous)
+        heat = heat_at_best = used = 0
+        for minute in range(0, days * 24 * 60, PREDICT_STEP):
+            step_heat, step_used = [data.get(minute, 0) - data.get(minute + PREDICT_STEP, data.get(minute, 0)) for data in (delivered, self.heating_energy)]
+            outside = min(max(int(self.external_temperature.get(minute, self.external_temperature[0]) + 0.5), -20), 20)
+            heat += step_heat
+            used += step_used
+            heat_at_best += step_heat * self.heat_pump_efficiency_max / self.heat_pump_efficiency.get(outside, self.heat_pump_efficiency_max)
+
+        cop = best = None
+        if heat < MIN_COP_HEAT or used <= 0:
+            self.log("Predheat: Not enough history to measure the COP, {} kWh of heat from {} kWh over {} days".format(dp2(heat), dp2(used), days))
+        elif not 1 <= heat / used <= 10:
+            self.log("Warn: Predheat: Measured COP {} is not possible, check heat_delivered and heating_energy are both in kWh and cover the same thing".format(dp2(heat / used)))
+            self.record_status("Warn: Predheat: Measured COP {} is not possible".format(dp2(heat / used)), had_errors=True)
+        else:
+            cop, best = dp2(heat / used), heat_at_best / used
+            self.log("Predheat: Measured COP {} over {} days, highest COP {}".format(cop, days, dp2(best)))
+
+        heat_today = delivered.get(0, 0) - delivered.get(self.minutes_now - self.day_start_minute, 0)
+        self.set_state(
+            self.prefix + ".heating_cop",
+            state=cop if cop is not None else "unknown",
+            attributes={
+                "today": dp2(heat_today / self.heat_energy_today) if self.heat_energy_today > 0 else None,
+                "days": days,
+                "highest_cop": dp2(best) if best else None,
+                "friendly_name": "Measured heating COP",
+                "state_class": "measurement",
+                "icon": "mdi:heat-pump",
+            },
+        )
+        return best
 
     def update_pred(self, scheduled):
         """
@@ -1024,7 +1070,7 @@ class PredHeat:
             microsecond=0,
         )
         self.load_target_schedule(schedule_start)
-        self.heating_energy, _ = self.minute_data_entity(now_utc, "heating_energy", incrementing=True, smoothing=True, scaling=self.heating_energy_scaling)
+        self.heating_energy, self.heating_energy_days = self.minute_data_entity(now_utc, "heating_energy", incrementing=True, smoothing=True, scaling=self.heating_energy_scaling)
 
         self.heat_energy_today = self.heating_energy.get(0, 0) - self.heating_energy.get(self.minutes_now - self.day_start_minute, 0)
 
@@ -1045,7 +1091,7 @@ class PredHeat:
         self.heat_volume = self.get_arg("heat_volume", 200, domain="predheat")
         self.heat_max_power = self.get_arg("heat_max_power", 30000, domain="predheat")
         self.heat_min_power = self.get_arg("heat_min_power", 7000, domain="predheat")
-        self.heat_cop = self.get_heating_cop()
+        self.heat_cop = self.get_measured_cop(now_utc) or self.get_heating_cop()
         self.smart_thermostat = self.get_arg("smart_thermostat", False, domain="predheat")
         self.smart_thermostat_max_minutes = self.get_smart_thermostat_max_minutes()
         self.heating_active = self.get_arg("heating_active", False, domain="predheat")
