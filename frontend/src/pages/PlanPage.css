@@ -492,6 +492,16 @@
     line-height: 1;
   }
 
+  /* The day in view replaces the clock */
+  .plan-table .plan-day-in-view {
+    display: inline;
+    color: var(--color-text);
+  }
+
+  .plan-table th:first-child .plan-column-icon {
+    display: none;
+  }
+
   .plan-table .plan-column-label-mobile.is-blue {
     color: var(--color-current);
   }

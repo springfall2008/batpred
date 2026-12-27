@@ -1087,6 +1087,10 @@ function formatTime(value: string, timezone?: string) {
   return formatPlanTime(value, timezone, { hour: '2-digit', minute: '2-digit' })
 }
 
+function formatWeekday(value: string, timezone?: string) {
+  return formatPlanTime(value, timezone, { weekday: 'short' })
+}
+
 /*
  * Friendly heading displayed between days.
  */
@@ -1260,6 +1264,34 @@ function ColumnHeading({ label, mobileLabel, icon, mobileTone, help }: ColumnHea
       </button>
     </span>
   )
+}
+
+/** The day of the top slot in view, in the phone layout's Time heading. Its own component, so a new day doesn't redraw the table. */
+function DayInView({ first }: { first: string }) {
+  const ref = useRef<HTMLSpanElement>(null)
+  const [day, setDay] = useState(first)
+
+  // On every render, as a refreshed plan can move the days
+  useEffect(() => {
+    const update = () => {
+      const heading = ref.current?.closest('th')
+      // Hidden outside the phone layout
+      if (!heading || !ref.current?.getClientRects().length) return
+      const line = heading.getBoundingClientRect().bottom
+      const days = [...heading.closest('table')!.querySelectorAll<HTMLElement>('.plan-day-row')]
+      setDay(days.findLast((row) => row.getBoundingClientRect().top < line)?.dataset.day ?? first)
+    }
+    update()
+    // Capture, as a table too wide for the screen scrolls in its own box
+    window.addEventListener('scroll', update, { capture: true, passive: true })
+    window.addEventListener('resize', update)
+    return () => {
+      window.removeEventListener('scroll', update, { capture: true })
+      window.removeEventListener('resize', update)
+    }
+  })
+
+  return <span ref={ref} className="plan-day-in-view" aria-hidden="true">{day}</span>
 }
 
 export default function PlanTable({
@@ -1719,6 +1751,7 @@ export default function PlanTable({
                   icon={faClock}
                   help="The start time of this Predbat planning slot."
                 />
+                <DayInView first={formatWeekday(rows[0].time, plan.timezone)} />
               </th>
 
               <th>
@@ -1962,7 +1995,7 @@ export default function PlanTable({
               return (
                 <Fragment key={readOnly ? row.time : starts[index]}>
                   {newDay && (
-                    <tr className="plan-day-row">
+                    <tr className="plan-day-row" data-day={formatWeekday(row.time, plan.timezone)}>
                       <td colSpan={columnCount}>{formatDateHeading(row.time, plan.timezone)}</td>
                     </tr>
                   )}
@@ -1983,7 +2016,7 @@ export default function PlanTable({
                     } : undefined}
                   >
                     <td className="plan-time">
-                      <span className="plan-weekday">{formatPlanTime(row.time, plan.timezone, { weekday: 'short' })} </span>
+                      <span className="plan-weekday">{formatWeekday(row.time, plan.timezone)} </span>
                       {formatTime(row.time, plan.timezone)}
 
                       {isCurrent && <span className="plan-now-label">Now</span>}

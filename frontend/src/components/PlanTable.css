@@ -421,7 +421,8 @@
   color: var(--color-current);
 }
 
-.plan-column-label-mobile {
+.plan-column-label-mobile,
+.plan-day-in-view {
   display: none;
 }
 

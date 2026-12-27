@@ -432,6 +432,9 @@ test('plan rows show local weekdays and slot times and mark only weather alerts'
   const render = timezone => renderPlanTable(false, { ...plan, rows, timezone })
   const html = render('Europe/London')
   assert.match(html, /class="plan-time"><span class="plan-weekday">Thu <\/span>23:30/)
+  // The phone heading names the day in view, which starts as the first row's and follows these
+  assert.match(html, /class="plan-day-in-view" aria-hidden="true">Thu</)
+  assert.deepEqual([...html.matchAll(/data-day="(\w+)"/g)].map(match => match[1]), ['Thu', 'Fri'])
   assert.match(render('Europe/Madrid'), /class="plan-time"><span class="plan-weekday">Fri <\/span>00:30/)
   assert.match(html, /class="plan-number plan-soc[^"]*"[^>]*>(?:(?!<\/td>).)*<span>\d+%<\/span><svg[^>]*data-icon="cloud-bolt"/)
   assert.equal(html.match(/data-icon="cloud-bolt"/g)?.length, 1)
