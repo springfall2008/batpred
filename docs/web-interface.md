@@ -659,7 +659,7 @@ The modern `apps.yaml` editor validates these settings and suggests entity IDs f
 
 ### Predheat settings
 
-**Predheat**, in the **Configuration** menu, holds all the [Predheat](predheat.md#change-the-settings-in-the-web-interface) settings, with a switch to turn Predheat on or off. Change as many as you like, then press **Save** to write them to `apps.yaml` together. Predbat restarts once. **Work out from my data** fills in the heat loss, heating curve and radiator output from your sensor history, for you to check and save.
+**Predheat**, in the **Configuration** menu, holds all the [Predheat](predheat.md#change-the-settings-in-the-web-interface) settings, with a switch to turn Predheat on or off. Change as many as you like, then press **Save** to write them to `apps.yaml` together. Predbat restarts once. **Work out from my data** fills in the heat loss, heating curve and radiator output from your sensor history, for you to check and save. The cards at the top show what Predheat has worked out, such as the COP and the energy and cost expected today.
 
 ### Overview settings
 

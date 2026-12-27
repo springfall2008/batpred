@@ -5,6 +5,7 @@ import json
 import os
 import re
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -189,12 +190,77 @@ def check_suggestions():
     assert ask(make_page({}, []), lambda: found)[0] == 400, "there are no sensors to read yet"
 
 
+def check_summary():
+    """The cards show what Predheat published, and the seasonal COP only counts days that both sensors have."""
+    today, tomorrow = "2026-01-05", "2026-01-06"
+    states = {
+        "predheat.heating_cop": ("3.42", {"today": 3.1, "days": 8}),
+        "predheat.heat_energy": ("6.24", {"results": {f"{today}T23:50:00+0000": 11.4, f"{tomorrow}T09:00:00+0000": 15.0, f"{today}T12:00:00+0000": 6.3}}),
+        "predheat.cost_today": ("152", {}),
+        "predheat.cost": ("400", {"results": {f"{today}T23:50:00+0000": 283}}),
+        "predheat.internal_temp": ("20.31", {}),
+        "predheat.internal_temp_h8": ("19.9", {}),
+        "predheat.volume_temp": ("34.2", {}),
+    }
+    config = {"heat_delivered": "sensor.heat", "heating_energy": ["sensor.used"]}
+    page = make_page({"predheat": config}, [])
+    enabled, calls, replies = [True], [], []
+    get_arg = page.interface.base.get_arg
+    page.interface.base.get_arg = lambda name, default=None, domain=None: enabled[0] if name == "predheat_enable" else get_arg(name, default, domain)
+    page.interface.base.predheat = SimpleNamespace(prefix="predheat", mode="pump", display_unit="°C", midnight_utc=datetime(2026, 1, 5, tzinfo=timezone.utc))
+    page.interface.get_state_wrapper = lambda entity, attribute=None: states.get(entity, (None, {}))[1].get(attribute) if attribute else states.get(entity, (None, {}))[0]
+    page.interface.currency_symbols = ["£", "p"]
+
+    def call_service(service, **kwargs):
+        """Record the request and return the next reply."""
+        calls.append((service, kwargs))
+        return replies[-1]
+
+    page.interface.call_service_wrapper = call_service
+
+    def cards():
+        """Return each card as its value and detail."""
+        return {card["label"]: (card["value"], card["detail"]) for card in json.loads(asyncio.run(page.summary(None)).text)["cards"]}
+
+    def statistics(days, heat=9.0):
+        """A year of electricity, with heat for the latest days only."""
+        return {"statistics": {"sensor.used": [{"start": day, "change": 3.0} for day in range(300)], "sensor.heat": [{"start": day, "change": heat} for day in range(300 - days, 300)] + [{"start": 1, "change": None}]}}
+
+    replies.append(statistics(40))
+    assert cards() == {
+        "COP": ("3.4", "Over 8 days, 3.1 today"),
+        "Seasonal COP (SCOP)": ("3.0", "Over 40 days"),
+        "Energy today": ("6.2 kWh", "11.4 kWh expected by midnight"),
+        "Cost today": ("£1.52", "£2.83 expected by midnight"),
+        "Indoors": ("20.3°C", "19.9°C expected in 8 hours"),
+        "Heating water": ("34.2°C", "Estimated"),
+    }
+    assert calls[0][0] == "recorder/get_statistics" and calls[0][1]["statistic_ids"] == ["sensor.heat", "sensor.used"] and calls[0][1]["return_response"]
+
+    # Too little to go on, and a Home Assistant without the action
+    states["predheat.heating_cop"] = ("unknown", {})
+    replies.append(statistics(12))
+    assert cards()["COP"][0] == "Not yet" and cards()["Seasonal COP (SCOP)"] == ("Not yet", "12 of the 30 days it needs")
+    for reply in (None, False, {}, {"statistics": None}):
+        replies.append(reply)
+        assert "Seasonal COP (SCOP)" not in cards(), reply
+    replies.append({"statistics": {}})
+    assert cards()["Seasonal COP (SCOP)"][1].startswith("0 of")
+
+    del config["heat_delivered"], config["heating_energy"]
+    states["predheat.volume_temp"] = ("unavailable", {})
+    assert set(cards()) == {"Indoors"}
+    enabled[0] = False
+    assert cards() == {}, "old values must not show while it is off"
+
+
 def run_web_predheat_tests(my_predbat):
     """Run the Predheat settings page tests in a scratch directory, as the page writes apps.yaml in the current one."""
     print("**** Running web Predheat settings tests ****")
     check_settings_match_model()
     check_get()
     check_suggestions()
+    check_summary()
     previous = os.getcwd()
     with tempfile.TemporaryDirectory(prefix="predbat_test_predheat_") as directory:
         os.chdir(directory)

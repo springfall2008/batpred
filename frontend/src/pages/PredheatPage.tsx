@@ -6,7 +6,7 @@ import { faMagnifyingGlass, faPlus, faXmark } from '@fortawesome/free-solid-svg-
 import ConfirmDialog from '../components/ConfirmDialog'
 import EntityPicker from '../components/EntityPicker'
 import PredheatSuggestions from '../components/PredheatSuggestions'
-import { draftOf, predheatChanges, type Draft, type DraftValue, type PredheatData, type PredheatSetting } from '../utils/predheatSettings'
+import { draftOf, predheatChanges, type Draft, type DraftValue, type PredheatCard, type PredheatData, type PredheatSetting } from '../utils/predheatSettings'
 
 import './ConfigPage.css'
 import './AppsPage.css'
@@ -105,6 +105,7 @@ export default function PredheatPage() {
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const [saving, setSaving] = useState(false)
+  const [cards, setCards] = useState<PredheatCard[]>([])
   const [suggesting, setSuggesting] = useState(false)
   const [confirming, setConfirming] = useState<'save' | 'discard' | null>(null)
 
@@ -126,6 +127,11 @@ export default function PredheatPage() {
 
   // oxlint-disable-next-line react/set-state-in-effect -- initial API load
   useEffect(() => { load() }, [load])
+
+  // An extra on this page, so it is left out rather than reported when it can't be read
+  useEffect(() => {
+    fetch('../api/predheat/summary', { cache: 'no-store' }).then((response) => response.json()).then((result) => setCards(result.cards ?? [])).catch(() => {})
+  }, [])
 
   // The result shows at the top, out of sight of anyone who saved from further down
   useEffect(() => {
@@ -203,6 +209,11 @@ export default function PredheatPage() {
       {error && <div className="config-error" role="alert">{error} {!data && <button type="button" className="button" onClick={load}>Retry</button>}</div>}
       {message && <div className="config-empty" role="status">{message}</div>}
       {data && !data.configured && <div className="config-empty">Predheat isn’t set up yet. Choose the weather forecast, outdoor and indoor temperature sensors, describe your heating, then turn Predheat on and save.</div>}
+      {cards.length > 0 && (
+        <dl className="predheat-summary" aria-label="What Predheat has worked out">
+          {cards.map(({ label, value, detail }) => <div key={label}><dt>{label}</dt><dd><strong>{value}</strong>{detail && <small>{detail}</small>}</dd></div>)}
+        </dl>
+      )}
       <p className="apps-guide">Change as many settings as you like, then save them together. They are written to the <code>predheat</code> section of apps.yaml and Predbat restarts once. Leave a setting empty to use its default. Most number settings can also take a Home Assistant entity.</p>
 
       {!data ? !error && <div className="config-empty">Loading settings…</div> : (

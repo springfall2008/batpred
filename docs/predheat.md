@@ -87,6 +87,16 @@ If any value is not valid, nothing is saved and the page marks what to correct.
 - To set Predheat up for the first time, choose the weather forecast and the outdoor and indoor temperature sensors, fill in what you know about your heating, turn **Predheat** on at the top and press **Save**.
 - Anything else in the `predheat` section is left as it is, and so are your comments, except any inside a table such as **weather_compensation** when you change it. The previous file is kept as `apps.yaml.backup`.
 
+### What Predheat has worked out
+
+While Predheat is on, the top of the **Predheat** page shows what it knows. A card is left out when there is no sensor for it.
+
+- **COP** - the heat pump's measured efficiency over recent days and today. It needs **heat_delivered**.
+- **Seasonal COP (SCOP)** - the same over up to a year, from the long-term statistics Home Assistant keeps for sensors with a state class. It counts only the days that both **heat_delivered** and **heating_energy** have, needs 30 of them, and becomes a true seasonal figure once it covers a whole heating season.
+- **Energy today** and **Cost today** - so far, and expected by midnight.
+- **Indoors** - the temperature now, and expected in 8 hours.
+- **Heating water** - the water temperature near the radiators, estimated when **volume_temp** is not set.
+
 ### Work out settings from your data
 
 Some of these settings are hard to know, but can be worked out from what your sensors have recorded. Save your sensors first, then press **Work out from my data** on the **Predheat** page.
@@ -174,7 +184,7 @@ Set **heating_cop** to the maximum COP used by the model (existing configuration
 
 **heating_cop** can also be a sensor. It must be the best-case COP, not a seasonal average (SCOP), because Predheat lowers it again for colder weather. If the sensor is unavailable, Predheat keeps the last value it read.
 
-Set **heat_delivered** to a cumulative kWh sensor of the heat your heat pump puts out, if it has one, and Predheat works out the COP for you. It divides the heat delivered by **heating_energy**, over the same days of history it reads for everything else (8 days by default), and allows for how cold it was. The result is used instead of **heating_cop** once there are 10 kWh of heat to go on; until then, and in summer, **heating_cop** is used. Both sensors must cover the same thing, either both with hot water or both without. The measured COP is published as **predheat.heating_cop**, with today's COP in its **today** attribute and the best-case COP used by the model in **highest_cop**. It covers recent days, so it is not a SCOP.
+Set **heat_delivered** to a cumulative kWh sensor of the heat your heat pump puts out, if it has one, and Predheat works out the COP for you. It divides the heat delivered by **heating_energy**, over the same days of history it reads for everything else (8 days by default), and allows for how cold it was. The result is used instead of **heating_cop** once there are 10 kWh of heat to go on; until then, and in summer, **heating_cop** is used. Both sensors must cover the same thing, either both with hot water or both without. The measured COP is published as **predheat.heating_cop**, with today's COP in its **today** attribute and the best-case COP used by the model in **highest_cop**. It covers recent days, so it is not a SCOP; the **Predheat** page shows that separately.
 
 Set **flow_temp** To the target flow temperature of your system, either via a sensor or as a fixed value. E.g. gas boilers are often set to say 60 or 70 degrees while heat pumps are much lower e.g. 30 or 40.
 

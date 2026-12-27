@@ -4406,6 +4406,7 @@ chart.render();
         app.router.add_post("/api/theme", self.theme_page.post)
         app.router.add_get("/api/predheat", self.predheat_page.get)
         app.router.add_post("/api/predheat", self.predheat_page.post)
+        app.router.add_get("/api/predheat/summary", self.predheat_page.summary)
         app.router.add_get("/api/predheat/suggestions", self.predheat_page.suggest)
         app.router.add_get("/api/house", self.house_page.get)
         app.router.add_delete("/api/house", self.house_page.reset)

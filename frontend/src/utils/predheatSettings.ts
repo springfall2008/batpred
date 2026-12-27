@@ -62,6 +62,9 @@ export function predheatChanges(settings: PredheatSetting[], saved: Draft, draft
   }))
 }
 
+/** One thing Predheat has worked out, for the top of the page. */
+export type PredheatCard = { label: string, value: string, detail: string }
+
 /** A setting worked out from history, or why it could not be. */
 export type PredheatSuggestion = { name: string, value?: string | [string, string][], basis?: string, problem?: string }
 

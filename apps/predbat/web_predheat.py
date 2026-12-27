@@ -3,16 +3,18 @@
 import asyncio
 import math
 import re
+from datetime import datetime, timedelta, timezone
 from io import StringIO
 
 from aiohttp import web
 
 from config import PREDHEAT_SECTIONS, PREDHEAT_SETTINGS
-from utils import ROOT_YAML_KEY, YAML_DUMP_WIDTH, write_apps_yaml
+from utils import ROOT_YAML_KEY, YAML_DUMP_WIDTH, dp1, dp2, is_entity_id, write_apps_yaml
 
 ENTITY_PATTERN = re.compile(r"[a-z_][a-z0-9_]*\.[A-Za-z0-9_]+(\$\w+)?")
 NUMBER_PATTERN = re.compile(r"-?(\d+\.?\d*|\.\d+)")
 MAX_TABLE_POINTS = 200
+MIN_SEASON_DAYS = 30
 
 
 def _number(text, item, whole=False):
@@ -112,6 +114,100 @@ class WebPredheat:
             {"configured": bool(config), "enabled": bool(self.interface.base.get_arg("predheat_enable", False)), "sections": [{"id": key, "title": title} for key, title in PREDHEAT_SECTIONS.items()], "settings": settings},
             headers={"Cache-Control": "no-store"},
         )
+
+    async def summary(self, request):
+        """Return what Predheat has worked out, as short cards for the top of the page."""
+        predheat = getattr(self.interface.base, "predheat", None)
+        # Its sensors keep their last values in Home Assistant when it is turned off or has yet to run
+        if not getattr(predheat, "midnight_utc", None) or not self.interface.base.get_arg("predheat_enable", False):
+            return web.json_response({"cards": []})
+        try:
+            cards = await asyncio.to_thread(self.cards, predheat)
+        except Exception as error:
+            self.interface.log(f"Warn: Unable to read the Predheat summary: {error}")
+            return web.json_response({"message": "Unable to read the summary"}, status=500)
+        return web.json_response({"cards": cards}, headers={"Cache-Control": "no-store"})
+
+    def cards(self, predheat):
+        """Build the summary cards from the sensors Predheat publishes, leaving out any that have no value."""
+
+        def read(name, attribute=None):
+            """Return a published value, as a number unless it is an attribute."""
+            value = self.interface.get_state_wrapper(f"{predheat.prefix}.{name}", attribute=attribute)
+            if attribute:
+                return value
+            try:
+                value = float(value)
+                return value if math.isfinite(value) else None
+            except (TypeError, ValueError):
+                return None
+
+        def by_midnight(name):
+            """Return the last value forecast for today."""
+            today = predheat.midnight_utc.strftime("%Y-%m-%d")
+            values = [value for stamp, value in sorted((read(name, "results") or {}).items()) if stamp.startswith(today)]
+            return values[-1] if values else None
+
+        def money(pence):
+            """Return a cost in the user's currency."""
+            return f"{self.interface.currency_symbols[0]}{pence / 100:.2f}"
+
+        cards = []
+        if self.current().get("heat_delivered") and predheat.mode != "gas":
+            cop, today = read("heating_cop"), read("heating_cop", "today")
+            if cop is None:
+                cards.append({"label": "COP", "value": "Not yet", "detail": "Needs a full day and 10 kWh of heat"})
+            else:
+                days = read("heating_cop", "days")
+                cards.append({"label": "COP", "value": f"{cop:.1f}", "detail": f"Over {days} days" + (f", {today:.1f} today" if today else "")})
+            season, days = self.season_cop()
+            if season:
+                cards.append({"label": "Seasonal COP (SCOP)", "value": f"{season:.1f}", "detail": f"Over {days} days"})
+            elif days is not None:
+                cards.append({"label": "Seasonal COP (SCOP)", "value": "Not yet", "detail": f"{days} of the {MIN_SEASON_DAYS} days it needs"})
+
+        for label, used, forecast, show in (("Energy today", read("heat_energy"), by_midnight("heat_energy"), lambda value: f"{dp1(value)} kWh"), ("Cost today", read("cost_today"), by_midnight("cost"), money)):
+            if used is not None and self.current().get("heating_energy"):
+                cards.append({"label": label, "value": show(used), "detail": f"{show(forecast)} expected by midnight" if forecast is not None else ""})
+        inside, later = read("internal_temp"), read("internal_temp_h8")
+        if inside is not None:
+            cards.append({"label": "Indoors", "value": f"{dp1(inside)}{predheat.display_unit}", "detail": f"{dp1(later)}{predheat.display_unit} expected in 8 hours" if later is not None else ""})
+        water = read("volume_temp")
+        if water is not None:
+            cards.append({"label": "Heating water", "value": f"{dp1(water)}{predheat.display_unit}", "detail": "" if self.current().get("volume_temp") else "Estimated"})
+        return cards
+
+    def season_cop(self):
+        """
+        Return the COP over up to a year and the days it covers, from the statistics Home Assistant keeps after its history is gone.
+        The COP is None until there are enough days, and the days are None when the statistics can't be read.
+        """
+        config = self.current()
+        sensors = []
+        for name in ("heat_delivered", "heating_energy"):
+            value = config.get(name)
+            sensors.append([entity for entity in (value if isinstance(value, list) else [value]) if is_entity_id(entity) and "$" not in entity])
+        if not all(sensors):
+            return None, None
+        reply = self.interface.call_service_wrapper(
+            "recorder/get_statistics",
+            start_time=(datetime.now(timezone.utc) - timedelta(days=365)).strftime("%Y-%m-%d %H:%M:%S"),
+            statistic_ids=sensors[0] + sensors[1],
+            period="day",
+            types=["change"],
+            units={"energy": "kWh"},
+            return_response=True,
+        )
+        statistics = reply.get("statistics") if isinstance(reply, dict) else None
+        if not isinstance(statistics, dict):
+            return None, None
+        # Only days that every sensor has, or energy from before the heat sensor was added would count against it
+        changes = [[{day["start"]: day["change"] for day in statistics.get(entity, []) if day.get("change") is not None} for entity in entities] for entities in sensors]
+        days = set.intersection(*(set(series) for entities in changes for series in entities))
+        heat, used = [sum(series[day] for series in entities for day in days) for entities in changes]
+        used *= self.interface.base.get_arg("heating_energy_scaling", 1.0, domain="predheat")
+        cop = heat / used if used > 0 else 0
+        return dp2(cop) if len(days) >= MIN_SEASON_DAYS and 1 <= cop <= 10 else None, len(days)
 
     async def suggest(self, request):
         """Return the settings that can be worked out from the history of the saved sensors. Changes nothing."""
