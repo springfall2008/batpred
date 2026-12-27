@@ -519,6 +519,13 @@ def run_solar_forecast_api_tests(my_predbat, web_interface):
             failed += check(f"first hour with the morning's forecast {name}", day["hours"][0]["generated"], 2.0)
         attributes["detailedForecast"] = whole[:2]
         failed += check("expected when first fetched after dark", "so_far" in fetch(midnight + timedelta(hours=22))["days"][0], False)
+        attributes["detailedForecast"] = whole[2:]
+        for name, others in (("sunless", {names[1]: {"attributes": {**next_day, "detailedForecast": [slot(1, 12, 0, 0)]}}}), ("missing", {})):
+            published = my_predbat.dashboard_values
+            my_predbat.dashboard_values = {names[0]: published[names[0]], **others}
+            day = fetch(midnight + timedelta(hours=12, minutes=45))["days"][0]
+            my_predbat.dashboard_values = published
+            failed += check(f"expected with the next day {name}", ("so_far" in day, day["hours"][0]["generated"]), (False, 2.0))
         # One whose sun is up at the same time as the next day's misses nothing, though it lists no slots before then
         next_day["detailedForecast"] = later
         attributes["detailedForecast"] = whole[2:]

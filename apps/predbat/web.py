@@ -3825,7 +3825,8 @@ chart.render();
             first = next((str2time(slot["period_start"]).astimezone(self.local_tz) for slot in day["slots"] if slot[estimate] > 0), None)
             return first.hour * 60 + first.minute if first else 24 * 60
 
-        from_dawn = not tomorrow or sunrise(today) <= sunrise(tomorrow[0]) + 60
+        # Without sun in a next day to compare with, the morning can't be vouched for
+        from_dawn = bool(tomorrow) and sunrise(today) <= sunrise(tomorrow[0]) + 60 < 24 * 60
         if from_dawn:
             # As a share of the day's total, since the rounded slots don't quite add up to it
             elapsed = [min(max((now - start).total_seconds(), 0), period) for start in starts]

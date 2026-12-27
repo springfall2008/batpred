@@ -556,7 +556,7 @@ The card is hidden if Predbat has no solar forecast.
 Select **View full solar forecast** on the card, the arrow at the top right of the Overview's solar card, or **Solar Forecast** in the **Predbat** menu, to open the **Solar Forecast** page. It repeats the summary, then has a section for every day in the forecast with:
 
 - the day's total and peak power, each as the forecast Predbat uses, the 10% and 90% forecasts, and the forecast before calibration (or the calibrated one, if calibration is off)
-- for today, what is expected by now, what is still to come and the power forecast for now. If your provider's forecast starts part-way through the day, the first two are left out, because the forecast for the morning isn't known
+- for today, what is expected by now, what is still to come and the power forecast for now. If your provider's forecast starts part-way through the day, or covers only today, the first two are left out, because the forecast for the morning may be missing
 - **Power through the day**, the forecast for each slot. Select the heading to open it
 - for today, a graph of the average power forecast and generated in each hour with sun, with **View solar chart** to open the full [Solar chart](#charts-view)
 - **History**, which opens the history of the day's [solar forecast sensor](output-data.md#solar-forecast-data).
