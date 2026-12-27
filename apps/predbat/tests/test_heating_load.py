@@ -1032,6 +1032,21 @@ def _test_cooling_correction():
         "the parts should add up to the limited change {}, got {} and {}".format(moved, heating["extra_tomorrow"], attributes["extra_tomorrow"]),
     )
 
+    # Each sensor's state is its own part of today's change, not the factor the two give together: 5 off and 5 on a day
+    # of 28.8 leave the forecast alone, and read as 82.64% and 117.36%
+    today = p.now_utc.astimezone(p.local_tz).date()
+    p.heating_need, p.cooling_need = {today: 0.0, today - timedelta(days=1): 5.0}, {today: 5.0, today - timedelta(days=1): 0.0}
+    p.heating_share = p.cooling_share = 1.0
+    combined = p.heating_day_factors(p.now_utc, {0: 28.8}, {1: 1.0})
+    p.heating_running = True
+    state, attributes = cooling_adjustment(p)
+    heating = p.dashboard_values["predbat.load_heating_adjustment"]
+    failed = check(
+        failed,
+        combined == {0: 1.0} and heating["state"] == 82.64 and state == 117.36 and heating["attributes"]["applied"] is True and attributes["applied"] is True,
+        "5 off and 5 on today should leave the forecast and show 82.64 and 117.36, got {} {} and {} {}".format(combined, heating["state"], state, attributes["applied"]),
+    )
+
     # The errors are of the forecast with everything in force that day, so two corrections that are right together read as right
     p, _ = make_cooler(both, "yes", "yes")
     p.heating_records = {"2025-07-0{}".format(day): [1.0, -5.0, 30.0, 0.8] for day in (1, 2)}

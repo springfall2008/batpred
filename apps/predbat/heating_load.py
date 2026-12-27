@@ -650,11 +650,16 @@ class HeatingLoad:
         """Learn the two shares from the records, and note the ones today's forecast starts with."""
         # A day with no cooling record is from before cooling was learnt. It counts as no change in the cooling need, which
         # says nothing for or against any cooling share
-        records = [(record[0], record[1], self.cooling_records[day][0] if day in self.cooling_records else 0.0) for day, record in self.heating_records.items()]
-        fit = share_fit(records, raw_today)
         # Cooling is learnt only from the days with a cooling record. An older day's miss may be cooling that was not
         # known about, which would otherwise count as noise against it
-        paired = [record for record, day in zip(records, self.heating_records) if day in self.cooling_records]
+        records, paired = [], []
+        for day, record in self.heating_records.items():
+            cooling = self.cooling_records.get(day)
+            sample = (record[0], record[1], cooling[0] if cooling else 0.0)
+            records.append(sample)
+            if cooling:
+                paired.append(sample)
+        fit = share_fit(records, raw_today)
         cooling_fit = fit if len(paired) == len(records) else share_fit(paired, raw_today)
         auto, yes = share_prior("auto")[1], share_prior("yes")[1]
         heating_other, cooling_other = share_prior_other(self.heat_pump, self.heating_detected), share_prior_other(self.air_conditioning, self.cooling_detected)
