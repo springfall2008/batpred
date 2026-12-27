@@ -738,6 +738,14 @@ test('the plan column headers stay in view while the page scrolls, or the box wh
   assert.match(block('.plan-table-scroll.is-wide thead th'), /top: 0;/)
 })
 
+test('on a phone the value editor sits at the top of the screen, where the keyboard cannot cover it (#7044)', () => {
+  const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
+  const editor = css.match(/^  \.plan-cell-popover \{([^}]*)\}/m)[1]
+  assert.match(editor, /position: fixed;\s*inset: calc\(100dvh - var\(--page-height\)\) 0 auto;/)
+  // iOS scrolls to where the input is when it takes focus, which would be off screen
+  assert.doesNotMatch(editor, /animation:/)
+})
+
 test('Fit to width does not widen the table for its touch targets, which would shrink the text (#7044)', () => {
   const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
   const width = css.match(/\.plan-table\.is-fit :is\(\.plan-action, [^{]*\) \{[^}]*min-width: (\d+)px/)?.[1]

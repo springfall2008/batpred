@@ -1398,49 +1398,6 @@ export default function PlanTable({
     return () => document.removeEventListener('keydown', handleKeyDown, true)
   })
 
-  useEffect(() => {
-    const visualViewport = window.visualViewport
-
-    if (!visualViewport) {
-      return
-    }
-
-    const viewport = visualViewport as VisualViewport
-    let baselineHeight = viewport.height + viewport.offsetTop
-
-    function updateKeyboardOffset() {
-      const visibleHeight = viewport.height + viewport.offsetTop
-
-      // Mobile browsers do not agree on whether innerHeight follows the
-      // keyboard. Comparing the current visual viewport with its height before
-      // the keyboard opens works in both a browser tab and Home Assistant's iframe.
-      baselineHeight = Math.max(baselineHeight, visibleHeight)
-
-      const offset = Math.max(0, baselineHeight - visibleHeight)
-
-      document.documentElement.style.setProperty('--plan-mobile-keyboard-offset', `${offset}px`)
-    }
-
-    function updateAfterKeyboardAnimation() {
-      updateKeyboardOffset()
-      requestAnimationFrame(updateKeyboardOffset)
-      window.setTimeout(updateKeyboardOffset, 150)
-      window.setTimeout(updateKeyboardOffset, 350)
-    }
-
-    updateKeyboardOffset()
-    viewport.addEventListener('resize', updateKeyboardOffset)
-    viewport.addEventListener('scroll', updateKeyboardOffset)
-    document.addEventListener('focusin', updateAfterKeyboardAnimation)
-
-    return () => {
-      viewport.removeEventListener('resize', updateKeyboardOffset)
-      viewport.removeEventListener('scroll', updateKeyboardOffset)
-      document.removeEventListener('focusin', updateAfterKeyboardAnimation)
-      document.documentElement.style.removeProperty('--plan-mobile-keyboard-offset')
-    }
-  }, [])
-
   function toggleCellEditor(key: string) {
     setOpenOverrideTime(null)
     setOverrideError(null)
@@ -1543,9 +1500,15 @@ export default function PlanTable({
     // Refit on every plan or override refresh: new values and override badges can widen the table without changing the row count. So can the batch select ticks.
   }, [fitToWidth, columnCount, plan.rows, overrides, batching])
 
-  // On a phone the editor and the keyboard cover the lower half of the screen, so move the edited row to the top
-  useEffect(() => {
-    if (openCellEditor && actionSheetLayout) tableRef.current?.querySelector('.plan-cell-popover')?.closest('tr')?.scrollIntoView()
+  // On a phone the editor covers the top of the screen and the keyboard the bottom, so put the edited row just below the
+  // editor. A layout effect, so it is in place before the input takes focus and iOS brings up the keyboard.
+  useLayoutEffect(() => {
+    if (!openCellEditor || !actionSheetLayout) return
+    const editor = tableRef.current?.querySelector('.plan-cell-popover')
+    const row = editor?.closest('tr')
+    if (!editor || !row) return
+    row.style.scrollMarginTop = `calc(${editor.getBoundingClientRect().bottom}px / var(--plan-fit-zoom, 1))`
+    row.scrollIntoView()
   }, [openCellEditor, actionSheetLayout])
 
   const noRows = rows.length === 0

@@ -116,11 +116,6 @@
   vertical-align: middle;
 }
 
-.plan-row {
-  /* Clear of the app's top bar and the column names when an editor scrolls its row up */
-  scroll-margin-top: calc((100dvh - var(--page-height)) / var(--plan-fit-zoom, 1) + 3rem);
-}
-
 .plan-row:hover {
   background: color-mix(in srgb, var(--color-text) 4%, transparent);
 }
@@ -1211,19 +1206,18 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
   }
 
   .plan-cell-popover {
+    /* At the top, where no keyboard can cover it: iOS can report the keyboard's height late or not at all. Not animated, so the input is in place when it takes focus. */
     position: fixed;
-    inset: auto 0 var(--plan-mobile-keyboard-offset, 0px);
+    inset: calc(100dvh - var(--page-height)) 0 auto;
     z-index: 110;
     width: auto;
     max-width: none;
-    max-height: calc(100vh - var(--plan-mobile-keyboard-offset, 0px));
+    max-height: var(--page-height);
     overflow-y: auto;
     padding: 0.8rem;
-    padding-bottom: max(0.8rem, env(safe-area-inset-bottom));
-    border-radius: 1rem 1rem 0 0;
-    box-shadow: 0 -12px 36px color-mix(in srgb, var(--color-text) 26%, transparent);
+    border-radius: 0 0 1rem 1rem;
+    box-shadow: 0 12px 36px color-mix(in srgb, var(--color-text) 26%, transparent);
     transform: none;
-    animation: plan-action-sheet-enter 0.18s ease-out;
   }
 
   .plan-cell-popover-title {
