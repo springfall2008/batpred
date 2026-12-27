@@ -2523,7 +2523,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                     self.log("Warn: Validation of apps.yaml found configuration item '{}' is not of type '{}' value was {}".format(name, expected_type, value))
                     self.arg_errors[name] = "Invalid type, expected {}".format(expected_type)
                     errors += 1
-        errors += self.validate_inverter_definition()
+        errors += self.validate_inverter_time_snap()
         # A message quotes the value it is about, which can hold a credential another setting is named by.
         # Redacted here as the web pages, metrics, debug file and AI tools all show it
         self.arg_errors = {name: redact_log_line(message, self._log_secret_pattern()) for name, message in self.arg_errors.items()}
@@ -2537,7 +2537,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
 
         return errors
 
-    def validate_inverter_definition(self):
+    def validate_inverter_time_snap(self):
         """
         Check the window time steps (charge_time_snap / discharge_time_snap) in apps.yaml's inverter definition,
         one dict or a list with one per inverter, and return the number of errors found (GH#4947).

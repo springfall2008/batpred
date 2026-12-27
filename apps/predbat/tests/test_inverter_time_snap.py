@@ -460,11 +460,11 @@ def test_snap_validation(my_predbat):
     for case, definition, expect_error in cases:
         my_predbat.args["inverter"] = definition
         my_predbat.arg_errors = {}
-        if not hasattr(my_predbat, "validate_inverter_definition"):
-            print("ERROR: inverter_time_snap validation {}: PredBat has no validate_inverter_definition()".format(case))
+        if not hasattr(my_predbat, "validate_inverter_time_snap"):
+            print("ERROR: inverter_time_snap validation {}: PredBat has no validate_inverter_time_snap()".format(case))
             failed = True
             continue
-        errors = my_predbat.validate_inverter_definition()
+        errors = my_predbat.validate_inverter_time_snap()
         has_error = "inverter" in my_predbat.arg_errors
         if bool(errors) != expect_error or has_error != expect_error:
             print("ERROR: inverter_time_snap validation {}: expected error {}, got {} errors, arg_errors {}".format(case, expect_error, errors, my_predbat.arg_errors))
