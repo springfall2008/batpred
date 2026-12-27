@@ -21,8 +21,8 @@ cover:
     independently, so this cannot be tracked as one fleet-wide flag) and its restart persistence.
   - Kernel vs Python engine parity for the hysteresis-active scenario.
 
-Every test that mutates the shared my_predbat/ha_interface fixture restores what it changed in a
-finally block, since the test runner passes the same fixture instance to every test in sequence.
+The test runner builds a fresh PredBat for each test (GH#5079), but every test that mutates my_predbat
+still restores what it changed in a finally block, so the tests also work when run in sequence on one instance.
 """
 
 from utils import find_charge_rate, dp3
@@ -477,6 +477,11 @@ def test_dashboard_display_reflects_hysteresis_band(my_predbat):
     original_hysteresis = my_predbat.battery_soc_full_hysteresis
     original_active = my_predbat.battery_full_hysteresis_active
     original_soc_best = my_predbat.predict_soc_best
+    original_soc_max = my_predbat.soc_max
+    original_rate_max_charge = my_predbat.battery_rate_max_charge
+    original_charge_window_best = my_predbat.charge_window_best
+    original_charge_limit_best = my_predbat.charge_limit_best
+    original_set_charge_low_power = my_predbat.set_charge_low_power
     try:
         reset_inverter(my_predbat)
         my_predbat.soc_max = 10.0
@@ -509,6 +514,11 @@ def test_dashboard_display_reflects_hysteresis_band(my_predbat):
         my_predbat.battery_soc_full_hysteresis = original_hysteresis
         my_predbat.battery_full_hysteresis_active = original_active
         my_predbat.predict_soc_best = original_soc_best
+        my_predbat.soc_max = original_soc_max
+        my_predbat.battery_rate_max_charge = original_rate_max_charge
+        my_predbat.charge_window_best = original_charge_window_best
+        my_predbat.charge_limit_best = original_charge_limit_best
+        my_predbat.set_charge_low_power = original_set_charge_low_power
 
     return failed
 
