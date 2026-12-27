@@ -418,6 +418,15 @@ def run_weather_forecast_api_tests(my_predbat, web_interface):
             if data["hourly"][0]["datetime"][11:13] != "03":
                 print(f"  ERROR: without a history the forecast should stand alone, got {data['hourly'][0]!r}")
                 failed += 1
+            # Times without a time zone can't be placed in the day, but must not cost the forecast itself
+            naive = {"datetime": "2026-12-16T03:00:00", "condition": "rainy"}
+            with patch.object(my_predbat, "call_service_wrapper", new=lambda service, **kwargs: {kwargs["entity_id"]: {"forecast": [naive]}}):
+                web_interface.weather_forecast_cache = None
+                data = json.loads(asyncio.run(web_interface.html_api_weather_forecast(None)).text)
+            if [item["datetime"] for item in data["hourly"]] != ["2026-12-16T03:00:00"]:
+                print(f"  ERROR: a forecast without time zones should be returned as it is, got {data['hourly']!r}")
+                failed += 1
+            web_interface.weather_forecast_cache = None
         finally:
             my_predbat.now_utc = original_now
             hourly_from = 0
@@ -486,10 +495,19 @@ def run_solar_forecast_api_tests(my_predbat, web_interface):
 
         # 1 kWh by 12:00 and 2.5 kWh by 12:45, so 2 kW on average through the hour so far
         failed += check("hours", [(hour["start"][11:16], hour["forecast"], hour["generated"]) for hour in data["days"][0]["hours"]], [("12:00", 3.0, 2.0)])
+        # 0.2 kWh counted between midnight and 12:00 belongs to the first hour shown
+        full = my_predbat.pv_today
+        my_predbat.pv_today = {minute: value - 0.2 if minute >= 765 else value for minute, value in full.items()}
+        failed += check("generation before the first hour", fetch(midnight + timedelta(hours=12, minutes=45))["days"][0]["hours"][0]["generated"], 2.2)
+        my_predbat.pv_today = full
         failed += check("generation in an hour just begun", fetch(midnight + timedelta(hours=12, minutes=2))["days"][0]["hours"][0]["generated"], None)
         fetch(midnight + timedelta(hours=12, minutes=45))
         my_predbat.pv_today = {}
         failed += check("generation while a run fetches", fetch(midnight + timedelta(hours=12, minutes=50))["days"][0]["hours"][0]["generated"], 2.0)
+
+        # The slots are rounded, so by the end of the day they can add up to more than its total
+        my_predbat.dashboard_values[names[0]]["attributes"]["total90"] = 8.99
+        failed += check("expected by the end of the day", fetch(midnight + timedelta(hours=23))["days"][0]["so_far"]["total90"], 8.99)
 
         # Just after midnight the entities still hold the days they were published for
         data = fetch(midnight + timedelta(days=1, minutes=1))

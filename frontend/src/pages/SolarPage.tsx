@@ -3,6 +3,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import SolarDayChart from '../components/SolarDayChart'
 import { SolarForecastSummary } from '../components/SolarForecastCard'
 import { conditionIcon } from '../components/weatherIcons'
+import WeatherIcon from '../components/WeatherIcon'
 import { useOverviewOptions } from '../hooks/useOverviewOptions'
 import { useSolarForecast } from '../hooks/useSolarForecast'
 import { useWeatherForecast } from '../hooks/useWeatherForecast'
@@ -95,7 +96,7 @@ function DaySection({ day, data, generated, weather, timezone }: { day: SolarFor
                       <td>
                         {slot.weather && (
                           <span className="solar-slot-weather">
-                            <span title={formatWeatherStatus(slot.weather.condition)}><FontAwesomeIcon icon={conditionIcon(slot.weather.condition)} aria-hidden="true" /><span className="visually-hidden">{formatWeatherStatus(slot.weather.condition)}</span></span>
+                            <WeatherIcon condition={slot.weather.condition} />
                             <span>{formatForecastTemperature(slot.weather.temperature)}</span>
                             {(slot.weather.precipitation_probability ?? 0) >= 20 && <small>{Math.round(slot.weather.precipitation_probability!)}%<span className="visually-hidden"> chance of rain</span></small>}
                           </span>

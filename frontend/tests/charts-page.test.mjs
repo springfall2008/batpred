@@ -45,7 +45,7 @@ function chartPage() {
     require(specifier) {
       if (specifier === 'react') return hooks
       if (specifier.endsWith('/useStoredState')) return { useStoredState: (_key, fallback) => hooks.useState(fallback) }
-      if (specifier.endsWith('.css')) return {}
+      if (specifier.endsWith('.css') || specifier.endsWith('/uiNavigation')) return {}
       if (specifier.includes('/components/')) return { default: () => null }
       return require(specifier)
     }

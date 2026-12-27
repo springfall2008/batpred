@@ -116,7 +116,7 @@ test("today has a graph by the hour with the weather below it, and every day's s
   const { html, text } = await renderPage({ showWeather: true })
   assert.equal(html.match(/<canvas/g).length, 1)
   assert.match(text, /Forecast\|Generated\|View solar chart/)
-  assert.match(text, /Time\|11:00\|12:00\|Sky\|Rainy\|Temp\|9°\|Cloud\|85%\|Rain\|60%/)
+  assert.match(text, /Time\|11:00\|12:00\|Forecast \(kW\)\|1\.20\|1\.50\|Generated \(kW\)\|1\.30\|—\|Sky\|Rainy\|Temp\|9°\|Cloud\|85%\|Rain\|60%/)
   assert.doesNotMatch(html, /<details open/)
 
   const { text: plain } = await renderPage()

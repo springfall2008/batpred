@@ -50,6 +50,12 @@
   font-weight: 600;
 }
 
+/* Rows for screen readers take up no room */
+.solar-day-chart .is-spoken > * {
+  padding: 0;
+  line-height: 0;
+}
+
 .solar-day-chart th:first-child {
   position: sticky;
   left: 0;

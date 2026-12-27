@@ -3733,9 +3733,14 @@ chart.render();
             result = self.call_service_wrapper("weather/get_forecasts", type=kind, entity_id=entity_id, return_response=True)
             items = result.get(entity_id, {}).get("forecast", []) if isinstance(result, dict) else []
             forecast[kind] = [{field: item.get(field) for field in WEATHER_FORECAST_FIELDS} for item in items[:limit] if isinstance(item, dict)]
-        if forecast["hourly"] and str2time(forecast["hourly"][0]["datetime"]) > self.midnight_utc:
-            # Providers start at the present hour, so the Solar Forecast page's earlier hours of today come from the recorder
-            forecast["hourly"] = self.fetch_weather_history(entity_id, str2time(forecast["hourly"][0]["datetime"])) + forecast["hourly"]
+        # Providers start at the present hour, so the Solar Forecast page's earlier hours of today come from the recorder
+        try:
+            first = str2time(forecast["hourly"][0]["datetime"]) if forecast["hourly"] else self.midnight_utc
+            if first > self.midnight_utc:
+                forecast["hourly"] = self.fetch_weather_history(entity_id, first) + forecast["hourly"]
+        except (KeyError, TypeError, ValueError) as exc:
+            # Some integrations give times without a time zone; the forecast itself is still good
+            self.log("Warn: Web: could not add today's earlier hours to the forecast from {}: {}".format(entity_id, exc))
         return forecast
 
     def fetch_weather_history(self, entity_id, end):
@@ -3794,8 +3799,15 @@ chart.render();
             age = int((now - start).total_seconds() / 60)
             length = min(age, 60)
             # An hour that has only just begun has too little in it to average
-            known = length >= PREDICT_STEP and age in generated and age - length in generated
-            result.append({"start": start.isoformat(), "forecast": forecast, "generated": dp2(max(generated[age - length] - generated[age], 0) * 60 / length) if known else None})
+            power = None
+            if length >= PREDICT_STEP and age in generated and age - length in generated:
+                power = max(generated[age - length] - generated[age], 0) * 60 / length
+                midnight = int((now - self.midnight_utc).total_seconds() / 60)
+                if not result and midnight in generated:
+                    # A counter's first step of the day is spread back over the night, so the first hour takes in what came before it
+                    power += max(generated[age] - generated[midnight], 0)
+                power = dp2(power)
+            result.append({"start": start.isoformat(), "forecast": forecast, "generated": power})
         return result
 
     def get_solar_forecast_data(self):
@@ -3823,7 +3835,11 @@ chart.render();
                 # Worked out here rather than read from the entity's remaining attributes, which are only refreshed every plan interval
                 period = (starts[1] - starts[0]).total_seconds() if len(starts) > 1 else 30 * 60
                 elapsed = [min(max((now - start).total_seconds(), 0), period) for start in starts]
-                day["so_far"] = {total: dp2(sum(slot[key] * seconds / 3600 for slot, seconds in zip(slots, elapsed))) for total, key in estimates.items()}
+                # As a share of the day's total, since the rounded slots don't quite add up to it
+                day["so_far"] = {}
+                for total, key in estimates.items():
+                    passed = sum(slot[key] * seconds / period for slot, seconds in zip(slots, elapsed))
+                    day["so_far"][total] = dp2((day[total] or 0) * passed / (sum(slot[key] for slot in slots) or 1))
                 current = next((slot for slot, start in zip(slots, starts) if 0 <= (now - start).total_seconds() < period), None)
                 day["now"] = {total: current[key] if current else 0 for total, key in estimates.items()}
                 day["hours"] = self.get_solar_hours(slots, starts, "pv_estimateCL" if calibrated else "pv_estimate")
