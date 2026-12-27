@@ -451,8 +451,11 @@
   color: var(--color-text);
 }
 
-.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action:not(.plan-action-neutral) .plan-warning-flag {
-  color: inherit;
+/* Its red is lost on the charge and export colours, so there it gets its own background */
+.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action:is(.plan-action-charge, .plan-action-export) .plan-warning-flag {
+  padding: 0.15rem;
+  border-radius: 4px;
+  background: var(--color-surface);
 }
 
 .plan-table-empty {
