@@ -36,7 +36,7 @@ pred_bat:
   load_filter_threshold: 30
 
   # ─── Sungrow energy sensors ───────────────────────────────────────────────
-  # The package's Daily consumed energy is the whole house load (PV - export +
+  # The integration's Daily consumed energy is the whole house load (PV - export +
   # import - battery charge + battery discharge). Very old versions of the
   # package counted solar/battery only; if yours leaves out grid import, update it.
   load_today:
