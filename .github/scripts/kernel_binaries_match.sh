@@ -40,13 +40,15 @@ done
 # Any other native library the PR adds or changes is unverifiable here, and dangerous: prediction_kernel.py loads
 # a local prediction_kernel_lib.so before the per-architecture binary, and Python imports an extension module
 # (name.cpython-*.so, name.abi3.so) ahead of name.py. So a fork PR may add or change no native library but the six.
-# A file counts by its name (.so, .so.N, .dylib, .pyd, .dll, in any case) or by its first bytes (ELF, Mach-O or a
+# Compiled Python counts too: a lone name.pyc is imported as name, and an unchecked-hash .pyc in __pycache__ replaces a
+# module's code without being checked against its source.
+# A file counts by its name (.so, .so.N, .dylib, .pyd, .dll, .pyc, in any case) or by its first bytes (ELF, Mach-O or a
 # Windows MZ header), whatever it is called. Paths are read NUL-separated, so git never quotes an odd name.
 is_native() {
     local path="$1" lower magic
     lower=$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')
     case "$lower" in
-        *.so | *.so.[0-9]* | *.dylib | *.pyd | *.dll) return 0 ;;
+        *.so | *.so.[0-9]* | *.dylib | *.pyd | *.dll | *.pyc) return 0 ;;
     esac
     magic=$(git cat-file -p "$PR_COMMIT:$path" 2>/dev/null | head -c 4 | od -An -tx1 | tr -d ' \n')
     # ELF; Mach-O 64 and 32 bit, either byte order; fat (universal) Mach-O 32 and 64 bit, either byte order; Windows MZ

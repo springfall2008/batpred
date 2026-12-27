@@ -691,6 +691,7 @@ pvpower
 pvwatts
 pwindow
 pwr
+pycache
 pyjwt
 pylint
 pymyenergi

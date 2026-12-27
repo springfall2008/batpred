@@ -5,7 +5,7 @@ name: kernel binaries check
 # anyone can set. The cross-build is reproducible, so this rebuilds from the PR's source and fails if any of
 # the six differs by a byte. The PR review accepts kernel binaries on a fork PR only when this has passed.
 #
-# A fork PR may add or change no other native library (a .so, .so.N, .dylib, .pyd or .dll name in any case, or any
+# A fork PR may add or change no other native library (a .so, .so.N, .dylib, .pyd, .dll or compiled Python .pyc name in any case, or any
 # file whose first bytes are an ELF, Mach-O or Windows MZ header, whatever its name): prediction_kernel.py loads
 # a local prediction_kernel_lib.so before the per-architecture binary, and Python imports an extension module
 # ahead of the .py of the same name, so anything else would run unchecked.

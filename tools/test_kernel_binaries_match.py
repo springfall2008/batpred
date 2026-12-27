@@ -303,6 +303,19 @@ class KernelBinariesMatchTests(unittest.TestCase):
                 self.assertIn("is a native library", result.stdout)
                 self.assertEqual(self.builds_run(), [])
 
+    def test_compiled_python_is_caught(self):
+        """
+        A .pyc fails the check by its name, as its header is version-specific bytecode, not a library header: a lone
+        name.pyc is imported as name, and an unchecked-hash one in __pycache__ replaces a module's code.
+        """
+        bytecode = b"\xf3\x0d\x0d\x0a" + b"\x00" * 12 + b"compiled module"
+        for name in ["apps/predbat/foo.pyc", "apps/predbat/__pycache__/utils.cpython-313.pyc", "apps/predbat/Foo.PYC"]:
+            with self.subTest(name=name):
+                result = self.add_and_check(name, bytecode)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("::error::{} is a native library".format(name), result.stdout)
+                self.assertEqual(self.builds_run(), [])
+
     def test_library_with_an_innocent_name_is_caught_by_its_header(self):
         """A compiled library is caught by its first bytes whatever it is called: ELF, both Mach-O orders, fat Mach-O (32 and 64 bit, either byte order) and a Windows MZ."""
         for header in [b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf", b"\xbe\xba\xfe\xca", b"\xbf\xba\xfe\xca", b"MZ\x90\x00"]:
