@@ -2,6 +2,13 @@
 # via mkaiser's Sungrow SHx Modbus package
 # (https://github.com/mkaiser/Sungrow-SHx-Inverter-Modbus-Home-Assistant)
 #
+# Written for mkaiser's YAML Modbus package, up to its last release (tag
+# yaml-package-2026-12-21). From v1.0.0 (22 Dec 2026) it is a Home Assistant
+# integration whose EMS mode and forced charge/discharge options have new names,
+# and whose entity IDs change unless you keep the old ones during setup. This
+# template hasn't been tested with the integration yet: see the Sungrow SH
+# section of the inverter setup docs for what to change.
+#
 # Predbat has no built-in Sungrow inverter type, so this is a custom inverter
 # type controlled through Predbat's Service API: a charge or export puts the
 # inverter's EMS mode into "Forced mode" with a forced charge or discharge
