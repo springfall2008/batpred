@@ -1,0 +1,71 @@
+name: kernel binaries check
+# Checks that a fork PR's prediction_kernel_lib_*.so binaries are exactly what its own prediction_kernel.cpp
+# builds to. kernel-binaries (code-quality.yml) cannot push to a fork, so a fork PR that changes the kernel
+# commits binaries built elsewhere, and who committed them proves nothing: a commit's author is just a name
+# anyone can set. The cross-build is reproducible, so this rebuilds from the PR's source and fails if any of
+# the six differs by a byte. The PR review accepts kernel binaries on a fork PR only when this has passed.
+#
+# Cheap for everything else: it lists the PR's files first and stops within seconds when the PR changes no
+# kernel source, build script or binary. On a branch in this repository it passes at once, as kernel-binaries
+# rebuilds the binaries from source on every push there and commits any that differ (and a commit pushed
+# with the workflow token starts no new run, so a check here would stay failed after that commit). It always
+# finishes, so it can be a required status without leaving unrelated PRs at "Expected".
+#
+# pull_request_target, so the job runs this file and the check script as they are on main, which a PR cannot
+# change. It never runs code from the PR: it checks out main, reads the PR's prediction_kernel.cpp and
+# binaries as data, and compiles that one source file with main's build script. The token is read-only and
+# the job uses no secrets and no caches.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: kernel-binaries-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  kernel-binaries-match:
+    name: kernel binaries match
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - name: List the files the PR changes
+      id: files
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+      run: |
+        gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename' > "$RUNNER_TEMP/changed.txt"
+        if ! grep -qE '^apps/predbat/(prediction_kernel\.cpp|build_kernel_cross\.sh|prediction_kernel_lib_[^/]+\.so)$' "$RUNNER_TEMP/changed.txt"; then
+          echo "This PR changes no prediction kernel source, build script or binary, so there is nothing to check."
+        elif [ "$HEAD_REPO" = "$REPO" ]; then
+          echo "A branch in $REPO: the kernel-binaries job rebuilds its binaries from source, so there is nothing to check here."
+        else
+          echo "needed=true" >> "$GITHUB_OUTPUT"
+        fi
+    - uses: actions/checkout@v4
+      if: steps.files.outputs.needed == 'true'
+      with:
+        persist-credentials: false
+    - name: Fetch the PR's head commit
+      if: steps.files.outputs.needed == 'true'
+      env:
+        PR: ${{ github.event.pull_request.number }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        git fetch --no-tags --depth=1 origin "$HEAD_SHA" || git fetch --no-tags --depth=1 origin "+refs/pull/$PR/head:refs/remotes/pr/head"
+        git cat-file -e "$HEAD_SHA^{commit}"
+    # Keep the version in step with the kernel-binaries job in code-quality.yml: the binaries only match a build
+    # with the same zig
+    - uses: mlugg/setup-zig@v2
+      if: steps.files.outputs.needed == 'true'
+      with:
+        version: 0.16.0
+    - name: Rebuild the binaries from the PR's source and compare
+      if: steps.files.outputs.needed == 'true'
+      env:
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: bash .github/scripts/kernel_binaries_match.sh "$HEAD_SHA" "$RUNNER_TEMP/changed.txt" apps/predbat/build_kernel_cross.sh
