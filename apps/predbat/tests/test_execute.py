@@ -8,6 +8,7 @@
 # pylint: disable=line-too-long
 # pylint: disable=attribute-defined-outside-init
 
+import copy
 from datetime import timedelta
 
 from tests.test_infra import reset_inverter
@@ -58,6 +59,7 @@ class ActiveTestInverter:
         self.battery_target_calls = []
         self.ems_discharge_slot_resets = 0
         self.inv_reserve_above_soc_charges_from_grid = False
+        self.inv_reserve_hold_below_soc_percent = 0
         self.inv_reserve_full_only_above_80 = False
         self.inv_reserve_via_discharge_rate = False
         self.reserve_hold_active = False
@@ -292,6 +294,8 @@ def run_execute_test(
     has_timed_pause=True,
     has_timed_pause_array=None,
     reserve_above_soc_charges_from_grid=False,
+    reserve_hold_below_soc_percent=0,
+    current_reserve_percent=None,
     reserve_full_only_above_80=False,
     reserve_via_discharge_rate=False,
     has_target_soc=True,
@@ -412,6 +416,7 @@ def run_execute_test(
         inverter.battery_rate_max_export = inv_export_w / 1000.0 / 60.0
         inverter.inv_has_timed_pause = has_timed_pause_array[inverter.id] if has_timed_pause_array else has_timed_pause
         inverter.inv_reserve_above_soc_charges_from_grid = reserve_above_soc_charges_from_grid
+        inverter.inv_reserve_hold_below_soc_percent = reserve_hold_below_soc_percent
         inverter.inv_reserve_full_only_above_80 = reserve_full_only_above_80
         inverter.inv_reserve_via_discharge_rate = reserve_via_discharge_rate
         inverter.inv_has_target_soc = has_target_soc
@@ -421,7 +426,8 @@ def run_execute_test(
         reserve_percent = calc_percent_limit(reserve_kwh, inverter.soc_max)
         inverter.reserve_percent = reserve_percent
         inverter.reserve_current = reserve_percent
-        inverter.reserve_percent_current = reserve_percent
+        # What the reserve reads at the start of the cycle: the minimum, unless a test carries on from an earlier hold
+        inverter.reserve_percent_current = reserve_percent if current_reserve_percent is None else current_reserve_percent
         inverter.reserve = reserve_kwh
         inverter.reserve_max = reserve_max_array[inverter.id] if reserve_max_array else reserve_max
         inverter.battery_temperature = battery_temperature
@@ -2392,31 +2398,107 @@ def test_reserve_above_soc_inverter_types():
     if opted_in != ["EnphaseCloud", "SolisCloud", "TESLA"]:
         print("ERROR: reserve_above_soc_charges_from_grid should be set for EnphaseCloud, SolisCloud and TESLA only, got {}".format(opted_in))
         failed = True
+    margins = {name: idef["reserve_hold_below_soc_percent"] for name, idef in INVERTER_DEF.items() if idef.get("reserve_hold_below_soc_percent", 0)}
+    if margins != {"SolisCloud": 2}:
+        print("ERROR: reserve_hold_below_soc_percent should be 2 for SolisCloud and unset for every other type, got {}".format(margins))
+        failed = True
+    return failed
+
+
+def test_reserve_hold_margin_reaches_the_inverter(my_predbat):
+    """The hold margin reaches a real Inverter from INVERTER_DEF, and is ignored without reserve_above_soc_charges_from_grid (#6333)."""
+    from config import INVERTER_DEF
+    from inverter import Inverter
+
+    failed = False
+    # An Inverter adds dummy entities to args for the settings its type lacks, so all of args is put back
+    saved_args = my_predbat.args
+    my_predbat.args = copy.deepcopy(saved_args)
+    saved_ge = dict(INVERTER_DEF["GE"])
+    my_predbat.args["givtcp_rest"] = None
+    # A margin on a type that holds with the reserve above its SoC would put that reserve at the SoC or below it
+    INVERTER_DEF["GE"]["reserve_hold_below_soc_percent"] = 2
+    try:
+        for inverter_type, expected in (("SolisCloud", 2), ("TESLA", 0), ("EnphaseCloud", 0), ("GE", 0)):
+            my_predbat.args["inverter_type"] = [inverter_type]
+            inverter = Inverter(my_predbat, 0, quiet=True)
+            if inverter.inv_reserve_hold_below_soc_percent != expected:
+                print("ERROR: {} inverter has inv_reserve_hold_below_soc_percent {}, expected {}".format(inverter_type, inverter.inv_reserve_hold_below_soc_percent, expected))
+                failed = True
+    finally:
+        INVERTER_DEF["GE"].clear()
+        INVERTER_DEF["GE"].update(saved_ge)
+        my_predbat.args = saved_args
+    return failed
+
+
+def test_hold_reserve_to_write(my_predbat):
+    """
+    The reserve written for a hold, swept over every SoC and every reserve already set (#6333).
+
+    SolisCloud never gets a reserve at or above its live SoC unless its minimum reserve is there already, and never one more
+    than twice the margin below the hold level. TESLA and EnphaseCloud get the hold level whatever the reserve was.
+    """
+    from config import INVERTER_DEF
+    from execute import hold_reserve_percent, hold_reserve_to_write
+
+    failed = False
+    minimum = 8
+    for inverter_type in ("SolisCloud", "TESLA", "EnphaseCloud"):
+        inverter = ActiveTestInverter(0, 0, 13.104, my_predbat.now_utc)
+        inverter.inv_reserve_above_soc_charges_from_grid = INVERTER_DEF[inverter_type]["reserve_above_soc_charges_from_grid"]
+        margin = inverter.inv_reserve_hold_below_soc_percent = INVERTER_DEF[inverter_type].get("reserve_hold_below_soc_percent", 0)
+        inverter.reserve_percent = minimum
+        for soc_percent in range(minimum + 1, 101):
+            inverter.soc_kw = dp3(soc_percent * inverter.soc_max / 100.0)
+            level = hold_reserve_percent(inverter, soc_percent)
+            if level != soc_percent:
+                print("ERROR: {} hold level at {}% should be the SoC, got {}".format(inverter_type, soc_percent, level))
+                failed = True
+            for current in range(minimum, 101):
+                inverter.reserve_percent_current = current
+                reserve = hold_reserve_to_write(inverter, level)
+                if inverter_type == "SolisCloud":
+                    good = minimum <= reserve < soc_percent and reserve >= level - 2 * margin
+                else:
+                    good = reserve == level
+                if not good:
+                    print("ERROR: {} hold at {}% with the reserve at {}% should not write {}%".format(inverter_type, soc_percent, current, reserve))
+                    failed = True
     return failed
 
 
 class ReserveRecordingInverter(ActiveTestInverter):
-    """Test inverter that records every reserve write, so a test can count them as well as see the last one."""
+    """Test inverter that records every change of the reserve and discharge rate, so a test can count them as well as see the last one."""
 
     def __init__(self, *args, **kwargs):
-        """Start with no reserve writes recorded."""
+        """Start with no writes recorded."""
         super().__init__(*args, **kwargs)
-        self.reserve_calls = []
+        self.reserve_writes = []
+        self.discharge_rate_calls = []
 
     def adjust_reserve(self, reserve):
-        """Record the write, then apply it as usual."""
-        self.reserve_calls.append(reserve)
+        """Record the write if it changes the reserve, as the real one sends nothing otherwise, then apply it as usual."""
+        target = max(reserve, self.reserve_percent)
+        if target != self.reserve_percent_current:
+            self.reserve_writes.append(target)
         super().adjust_reserve(reserve)
+        self.reserve_percent_current = target
+
+    def adjust_discharge_rate(self, discharge_rate, notify=True, strict_limit=False):
+        """Record the rate asked for, then apply it as usual."""
+        self.discharge_rate_calls.append(discharge_rate)
+        return super().adjust_discharge_rate(discharge_rate, notify=notify, strict_limit=strict_limit)
 
 
 def test_soliscloud_hold_reserve(my_predbat):
     """
-    A SolisCloud hold never sets the reserve above the live SoC, and overlapping holds write it once (#6333).
+    A SolisCloud hold keeps the reserve below the live SoC, writes it once, and leaves it alone while the battery drifts (#6333).
 
-    The inverter charges from the grid at full rate to reach a reserve above its SoC, so a hold at SoC+1 cycled the
-    battery between charging and discharging. The flag comes from INVERTER_DEF, so this fails if SolisCloud loses it.
-    The sizes are the reporter's: a 13.104kWh battery whose SoC arrives as a whole percent and is stored in soc_kw
-    to 3 decimal places, so 33% reads back as 32.998%.
+    The inverter charges from the grid at full rate with the reserve at or above its SoC, so a hold at SoC+1, and then one at the
+    SoC that followed it down every cycle, cycled the battery between charging and discharging. The definition comes from
+    INVERTER_DEF, so this fails if SolisCloud loses it. The sizes are the reporter's: a 13.104kWh battery whose SoC arrives as a
+    whole percent and is stored in soc_kw to 3 decimal places, so 33% reads back as 32.998%. The minimum reserve is 8%.
     """
     from config import INVERTER_DEF
 
@@ -2427,50 +2509,120 @@ def test_soliscloud_hold_reserve(my_predbat):
     car_slot = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + 60, "kwh": 7.5}]
     target = 33 * soc_max / 100.0
     freeze = 1
+    freeze_car = "Freeze charging, Hold for car"
+    # Each freeze here is tracked by the control-failure monitor, which must not carry on to the inverters put back afterwards
+    saved_monitor = my_predbat.control_monitor
+    my_predbat.control_monitor = ControlMonitor()
     saved_inverters = my_predbat.inverters
     saved_num_inverters = my_predbat.args.get("num_inverters")
     inverter = ReserveRecordingInverter(0, 0, soc_max, my_predbat.now_utc)
     my_predbat.inverters = [inverter]
     my_predbat.args["num_inverters"] = 1
+
+    def run_hold(name, soc_percent, limit, car, status, discharge_rate, current, expect_reserve, expect_writes, soc_target=-1, margin=solis["reserve_hold_below_soc_percent"]):
+        """Run one cycle from a reserve of current, checking the reserve it ends on and the writes that took it there."""
+        inverter.reserve_writes = []
+        inverter.discharge_rate_calls = []
+        bad = run_execute_test(
+            my_predbat,
+            "soliscloud_hold_" + name,
+            charge_window_best=window if limit is not None else [],
+            charge_limit_best=[limit] if limit is not None else [],
+            car_slot=car_slot if car else [],
+            soc_kw=dp3(soc_percent * soc_max / 100.0),
+            soc_max=soc_max,
+            set_charge_window=True,
+            set_export_window=True,
+            has_timed_pause=solis["has_timed_pause"],
+            has_target_soc=solis["has_target_soc"],
+            has_charge_enable_time=solis["has_charge_enable_time"],
+            reserve_above_soc_charges_from_grid=solis["reserve_above_soc_charges_from_grid"],
+            reserve_hold_below_soc_percent=margin,
+            current_reserve_percent=current,
+            inverter_hybrid=True,
+            assert_status=status,
+            assert_discharge_rate=discharge_rate,
+            assert_reserve=expect_reserve,
+            # Untouched by a hold: a hybrid with a charge enable switch has no target written while its window is off
+            assert_soc_target=soc_target,
+            assert_immediate_charge_soc_target_array=[soc_percent if limit in (None, freeze) else 33],
+        )
+        if inverter.reserve_writes != expect_writes:
+            print("ERROR: soliscloud_hold_{} should write the reserve as {} got {}".format(name, expect_writes, inverter.reserve_writes))
+            bad = True
+        return bad
+
     try:
+        # Entering each kind of hold from the minimum reserve: one write, 2% below the level held, and no discharge.
         # name, live SoC %, charge limit, car charging, status, discharge rate, reserve
         for name, soc_percent, limit, car, status, discharge_rate, expect_reserve in (
-            ("at_target", 33, target, False, "Hold charging", 0, 33),
-            ("above_target", 35, target, False, "Hold charging", 1000, 33),
-            ("at_target_car", 33, target, True, "Hold charging, Hold for car", 0, 33),
+            ("at_target", 33, target, False, "Hold charging", 0, 31),
+            # Not yet down to the target: set_discharge_during_charge has the battery cover the house until it is
+            ("above_target", 35, target, False, "Hold charging", 1000, 31),
+            ("at_target_car", 33, target, True, "Hold charging, Hold for car", 0, 31),
             # The target hold wants 33 and the car hold 35: only the car's is written
-            ("above_target_car", 35, target, True, "Hold charging, Hold for car", 0, 35),
-            # The 24 Nov capture: a freeze charge with the car charging
-            ("freeze_car", 45, freeze, True, "Freeze charging, Hold for car", 0, 45),
-            ("car_only", 34, None, True, "Hold for car", 0, 34),
+            ("above_target_car", 35, target, True, "Hold charging, Hold for car", 0, 33),
+            ("freeze", 75, freeze, False, "Freeze charging", 0, 73),
+            # The 24 Nov and 27 Dec captures: a freeze charge with the car charging
+            ("freeze_car", 75, freeze, True, freeze_car, 0, 73),
+            ("car_only", 34, None, True, "Hold for car", 0, 32),
+            # The minimum reserve is never undercut
+            ("near_minimum", 9, freeze, True, freeze_car, 0, 8),
         ):
-            inverter.reserve_calls = []
-            failed |= run_execute_test(
-                my_predbat,
-                "soliscloud_hold_" + name,
-                charge_window_best=window if limit is not None else [],
-                charge_limit_best=[limit] if limit is not None else [],
-                car_slot=car_slot if car else [],
-                soc_kw=dp3(soc_percent * soc_max / 100.0),
-                soc_max=soc_max,
-                set_charge_window=True,
-                set_export_window=True,
-                has_timed_pause=solis["has_timed_pause"],
-                has_target_soc=solis["has_target_soc"],
-                has_charge_enable_time=solis["has_charge_enable_time"],
-                reserve_above_soc_charges_from_grid=solis.get("reserve_above_soc_charges_from_grid", False),
-                inverter_hybrid=True,
-                assert_status=status,
-                assert_discharge_rate=discharge_rate,
-                assert_reserve=expect_reserve,
-                # Untouched: a hybrid with a charge enable switch has no target written while its window is off
-                assert_soc_target=-1,
-                assert_immediate_charge_soc_target_array=[soc_percent if limit in (None, freeze) else 33],
-            )
-            if inverter.reserve_calls != [expect_reserve]:
-                print("ERROR: soliscloud_hold_{} should write the reserve once as {} got {}".format(name, expect_reserve, inverter.reserve_calls))
+            failed |= run_hold(name, soc_percent, limit, car, status, discharge_rate, 8, expect_reserve, [expect_reserve] if expect_reserve != 8 else [])
+
+        # Later cycles of a hold, by the reserve already set
+        # name, live SoC %, reserve already set, reserve wanted
+        for name, soc_percent, current, expect_reserve in (
+            ("drift_kept", 74, 73, 73),
+            ("drift_reached_soc", 73, 73, 71),
+            ("drift_passed_soc", 72, 73, 70),
+            ("rise_kept", 77, 73, 73),
+            ("rise_too_far", 78, 73, 76),
+            # What an earlier version of the hold left behind
+            ("at_soc", 75, 75, 73),
+            ("above_soc", 75, 76, 73),
+        ):
+            failed |= run_hold(name, soc_percent, freeze, True, freeze_car, 0, current, expect_reserve, [] if expect_reserve == current else [expect_reserve])
+
+        # A settings change during a hold resets the inverter first. The plan writes the reserve and rate in the same run, so the
+        # reset must not send the minimum reserve and full rate ahead of them...
+        my_predbat.inverter_needs_reset = True
+        failed |= run_hold("reset", 75, freeze, True, freeze_car, 0, 73, 73, [], soc_target=100)
+        if any(inverter.discharge_rate_calls):
+            print("ERROR: a reset during a SolisCloud hold should not write a discharge rate above 0, got {}".format(inverter.discharge_rate_calls))
+            failed = True
+        # ... but a reset out of a hold still ends on the minimum reserve and full rate
+        my_predbat.inverter_needs_reset = True
+        failed |= run_execute_test(
+            my_predbat,
+            "soliscloud_reset_to_demand",
+            soc_kw=dp3(75 * soc_max / 100.0),
+            soc_max=soc_max,
+            set_charge_window=True,
+            set_export_window=True,
+            has_timed_pause=False,
+            reserve_above_soc_charges_from_grid=True,
+            reserve_hold_below_soc_percent=2,
+            current_reserve_percent=73,
+            inverter_hybrid=True,
+            assert_status="Demand",
+            assert_discharge_rate=1000,
+            assert_reserve=0,
+            assert_soc_target=100,
+        )
+        # A forced reset may be leaving control, and other inverter types keep the reset they had
+        for name, force, margin, hold in (("reset_forced", "mode", 2, 73), ("reset_other_type", "", 0, 75)):
+            my_predbat.inverter_needs_reset = True
+            my_predbat.inverter_needs_reset_force = force
+            failed |= run_hold(name, 75, freeze, True, freeze_car, 0, hold, hold, [8, hold], soc_target=100, margin=margin)
+            if inverter.discharge_rate_calls != [1000, 0]:
+                print("ERROR: soliscloud_hold_{} should write the full discharge rate then 0, got {}".format(name, inverter.discharge_rate_calls))
                 failed = True
     finally:
+        my_predbat.inverter_needs_reset = False
+        my_predbat.inverter_needs_reset_force = ""
+        my_predbat.control_monitor = saved_monitor
         my_predbat.inverters = saved_inverters
         if saved_num_inverters is None:
             my_predbat.args.pop("num_inverters", None)
@@ -2677,6 +2829,8 @@ def run_execute_tests(my_predbat):
     failed |= test_inverter_reads_battery_export_permitted(my_predbat)
     failed |= test_fetch_inverter_data_battery_export_not_permitted(my_predbat)
     failed |= test_reserve_above_soc_inverter_types()
+    failed |= test_reserve_hold_margin_reaches_the_inverter(my_predbat)
+    failed |= test_hold_reserve_to_write(my_predbat)
     failed |= test_discharge_to_target_inverter_types()
     failed |= test_reserve_full_only_above_80_inverter_types()
     failed |= test_reserve_full_only_above_80_reaches_the_inverter(my_predbat)

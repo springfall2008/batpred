@@ -80,12 +80,38 @@ def hold_reserve_percent(inverter, target_percent, no_discharge=False):
     the car - and above 80% it asks for 100 on such an inverter, accepting a grid top-up to full instead.
     """
     if inverter.inv_reserve_above_soc_charges_from_grid:
-        live_percent = int((inverter.soc_kw + 0.001) / inverter.soc_max * 100.0) if inverter.soc_max > 0 else 0
-        percent = min(target_percent, live_percent, 100)
+        percent = min(target_percent, live_soc_percent(inverter), 100)
         if no_discharge and inverter.inv_reserve_full_only_above_80 and percent > 80:
             return 100
         return percent
     return min(target_percent + 1, 100)
+
+
+def live_soc_percent(inverter):
+    """An inverter's SoC as a whole percent rounded down, with one step of soc_kw's 3 decimal places added back first."""
+    return int((inverter.soc_kw + 0.001) / inverter.soc_max * 100.0) if inverter.soc_max > 0 else 0
+
+
+def hold_reserve_to_write(inverter, hold_percent):
+    """Reserve percent to write for a hold at hold_percent, the level hold_reserve_percent() gave.
+
+    The two are the same unless the inverter also imports with the reserve equal to its SoC, as SolisCloud does
+    (inv_reserve_hold_below_soc_percent, #6333). The reserve then sits that margin below the hold level, but never
+    below the inverter's own minimum.
+
+    It is also latched there: a battery that drifts down during the hold would otherwise have the reserve lowered
+    after it every cycle. The reserve already set is kept unless it has reached the live SoC, where the inverter
+    would import, or is more than the margin below the reserve this cycle works out, where the battery could give up
+    too much. reserve_percent_current is the reserve read at the start of the cycle, so a reset earlier in the same
+    cycle does not lose it.
+    """
+    margin = inverter.inv_reserve_hold_below_soc_percent
+    if margin <= 0:
+        return hold_percent
+    reserve = max(hold_percent - margin, inverter.reserve_percent)
+    if reserve - margin <= inverter.reserve_percent_current < live_soc_percent(inverter):
+        return inverter.reserve_percent_current
+    return reserve
 
 
 def resolve_multi_inverter_status(status_per_inverter, current_status):
@@ -1469,7 +1495,7 @@ class Execute:
             # last one to claim it wins. Written once here, as a write from each of them flipped the register
             # between two values on every cycle for as long as the holds overlapped (#6333).
             if hold_reserve is not None:
-                inverter.adjust_reserve(hold_reserve)
+                inverter.adjust_reserve(hold_reserve_to_write(inverter, hold_reserve))
 
             # An inverter with no reserve register only has the reserve in the plan: in Demand its own
             # self-consumption carries on serving the house from the battery down to the device's cut-off
@@ -1812,6 +1838,11 @@ class Execute:
                 if solis and inverter.inverter_type == "SolisCloud":
                     continue  # Local slot entities cannot confirm this asynchronous controller's cleanup.
                 self.log("Reset inverter settings to safe mode (set_charge_window={} set_export_window={} force={})".format(self.set_charge_window, self.set_export_window, self.inverter_needs_reset_force))
+                # execute_plan() calls this just before it applies the plan, which writes the reserve and discharge rate itself
+                # whenever it controls a window. For an inverter whose holds are upset by a reserve write, leave both to it: a
+                # reset during a hold otherwise sent the minimum reserve and full rate, then the hold's again (#6333). A forced
+                # reset may be leaving control altogether, so it still writes them.
+                plan_writes_next = inverter.inv_reserve_hold_below_soc_percent > 0 and not self.inverter_needs_reset_force and (self.set_charge_window or self.set_export_window)
                 if self.set_charge_window or (self.inverter_needs_reset_force in ["set_read_only", "mode"]):
                     # Safe mode is not a hold, so a 0 A current hold must not survive into the rate write below. The
                     # adjust_battery_target(100) below releases both directions on GS anyway, through mimic_target_soc's ECO
@@ -1824,10 +1855,13 @@ class Execute:
                     inverter.adjust_pause_mode()
                     self.isCharging = False
                 if self.set_charge_window or self.set_export_window or (self.inverter_needs_reset_force in ["set_read_only", "mode"]):
-                    inverter.adjust_reserve(0)
+                    # The plan only writes the reserve with set_reserve_enable on
+                    if not (plan_writes_next and self.set_reserve_enable):
+                        inverter.adjust_reserve(0)
                 if self.set_export_window or (self.inverter_needs_reset_force in ["set_read_only", "mode"]):
                     inverter.release_current_holds(["discharge"])
-                    inverter.adjust_discharge_rate(inverter.battery_rate_max_discharge * MINUTE_WATT)
+                    if not plan_writes_next:
+                        inverter.adjust_discharge_rate(inverter.battery_rate_max_discharge * MINUTE_WATT)
                     inverter.adjust_force_export(False)
                     inverter.adjust_export_immediate(int(EXPORT_LIMIT_IDLE))
                     self.isExporting = False

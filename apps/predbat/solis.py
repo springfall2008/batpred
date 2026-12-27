@@ -621,7 +621,7 @@ SOLIS_DATALOGGER_COOLDOWN_REASONS = {
 # capabilities. Stated here as literals, never read back from INVERTER_DEF["SolisCloud"]: the record
 # has to rebuild that row on its own, and reading the row would make the completeness test prove
 # nothing (docs/superpowers/specs/2026-09-24-discovery-inverter-record-vocabulary-design.md, 1.1).
-# reserve_above_soc_charges_from_grid is optional, stated as the row opts in to it (#6333).
+# reserve_above_soc_charges_from_grid and reserve_hold_below_soc_percent are optional, stated as the row sets them (#6333).
 SOLIS_CLOUD_CAPABILITIES = {
     "support_charge_freeze": True,
     "support_discharge_freeze": True,
@@ -631,6 +631,7 @@ SOLIS_CLOUD_CAPABILITIES = {
     "charge_control_immediate": False,
     "target_soc_used_for_discharge": True,
     "reserve_above_soc_charges_from_grid": True,
+    "reserve_hold_below_soc_percent": 2,
 }
 
 # Time options for selectors (HH:MM:SS format)
