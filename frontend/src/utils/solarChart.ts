@@ -15,7 +15,7 @@ export function getSolarChartWindow(generatedAt: string, days: number, timezone?
   return { start: planMidnight(generatedAt, timezone, -Math.max(0, days - 1)), end: planMidnight(generatedAt, timezone, 1) }
 }
 
-/** Show available forecast days and fill the selected range with history. */
+/** Show today so far and the next 24 hours, or available forecast days with the rest of the range filled by history. */
 export function getSolarPowerWindow(generatedAt: string, days: number, forecastEnd: number, timezone?: string): SolarPowerWindow {
   const now = Date.parse(generatedAt)
   const forecastDays = Number.isFinite(forecastEnd) && forecastEnd >= now
@@ -23,7 +23,7 @@ export function getSolarPowerWindow(generatedAt: string, days: number, forecastE
     : 0
 
   if (days === 1) {
-    return { start: now, end: now + 24 * 60 * 60 * 1000, forecastDays }
+    return { start: planMidnight(now, timezone), end: now + 24 * 60 * 60 * 1000, forecastDays }
   }
 
   const futureDays = Math.max(1, forecastDays)

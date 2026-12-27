@@ -39,7 +39,7 @@ export default function PredheatChart({ data, timezone }: { data: PredheatChartD
   const [hours, setHours] = useStoredState<number>('predbat-chart-predheat-range', 24, [12, 24, 48])
   const [quantity, setQuantity] = useStoredState<'temperature' | 'energy'>('predbat-chart-predheat-calibration', 'temperature', ['temperature', 'energy'])
   const themeRevision = useThemeRevision()
-  const window = useMemo(() => predheatWindow(data, hours), [data, hours])
+  const window = useMemo(() => predheatWindow(data, hours, timezone), [data, hours, timezone])
   const calibration = data.chart === 'predheat_calibration'
   const view: PredheatView = calibration ? `calibration-${quantity}` : data.chart === 'predheat_cost' ? 'cost' : 'temperatures'
   const lines = predheatLines[view]

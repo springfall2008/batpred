@@ -26,7 +26,7 @@ test('solar helpers build historical and forecast ranges and join forecasts at N
   const threeDays = getSolarPowerWindow('2026-09-18T12:00:00', 3, Date.parse('2026-09-19T18:00:00'))
   const sevenDays = getSolarPowerWindow('2026-09-18T12:00:00', 7, Date.parse('2026-09-21T18:00:00'))
   assert.deepEqual({ start: new Date(oneDay.start), end: new Date(oneDay.end) }, {
-    start: new Date('2026-09-18T12:00:00'),
+    start: new Date('2026-09-18T00:00:00'),
     end: new Date('2026-09-19T12:00:00')
   })
   assert.deepEqual({ start: new Date(threeDays.start), end: new Date(threeDays.end) }, {
@@ -56,6 +56,8 @@ test('solar days start at midnight in the plan zone, across clock changes', () =
   // 23:30 UTC is already the 19th in Sydney (UTC+10) and still the 18th in New York (UTC-4)
   assert.deepEqual(iso(getSolarChartWindow('2026-09-18T23:30:00Z', 1, 'Australia/Sydney')), ['2026-09-18T14:00:00.000Z', '2026-09-19T14:00:00.000Z'])
   assert.deepEqual(iso(getSolarChartWindow('2026-09-18T23:30:00Z', 1, 'America/New_York')), ['2026-09-18T04:00:00.000Z', '2026-09-19T04:00:00.000Z'])
+  // One day of power starts at that zone's midnight, so today's actual generation shows, and still looks 24 hours ahead
+  assert.deepEqual(iso(getSolarPowerWindow('2026-09-18T23:30:00Z', 1, -Infinity, 'Australia/Sydney')), ['2026-09-18T14:00:00.000Z', '2026-09-19T23:30:00.000Z'])
   // London's clocks go back on the 25th, so that day lasts 25 hours
   assert.deepEqual(iso(getSolarChartWindow('2026-10-25T12:00:00Z', 1, 'Europe/London')), ['2026-10-24T23:00:00.000Z', '2026-10-26T00:00:00.000Z'])
   const power = getSolarPowerWindow('2026-10-25T12:00:00Z', 3, Date.parse('2026-10-26T18:00:00Z'), 'Europe/London')

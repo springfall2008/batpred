@@ -1,5 +1,6 @@
 import type { PlanRow } from '../types/plan'
 import type { TimestampSeries } from '../types/charts'
+import { planMidnight } from './planTime'
 
 export type ChartPoint = {
   x: number
@@ -24,13 +25,13 @@ export function toChartPoints(series: TimestampSeries): ChartPoint[] {
     .sort((left, right) => left.x - right.x)
 }
 
-/** Show recent actual history alongside the selected forecast horizon. */
-export function getChartWindow(generatedAt: string, forecastHours: number): ChartWindow {
+/** Show all of today so far, and at least the last 12 hours, alongside the selected forecast horizon. */
+export function getChartWindow(generatedAt: string, forecastHours: number, timezone?: string): ChartWindow {
   const now = Date.parse(generatedAt)
   const hour = 60 * 60 * 1000
 
   return {
-    start: now - 12 * hour,
+    start: Math.min(planMidnight(now, timezone), now - 12 * hour),
     end: now + forecastHours * hour
   }
 }

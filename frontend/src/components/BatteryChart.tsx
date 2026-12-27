@@ -190,8 +190,8 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
 
   const generatedAt = Date.parse(data.generated_at)
   const window = useMemo(
-    () => getChartWindow(data.generated_at, forecastHours),
-    [data.generated_at, forecastHours]
+    () => getChartWindow(data.generated_at, forecastHours, plan.timezone),
+    [data.generated_at, forecastHours, plan.timezone]
   )
   const actualPoints = useMemo(() => toChartPoints(data.series.actual), [data.series.actual])
   const optimizedPoints = useMemo(

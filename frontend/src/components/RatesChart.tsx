@@ -109,8 +109,8 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
   const themeRevision = useThemeRevision()
   const generatedAt = Date.parse(data.generated_at)
   const window = useMemo(
-    () => getChartWindow(data.generated_at, forecastHours),
-    [data.generated_at, forecastHours]
+    () => getChartWindow(data.generated_at, forecastHours, plan.timezone),
+    [data.generated_at, forecastHours, plan.timezone]
   )
   const importPoints = useMemo(
     () => withRange(pointsInWindow(toChartPoints(data.series.import), window), data.series.import_range),
