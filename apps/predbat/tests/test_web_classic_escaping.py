@@ -335,15 +335,33 @@ global.document = {
 
         class _FilterStub:
             coordinator = None
-            def get_all(self): return ["demo"]
-            def get_active(self): return ["demo"]
-            def is_alive(self, name): return True
-            def load_error(self, name): return None
-            def can_restart(self, name): return True
-            def last_updated_time(self, name): return None
-            def get_error_count(self, name): return 0
-            def get_component(self, name): return None
-            def get_component_info(self, name): return {"event_filter": hostile_filter}
+
+            def get_all(self):
+                return ["demo"]
+
+            def get_active(self):
+                return ["demo"]
+
+            def is_alive(self, name):
+                return True
+
+            def load_error(self, name):
+                return None
+
+            def can_restart(self, name):
+                return True
+
+            def last_updated_time(self, name):
+                return None
+
+            def get_error_count(self, name):
+                return 0
+
+            def get_component(self, name):
+                return None
+
+            def get_component_info(self, name):
+                return {"event_filter": hostile_filter}
 
         my_predbat.components = _FilterStub()
         comp_html = asyncio.run(comp_web.html_components(SimpleNamespace(query={}))).text
