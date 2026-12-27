@@ -5428,6 +5428,44 @@ class SelfUpdateHelperTests(DaemonPathsTestCase):
         lines = self.run_cycles(4, fetch_bot_review_prs=fetch, process_bot_review_pr=MagicMock(side_effect=lambda pr: triage_daemon.reset_scratch()))
         self.assertEqual(len([line for line in lines if " idle - " in line]), 2)
 
+    def test_idle_is_said_again_after_a_flow_that_returns_early(self):
+        """A flow that prints its line and returns before reset_scratch() still gets an idle line after it."""
+        item = {"number": 9, "title": "t", "labels": [], "author": {"login": "r"}}
+        cases = {
+            "PR already open": ("fetch_bot_pr_issues", item, {"has_existing_pr": MagicMock(return_value=True), "mark_pr_opened": MagicMock()}),
+            "triage label backfilled": ("fetch_bot_review_issues", item, {"find_triage_comment": MagicMock(return_value="url"), "backfill_triaged_label": MagicMock(), "remove_review_label": MagicMock()}),
+            "review still pending": ("fetch_bot_cleanup_prs", {**item, "labels": [{"name": "BOT_REVIEW"}]}, {}),
+            "fork PR": ("fetch_bot_cleanup_prs", item, {"pr_head_is_fork": MagicMock(return_value=True), "mark_pr_cleanup_unsupported": MagicMock()}),
+        }
+        for name, (fetch, found, stubs) in cases.items():
+            with self.subTest(name), patch.object(triage_daemon, "reset_scratch", side_effect=AssertionError("not an early return")):
+                lines = self.run_cycles(4, **{fetch: MagicMock(side_effect=[[], [], [found], []])}, **stubs)
+                self.assertEqual(len([line for line in lines if " idle - " in line]), 2)
+                self.assertIn(" idle - ", lines[-1])
+
+    def test_idle_is_said_again_after_a_review_is_queued(self):
+        """Queueing a settled PR prints a line of its own, so the bot is noted as having worked."""
+        self._patch("_WORKED_SINCE_IDLE", False)
+        pr = {"number": 9, "headRefOid": "a", "labels": []}
+        state = {"review_pending": {"9": {"head": "a", "since": 0}}}
+        with patch.object(triage_daemon, "fetch_pending_review_prs", return_value=[pr]), patch("triage_daemon.subprocess.run"), patch("builtins.print"):
+            triage_daemon.promote_quiet_pending_reviews(state, now=triage_daemon.REVIEW_QUIET_SECONDS + 1)
+        self.assertTrue(triage_daemon._WORKED_SINCE_IDLE)
+
+    def test_idle_is_said_again_after_a_waiting_issue_is_woken(self):
+        """Queueing the follow-up prints a line of its own, so the bot is noted as having worked."""
+        self._patch("_WORKED_SINCE_IDLE", False)
+        item = {"number": 9, "title": "t", "labels": [], "author": {"login": "r"}}
+        with patch.object(triage_daemon, "reporter_replied_since_bot", return_value=True), patch("triage_daemon.subprocess.run"), patch("builtins.print"):
+            self.assertTrue(triage_daemon.wake_waiting_issue(item))
+        self.assertTrue(triage_daemon._WORKED_SINCE_IDLE)
+
+    def test_a_waiting_issue_with_no_reply_is_not_work(self):
+        """Issues waiting on their reporter are looked at every poll, so looking must not bring the idle line back."""
+        item = {"number": 9, "title": "t", "labels": [], "author": {"login": "r"}}
+        lines = self.run_cycles(4, fetch_waiting_for_user_issues=MagicMock(return_value=[item]), reporter_replied_since_bot=MagicMock(return_value=False))
+        self.assertEqual(len([line for line in lines if " idle - " in line]), 1)
+
     def test_idle_is_said_again_after_a_journal_flush(self):
         """The journal flush does not clear the scratch directory, so it has to be counted on its own."""
         lines = self.run_cycles(3, should_flush_journal=MagicMock(side_effect=[False, True, False]), sync_repo=MagicMock(), prepare_journal_branch=MagicMock(), flush_journal=MagicMock())

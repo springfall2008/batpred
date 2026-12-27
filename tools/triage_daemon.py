@@ -1526,7 +1526,11 @@ def log_time():
 
 
 def note_work():
-    """Record that a flow is about to run, so the bot says when it is idle again afterwards."""
+    """Record that the bot is doing something, so it says when it is idle again afterwards.
+
+    reset_scratch() calls this for every flow that gets as far as running Claude. Anything that
+    prints a line and can finish without reset_scratch() has to call it as well.
+    """
     global _WORKED_SINCE_IDLE
     _WORKED_SINCE_IDLE = True
 
@@ -2153,6 +2157,7 @@ def process_bot_pr_issue(issue):
     """
     issue_number = issue["number"]
     labels = issue.get("labels", [])
+    note_work()
     print(f'[pr] issue #{issue_number}: "{issue["title"]}" - {issue_url(issue_number)}', flush=True)
     if has_existing_pr(issue_number):
         print(f"[pr] issue #{issue_number}: a PR already references this issue, marking opened", flush=True)
@@ -2252,6 +2257,7 @@ def wake_waiting_issue(issue):
     reporter = (issue.get("author") or {}).get("login")
     if not reporter or not reporter_replied_since_bot(issue_number, reporter):
         return False
+    note_work()
     print(f'[waiting] issue #{issue_number}: "{issue["title"]}" - reporter replied, queueing follow-up - {issue_url(issue_number)}', flush=True)
     subprocess.run(
         ["gh", "issue", "edit", str(issue_number), "--repo", REPO, "--remove-label", WAITING_FOR_USER_LABEL, "--add-label", "BOT_REVIEW"],
@@ -2603,6 +2609,7 @@ def promote_quiet_pending_reviews(state, now=None):
         except subprocess.CalledProcessError as exc:
             print(f"[review-pr] PR #{key}: could not queue the review, retrying next poll: {exc}", flush=True)
             continue
+        note_work()
         print(f"[review-pr] PR #{key}: no push for {int(quiet_for // 60)} minutes, queued for review - {pr_url(pr['number'])}", flush=True)
         del tracked[key]
         changed = True
@@ -2733,6 +2740,7 @@ def process_bot_review_issue(issue):
     """
     issue_number = issue["number"]
     labels = issue.get("labels", [])
+    note_work()
     print(f'[review] issue #{issue_number}: "{issue["title"]}" - {issue_url(issue_number)}', flush=True)
 
     if is_already_triaged(labels):
@@ -3143,6 +3151,7 @@ def process_bot_cleanup_pr(pr):
     review's findings, so the review goes first and a later poll picks this PR up again.
     """
     pr_number = pr["number"]
+    note_work()
     print(f'[cleanup-pr] PR #{pr_number}: "{pr["title"]}" - {pr_url(pr_number)}', flush=True)
     if "BOT_REVIEW" in {label["name"] for label in pr.get("labels", [])}:
         print(f"[cleanup-pr] PR #{pr_number}: BOT_REVIEW still pending - waiting for the review before cleaning up", flush=True)
