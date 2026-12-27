@@ -1,24 +1,23 @@
 # Predbat config for Sungrow SH hybrid inverters (SH5.0RT, SH10RT, SH6.0RS, ...),
-# via mkaiser's Sungrow SHx Modbus package
+# via mkaiser's Sungrow SHx Modbus integration
 # (https://github.com/mkaiser/Sungrow-SHx-Inverter-Modbus-Home-Assistant)
 #
-# Written for mkaiser's YAML Modbus package, up to its last release (tag
-# yaml-package-2026-12-21). From v1.0.0 (22 Dec 2026) it is a Home Assistant
-# integration whose EMS mode and forced charge/discharge options have new names,
-# and whose entity IDs change unless you keep the old ones during setup. This
-# template hasn't been tested with the integration yet: see the Sungrow SH
-# section of the inverter setup docs for what to change.
+# For mkaiser's Home Assistant integration (v1.0.0 and later), tested with
+# v1.0.9. The older YAML Modbus package (up to tag yaml-package-2026-12-21) uses
+# different EMS mode and forced charge/discharge option names: see the Sungrow
+# SH section of the inverter setup docs if you are still on it.
 #
 # Predbat has no built-in Sungrow inverter type, so this is a custom inverter
 # type controlled through Predbat's Service API: a charge or export puts the
-# inverter's EMS mode into "Forced mode" with a forced charge or discharge
-# command, and stopping returns it to "Self-consumption mode (default)".
+# inverter's EMS mode into forced with a forced charge or discharge command,
+# and stopping returns it to self_consumption.
 # See the Sungrow SH section of the inverter setup docs.
 #
 # Copy this over your apps.yaml and:
-#   1. Install mkaiser's Modbus package and check its sensors and its EMS mode,
+#   1. Install mkaiser's integration and check its sensors and its EMS mode,
 #      Battery forced charge discharge and Battery max charge/discharge power
-#      controls work.
+#      controls work. Rename its entities to the IDs used below if they differ
+#      (they include the device name even if you keep the old IDs at setup).
 #   2. Set soc_max to your usable battery size in kWh, and check inverter_limit
 #      and battery_rate_max against your inverter.
 #   3. Delete the template: True line below once you have configured this file.
@@ -97,34 +96,34 @@ pred_bat:
       value: "{power}"
     - service: select.select_option
       entity_id: select.ems_mode
-      option: "Forced mode"
+      option: "forced"
     - service: select.select_option
       entity_id: select.battery_forced_charge_discharge
-      option: "Forced charge"
+      option: "charge"
   charge_stop_service:
     - service: select.select_option
       entity_id: select.battery_forced_charge_discharge
-      option: "Stop (default)"
+      option: "stop"
     - service: select.select_option
       entity_id: select.ems_mode
-      option: "Self-consumption mode (default)"
+      option: "self_consumption"
   discharge_start_service:
     - service: number.set_value
       entity_id: number.battery_forced_charge_discharge_power
       value: "{power}"
     - service: select.select_option
       entity_id: select.ems_mode
-      option: "Forced mode"
+      option: "forced"
     - service: select.select_option
       entity_id: select.battery_forced_charge_discharge
-      option: "Forced discharge"
+      option: "discharge"
   discharge_stop_service:
     - service: select.select_option
       entity_id: select.battery_forced_charge_discharge
-      option: "Stop (default)"
+      option: "stop"
     - service: select.select_option
       entity_id: select.ems_mode
-      option: "Self-consumption mode (default)"
+      option: "self_consumption"
 
   # Predbat's charge and discharge power limits (W). These are the battery's
   # max charge/discharge power, which also cap Self-consumption mode
@@ -159,8 +158,9 @@ pred_bat:
     - true
 
   # ─── Sungrow battery and inverter limits ──────────────────────────────────
-  # Maximum battery charge/discharge power in W (sungrow_modbus_battery_max_power
-  # in your secrets.yaml)
+  # Maximum battery charge/discharge power in W. The integration caps the battery
+  # power controls by battery model (e.g. 8100 W for an SBR160) unless you raise
+  # it in its options, so keep this within that cap
   battery_rate_max:
     - 10000
   # Inverter AC limit in W, e.g. 10000 for an SH10RT
