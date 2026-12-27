@@ -476,6 +476,15 @@ def test_snap_validation(my_predbat):
     if "inverter" not in my_predbat.arg_errors:
         print("ERROR: inverter_time_snap validation: validate_config() should report the invalid step, arg_errors {}".format(my_predbat.arg_errors))
         failed = True
+
+    # The message quotes the value, so it has to be written before validate_config() redacts the messages the web pages show
+    my_predbat.args["octopus_api_key"] = "sk-snap-test-1234"
+    my_predbat.args["inverter"] = {"charge_time_snap": "sk-snap-test-1234"}
+    my_predbat.validate_config()
+    message = my_predbat.arg_errors.get("inverter", "")
+    if "charge_time_snap" not in message or "sk-snap-test" in message:
+        print("ERROR: inverter_time_snap validation: a credential in an invalid step should be redacted, got '{}'".format(message))
+        failed = True
     return failed
 
 

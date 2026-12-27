@@ -35,7 +35,7 @@ LOAD_ARGS = ("load_today", "load_forecast", "ge_cloud_data", "iboost_energy_toda
 def _run_fetch(my_predbat, extra_args, forecast=None):
     """
     Run the real fetch_sensor_data() with no load_today and the given extra args, and return
-    (raised exception, recorded status message). forecast is what the load forecast fetch returns
+    (raised exception, recorded status message, remaining planned dispatches). forecast is what the load forecast fetch returns
     ({} by default, an unavailable sensor). The fetch is stopped with _PastLoadSection at the first
     read after the load section. Restores the instance and its args afterwards.
     """
@@ -46,6 +46,7 @@ def _run_fetch(my_predbat, extra_args, forecast=None):
     try:
         for key in LOAD_ARGS:
             my_predbat.args.pop(key, None)
+        my_predbat.octopus_slots_planned = {0: [{"source": "smart-charge"}]}
         my_predbat.args.update(extra_args)
         my_predbat.args["import_today"] = "sensor.import_today"
         forecast = forecast or {}
@@ -61,13 +62,14 @@ def _run_fetch(my_predbat, extra_args, forecast=None):
             my_predbat.fetch_sensor_data(save=False)
         except Exception as e:
             raised = e
+        planned = my_predbat.octopus_slots_planned
     finally:
         my_predbat.args.clear()
         my_predbat.args.update(saved_args)
         for name in [name for name in my_predbat.__dict__ if name not in saved_state]:
             delattr(my_predbat, name)
         my_predbat.__dict__.update(saved_state)
-    return raised, statuses[-1] if statuses else None
+    return raised, statuses[-1] if statuses else None, planned
 
 
 def test_fetch_no_load_source(my_predbat):
@@ -86,7 +88,10 @@ def test_fetch_no_load_source(my_predbat):
         ("load_forecast returned no data",{"load_forecast": "sensor.load_forecast_unavailable"}, "the load forecast returned no data"),
     ]
     for name, extra_args, expect_status in cases:
-        raised, status = _run_fetch(my_predbat, extra_args)
+        raised, status, planned = _run_fetch(my_predbat, extra_args)
+        if planned:
+            print("ERROR: {}: stale dispatches still available to the poll after a failed fetch".format(name))
+            failed = 1
         if not isinstance(raised, LoadSourceMissing):
             print("ERROR: {}: expected LoadSourceMissing, got {!r}".format(name, raised))
             failed = 1
@@ -95,7 +100,7 @@ def test_fetch_no_load_source(my_predbat):
             failed = 1
 
     # A load_forecast that does return data is a load source: the fetch carries on past the check
-    raised, _ = _run_fetch(my_predbat, {"load_forecast": "sensor.load_forecast"}, forecast={0: 0.0, 30: 0.5})
+    raised, _, _ = _run_fetch(my_predbat, {"load_forecast": "sensor.load_forecast"}, forecast={0: 0.0, 30: 0.5})
     if not isinstance(raised, _PastLoadSection):
         print("ERROR: load_forecast with data: expected the fetch to pass the load section, got {!r}".format(raised))
         failed = 1

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 
 import Modal from './Modal'
-import DiscoveryFields, { type JsonValue } from './DiscoveryFields'
+import DiscoveryFields, { discoveryText, type JsonValue } from './DiscoveryFields'
 
 import './ComponentDiscovery.css'
 
@@ -21,13 +21,13 @@ function GlanceValue({ row }: { row: GlanceRow }) {
     return (
       <span className="discovery-chips">
         {row.value.map((item, index) => (
-          <span className={`discovery-chip${off.has(String(item)) ? ' is-off' : ''}`} key={index} title={off.has(String(item)) ? 'Not supported' : undefined}>{String(item)}</span>
+          <span className={`discovery-chip${off.has(String(item)) ? ' is-off' : ''}`} key={index} title={off.has(String(item)) ? 'Not supported' : undefined}>{discoveryText(item)}</span>
         ))}
       </span>
     )
   }
   if (row.value !== null && typeof row.value === 'object') return <DiscoveryFields value={row.value} />
-  return <span>{String(row.value ?? 'None')}</span>
+  return <span>{discoveryText(row.value)}</span>
 }
 
 type ComponentDiscoveryProps = {

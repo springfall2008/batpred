@@ -140,8 +140,10 @@ class HoldResult:
 class TeslemetryHoldHarness:
     """One scripted run of a TESLA inverter driven by teslemetry against the fake Powerwall."""
 
-    def __init__(self, soc_percent, windows, reserve=4, capacity_kwh=13.5, load_w=None, pv_w=None, tbc_control=True, extra_args=None, restart_at=None):
-        """soc_percent is the battery at the start, windows the scripted PlanWindow list, reserve Predbat's set_reserve_min; restart_at restarts teslemetry at that minute."""
+    def __init__(self, soc_percent, windows, reserve=4, capacity_kwh=13.5, load_w=None, pv_w=None, tbc_control=True, extra_args=None, restart_at=None, percent_refresh_minutes=1, percent_refresh_offset=0):
+        """soc_percent is the battery at the start, windows the scripted PlanWindow list, reserve Predbat's set_reserve_min; restart_at restarts teslemetry at that minute, percent_refresh_* say when the cloud's SoC moves on (FakeTeslemetry)."""
+        self.percent_refresh_minutes = percent_refresh_minutes
+        self.percent_refresh_offset = percent_refresh_offset
         self.initial_soc_percent = soc_percent
         self.windows = windows
         self.reserve_min = reserve
@@ -204,7 +206,15 @@ class TeslemetryHoldHarness:
         my_predbat.fetch_inverter_data()
         self.apply_plan()
         status, _ = my_predbat.execute_plan()
+        self.settle()
         self.statuses.append((self.sim_time(minute), status))
+
+    def settle(self):
+        """Let the last commit's settle wait run out, as it does on the component's own loop seconds after execute's last write.
+
+        The harness runs the component without a loop of its own, so nothing has scheduled the wait.
+        """
+        run_async(self.teslemetry._assert_when_settled(self.teslemetry._assert_request))
 
     def startup(self, start_minute):
         """Build Predbat and teslemetry, cold-start teslemetry against the fake, then execute once at start_minute."""
@@ -235,13 +245,23 @@ class TeslemetryHoldHarness:
         self.midnight = my_predbat.midnight_utc
         my_predbat.update_time(print=False, now=self.sim_time(start_minute))
 
-        self.fake = FakeTeslemetry(clock=lambda: self.teslemetry.sim_now, capacity_kwh=self.capacity_kwh, soc_percent=self.initial_soc_percent, reserve=self.reserve_min, load_w=self.load_w, pv_w=self.pv_w)
+        self.fake = FakeTeslemetry(
+            clock=lambda: self.teslemetry.sim_now,
+            capacity_kwh=self.capacity_kwh,
+            soc_percent=self.initial_soc_percent,
+            reserve=self.reserve_min,
+            load_w=self.load_w,
+            pv_w=self.pv_w,
+            percent_refresh_minutes=self.percent_refresh_minutes,
+            percent_refresh_offset=self.percent_refresh_offset,
+        )
         with self.patched():
             self.start_teslemetry(start_minute)
             my_predbat.inverters = []
             my_predbat.fetch_inverter_data()
             self.apply_plan()
             status, _ = my_predbat.execute_plan()
+            self.settle()
             self.statuses.append((self.sim_time(start_minute), status))
 
     def start_teslemetry(self, minute):
