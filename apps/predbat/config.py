@@ -3142,6 +3142,12 @@ APPS_SCHEMA = {
         "blank_entries": True,
         "description": "Writable state-of-charge target for each inverter's scheduled forced-discharge window.",
     },
+    "battery_charge_power_available": {
+        "type": "sensor_list",
+        "sensor_type": "float",
+        "entries": "num_inverters",
+        "description": "Optional sensor for each inverter giving the most power the battery would accept now, in W or kW, whether or not it is charging. Predbat learns the charge rate grid from its history instead of from full-rate charges. It must not follow the charge rate Predbat sets.",
+    },
     "battery_temperature": {"type": "sensor_list", "sensor_type": "float", "entries": "num_inverters", "description": "Battery temperature sensor for each inverter, used when applying temperature-dependent charge limits."},
     "battery_temperature_history": {"type": "sensor|sensor_list", "sensor_type": "float", "transient_ok": True, "blank_entries": True, "description": "Battery temperature history entity used to forecast temperature-dependent charge-rate limits."},
     # Optional. When the entity reports the battery is being calibrated, Predbat disables itself for

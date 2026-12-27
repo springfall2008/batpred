@@ -70,6 +70,9 @@ pred_bat:
   # Temperature history for the rate grids (Charts -> Curves) and the temperature prediction; without it the grids are learned with no temperature
   battery_temperature_history:
     - sensor.sigen_inverter_battery_average_cell_temperature
+  # Optional: the most power the battery would accept now. Predbat then learns the charge rate grid from it, without needing full-rate charges
+  # battery_charge_power_available:
+  #   - sensor.sigen_plant_available_max_charging_power
   battery_min_soc:
     - 0
   reserve:

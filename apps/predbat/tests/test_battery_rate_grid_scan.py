@@ -16,7 +16,8 @@ from tests.test_infra import TestHAInterface
 from predbat import PredBat
 from inverter import Inverter
 from battery_curve import charge_day
-from const import BATTERY_RATE_GRID_RUN_MINUTES
+from battery_rate_grid import fit_rate_grid
+from const import BATTERY_RATE_GRID_MAX, BATTERY_RATE_GRID_RUN_MINUTES
 
 TEMP_SENSOR = "sensor.battery_temperature"
 RATED_W = 2600
@@ -172,6 +173,119 @@ def _scan(block, discharge=False, setup=None, temperature_default=15.0):
         setup(my_predbat)
     _install(my_predbat, block, temperature_default=temperature_default)
     return my_predbat, inv.find_rate_grid_samples(discharge)
+
+
+AVAILABLE_SENSOR = "sensor.available_charge_power"
+
+
+def _available(block, readings, sensors=(AVAILABLE_SENSOR,), unit="W", args=None):
+    """
+    A PredBat and inverter 0 with battery_charge_power_available set to `sensors`, whose histories are the per-minute
+    readings (None for no history) over the block, 0 outside it. Returns (my_predbat, inverter, list the log goes to).
+    """
+    my_predbat, inv = _make() if len(sensors) == 1 else _make_two(["sensor.battery_power", 0])
+    my_predbat.args["battery_charge_power_available"] = list(sensors)
+    my_predbat.args.update(args or {})
+    _pin_local_time(my_predbat, 18)
+    (_install if len(sensors) == 1 else _install_two)(my_predbat, block)
+    base_history = my_predbat.ha_interface.get_history
+    start = my_predbat.now_utc - timedelta(hours=48)
+    offset = (48 - BLOCK_START_HOURS) * 60
+
+    def mock_get_history(entity_id, now=None, days=30):
+        """The available power sensors' history, else the block's."""
+        if entity_id not in sensors:
+            return base_history(entity_id, now=now, days=days)
+        if readings is None:
+            return None
+        values = [0] * offset + list(readings) + [0] * (48 * 60 - offset - len(readings))
+        return [[{"state": str(value), "last_updated": (start + timedelta(minutes=minute)).strftime("%Y-%m-%dT%H:%M:%S%z"), "attributes": {"unit_of_measurement": unit}} for minute, value in enumerate(values)]]
+
+    my_predbat.ha_interface.get_history = mock_get_history
+    logs = []
+    inv.log = logs.append
+    return my_predbat, inv, logs
+
+
+def _run_available_power_tests():
+    """battery_charge_power_available: the charge evidence comes from what the battery would accept (#7055)."""
+    failed = False
+
+    print("Test 17: the available power sensor gives evidence from a low power charge and from an idle battery")
+    # 20 minutes charging at 500 W, then 20 idle, at 40% and 70%: neither is a full-rate charge
+    block = [("Charging", 500, -500, 40, 15.3, -500)] * 20 + [("Demand", 0, 0, 70, 15.3, 0)] * 20
+    readings = [2600] * 20 + [1300] * 20
+    _, inv, _ = _available(block, readings)
+    segments = sorted(_segments(inv.find_rate_grid_samples(False)))
+    failed |= _check("t17 one sample per cell", segments == [[40.0, 15.3, 1.0], [70.0, 15.3, 0.5]], segments)
+    failed |= _check("t17 coverage recorded", inv.curve_scan_coverage.get("grid_charge") is not None)
+    _, inv, _ = _available(block, readings)
+    inv.base.args.pop("battery_charge_power_available")
+    failed |= _check("t17 nothing without the sensor", _segments(inv.find_rate_grid_samples(False)) == [])
+
+    print("Test 17a: a cell's minutes are averaged, in kW too, and each whole degree is its own cell")
+    block = [("Demand", 0, 0, 40, 15.3, 0)] * 20 + [("Demand", 0, 0, 40, 12.3, 0)] * 10
+    _, inv, _ = _available(block, [2.6] * 10 + [1.3] * 10 + [0.65] * 10, unit="kW")
+    segments = sorted(_segments(inv.find_rate_grid_samples(False)))
+    failed |= _check("t17a average", segments == [[40.0, 12.3, 0.25], [40.0, 15.3, 0.75]], segments)
+
+    print("Test 17b: readings of 0 (a full battery) and minutes with a temperature of exactly 0 are not evidence")
+    block = [("Demand", 0, 0, 100, 15.3, 0)] * 20 + [("Demand", 0, 0, 60, 0, 0)] * 20 + [("Demand", 0, 0, 60, 15.3, 0)] * 20
+    _, inv, _ = _available(block, [0] * 20 + [2600] * 40)
+    segments = _segments(inv.find_rate_grid_samples(False))
+    failed |= _check("t17b", segments == [[60.0, 15.3, 1.0]], segments)
+
+    print("Test 17c: a reading far above the rated rate is capped, and losses and scaling are divided out")
+    block = [("Demand", 0, 0, 40, 15.3, 0)] * 20
+    _, inv, _ = _available(block, [8800] * 20)
+    segments = _segments(inv.find_rate_grid_samples(False))
+    failed |= _check("t17c capped", segments == [[40.0, 15.3, BATTERY_RATE_GRID_MAX]], segments)
+    my_predbat, inv, _ = _available(block, [1300] * 20)
+    my_predbat.battery_loss = 0.8
+    my_predbat.battery_rate_max_scaling = 1.25
+    segments = _segments(inv.find_rate_grid_samples(False))
+    failed |= _check("t17c loss 0.8 and scaling 1.25 cancel", segments == [[40.0, 15.3, 0.5]], segments)
+    my_predbat, inv, _ = _available(block, [1300] * 20)
+    my_predbat.battery_loss = 0.8
+    segments = _segments(inv.find_rate_grid_samples(False))
+    failed |= _check("t17c loss alone", segments == [[40.0, 15.3, 0.625]], segments)
+
+    print("Test 17d: with no usable history the scan is reported as failed, so the stored evidence is kept, and the log says why")
+    for name, readings, unit in (("no history", None, "W"), ("amps", [50] * 25, "A")):
+        _, inv, logs = _available(_charge(25), readings, unit=unit)
+        failed |= _check("t17d {} is a failed scan".format(name), inv.find_rate_grid_samples(False) is None)
+        failed |= _check("t17d {} records no coverage".format(name), "grid_charge" not in getattr(inv, "curve_scan_coverage", {}))
+        failed |= _check("t17d {} warns".format(name), any("battery_charge_power_available" in line and line.startswith("Warn") for line in logs), logs)
+
+    print("Test 17e: the discharge scan does not read it")
+    _, inv, _ = _available(_export(25), [2600] * 25)
+    segments = _segments(inv.find_rate_grid_samples(True))
+    failed |= _check("t17e", len(segments) == 3 and all(abs(s[2] - 0.6) < 1e-6 for s in segments), segments)
+
+    print("Test 17f: two inverters are learned as one battery, from both sensors")
+    block = [("Demand", 0, 0, 40, 15.3, 0)] * 20
+    _, inv, _ = _available(block, [1300] * 20, sensors=(AVAILABLE_SENSOR, AVAILABLE_SENSOR + "_1"))
+    segments = _segments(inv.find_rate_grid_samples(False))
+    failed |= _check("t17f", segments == [[40.0, 15.3, 0.5]], segments)
+    # One inverter without a sensor would measure half the available power against the whole fleet
+    my_predbat, inv, logs = _available(block, [1300] * 20, sensors=(AVAILABLE_SENSOR, AVAILABLE_SENSOR + "_1"))
+    my_predbat.args["battery_charge_power_available"] = [AVAILABLE_SENSOR]
+    failed |= _check("t17f one sensor for two inverters is not used", inv.find_rate_grid_samples(False) is None and any(line.startswith("Warn: Inverter 1") for line in logs), logs)
+
+    print("Test 17g: three low power charges to full make a grid that follows the sensor's taper (#7031)")
+
+    def taper(soc):
+        """The fraction of the rated rate the battery accepts at a SoC."""
+        return 1.0 if soc < 80 else 1.0 - (soc - 80) * 0.04
+
+    block = [("Charging", 500, -500, soc, 15.3, -500) for soc in range(30, 100) for _ in range(4)]
+    _, inv, _ = _available(block, [RATED_W * taper(soc) for soc in range(30, 100) for _ in range(4)])
+    evidence = _segments(inv.find_rate_grid_samples(False))
+    days = {"2026-12-0{}".format(day): evidence for day in (1, 2, 3)}
+    grid = fit_rate_grid(days, "2026-12-04", False, None)
+    errors = [abs(grid["rows"][0][soc] - taper(soc)) for soc in range(30, 100)] if grid else [1.0]
+    failed |= _check("t17g", max(errors) < 0.01, max(errors))
+    return failed
 
 
 def run_battery_rate_grid_scan_tests(my_predbat_unused=None):
@@ -517,4 +631,5 @@ def run_battery_rate_grid_scan_tests(my_predbat_unused=None):
     block = _charge(BATTERY_RATE_GRID_RUN_MINUTES, power=1560) + idle_gap + short_right + idle_gap + short_right
     segments, warnings = scan_logged(block, False)
     failed |= _check("t16 right-way minutes outnumbering wrong-way ones do not warn", segments == [] and warnings == [], (segments, warnings))
+    failed |= _run_available_power_tests()
     return failed
