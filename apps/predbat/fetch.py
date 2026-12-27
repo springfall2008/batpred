@@ -4809,6 +4809,8 @@ class Fetch:
                 gap_days = int((self.now_utc - last_success).total_seconds() / (24 * 60 * 60) + 0.5) + 1
                 days = min(max(self.battery_rate_grid_scan_days, gap_days), self.battery_rate_grid_history_days)
             scanned = inverter.find_rate_grid_samples(discharge, days=days)
+            if not discharge and available_power_sensors(self) != available_sensors:
+                scanned = None  # the setting was changed during the scan, so this may be the other store's evidence
             if scanned is not None:
                 # None means the settings or history were missing this time: the stored samples are left alone
                 self.battery_rate_grid_last_success[kind] = self.now_utc

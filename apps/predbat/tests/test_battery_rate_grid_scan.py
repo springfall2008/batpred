@@ -272,7 +272,9 @@ def _run_available_power_tests():
     # One inverter without a sensor would measure half the available power against the whole fleet
     my_predbat, inv, logs = _available(block, [1300] * 20, sensors=(AVAILABLE_SENSOR, AVAILABLE_SENSOR + "_1"))
     my_predbat.args["battery_charge_power_available"] = [AVAILABLE_SENSOR]
-    failed |= _check("t17f one sensor for two inverters is not used", inv.find_rate_grid_samples(False) is None and any(line.startswith("Warn: Inverter 1") for line in logs), logs)
+    failed |= _check("t17f one sensor for two inverters is not used", inv.find_rate_grid_samples(False) is None and any("a different sensor for each" in line for line in logs), logs)
+    my_predbat.args["battery_charge_power_available"] = AVAILABLE_SENSOR
+    failed |= _check("t17f one site-wide sensor is not counted twice", inv.find_rate_grid_samples(False) is None)
 
     print("Test 17g: with one of two batteries full, what the other accepts is the fleet's limit")
     # Both at 100%, as inverter 1 mirrors inverter 0's SoC: one still accepts 1300 W of the fleet's 5200 W
@@ -317,6 +319,12 @@ def _run_available_power_tests():
     del my_predbat.args["battery_temperature_history"]
     segments = _segments(inv.find_rate_grid_samples(False))
     failed |= _check("t17j not set learns without temperature", len(segments) == 3 and all(entry[1] is None for entry in segments), segments)
+
+    _, inv, _ = _available([(status, rate, power, soc, "unavailable", grid) for status, rate, power, soc, _, grid in block], [2600] * 30)
+    real_history = inv.base.ha_interface.get_history
+    never = [[{**item, "state": "unavailable"} for item in real_history(TEMP_SENSOR)[0]]]
+    inv.base.ha_interface.get_history = lambda entity_id, now=None, days=30: never if entity_id == TEMP_SENSOR else real_history(entity_id, now=now, days=days)
+    failed |= _check("t17j never readable is a failed scan", inv.find_rate_grid_samples(False) is None)
 
     print("Test 17k: a setting that names no entity (a re: pattern with no match) leaves the full-rate scan on")
     my_predbat, inv, _ = _available(_charge(25), [2600] * 25)

@@ -423,6 +423,10 @@ class BatteryCurve:
         soc_max = sum(inverter.soc_max for inverter in fleet)
         if rated_power <= 0 or soc_max <= 0:
             return None
+        if len(set(available_power_sensors(self.base))) < len(fleet):
+            # One sensor for the whole site would be counted once for each inverter
+            self.log("Warn: Inverter {} Cannot learn the battery charge rate grid from battery_charge_power_available, it needs a different sensor for each of the {} inverters".format(self.id, len(fleet)))
+            return None
 
         def gone(label, sensor):
             """True, after a warning, for an entity no longer in Home Assistant: its history just stops, and would be read as its last value until now."""
@@ -467,6 +471,9 @@ class BatteryCurve:
                 return None
             temperature_unreadable |= unreadable_minutes(records, self.base.now_utc)
         temperature = self.load_battery_temperature_minutes(days, temperature_entries)
+        if temperature is None and temperature_unreadable:
+            self.log("Warn: Inverter {} Cannot learn the battery charge rate grid from battery_charge_power_available, battery_temperature_history has no readings".format(self.id))
+            return None
         min_len = min([len(values) for soc, available, *_ in series for values in (soc, available)] + ([len(temperature)] if temperature is not None else []))
         self.record_curve_scan_coverage("grid_charge", min_len)
         battery_loss = self.base.battery_loss if self.base.battery_loss > 0 else 1.0

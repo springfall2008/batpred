@@ -326,6 +326,8 @@ This suits you if you mostly charge at low power (**switch.predbat_set_charge_lo
 - Each day of readings is averaged into one point per 1% SoC and degree of battery temperature.
 - If the sensor, the SoC or **battery_temperature_history** (when set) has no usable history, the log says so, the points already learned are kept, and Predbat tries again an hour later. It does not go back to full-rate charges while the setting is there, so remove the setting if the sensor turns out not to work.
 - The points learned from each sensor are stored separately from those learned from full-rate charges. If you remove or change the setting, nothing the old sensor taught is used, and the points from full-rate charges are used again. It also means a new sensor starts with only the history Home Assistant has for it.
+- With more than one inverter each needs its own sensor. One sensor for the whole site is not used, as it would be counted once per inverter.
+- The sensor can show more than your inverter has ever delivered. The plan still never charges faster than the inverter's own limits.
 - The discharge grid is still learned from forced exports.
 
 ## Battery charge/discharge curves

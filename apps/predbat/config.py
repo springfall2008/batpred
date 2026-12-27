@@ -3145,6 +3145,7 @@ APPS_SCHEMA = {
     "battery_charge_power_available": {
         "type": "sensor_list",
         "sensor_type": "float",
+        "transient_ok": True,
         "entries": "num_inverters",
         "description": "Optional sensor for each inverter giving the most power the battery would accept now, in W or kW, whether or not it is charging. Predbat learns the charge rate grid from its history instead of from full-rate charges. It must not follow the charge rate Predbat sets.",
     },
