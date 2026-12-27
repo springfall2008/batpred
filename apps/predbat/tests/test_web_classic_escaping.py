@@ -154,6 +154,37 @@ process.stdout.write(JSON.stringify({
         check("chart y-axis title", result.get("yaxis"), HOSTILE_UNIT)
         check("chart tagname", result.get("calls"), [HOSTILE_TAGNAME, HOSTILE_TAGNAME])
 
+    print("Test: render_chart() escapes a second axis title, its series names, and the stroke curve")
+    extra_series = series_data + [
+        {"name": "Third", "data": {"2026-12-26T10:00:00+00:00": 3.0}, "unit": HOSTILE_UNIT, "stroke_curve": HOSTILE_NAME},
+    ]
+    extra_html = web.render_chart(
+        extra_series,
+        HOSTILE_UNIT,
+        title,
+        "2026-12-26T11:00:00+00:00",
+        tagname=HOSTILE_TAGNAME,
+        extra_yaxis=[{"title": HOSTILE_UNIT, "series_names": [HOSTILE_NAME]}],
+    )
+    page = FragmentParser(extra_html)
+    check("extra axis chart tags", page.tags(), {"script"})
+    driver = """
+process.stdout.write(JSON.stringify({
+  secondTitle: options.yaxis[1].title.text,
+  secondSeriesNames: options.yaxis[1].seriesName,
+  curves: options.stroke.curve
+}));
+"""
+    node = run_node(preamble + page.scripts[0] + driver) if page.scripts else None
+    if node is None:
+        print("  Skipping extra axis script check: node is not installed")
+    else:
+        check("node exit", (node.returncode, node.stderr), (0, ""))
+        result = json.loads(node.stdout) if node.returncode == 0 else {}
+        check("second y-axis title", result.get("secondTitle"), HOSTILE_UNIT)
+        check("second y-axis series names", result.get("secondSeriesNames"), [HOSTILE_NAME])
+        check("stroke curves keep their values", result.get("curves"), ["smooth", "smooth", HOSTILE_NAME])
+
     print("Test: render_timeline_chart() escapes series strings, tagname and the tooltip HTML")
     timeline_data = [{"name": HOSTILE_NAME, "entity_id": "sensor.status", "data": {"2026-12-26T10:00:00+00:00": HOSTILE_NAME, "2026-12-26T11:00:00+00:00": "off"}}]
     timeline_html = web.render_timeline_chart(timeline_data, HOSTILE_TAGNAME, 7)
