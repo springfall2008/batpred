@@ -168,3 +168,15 @@ test('text on the filled action cells is readable in every built-in theme, on pl
   }
   assert.deepEqual(faint, [])
 })
+
+test('the plan\'s event badges, focus ring and light Retro car text keep enough contrast', () => {
+  const css = fs.readFileSync(new URL('../src/components/PlanTable.css', import.meta.url), 'utf8')
+  assert.match(css, /\n\.plan-saving-session-badge \{[^}]*\n  color: var\(--color-text\);/)
+  // The cell's text colour, which the tests above check against every fill
+  assert.match(css, /td\.has-plan-cell-colour \{[^}]*--focus-ring: var\(--plan-cell-text\);/)
+  const retro = theme.match(/\[data-preset='retro'\]\[data-theme='light'\] \{([^}]*)\}/)[1]
+  const colour = name => retro.match(new RegExp(`--color-${name}: #([a-f0-9]{6});`))[1].match(/../g).map(pair => parseInt(pair, 16) / 255)
+  const text = theme.split(":root[data-preset='retro'] {")[1].match(/--default-light-text: #([a-f0-9]{6})/)[1].match(/../g).map(pair => parseInt(pair, 16) / 255)
+  const striped = colour('surface').map((value, index) => value * 0.95 + text[index] * 0.05)
+  assert.ok((luminance(striped) + 0.05) / (luminance(colour('car')) + 0.05) >= 4.5)
+})

@@ -220,6 +220,8 @@
   --color-current: var(--plan-cell-text);
   --color-car: var(--plan-cell-text);
   --color-solar-text: var(--plan-cell-text);
+  /* The usual blue ring is too faint on the pale colours in dark mode */
+  --focus-ring: var(--plan-cell-text);
   background: color-mix(in srgb, var(--plan-cell-colour) var(--plan-cell-strength, 60%), var(--color-surface));
 }
 
@@ -441,6 +443,10 @@
   opacity: 1;
 }
 
+.plan-table.is-cell-colours .plan-row:not(.is-past, .is-batch-selected) .plan-action:hover {
+  background: color-mix(in srgb, var(--color-text) 10%, transparent);
+}
+
 .plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action:is(.plan-action-charge, .plan-action-export),
 .plan-table.is-cell-colours .plan-action-badge:is(.plan-action-charge, .plan-action-export) {
   color: #fff;
@@ -655,7 +661,8 @@
   border-radius: 999px;
   /* Solid, as a filled action cell can be the badge's own colour */
   background: color-mix(in srgb, var(--event-colour) 14%, var(--color-surface));
-  color: var(--event-colour);
+  /* Not the event's colour, which is too faint on its own tint */
+  color: var(--color-text);
   font-size: 0.75rem;
   font-weight: 700;
   line-height: 1;
