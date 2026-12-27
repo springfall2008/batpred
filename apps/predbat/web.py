@@ -1061,8 +1061,11 @@ class WebInterface(ComponentBase):
         if error is not None:
             return error
 
+        # The shell's links are relative to Predbat's root, which is one or more levels above /plugin/<path>
+        root = "../" * (page["path"].count("/") - 1)
+        header = re.sub(r"""(["'])\./""", r"\1" + root, self.get_header(page["title"]))
         return web.Response(
-            text=self.get_header(page["title"]) + '<main class="plugin-page-content">' + fragment + "</main></body></html>",
+            text=header + '<main class="plugin-page-content">' + fragment + "</main></body></html>",
             content_type="text/html",
         )
 
@@ -1547,7 +1550,7 @@ class WebInterface(ComponentBase):
             """.format(source=car_source, source_id=car_source.lower(), path=car_path)
             if car_charging:
                 # Calculate animation speed based on power flow - faster for higher power
-                car_speed = max(0.5, min(3.0, 2.0 - (abs(car_power) / 3000)))
+                car_speed = max(0.5, min(3.0, 2.0 - (max(0, car_power) / 3000)))
 
                 html += """
                 <!-- {source} to Car Arrow -->
@@ -4427,13 +4430,18 @@ chart.render();
         """Serve the built React entry point for a modern UI page."""
         return await self.html_modern_ui_asset(request, "predbat_ui.html")
 
+    def modern_ui_file(self, filename):
+        """Return the path of one of the modern interface's files, or None if it isn't there or is a link, which is never served."""
+        asset_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
+        return None if os.path.islink(asset_path) or not os.path.isfile(asset_path) else asset_path
+
     async def html_modern_ui_asset(self, request, filename=None):
         """Serve only flat, prefixed UI assets from the installation directory."""
         filename = filename if filename is not None else request.match_info.get("filename", "")
         if not UI_ASSET_FILENAME_PATTERN.fullmatch(filename):
             raise web.HTTPNotFound()
-        asset_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
-        if os.path.islink(asset_path) or not os.path.isfile(asset_path):
+        asset_path = self.modern_ui_file(filename)
+        if asset_path is None:
             if filename == "predbat_ui.html":
                 return web.Response(status=503, text="Modern web interface files are unavailable")
             raise web.HTTPNotFound()
@@ -7097,20 +7105,24 @@ chart.render();
 
     async def html_default(self, request):
         """
-        Redirect to the default page
+        Open the modern interface, or the classic one if this browser chose it from the modern menu.
+
+        The page chooses, not the server, as the choice is kept in the browser. An installation without
+        the modern interface's files always opens the classic one.
         """
         destination = json.dumps(self.default_page).replace("<", "\\u003c")
+        modern_available = json.dumps(self.modern_ui_file("predbat_ui.html") is not None)
         text = """<!doctype html><html><head><title>Predbat</title></head><body>
 <script>
 const key = 'predbat-interface:' + location.pathname;
-let modern = false;
+let classic = new URLSearchParams(location.search).get('ui') === 'classic';
 try {
-    if (new URLSearchParams(location.search).get('ui') === 'classic') localStorage.removeItem(key);
-    modern = localStorage.getItem(key) === 'modern';
+    if (classic) localStorage.setItem(key, 'classic');
+    classic = localStorage.getItem(key) === 'classic';
 } catch {}
-location.replace(modern ? './ui/' : DESTINATION);
+location.replace(MODERN_AVAILABLE && !classic ? './ui/' : DESTINATION);
 </script>
-<a href="./dash">Open Predbat</a></body></html>""".replace("DESTINATION", destination)
+<a href="./dash">Open Predbat</a></body></html>""".replace("MODERN_AVAILABLE", modern_available).replace("DESTINATION", destination)
         return web.Response(text=text, content_type="text/html", headers={"Cache-Control": "no-store"})
 
     def get_grid_power_icon(self):
