@@ -182,12 +182,13 @@ def test_plugin_page_shell_links_reach_the_root():
         """Return a fragment with a relative link of its own."""
         return '<a href="./own">Own</a>'
 
-    web.get_header = lambda title: get_menu_html(False, "./dash", False, "test", "")
     for path, root in (("/plugin/example", "../"), ("/plugin/example/page", "../../")):
         page = {"id": "example", "title": "Example", "path": path, "icon": None, "handler": page_handler}
+        web.get_header = lambda title, pages=[page]: get_menu_html(False, "./dash", False, "test", "", plugin_pages=pages)
         shell, fragment = asyncio.run(web.html_plugin_page(None, page)).text.split('<main class="plugin-page-content">')
         assert "'./" not in shell and '"./' not in shell, path
         assert "<a href='{}plan'>".format(root) in shell, path
+        assert '<a href="{}{}">'.format(root, path.lstrip("/")) in shell, "the Plugins menu links stay relative, as Home Assistant ingress needs"
         assert '<a href="{}ui/">Switch to the new interface</a>'.format(root) in shell, path
         assert 'href="./own"' in fragment, "the plugin's own links are left alone"
 

@@ -907,5 +907,14 @@ def run_web_page_refresh_tests(my_predbat):
         print("  ERROR: the classic header should carry one removal notice with a link to the new interface")
         failed += 1
 
+    print("Test: the apps.yaml editor is laid out below the notice rather than fixed over it")
+    from web_helper import get_editor_css
+
+    body = get_css_rule(get_editor_css(), "body") or {}
+    container = get_css_rule(get_editor_css(), ".editor-container")
+    if body.get("display") != "flex" or body.get("flex-direction") != "column" or container is None or any(name.endswith("position") for name in container):
+        print("  ERROR: the editor should be a flex item in the page's column, got body {} and .editor-container {}".format(body, container))
+        failed += 1
+
     print("**** Web page refresh tests completed ****")
     return failed
