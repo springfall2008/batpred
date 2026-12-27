@@ -9,10 +9,11 @@
 #   pr-commit     the PR head commit, already fetched into this repository
 #   base-commit   the commit the PR branched from (its merge base with main), already fetched
 #   build-script  the build_kernel_cross.sh to build with: always main's copy, so a PR cannot change how it is checked
-# Which kernel files the PR changes is worked out here from the two commits, never from a file list, which the
-# GitHub API truncates. Needs zig on PATH (or ZIG set) at the version kernel-binaries uses. Exits 0 when the PR
-# changes none of the kernel's inputs or outputs, or when every binary matches; 1 when the PR changes the build
-# script, or when any binary is missing or differs.
+# Which files the PR changes is worked out here from the two commits, never from a file list, which the GitHub
+# API truncates. Needs zig on PATH (or ZIG set) at the version kernel-binaries uses. Exits 0 when the PR changes
+# none of the kernel's inputs or outputs and adds no native library, or when every binary matches; 1 when the PR
+# changes the build script, adds or changes any native library other than the six kernel binaries, or when any
+# of the six is missing or differs.
 set -euo pipefail
 
 PR_COMMIT="$1"
@@ -35,6 +36,27 @@ for path in $KERNEL_FILES; do
         changed="$changed $path"
     fi
 done
+
+# Any other native library the PR adds or changes is unverifiable here, and dangerous: prediction_kernel.py loads
+# a local prediction_kernel_lib.so before the per-architecture binary, and Python imports an extension module
+# (name.cpython-*.so, name.abi3.so) ahead of name.py. So a fork PR may add or change no native library but the six
+others=""
+while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    case " $KERNEL_FILES " in
+        *" $path "*) ;;
+        *) others="$others $path" ;;
+    esac
+done < <(git diff --no-renames --diff-filter=d --name-only "$BASE_COMMIT" "$PR_COMMIT" | grep -E '\.(so|dylib|pyd|dll)$|\.so\.[0-9]' || true)
+if [ -n "$others" ]; then
+    for path in $others; do
+        echo "::error file=$path::$path is a native library this check cannot verify"
+    done
+    echo
+    echo "A pull request from a fork may add or change no native library other than the six prediction kernel binaries,"
+    echo "which this check rebuilds from source. Remove:$others"
+    exit 1
+fi
 
 if [ -z "$changed" ]; then
     echo "This PR changes no prediction kernel source, build script or binary, so there is nothing to check."
@@ -79,7 +101,8 @@ done
 if [ "$failed" -ne 0 ]; then
     echo
     echo "The committed kernel binaries do not match a rebuild of this PR's prediction_kernel.cpp."
-    echo "This check always builds with main's copy of apps/predbat/build_kernel_cross.sh. Merge origin/main into your branch"
-    echo "first, so your copy is the same, then rebuild with it unchanged and zig $(${ZIG:-zig} version), and commit all six."
+    echo "This check always builds with main's copy of apps/predbat/build_kernel_cross.sh. Merge the latest main from"
+    echo "springfall2008/batpred (not your fork's main) into your branch first, so your copy is the same, then rebuild with"
+    echo "it unchanged and zig $(${ZIG:-zig} version), and commit all six."
 fi
 exit "$failed"

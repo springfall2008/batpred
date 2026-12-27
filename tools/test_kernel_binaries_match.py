@@ -83,7 +83,7 @@ class KernelBinariesMatchTests(unittest.TestCase):
         self.build_with_fake_zig()
         shutil.copy(BUILD_SCRIPT, self.repo / "apps" / "predbat" / "build_kernel_cross.sh")
         git(self.repo, "add", "-A")
-        git(self.repo, "commit", "-q", "-m", "base")
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "base")
         return git(self.repo, "rev-parse", "HEAD")
 
     def commit(self, source="int kernel() { return 1; }\n", binaries=True, tamper=None, drop=None, other=None, script_change=False):
@@ -197,8 +197,63 @@ class KernelBinariesMatchTests(unittest.TestCase):
         """The failure message tells a contributor to merge main and build with main's copy of the script."""
         commit = self.commit(tamper="apps/predbat/prediction_kernel_lib_x86_64.so")
         result = self.run_check(commit)
-        self.assertIn("origin/main", result.stdout)
         self.assertIn("main's copy", result.stdout)
+        # A fork contributor's origin is their fork, so the message names upstream main
+        self.assertIn("springfall2008/batpred", result.stdout)
+        self.assertNotIn("origin/main", result.stdout)
+
+    def test_other_native_library_fails_without_building(self):
+        """
+        Any native library other than the six fails at once: the local build Predbat loads first, a seventh
+        architecture, a Python extension module that would shadow a .py, and libraries elsewhere in the tree.
+        """
+        for extra in [
+            "apps/predbat/prediction_kernel_lib.so",
+            "apps/predbat/prediction_kernel_lib_riscv64.so",
+            "apps/predbat/utils.cpython-313-x86_64-linux-gnu.so",
+            "apps/predbat/utils.abi3.so",
+            "tools/helper.dylib",
+            "apps/predbat/extra.so.1",
+            "apps/predbat/component.pyd",
+        ]:
+            with self.subTest(extra=extra):
+                self.zig_log.unlink(missing_ok=True)
+                self.base = self.commit_base()
+                (self.repo / extra).parent.mkdir(parents=True, exist_ok=True)
+                (self.repo / extra).write_bytes(b"\x7fELF not a real library")
+                git(self.repo, "add", "-f", "-A")
+                git(self.repo, "commit", "-q", "-m", "adds a library")
+                result = self.run_check(git(self.repo, "rev-parse", "HEAD"))
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("::error file={}::".format(extra), result.stdout)
+                self.assertEqual(self.builds_run(), [])
+
+    def test_genuine_rebuild_beside_other_library_still_fails(self):
+        """Genuine kernel binaries do not excuse an extra native library added beside them."""
+        commit_without = self.commit()
+        (self.repo / "apps" / "predbat" / "prediction_kernel_lib.so").write_bytes(b"\x7fELF not a real library")
+        git(self.repo, "add", "-f", "-A")
+        git(self.repo, "commit", "-q", "-m", "adds the local build too")
+        self.assertEqual(self.run_check(commit_without).returncode, 0)
+        result = self.run_check(git(self.repo, "rev-parse", "HEAD"))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error file=apps/predbat/prediction_kernel_lib.so::", result.stdout)
+
+    def test_deleting_an_unrelated_library_is_not_flagged(self):
+        """Removing a native library the base had is not an addition, so it alone needs no check."""
+        self.base = None
+        (self.repo / "apps" / "predbat" / "prediction_kernel.cpp").write_text("int kernel() { return 0; }\n")
+        self.build_with_fake_zig()
+        shutil.copy(BUILD_SCRIPT, self.repo / "apps" / "predbat" / "build_kernel_cross.sh")
+        (self.repo / "tools").mkdir(exist_ok=True)
+        (self.repo / "tools" / "old.so").write_bytes(b"old")
+        git(self.repo, "add", "-f", "-A")
+        git(self.repo, "commit", "-q", "-m", "base with an old library")
+        self.base = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "rm", "-q", "tools/old.so")
+        git(self.repo, "commit", "-q", "-m", "removes it")
+        result = self.run_check(git(self.repo, "rev-parse", "HEAD"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 class WorkflowTests(unittest.TestCase):
@@ -244,11 +299,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("`kernel binaries match`", skill)
 
     def test_fast_path_pattern_covers_every_kernel_file(self):
-        """The workflow's quick skip matches the source, the build script and all six binaries, and nothing else."""
+        """The workflow's quick skip matches the source, the build script and any native library, and not ordinary files."""
         pattern = re.search(r"grep -qE '([^']+)'", self.text).group(1)
-        for path in ["apps/predbat/prediction_kernel.cpp", "apps/predbat/build_kernel_cross.sh"] + BINARIES:
+        native = ["apps/predbat/prediction_kernel_lib.so", "apps/predbat/utils.cpython-313-x86_64-linux-gnu.so", "tools/helper.dylib", "x/extra.so.1", "x/component.pyd", "x/thing.dll"]
+        for path in ["apps/predbat/prediction_kernel.cpp", "apps/predbat/build_kernel_cross.sh"] + BINARIES + native:
             self.assertRegex(path, pattern)
-        for path in ["apps/predbat/prediction_kernel.py", "apps/predbat/prediction.py", "docs/developing.md"]:
+        for path in ["apps/predbat/prediction_kernel.py", "apps/predbat/prediction.py", "docs/developing.md", "apps/predbat/solar.json"]:
             self.assertNotRegex(path, pattern)
 
     def test_fast_path_only_trusts_a_complete_file_list(self):

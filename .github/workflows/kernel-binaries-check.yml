@@ -5,8 +5,12 @@ name: kernel binaries check
 # anyone can set. The cross-build is reproducible, so this rebuilds from the PR's source and fails if any of
 # the six differs by a byte. The PR review accepts kernel binaries on a fork PR only when this has passed.
 #
+# A fork PR may add or change no other native library (any .so, .dylib, .pyd or .dll): prediction_kernel.py loads
+# a local prediction_kernel_lib.so before the per-architecture binary, and Python imports an extension module
+# ahead of the .py of the same name, so anything else would run unchecked.
+#
 # Cheap for everything else: it lists the PR's files first and stops within seconds when the PR changes no
-# kernel source, build script or binary. That list is only trusted when it is complete: the API returns at
+# kernel source or build script and no native library. That list is only trusted when it is complete: the API returns at
 # most 3000 files, so when its length does not match the PR's changed_files count (or reaches the cap) the
 # job goes on, and the script decides from the PR's head commit and its merge base, never from the list. On a branch in this repository it passes at once, as kernel-binaries
 # rebuilds the binaries from source on every push there and commits any that differ (and a commit pushed
@@ -59,8 +63,8 @@ jobs:
         fi
         gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename' > "$RUNNER_TEMP/changed.txt"
         listed=$(wc -l < "$RUNNER_TEMP/changed.txt")
-        if [ "$listed" -eq "$CHANGED_COUNT" ] && [ "$listed" -lt 3000 ] && ! grep -qE '^apps/predbat/(prediction_kernel\.cpp|build_kernel_cross\.sh|prediction_kernel_lib_[^/]+\.so)$' "$RUNNER_TEMP/changed.txt"; then
-          echo "This PR changes no prediction kernel source, build script or binary ($listed files listed), so there is nothing to check."
+        if [ "$listed" -eq "$CHANGED_COUNT" ] && [ "$listed" -lt 3000 ] && ! grep -qE '^apps/predbat/(prediction_kernel\.cpp|build_kernel_cross\.sh)$|\.(so|dylib|pyd|dll)$|\.so\.[0-9]' "$RUNNER_TEMP/changed.txt"; then
+          echo "This PR changes no prediction kernel source or build script and no native library ($listed files listed), so there is nothing to check."
         else
           echo "needed=true" >> "$GITHUB_OUTPUT"
         fi
