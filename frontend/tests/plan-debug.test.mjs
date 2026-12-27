@@ -638,6 +638,11 @@ test('the phone layout hides the weekday on each slot, and the words after a deb
   assert.match(css, /\.plan-table \.plan-weekday,\s*\.plan-table \.plan-with-loss,\s*\.plan-table \.plan-now-label \{\s*display: none;/)
 })
 
+test('the phone layout stacks a slot\'s two actions, which side by side would shrink the text (#7044)', () => {
+  const css = fs.readFileSync(fileURLToPath(new URL('../src/pages/PlanPage.css', import.meta.url)), 'utf8')
+  assert.match(css, /\.plan-table :is\(\.plan-action, \.plan-action-badges\) \{\s*flex-direction: column;/)
+})
+
 test('PV cells use the classic plan colours, and none when there is too little solar', () => {
   const pvCell = colour => renderPlanTable(false, { ...plan, rows: [{ ...row, pv_forecast: 0.4, pv_color: colour }] }).match(/<td class="plan-number plan-pv-value[^>]*>/)[0]
   assert.match(pvCell('#FFAAAA'), /has-plan-cell-colour" style="--plan-cell-colour:#FFAAAA"/)

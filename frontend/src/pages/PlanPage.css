@@ -427,6 +427,16 @@
     justify-content: center;
   }
 
+  /* Two actions, and any marker beside them, go one above the other: side by side they widen the column, which makes Fit to width shrink all the text */
+  .plan-table :is(.plan-action, .plan-action-badges) {
+    flex-direction: column;
+    gap: 0.2rem;
+  }
+
+  .plan-table .plan-action > :is(.plan-saving-session-badge, .plan-action-manual-dot) {
+    margin-left: 0;
+  }
+
   /*
    * Hide the label by class: an icon can itself be a span (the export icon is a layered span), and a split slot wraps
    * its badges in one. The label stays readable to screen readers: the icons are aria-hidden, so it names the button.
