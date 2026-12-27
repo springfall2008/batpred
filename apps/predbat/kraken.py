@@ -340,6 +340,7 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         # case of an account with no connected EV/charger. Cached to storage so it survives restart.
         self.intelligent_devices = {}
         self.dispatch_fetched_at = None
+        self.dispatch_poll_failed = False
 
         # EDF Flextras booked free hours, published as free electricity sessions. flextras_sessions
         # is a list of {"start", "end"} UTC strings; flextras_fetched_at stamps every attempt, so an
@@ -1606,7 +1607,7 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
 
     def dispatch_schedules_fresh(self, entities, now):
         """Check that every selected device has a recent successful dispatch poll."""
-        if getattr(self, "dispatch_poll_failed", False) or now is None or now.utcoffset() is None:
+        if self.dispatch_poll_failed or now is None or now.utcoffset() is None:
             return False
         fresh = set()
         for device_id, device in self.intelligent_devices.items():

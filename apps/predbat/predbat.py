@@ -521,6 +521,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.edf_dispatch_base_rates = None
         self.dispatch_import_entity = None
         self.dispatch_full_rate_minutes = {}
+        self.prediction = None
         self.rate_import_base = {}
         self.rate_export = {}
         self.rate_export_base = {}

@@ -144,7 +144,7 @@ class Prediction(PredictionBatch):
         """
         # Set before the kernel context is built below, which copies the table into it
         self.car_cancel = car_cancel
-        self.dispatch_full_rate_minutes = getattr(base, "dispatch_full_rate_minutes", frozenset())
+        self.dispatch_full_rate_minutes = base.dispatch_full_rate_minutes if base is not None else frozenset()
         self.predicted_dispatch_full_rate = {}
         if base:
             self.minutes_now = base.minutes_now

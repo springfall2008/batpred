@@ -1028,6 +1028,7 @@ class OctopusAPI(ComponentBase):
         # Set by async_get_intelligent_devices() when the devices list failed and the known devices were
         # refreshed from the cache instead, so async_update_intelligent_devices() prunes nothing that poll
         self.intelligent_device_list_failed = False
+        self.dispatch_poll_time = None
         # Per device, when Octopus first answered an empty planned list while a smart charge was in progress -
         # the last known plan is kept through those for OCTOPUS_PLANNED_EMPTY_HOLD_MINUTES (see planned_dispatches_for_state())
         self.intelligent_planned_empty_since = {}
@@ -5890,7 +5891,7 @@ class Octopus:
             known = {direct.get_entity_name("binary_sensor", "intelligent_dispatch", index=direct.device_id_to_index_suffix(device)) for device in direct.intelligent_devices}
             if not set(selected) <= known:
                 return False
-            poll = getattr(direct, "dispatch_poll_time", None)
+            poll = direct.dispatch_poll_time
             if not poll or not self.now_utc_real or not timedelta(0) <= self.now_utc_real - poll <= timedelta(minutes=2 * PREDICT_STEP):
                 return False
         tariff = self.get_state_wrapper(entity_id, attribute="tariff") or self.get_state_wrapper(entity_id, attribute="tariff_code")

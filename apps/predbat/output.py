@@ -1488,8 +1488,8 @@ class Output:
         """
         # The live renderer uses the saved prediction. Replay and comparison renders only use
         # the prediction they were passed, since the live minute offsets may describe a different day.
-        rate_prediction = prediction if prediction is not None or not publish else getattr(self, "prediction", None)
-        full_rate_minutes = getattr(rate_prediction, "predicted_dispatch_full_rate", {})
+        rate_prediction = prediction if prediction is not None or not publish else self.prediction
+        full_rate_minutes = rate_prediction.predicted_dispatch_full_rate if rate_prediction is not None else {}
         html = ""
         plan_debug = self.plan_debug
         mode = self.predbat_mode
@@ -1630,11 +1630,11 @@ class Output:
                 # The span drawn ends at the last whole row before the window ends, is cut by an export or leaves the plan
                 span_end = minute + min(int((charge_end_minute - minute) / self.plan_interval_minutes), periods_left) * self.plan_interval_minutes
 
-                # A merged cell only shows its first tooltip. Split the display at a
-                # dispatch rate change without splitting the inverter's charge window.
+                # Split when the dispatch bypass starts or ends. A zero allowance
+                # within it is still a dispatch, even when there is no site headroom.
                 if full_rate_minutes:
                     for boundary in range(minute + self.plan_interval_minutes, span_end, self.plan_interval_minutes):
-                        if full_rate_minutes.get(boundary) != full_rate_minutes.get(charge_start):
+                        if (boundary in full_rate_minutes) != (charge_start in full_rate_minutes):
                             span_end = charge_end_minute = boundary
                             break
 
@@ -1865,10 +1865,14 @@ class Output:
                         state_color = "#3AEE85"
                         raw_state = "Chrg"
                         if charge_start in full_rate_minutes:
-                            rate_kw = dp2(full_rate_minutes[charge_start] * MINUTE_WATT / 1000.0)
+                            # Only the first tooltip is shown. Include all five-minute predictions in the displayed cell.
+                            cell_end = min(self.charge_window_best[charge_window_n]["end"], self.minutes_now + minute_relative_end)
+                            rates = [dp2(full_rate_minutes[m] * MINUTE_WATT / 1000.0) for m in range(charge_start, cell_end, PREDICT_STEP) if m in full_rate_minutes]
+                            low, high = min(rates), max(rates)
+                            rate_text = "{:.2f}".format(low) if low == high else "{:.2f}-{:.2f}".format(low, high)
                         else:
-                            rate_kw = self.get_charge_rate_kw(charge_window_n, minute_start, minute_relative_start, pv_forecast_minute_step)
-                        reason_parts.append({"code": "charge_low_rate", "params": {"target_percent": limit_percent, "rate": rate_text_import, "rate_kw": "{:.2f}".format(rate_kw)}})
+                            rate_text = "{:.2f}".format(self.get_charge_rate_kw(charge_window_n, minute_start, minute_relative_start, pv_forecast_minute_step))
+                        reason_parts.append({"code": "charge_low_rate", "params": {"target_percent": limit_percent, "rate": rate_text_import, "rate_kw": rate_text}})
 
                     if self.charge_window_best[charge_window_n]["start"] in self.manual_charge_times:
                         state += " &#8526;"

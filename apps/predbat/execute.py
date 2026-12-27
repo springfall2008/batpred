@@ -991,8 +991,8 @@ class Execute:
                         # Only bypass for a discount that survived the nominal plan's cancellations.
                         dispatch_rate = None
                         if self.set_charge_low_power and self.minutes_now in self.dispatch_full_rate_minutes:
-                            prediction = getattr(self, "prediction", None)
-                            if prediction and prediction.midnight_utc == self.midnight_utc:
+                            prediction = self.prediction
+                            if prediction is not None and prediction.midnight_utc == self.midnight_utc:
                                 dispatch_rate = prediction.predicted_dispatch_full_rate.get(self.minutes_now)
                         new_charge_rate, new_charge_rate_real = find_charge_rate(
                             self.minutes_now,
