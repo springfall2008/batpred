@@ -27,6 +27,7 @@ Types covered (see APPS_SCHEMA in config.py):
   sensor_list (with entries, modify, none|string sensor_type)
 """
 
+import glob
 import os
 import tempfile
 
@@ -34,6 +35,13 @@ import yaml
 
 from config import APPS_SCHEMA, CONFIG_ITEMS, INVERTER_DEF_KEYS
 from utils import SecretReference, secret_reference_yaml_loader
+
+
+class _TemplateLoader(yaml.SafeLoader):
+    """A safe YAML loader that reads a template's custom tags (such as !secret) as plain values, so any template can be scanned."""
+
+
+_TemplateLoader.add_multi_constructor("!", lambda loader, suffix, node: loader.construct_scalar(node) if isinstance(node, yaml.ScalarNode) else None)
 
 
 def _run(my_predbat, extra_args, extra_states=None, expect_errors=(), expect_clean=()):
@@ -638,6 +646,23 @@ def test_validate_config_inverter_definition(my_predbat):
     config_item_names = {item["name"] for item in CONFIG_ITEMS}
     assert not INVERTER_DEF_KEYS & config_item_names, "CONFIG_ITEMS names collide with inverter definition settings: {}".format(sorted(INVERTER_DEF_KEYS & config_item_names))
     assert not INVERTER_DEF_KEYS & set(APPS_SCHEMA), "APPS_SCHEMA keys collide with inverter definition settings: {}".format(sorted(INVERTER_DEF_KEYS & set(APPS_SCHEMA)))
+
+    print("  no shipped template puts an inverter definition setting at the top level, where it is inert and every install warns")
+    templates_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "templates")
+    template_paths = sorted(glob.glob(os.path.join(templates_dir, "*.yaml")))
+    assert template_paths, "no templates found in {}".format(templates_dir)
+    stranded_in_templates = {}
+    for path in template_paths:
+        with open(path) as handle:
+            template = yaml.load(handle, Loader=_TemplateLoader)
+        if not isinstance(template, dict):
+            continue
+        for app in template.values():
+            if isinstance(app, dict):
+                stranded = sorted(key for key in app if key in INVERTER_DEF_KEYS)
+                if stranded:
+                    stranded_in_templates[os.path.basename(path)] = stranded
+    assert not stranded_in_templates, "templates with inverter definition settings at the top level instead of under 'inverter:': {}".format(stranded_in_templates)
 
     saved_args = my_predbat.args.copy()
     saved_log = my_predbat.log
