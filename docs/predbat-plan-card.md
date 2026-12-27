@@ -305,6 +305,8 @@ that shows the financial benefit of Predbat's optimisation separately from the o
 - 7-day, 30-day, 1-year and lifetime history views, with partial history clearly labelled
 - Visual editor, with a custom title, currency (automatic or a chosen ISO currency, falling back to GBP) and optional entity overrides
 
+![Predbat Savings Card](images/predbat-savings-card.jpg)
+
 It reads Predbat's own [cost saving sensors](output-data.md#cost-saving-data) (`predbat.savings_total_predbat`, `predbat.savings_total_pvbat`, `predbat.savings_total_actual`,
 `predbat.savings_yesterday_predbat` and `predbat.savings_yesterday_pvbat`), so it needs no extra helpers or template sensors, and it is read-only.
 If you run Predbat with a different `prefix`, set it (or the individual entities) in the card's settings.
