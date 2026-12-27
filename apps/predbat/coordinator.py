@@ -677,7 +677,8 @@ class Coordinator:
         every slot it takes over or clears, so a scan of live args would let such a slot come back on the next pass -
         and hands bindings.py the snapshot with the baseline's SUMMED_SETTINGS and LIMITED_SETTINGS in place of its own,
         since args_from_apps_yaml is taken before Predbat resolves re: patterns, and it holds {name} templates unexpanded,
-        which the baseline has expanded.
+        which the baseline has expanded. For the same reason a re: entry of any other per-inverter list is given as the
+        baseline resolved it, where it did.
 
         A failure is logged as a warning and the writes the pass had already made are undone, so args are as they
         were before it; the bindings stay as the last good pass left them. Every call ends with apply_hybrid(), even
@@ -902,6 +903,13 @@ class Coordinator:
         baseline = copy.deepcopy(self.args_baseline)
         apps_yaml = {key: value for key, value in snapshot.items() if key not in BASELINE_OVER_SNAPSHOT}
         apps_yaml.update({setting: baseline[setting] for setting in BASELINE_OVER_SNAPSHOT if setting in baseline})
+        # A per-inverter list's re: entry Predbat had resolved by the first pass is that entity: an inverter that joins
+        # later takes the snapshot's entry for its slot (bindings._discovered_value()). One that did not resolve stays a
+        # re: pattern in the snapshot, and that slot is left unset (bindings._unresolved_at_slot())
+        for setting in BINDING_SETTINGS - set(BASELINE_OVER_SNAPSHOT):
+            if isinstance(apps_yaml.get(setting), list) and isinstance(baseline.get(setting), list):
+                resolved = [slot_value(baseline[setting], index) for index in range(len(apps_yaml[setting]))]
+                apps_yaml[setting] = [found if _unresolved(entry) and found is not None else entry for entry, found in zip(apps_yaml[setting], resolved)]
         if "ge_cloud_serial" in apps_yaml:
             apps_yaml["ge_cloud_serial"] = self.ge_cloud_serial_baseline
 

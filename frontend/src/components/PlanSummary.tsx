@@ -353,9 +353,9 @@ function PlanSummary({ plan, mode = plan.mode, batterySoc, batteryStale, socBoun
           <span className="metric-label">{batteryStale ? 'Battery SOC (cached)' : 'Live battery SOC'}</span>
 
           <strong className={`metric-value battery-value ${getActionClass(currentActionType)}`}>
-            {isCharging && <FontAwesomeIcon icon={faBolt} className="battery-charging-icon" />}
+            {batteryPercent !== null && isCharging && <FontAwesomeIcon icon={faBolt} className="battery-charging-icon" />}
 
-            {isExporting && (
+            {batteryPercent !== null && isExporting && (
               <FontAwesomeLayers>
                 <FontAwesomeIcon icon={faBolt} />
                 <FontAwesomeIcon

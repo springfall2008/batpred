@@ -829,7 +829,7 @@ With more than one inverter, give every one of them an entry. Predbat adds the e
     - 1840
 ```
 
-When [discovery](discovery-catalogue.md#automatic-configuration) configures more than one inverter, do not give your whole site's limit as a single value. With GE Cloud, GivTCP, Growatt, Sigenergy, Teslemetry and the PredBat Hub it counts once for every inverter, so two inverters with `export_limit: 3680` are planned as 7360 W. With SolaX, Enphase, Deye, AlphaESS and Hanchu it applies to the first inverter only, and unless its integration reports a limit (see below), an inverter left without an entry counts as unlimited, so the total is too. Fox and Solis use the inverter's own export setting instead of your value, and so does Sunsynk when it reports one (otherwise it behaves like SolaX).
+When [discovery](discovery-catalogue.md#automatic-configuration) configures more than one inverter, do not give your whole site's limit as a single value. With Fox, GE Cloud, GivTCP, Growatt, Sigenergy, Solis, Teslemetry and the PredBat Hub it counts once for every inverter, so two inverters with `export_limit: 3680` are planned as 7360 W. With SolaX, Enphase, Deye, AlphaESS and Hanchu it applies to the first inverter only, and unless its integration reports a limit (see below), an inverter left without an entry counts as unlimited, so the total is too. Sunsynk uses the inverter's own export setting instead of your value when it reports one (otherwise it behaves like SolaX).
 
 When the limit is below the battery's export rate, the plan's explanation for an export slot shows both figures, for example "discharging at up to 10.00kW (grid export limited to 3.68kW)", so you can see that the grid export, not the battery, sets the pace.
 

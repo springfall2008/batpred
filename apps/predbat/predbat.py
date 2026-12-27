@@ -115,6 +115,7 @@ from utils import (
     secret_reference_yaml_loader,
     is_entity_id,
     mask_secret_args,
+    redact_log_line,
     malloc_trim,
     limit_malloc_arenas,
     MALLOC_ARENA_LIMIT,
@@ -616,6 +617,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Batter
         self.power_flow_updated_at = None
         self.car_charging_power = 0
         self.car_charging_power_configured = False
+        self.car_charging_power_negative_warned = set()
         self.io_adjusted = {}
         # Bird-in-hand credit for a confirmed dispatch run and whether one is in force (io_confirmed_credit_update)
         self.io_confirmed_credit = {}
@@ -623,7 +625,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Batter
         # One replan may take a same-cost plan once a run becomes boosted (should_replace_plan)
         self.io_confirmed_tiebreak = False
         # The next replan takes the new plan over the incumbent, set when a dispatch is cancelled (dynamic_load_car_check)
+        # or the supplier withdraws one the plan charges in (io_dispatch_withdrawn_update)
         self.plan_replace_forced = False
+        # Last cycle's dispatch minutes and the midnight they count from (io_dispatch_withdrawn_update)
+        self.io_dispatch_minutes_prev = None
         # Target % of the charge running when the planner started, kept by optimise_charge_limit (calculate_plan)
         self.charge_keep_target = None
         # Repeated Intelligent slot lists are logged briefly between full logs (rate_add_io_slots)
@@ -836,6 +841,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Batter
         self.rate_import_pre_saving = {}
         self.rate_export = {}
         self.rate_export_replicated = {}
+        # minute -> (low, high) price range from the rate sources, on the minutes it still applies to (rate_band.py)
+        self.rate_import_band = {}
+        self.rate_export_band = {}
         self.rate_export_saving_minutes = set()
         self.rate_export_pre_saving = {}
         self.rate_slots = []
@@ -2213,8 +2221,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Batter
             if required and name not in self.args:
                 self.log("Warn: Validation of apps.yaml found missing configuration item '{}'".format(name))
 
-            # Check type
-            if name in self.args:
+            # Check type. A blank optional setting ("kraken_mpan:") is a YAML null, and counts as not set
+            if name in self.args and (required or self.args[name] is not None):
                 value = self.get_arg(name, indirect=False)
                 expected_types = expected_type.split("|")
                 allowed = spec.get("allowed", None)
@@ -2307,6 +2315,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Batter
                             if required_entries is not None and len(value) > required_entries:
                                 value = value[:required_entries]
                             for item in value:
+                                # A serial number made only of digits is a number unless it is quoted
+                                if "integer_list" in expected_types and self.validate_is_int(item):
+                                    continue
+
                                 if not isinstance(item, str):
                                     self.log("Warn: Validation of apps.yaml found configuration item '{}' element {} is not a string".format(name, item))
                                     self.arg_errors[name] = "Invalid type, expected string item {}".format(item)
@@ -2319,7 +2331,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Batter
                                     errors += 1
                                     break
 
-                                if allowed and item not in allowed:
+                                # Blank text is not a choice but "not set", as the settings that list their choices read it
+                                choice = item.lower() if spec.get("ignore_case", False) else item
+                                if allowed and choice and choice not in allowed:
                                     self.log("Warn: Validation of apps.yaml found configuration item '{}' value {} is not in allowed list {}".format(name, item, allowed))
                                     self.arg_errors[name] = "Invalid value {}, expected one of {}".format(item, allowed)
                                     errors += 1
@@ -2523,6 +2537,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Batter
                     self.log("Warn: Validation of apps.yaml found configuration item '{}' is not of type '{}' value was {}".format(name, expected_type, value))
                     self.arg_errors[name] = "Invalid type, expected {}".format(expected_type)
                     errors += 1
+        # A message quotes the value it is about, which can hold a credential another setting is named by.
+        # Redacted here as the web pages, metrics, debug file and AI tools all show it
+        self.arg_errors = {name: redact_log_line(message, self._log_secret_pattern()) for name, message in self.arg_errors.items()}
+
         if errors:
             self.log("Error: Validation of apps.yaml found {} configuration errors".format(errors))
         else:

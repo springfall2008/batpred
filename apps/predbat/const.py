@@ -218,6 +218,9 @@ PREDBAT_MAX_CARS = 8  # Matches PK_MAX_CARS in prediction_kernel.cpp and the car
 # on/off counts as charging from this power: above a charger's standby draw (a GivEnergy charger has read 270W while
 # suspended), below the smallest charge (about 1.4kW at 6A)
 CAR_CHARGING_NOW_POWER_W = 500
+# A car_charging_power reading at or below minus this many W is taken as a sensor using the wrong sign
+# (negative while charging) and warned about; the 10 W is the same noise floor the power flow diagrams use (#6587)
+CAR_CHARGING_POWER_NEGATIVE_W = 10
 # Default state words that mean a car is planned to charge / is charging (car_charging_planned_response / car_charging_now_response)
 CAR_CHARGING_PLANNED_RESPONSE = ["yes", "on", "enable", "true"]
 CAR_CHARGING_NOW_RESPONSE = ["yes", "on", "enable", "true", "charging"]
@@ -275,6 +278,14 @@ EXPORT_LIMIT_IDLE = 100.0  # Export window disabled entirely
 EXPORT_MODE_TARGET = 0  # Force export down to a target SoC percentage, optionally at reduced power
 EXPORT_MODE_FREEZE = 1  # Hold SoC, export only genuine PV surplus
 EXPORT_MODE_IDLE = 2  # Window disabled entirely
+
+# Export status - which kind of export is actually running right now, published as the export_status
+# attribute of the exporting binary sensor. These describe what the inverters were told to do this
+# cycle (which the planner's window mode above does not, as an export window can be held or
+# disabled), and are what the UI reads to tell the two apart at a glance (#5125).
+EXPORT_STATUS_NONE = "none"  # Not exporting
+EXPORT_STATUS_TARGET = "target"  # Active export - discharging stored capacity to the grid
+EXPORT_STATUS_FREEZE = "freeze"  # Freeze export - exporting PV surplus only, stored capacity held
 
 # Full export power - the power level a target window exports at unless the planner has chosen a
 # reduced rate. 1.0 = the inverter's configured maximum export rate.

@@ -82,7 +82,7 @@ export default function InternalsPage() {
           <h1>Internals</h1>
           <p>Inspect Predbat's live object hierarchy and worker threads.</p>
         </div>
-        <button type="button" onClick={() => { loadObject(path); loadThreads() }}>
+        <button type="button" className="button" onClick={() => { loadObject(path); loadThreads() }}>
           <FontAwesomeIcon icon={faRotate} /> Refresh
         </button>
       </header>
@@ -98,7 +98,7 @@ export default function InternalsPage() {
                 <span>{thread.name}</span>
                 <small>ID {thread.id} · {thread.alive === false ? 'Dead' : 'Alive'}{thread.daemon ? ' · Daemon' : ''} · {thread.stack.length} frames</small>
               </summary>
-              <div className="internals-stack">
+              <div className="internals-stack" tabIndex={0} role="region" aria-label="Stack trace">
                 {thread.stack.map((frame, index) => (
                   <div key={`${frame.file}:${frame.line}:${index}`}>
                     <span>#{index}</span><strong>{frame.file}:{frame.line}</strong><em>{frame.name}()</em>
@@ -122,7 +122,7 @@ export default function InternalsPage() {
           <div><h2>Object hierarchy</h2><p>{members.length} members at this level</p></div>
           <div className="internals-object-actions">
             <input type="search" name="search" autoComplete="off" value={search} placeholder="Filter members…" aria-label="Filter object members" onChange={(event) => setSearch(event.target.value)} />
-            <a href={`../api/internals/download?path=${encodeURIComponent(path)}`}><FontAwesomeIcon icon={faDownload} /> YAML</a>
+            <a className="button" href={`../api/internals/download?path=${encodeURIComponent(path)}`}><FontAwesomeIcon icon={faDownload} /> YAML</a>
           </div>
         </header>
 

@@ -39,6 +39,10 @@ cost and payback, the plan viewer and the caveats; Compare holds the run-compari
 table described below. Each is a real URL you can bookmark, so the browser's back button
 and a saved link both behave.
 
+The modern interface has the same three parts as tabs of one page, without the arrows. The
+address changes with the tab and the run you are looking at, so links and the back button
+still work. Going to **Results** and back keeps what you have typed into the form.
+
 ### The form
 
 The form prefills from your live Predbat setup wherever it can: location, solar arrays,
@@ -116,10 +120,12 @@ validates, stores it and starts a run.
 ### Running
 
 A run takes roughly one to three minutes with the default two samples per month, or two
-to six minutes with a car configured (each sampled day is planned twice — with and
-without a charging session — to work out how often the car overflows the cheap window). With
+to six minutes with a car configured (each sampled day is planned both with and
+without a charging session, to work out how often the car overflows the cheap window). With
 **Fast mode** on (see below) those fall to roughly 30 to 90 seconds, or one to two and a
-half minutes with a car.
+half minutes with a car. On a tariff with cheap and expensive periods allow up to twice as
+long, as most days are planned more than once to [settle the battery's starting
+charge](#how-it-works).
 Once started it shows a progress bar with the current step and elapsed time, and it keeps
 running on the server if you navigate away or close the tab — come back to the WhatIf tab
 later and the same run is still there, or already finished. The progress area appears on
@@ -147,7 +153,7 @@ all still happen.
 
 It exists for comparing systems: try 5 kWh against 10 kWh, or one tariff against another,
 without waiting three minutes for each answer. Measured against a full run of the same
-system, the annual savings came out within 0.5% and the payback within 0.2%.
+system, the annual savings came out within 1%.
 
 Individual months are rougher — typically within about 10%, worse in the tails — so the
 month table and the chart both mark every estimated month. If you want to read one
@@ -368,8 +374,15 @@ days are instead spread evenly across the calendar.
 
 Each sampled day gets a 48-hour plan starting at midnight, but only the first 24 hours
 are billed — the second day exists so the optimiser does not artificially drain the
-battery at the horizon. Whatever charge is left at the end is valued, so a scenario
-cannot look cheap by finishing empty.
+battery at the horizon.
+
+One sampled day stands for a couple of weeks like it, so the battery starts it with the charge
+such a day would leave behind. To find that level, the tool repeats the day from its own
+finishing charge until the two match, for both the timer-charged battery and Predbat. The
+charge is then neither free nor wasted: with unpaid export, for example, a month can cost
+nothing but can never pay you. If a day has not settled after five plans, which can happen
+when two levels are almost equally good, the small difference left over is valued at what
+it would cost to replace.
 
 Predbat plans against the **archived weather forecast** for that date and is costed
 against **ERA5 actuals**. This matters: costing against the same series it planned from
@@ -397,7 +410,7 @@ directly:
   energy is split across as many sessions as needed to bring each under six hours, up to
   a maximum of one a day.
 
-Each sampled day is then planned **twice** — once carrying a full session, once with no
+Each sampled day is then worked out **twice** — once carrying a full session, once with no
 car — and the two results are blended by how often charging actually happens that week.
 Blending each sampled day, rather than setting aside separate "car" and "no car" sample
 days, keeps the irradiance stratification intact instead of tying charging state to how
@@ -462,10 +475,12 @@ single set of scenarios; `annual_cli.py`'s table renders both shapes. See
 [`docs/annual/export-compare.yaml`](annual/export-compare.yaml) for a complete, runnable
 example config, including the equivalent flag-only invocation in its header comment.
 
-A run takes roughly one to three minutes with the default two samples per month: 24 plan
-calculations (12 months × 2 samples) plus the weather, tariff and (if configured)
-Octopus consumption downloads, which are cached between runs in `--work-dir`. With
-`--fast` it is 8 plan calculations instead of 24, so roughly 30 to 90 seconds. `--months`
+A run takes roughly one to three minutes with the default two samples per month: 24 sampled
+days (12 months × 2 samples) plus the weather, tariff and (if configured)
+Octopus consumption downloads, which are cached between runs in `--work-dir`. A day is planned
+once on a flat rate, and usually twice on a tariff with cheap and expensive periods, which can
+double the time. With `--fast` it is 8 sampled days instead of 24, so roughly 30 to 90 seconds
+on a flat rate. `--months`
 scales this down roughly in proportion to how many months it names, and `--export-compare`
 multiplies it by three tariffs (at 5 samples a month rather than the default two).
 

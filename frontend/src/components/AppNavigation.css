@@ -168,6 +168,22 @@
   min-width: 2.1rem;
 }
 
+.navigation-config-warning {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-warning-text);
+  font-size: 0.85rem;
+}
+
+.mobile-app-header .navigation-config-warning {
+  width: 44px;
+  height: 44px;
+  margin-left: auto;
+  font-size: 1.1rem;
+}
+
 /* ------------------------------------------------------------
  * Desktop collapse button
  * ------------------------------------------------------------ */

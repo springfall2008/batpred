@@ -132,6 +132,7 @@ If you listed other loads in **car_charging_energy** before, [check whether you 
 to multiply the **car_charging_energy** sensor data by if required (e.g. set to 0.001 to convert Wh to kWh). Default 1.0, i.e. no scaling.
 
 - **car_charging_power** - Set in `apps.yaml` to point to an entity giving the **live charging power** of your car charger (in Watts, or any unit Predbat can convert such as kW).
+It must read **positive while the car is charging** (see **car_charging_power_invert** below if yours reads negative).
 This has been pre-defined as a regular expression that should auto-detect the appropriate Wallbox and Zappi car charger sensors, or edit as necessary in `apps.yaml` for your charger sensor.<BR>
 Unlike **car_charging_energy** this is display only - it has no effect at all on the Predbat plan. When it is set:
 
@@ -150,6 +151,19 @@ Like car_charging_energy it can be a list of sensors, one per line per car charg
 ```
 
 If you have multiple cars sharing one charger, then only include a single entry for the charger.
+
+Car charging power should be positive while the car is charging. If your sensor is the other way around (negative while charging, the sign some integrations use for a house battery) then set **car_charging_power_invert** to `true`.
+With more than one charger, give it as a list with one entry per **car_charging_power** sensor, in the same order.
+A reading that is still negative is treated as zero and Predbat logs a warning.
+
+e.g:
+
+```yaml
+  car_charging_power: sensor.evc_power_w
+  car_charging_power_invert: true
+```
+
+**car_charging_power_invert** does not apply to **car_charging_now**: when that points at a power sensor, a negative reading there counts as not charging, so point it at a sensor that reads positive while charging.
 
 If your car charger has no live power sensor, leave **car_charging_power** commented out in `apps.yaml`; the power flow diagram then shows the same four items it always has, and no **predbat.car_charging_power** sensor is published.<BR>
 If you use one of the supported charger integrations (Ohme, myenergi Zappi, Wallbox, Hypervolt, GivEnergy EV charger, AlphaESS EV charger or the Predbat gateway with `gateway_evc_automatic`) then this is configured automatically and you do not need an `apps.yaml` entry of your own.
@@ -647,6 +661,8 @@ This applies whether the dispatches come from the Octopus Energy integration or 
 
 - When a dispatch is withdrawn, the Octopus Energy integration's import rate sensor can keep showing its cheap rate for a while. Predbat puts those minutes back to your normal rate once no dispatch covers them, as long as it saw a dispatch covering them before.
 Nothing is changed while a car is charging, as Octopus briefly lists no dispatches while it re-plans a running charge. With **switch.predbat_octopus_intelligent_dynamic** Off the half hour in progress is left alone too, as the car may have charged in it before the dispatch was withdrawn.
+- When Octopus shortens or withdraws a dispatch that the plan charges the home battery in, the next plan replaces it outright rather than having to beat it by **input_number.predbat_metric_min_improvement_plan**.
+Otherwise the old plan could be kept for holding more in the battery, and go on charging it at your normal rate through the minutes the dispatch gave up.
 
 - Let the Octopus app control when your car charges.
 

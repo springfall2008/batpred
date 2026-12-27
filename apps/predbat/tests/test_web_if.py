@@ -246,6 +246,7 @@ def run_test_web_if(my_predbat):
             ("POST", "/inverter_refresh"),
             ("GET", "/api/state"),
             ("GET", "/api/ping"),
+            ("GET", "/api/apps"),
             ("GET", "/api/apps_schema"),
             ("GET", "/api/apps_yaml"),
             ("POST", "/api/apps_yaml"),
