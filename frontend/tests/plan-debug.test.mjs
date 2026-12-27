@@ -894,6 +894,55 @@ test('Fit to width zooms the table into its scroll box, correcting text that shr
   assert.equal(fitTableToWidth(narrow.scroll, narrow.table), 1, 'a table that already fits is never enlarged')
 })
 
+test('two fingers enlarge a fitted plan, and a refresh keeps it enlarged until they pinch back in (#7044)', () => {
+  const visualViewport = { scale: 1 }
+  const { pinchToZoom } = loadTs(planUtilityPath, { window: { visualViewport, scrollBy() {} } })
+  const classes = new Set()
+  const listeners = {}
+  // A table 800px wide in a 400px box, so it is fitted at 0.5
+  const table = { style: { zoom: '', setProperty() {} }, get offsetWidth() { return 800 * Number(this.style.zoom) }, getBoundingClientRect: () => ({ left: 0, top: 0 }) }
+  const scroll = {
+    clientWidth: 400, scrollWidth: 400, scrollLeft: 0, scrollTop: 0, scrollBy() {}, scrollIntoView() {},
+    classList: { contains: name => classes.has(name), toggle: (name, on) => (on ? classes.add(name) : classes.delete(name), on) },
+    addEventListener: (type, listener) => { listeners[type] = listener },
+    removeEventListener: type => { delete listeners[type] },
+  }
+  const pinch = { current: 1 }
+  const { fit, stop } = pinchToZoom(scroll, table, pinch)
+  let prevented = 0
+  const touch = (type, ...xs) => listeners[type]({ touches: xs.map(clientX => ({ clientX, clientY: 0 })), cancelable: true, preventDefault() { prevented++ } })
+  const zoom = () => Number(table.style.zoom)
+  fit()
+  assert.equal(zoom(), 0.5)
+
+  touch('touchstart', 100)
+  touch('touchmove', 150)
+  assert.equal(prevented, 0, 'one finger still scrolls')
+  assert.equal(zoom(), 0.5)
+
+  touch('touchstart', 100, 200)
+  touch('touchmove', 50, 250)
+  assert.equal(zoom(), 1)
+  assert.equal(prevented, 1, 'the browser does not zoom or scroll as well')
+  assert.ok(classes.has('is-wide'), 'an enlarged table can be scrolled sideways')
+  fit()
+  assert.equal(zoom(), 1, 'a refreshed plan stays enlarged')
+  touch('touchmove', 0, 1000)
+  assert.equal(zoom(), 2, 'there is a largest size')
+
+  touch('touchstart', 0, 400)
+  touch('touchmove', 100, 110)
+  assert.equal(zoom(), 0.5, 'never smaller than fitted')
+  assert.ok(!classes.has('is-wide'))
+
+  visualViewport.scale = 2
+  touch('touchstart', 100, 200)
+  touch('touchmove', 50, 250)
+  assert.equal(zoom(), 0.5, 'a page the browser has zoomed itself is left to the browser')
+  stop()
+  assert.deepEqual(Object.keys(listeners), [])
+})
+
 test('a predicted rate tells keyboard and screen-reader users, as its icon cannot take focus', () => {
   const html = renderPlanTable(false, { ...plan, rows: [{ ...row, import_rate_adjust_type: 'future' }] })
   const button = html.match(/<button[^>]*aria-label="import rate [^"]*, predicted rate"[^>]*>/)

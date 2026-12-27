@@ -47,7 +47,7 @@ import {
   getSocColour,
   pastSlotClickOpensExplanation,
   debugSnapshotAt,
-  fitTableToWidth,
+  pinchToZoom,
   pickBatchSlot,
   scenarioText,
   slotStarts,
@@ -1470,6 +1470,7 @@ export default function PlanTable({
   const fitToWidth = smallScreen && phoneLayout === 'fit'
   const compact = smallScreen && phoneLayout === 'compact'
   const scrollRef = useRef<HTMLDivElement>(null)
+  const pinchRef = useRef(1)
 
   // Columns in table order, so Compact can hide the rest; the totals row's first cell spans Time to Export
   const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : []), ...(showSnapshots ? ['snapshot'] : [])]
@@ -1491,7 +1492,7 @@ export default function PlanTable({
       table.style.removeProperty('--plan-fit-zoom')
       return
     }
-    const fit = () => fitTableToWidth(scroll, table)
+    const { fit, stop } = pinchToZoom(scroll, table, pinchRef)
     fit()
     let active = true
     // A theme font that loads after the first fit changes the table's width
@@ -1501,6 +1502,7 @@ export default function PlanTable({
     return () => {
       active = false
       observer.disconnect()
+      stop()
     }
     // Refit on every plan or override refresh: new values and override badges can widen the table without changing the row count. So can the batch select ticks.
   }, [fitToWidth, columnCount, plan.rows, overrides, batching])
@@ -1528,8 +1530,9 @@ export default function PlanTable({
   useLayoutEffect(() => {
     const scroll = scrollRef.current
     const table = tableRef.current
-    if (!scroll || !table) return
-    const check = () => scroll.classList.toggle('is-wide', !fitToWidth && table.offsetWidth > scroll.offsetWidth)
+    // Fit to width sets the box itself, when a pinch enlarges the table
+    if (!scroll || !table || fitToWidth) return
+    const check = () => scroll.classList.toggle('is-wide', table.offsetWidth > scroll.offsetWidth)
     check()
     const observer = new ResizeObserver(check)
     observer.observe(scroll)

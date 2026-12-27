@@ -45,6 +45,8 @@
 .plan-table-scroll.is-wide {
   max-height: calc(var(--page-height) - 5rem);
   overflow: auto;
+  /* Clear of the top bar when a pinch brings the box into view */
+  scroll-margin-top: calc(100dvh - var(--page-height));
 }
 
 .plan-table {
