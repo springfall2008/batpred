@@ -18,7 +18,7 @@ export default function OverviewOptions({ hasCar, hasHeatPump }: { hasCar?: bool
       <h2>Overview</h2>
       <p>Choose what the Overview page shows. These switches apply straight away, on this device only. Custom house images below are saved with Predbat and shared by every browser.</p>
       <OptionSwitch label="Weather effects" description="Rain, snow, fog and storm effects over the house." checked={weatherEffects.enabled} onChange={weatherEffects.set} />
-      <OptionSwitch label="Detailed weather forecast" description="Turns the Solar card into Solar & Weather, with an hourly forecast." checked={detailedWeather.enabled} onChange={detailedWeather.set} />
+      <OptionSwitch label="Detailed weather forecast" description="Turns the Solar card into Solar & Weather, with an hourly forecast, and adds the weather to the Solar Forecast page." checked={detailedWeather.enabled} onChange={detailedWeather.set} />
       <div className="theme-switch-nested">
         <OptionSwitch label="Daily forecast" description="Show the next four days under the hourly forecast." checked={dailyForecast.enabled} disabled={!detailedWeather.enabled} onChange={dailyForecast.set} />
       </div>

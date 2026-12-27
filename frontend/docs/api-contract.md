@@ -44,7 +44,7 @@ when changing this behaviour.
 | --- | --- |
 | `GET ./api/status` | Predbat status, calculation state and update state. |
 | `GET ./api/power_flow` | Live power-flow and overview data. |
-| `GET ./api/solar_forecast` | The Dashboard's Solar Forecast card. |
+| `GET ./api/solar_forecast` | The Dashboard's Solar Forecast card and the Solar Forecast page. |
 | `GET ./api/chart_data?chart=<name>` | Chart series. |
 | `GET/POST ./api/config` | User-facing configuration page. |
 | `GET/POST ./api/apps_yaml` | Raw `apps.yaml` editor. |

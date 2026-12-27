@@ -73,7 +73,7 @@ export default defineConfig({
         codeSplitting: {
           groups: [{
             name: 'pages',
-            test: /\/src\/pages\/(?:Docs|Log|Components|Internals|Config|Compare|Annual|Chat|Apps|Entities|Discovery|Cards)Page\.tsx$/,
+            test: /\/src\/pages\/(?:Docs|Log|Components|Internals|Config|Compare|Annual|Chat|Apps|Entities|Discovery|Cards|Solar)Page\.tsx$/,
           }],
         },
       },

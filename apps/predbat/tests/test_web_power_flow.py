@@ -353,7 +353,7 @@ def run_weather_forecast_api_tests(my_predbat, web_interface):
         calls.append((service, kwargs))
         if kwargs.get("entity_id") != "weather.card_test":
             return None
-        hourly = [{"datetime": f"2026-12-16T{hour:02d}:00:00+00:00", "condition": "rainy", "temperature": 8 + hour, "precipitation": 1.6, "precipitation_probability": 70, "humidity": 90} for hour in range(30)]
+        hourly = [{"datetime": f"2026-12-{16 + hour // 24}T{hour % 24:02d}:00:00+00:00", "condition": "rainy", "temperature": 8 + hour, "precipitation": 1.6, "precipitation_probability": 70, "humidity": 90} for hour in range(200)]
         daily = [{"datetime": f"2026-12-{16 + day}T00:00:00+00:00", "condition": "cloudy", "temperature": 10, "templow": 4, "wind_speed": 20} for day in range(10)]
         return {kwargs["entity_id"]: {"forecast": hourly if kwargs.get("type") == "hourly" else daily}}
 
@@ -365,8 +365,8 @@ def run_weather_forecast_api_tests(my_predbat, web_interface):
         web_interface.weather_forecast_cache = None
 
         data = json.loads(asyncio.run(web_interface.html_api_weather_forecast(None)).text)
-        if len(data.get("hourly", [])) != 24 or len(data.get("daily", [])) != 7:
-            print(f"  ERROR: forecast should keep 24 hours and 7 days, got {len(data.get('hourly', []))} and {len(data.get('daily', []))}")
+        if len(data.get("hourly", [])) != 168 or len(data.get("daily", [])) != 7:
+            print(f"  ERROR: forecast should keep 7 days of hours and 7 days, got {len(data.get('hourly', []))} and {len(data.get('daily', []))}")
             failed += 1
         if data.get("hourly", [{}])[0] != {"datetime": "2026-12-16T00:00:00+00:00", "condition": "rainy", "temperature": 8, "templow": None, "precipitation": 1.6, "precipitation_probability": 70}:
             print(f"  ERROR: hourly item not trimmed to the card's fields: {data.get('hourly', [{}])[0]!r}")

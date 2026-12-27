@@ -220,6 +220,11 @@ export function getOverviewForecast(forecast: WeatherForecast, now: Date = new D
   return { hours, days, today: firstToday >= 0 ? forecast.daily[firstToday] : null }
 }
 
+/** A forecast temperature as a whole number of degrees. */
+export function formatForecastTemperature(value: number | null | undefined): string {
+  return value === null || value === undefined ? '–' : `${Math.round(value)}°`
+}
+
 /** Use the configured display name or the car's one-based position (entities count from 0, so Car 1 is car 0). */
 export function formatCarName(name: string | null | undefined, index: number): string {
   return name?.trim() || `Car ${index + 1}`

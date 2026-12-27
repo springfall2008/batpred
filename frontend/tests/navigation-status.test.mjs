@@ -94,7 +94,7 @@ test('old plans and failed plan refreshes are explicitly cached', () => {
 test('default page options come from the internal navigation links', () => {
   const options = loaded.defaultPageOptions
   const values = options.map(option => option.value)
-  for (const page of ['dash', 'plan', 'overview', 'charts', 'entity', 'cards', 'config', 'theme']) assert.ok(values.includes(page), page)
+  for (const page of ['dash', 'plan', 'overview', 'charts', 'solar', 'entity', 'cards', 'config', 'theme']) assert.ok(values.includes(page), page)
   assert.equal(options.find(option => option.value === 'theme').label, 'Theme & UI')
   assert.ok(!values.includes('chat'), 'chat may be hidden from the menu, so it is never a start page')
   assert.equal(new Set(values).size, values.length)

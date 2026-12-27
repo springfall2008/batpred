@@ -3724,10 +3724,10 @@ chart.render();
 
     def fetch_weather_forecast(self, entity_id):
         """
-        Fetch the hourly and daily forecasts for the Overview Solar & Weather card, keeping only the fields it shows.
+        Fetch the hourly and daily forecasts for the Overview Solar & Weather card and the Solar Forecast page, keeping only the fields they show.
         """
         forecast = {}
-        for kind, limit in (("hourly", 24), ("daily", 7)):
+        for kind, limit in (("hourly", 7 * 24), ("daily", 7)):
             result = self.call_service_wrapper("weather/get_forecasts", type=kind, entity_id=entity_id, return_response=True)
             items = result.get(entity_id, {}).get("forecast", []) if isinstance(result, dict) else []
             forecast[kind] = [{field: item.get(field) for field in WEATHER_FORECAST_FIELDS} for item in items[:limit] if isinstance(item, dict)]
@@ -3735,7 +3735,7 @@ chart.render();
 
     async def html_api_weather_forecast(self, request):
         """
-        JSON API - hourly and daily forecast for the Overview Solar & Weather card, cached so wall displays don't poll Home Assistant
+        JSON API - hourly and daily forecast for the Overview Solar & Weather card and the Solar Forecast page, cached so wall displays don't poll Home Assistant
         """
         entity_id = self.overview_weather_entity()
         now = datetime.now(timezone.utc).timestamp()
@@ -3753,7 +3753,7 @@ chart.render();
 
     def get_solar_forecast_data(self):
         """
-        The published solar forecast by day for the Dashboard card, from today onwards, with today's forecast split at the present time.
+        The published solar forecast by day for the modern interface, from today onwards, with today's forecast split at the present time.
         """
         estimates = {"total": "pv_estimate", "total10": "pv_estimate10", "total90": "pv_estimate90", "totalCL": "pv_estimateCL"}
         now = self.now_utc_exact
@@ -3788,7 +3788,7 @@ chart.render();
 
     async def html_api_solar_forecast(self, request):
         """
-        JSON API - the solar forecast for the Dashboard's Solar forecast card
+        JSON API - the solar forecast for the Dashboard's Solar Forecast card and the Solar Forecast page
         """
         return web.json_response(self.get_solar_forecast_data())
 
@@ -4457,7 +4457,7 @@ chart.render();
         app.router.add_delete("/api/house/image/{variant}", self.house_page.delete_image)
         app.router.add_get("/ui", self.html_modern_ui_redirect)
         app.router.add_get("/ui/", self.html_modern_ui)
-        for page in ("dash", "plan", "overview", "charts", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme", "kraken_key"):
+        for page in ("dash", "plan", "overview", "charts", "solar", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme", "kraken_key"):
             app.router.add_get("/ui/" + page, self.html_modern_ui)
         # Plugin pages: a flat /ui/plugin?id=<page_id> keeps relative asset and API URLs one level under /ui/
         app.router.add_get("/ui/plugin", self.html_modern_ui)
