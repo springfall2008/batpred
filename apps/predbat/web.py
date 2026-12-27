@@ -3810,6 +3810,33 @@ chart.render();
             result.append({"start": start.isoformat(), "forecast": forecast, "generated": power})
         return result
 
+    def split_solar_today(self, today, tomorrow, estimates, estimate, now):
+        """
+        Add to today's forecast what was expected by now, the power now, and the hours with sun. tomorrow is a list with the next day, if there is one.
+        """
+        slots = today["slots"]
+        starts = [str2time(slot["period_start"]) for slot in slots]
+        # Worked out here rather than read from the entity's remaining attributes, which are only refreshed every plan interval
+        period = min([(later - start).total_seconds() for start, later in zip(starts, starts[1:])], default=30 * 60)
+
+        # A forecast first fetched part-way through the day lacks the morning, or has zeros for it, so its sun comes up well after tomorrow's
+        def sunrise(day):
+            """The local minute of the day of its first slot with sun, or midnight at its end without one."""
+            first = next((str2time(slot["period_start"]).astimezone(self.local_tz) for slot in day["slots"] if slot[estimate] > 0), None)
+            return first.hour * 60 + first.minute if first else 24 * 60
+
+        from_dawn = not tomorrow or sunrise(today) <= sunrise(tomorrow[0]) + 60
+        if from_dawn:
+            # As a share of the day's total, since the rounded slots don't quite add up to it
+            elapsed = [min(max((now - start).total_seconds(), 0), period) for start in starts]
+            today["so_far"] = {}
+            for total, key in estimates.items():
+                passed = sum(slot[key] * seconds / period for slot, seconds in zip(slots, elapsed))
+                today["so_far"][total] = dp2((today[total] or 0) * passed / (sum(slot[key] for slot in slots) or 1))
+        current = next((slot for slot, start in zip(slots, starts) if 0 <= (now - start).total_seconds() < period), None)
+        today["now"] = {total: current[key] if current else 0 for total, key in estimates.items()}
+        today["hours"] = self.get_solar_hours(slots, starts, estimate, from_dawn)
+
     def get_solar_forecast_data(self):
         """
         The published solar forecast by day for the modern interface, from today onwards, with today's forecast split at the present time.
@@ -3824,30 +3851,15 @@ chart.render();
             slots = attributes.get("detailedForecast")
             if not slots:
                 continue
-            starts = [str2time(slot["period_start"]) for slot in slots]
             # Dated by its own slots, as just after midnight the entities still hold the days they were published for
-            date = starts[0].astimezone(self.local_tz).date()
+            date = str2time(slots[0]["period_start"]).astimezone(self.local_tz).date()
             offset = (date - now.date()).days
             if offset < 0:
                 continue
             day = {"entity_id": entity_id, "offset": offset, "date": date.isoformat(), "slots": slots, **{total: attributes.get(total) for total in estimates}}
-            if offset == 0:
-                # Worked out here rather than read from the entity's remaining attributes, which are only refreshed every plan interval
-                period = min([(later - start).total_seconds() for start, later in zip(starts, starts[1:])], default=30 * 60)
-                elapsed = [min(max((now - start).total_seconds(), 0), period) for start in starts]
-                estimate = "pv_estimateCL" if calibrated else "pv_estimate"
-                # A source can list only the periods still to come, or start at sunrise, so what tells them apart is starting with real power
-                from_dawn = slots[0][estimate] <= max(slot[estimate] for slot in slots) / 10
-                if from_dawn:
-                    # As a share of the day's total, since the rounded slots don't quite add up to it
-                    day["so_far"] = {}
-                    for total, key in estimates.items():
-                        passed = sum(slot[key] * seconds / period for slot, seconds in zip(slots, elapsed))
-                        day["so_far"][total] = dp2((day[total] or 0) * passed / (sum(slot[key] for slot in slots) or 1))
-                current = next((slot for slot, start in zip(slots, starts) if 0 <= (now - start).total_seconds() < period), None)
-                day["now"] = {total: current[key] if current else 0 for total, key in estimates.items()}
-                day["hours"] = self.get_solar_hours(slots, starts, estimate, from_dawn)
             days.append(day)
+        if days and days[0]["offset"] == 0:
+            self.split_solar_today(days[0], days[1:2], estimates, "pv_estimateCL" if calibrated else "pv_estimate", now)
         return {
             "calibrated": calibrated,
             # Without a generation sensor today's total stays at 0, which would read as a failed array

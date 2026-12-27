@@ -508,13 +508,20 @@ def run_solar_forecast_api_tests(my_predbat, web_interface):
         # A forecast that starts part-way through the day can't say what was expected before then, and its first hour isn't the day's
         attributes = my_predbat.dashboard_values[names[0]]["attributes"]
         whole = attributes["detailedForecast"]
-        attributes["detailedForecast"] = whole[2:]
+        next_day = my_predbat.dashboard_values[names[1]]["attributes"]
+        later = next_day["detailedForecast"]
+        next_day["detailedForecast"] = [slot(1, 9, 0, 1), slot(1, 9, 30, 1)] + later
         my_predbat.pv_today = {minute: value - 0.2 if minute >= 765 else value for minute, value in full.items()}
-        day = fetch(midnight + timedelta(hours=12, minutes=45))["days"][0]
-        failed += check("expected without the morning's forecast", ("so_far" in day, day["now"]["totalCL"]), (False, 4))
-        failed += check("first hour without the morning's forecast", day["hours"][0]["generated"], 2.0)
-        # One that starts at sunrise misses nothing
-        attributes["detailedForecast"] = whole[1:]
+        for name, slots in (("missing", whole[2:]), ("zero", whole)):
+            attributes["detailedForecast"] = slots
+            day = fetch(midnight + timedelta(hours=12, minutes=45))["days"][0]
+            failed += check(f"expected with the morning's forecast {name}", ("so_far" in day, day["now"]["totalCL"]), (False, 4))
+            failed += check(f"first hour with the morning's forecast {name}", day["hours"][0]["generated"], 2.0)
+        attributes["detailedForecast"] = whole[:2]
+        failed += check("expected when first fetched after dark", "so_far" in fetch(midnight + timedelta(hours=22))["days"][0], False)
+        # One whose sun is up at the same time as the next day's misses nothing, though it lists no slots before then
+        next_day["detailedForecast"] = later
+        attributes["detailedForecast"] = whole[2:]
         failed += check("expected from sunrise", fetch(midnight + timedelta(hours=12, minutes=45))["days"][0]["so_far"]["totalCL"], 2.0)
         attributes["detailedForecast"] = whole
         my_predbat.pv_today = full
