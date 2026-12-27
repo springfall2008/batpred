@@ -98,3 +98,41 @@ test('forced colours mark what is selected, and a dialog keeps scrolling to itse
   assert.match(forced, /Highlight/)
   assert.match(read('components/Modal.css'), /::backdrop \{[^}]*overscroll-behavior: contain/)
 })
+
+test('text on the filled plan cells is readable in every built-in theme, on plain and striped rows', () => {
+  const read = path => fs.readFileSync(new URL(path, import.meta.url), 'utf8')
+  const css = read('../src/components/PlanTable.css')
+  const hex = value => value.match(/[a-f0-9]{2}/gi).map(pair => parseInt(pair, 16) / 255)
+  const mix = (top, share, under) => top.map((value, index) => value * share + under[index] * (1 - share))
+  const strength = pattern => Number(css.match(pattern)[1]) / 100
+  const lightShare = strength(/var\(--plan-cell-strength, (\d+)%\)/)
+  const retroLightShare = strength(/\[data-preset='retro'\]\[data-theme='light'\] \.plan-table\.is-cell-colours[^}]*--plan-cell-strength: (\d+)%/)
+  const darkShare = strength(/^:root\[data-theme='dark'\] \.plan-table\.is-cell-colours[^}]*--plan-cell-strength: (\d+)%/m)
+  const [, darkRed, darkRedStrength] = read('../src/components/PlanTable.tsx').match(/colour === '(#\w{6})' && \{ '--plan-cell-strength': '(\d+)%'/)
+  const planColours = [...new Set(read('../../apps/predbat/output.py').match(/"#[0-9A-Fa-f]{6}"/g).map(value => value.slice(1, -1)))].filter(value => value !== '#FFFFFF')
+  assert.ok(planColours.includes(darkRed))
+
+  const [normalTokens, retroTokens] = theme.split(":root[data-preset='retro'] {")
+  const batteryColours = (tokens, mode) => ['low', 'medium', 'high'].map(level => tokens.match(new RegExp(`--default-${mode}-battery-${level}: (#[a-f0-9]{6})`))[1])
+  const themeText = tokens => hex(tokens.match(/--default-light-text: (#[a-f0-9]{6})/)[1])
+  const retroSurface = mode => hex(theme.match(new RegExp(`\\[data-preset='retro'\\]\\[data-theme='${mode}'\\] \\{\\s*--color-surface: (#[a-f0-9]{6})`))[1])
+  const white = [1, 1, 1], black = [0, 0, 0]
+  const themes = {
+    light: { share: lightShare, text: themeText(normalTokens), stripe: themeText(normalTokens), surface: rgb(light, 'surface'), battery: batteryColours(normalTokens, 'light') },
+    dark: { share: darkShare, text: white, stripe: black, surface: rgb(dark, 'surface'), battery: batteryColours(normalTokens, 'dark') },
+    'retro light': { share: retroLightShare, text: themeText(retroTokens), stripe: themeText(retroTokens), surface: retroSurface('light'), battery: batteryColours(retroTokens, 'light') },
+    'retro dark': { share: darkShare, text: white, stripe: black, surface: retroSurface('dark'), battery: batteryColours(retroTokens, 'dark') }
+  }
+  const faint = []
+  for (const [name, { share, text, stripe, surface, battery }] of Object.entries(themes)) {
+    for (const colour of [...planColours, ...battery]) {
+      const plain = mix(hex(colour), colour === darkRed ? Number(darkRedStrength) / 100 : share, surface)
+      for (const [row, background] of [['plain', plain], ['striped', mix(stripe, 0.05, plain)]]) {
+        const levels = [luminance(text), luminance(background)].sort((a, b) => b - a)
+        const contrast = (levels[0] + 0.05) / (levels[1] + 0.05)
+        if (contrast < 4.5) faint.push(`${name} ${colour} ${row}: ${contrast.toFixed(2)}:1`)
+      }
+    }
+  }
+  assert.deepEqual(faint, [])
+})

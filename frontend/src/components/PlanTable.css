@@ -227,6 +227,11 @@
   color: var(--plan-cell-text);
 }
 
+/* Retro's light text colour is paler, so its reds need less behind it */
+:root[data-preset='retro'][data-theme='light'] .plan-table.is-cell-colours td.has-plan-cell-colour {
+  --plan-cell-strength: 50%;
+}
+
 /* The most that keeps white text at 4.5:1 on the palest yellow. The stripe darkens, as a lighter one would lose that. */
 :root[data-theme='dark'] .plan-table.is-cell-colours td.has-plan-cell-colour {
   --plan-cell-strength: 37%;
