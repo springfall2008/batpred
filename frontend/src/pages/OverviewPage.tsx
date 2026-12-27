@@ -7,6 +7,7 @@ import {
   faBatteryHalf,
   faBatteryQuarter,
   faBatteryThreeQuarters,
+  faArrowRight,
   faBolt,
   faCar,
   faFan,
@@ -58,6 +59,7 @@ type OverviewCardProps = {
   className: string
   icon: IconDefinition | ReactNode
   title: string
+  link?: ReactNode
   main?: string
   mainTone?: string
   mainAside?: string
@@ -246,7 +248,7 @@ function UpdatedAge({ updatedAt }: { updatedAt: number }) {
   )
 }
 
-function OverviewCard({ className, icon, title, main, mainTone = '', mainAside, mainSubvalue, connector, children }: OverviewCardProps) {
+function OverviewCard({ className, icon, title, link, main, mainTone = '', mainAside, mainSubvalue, connector, children }: OverviewCardProps) {
   return (
     <article className={`overview-card ${className}`} data-overview-connector={connector}>
       <header>
@@ -254,6 +256,7 @@ function OverviewCard({ className, icon, title, main, mainTone = '', mainAside, 
           {isValidElement(icon) ? icon : <FontAwesomeIcon icon={icon as IconDefinition} />}
         </span>
         <h2>{title}</h2>
+        {link}
       </header>
       {main && mainAside ? (
         <div className="overview-card-main-row">
@@ -567,6 +570,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
             connector="solar"
             icon={faSolarPanel}
             title={detailedWeather ? 'Solar & Weather' : 'Solar'}
+            link={powerFlow.pv_forecast_today !== null && <a href="./solar" className="overview-card-link" aria-label="View full solar forecast" title="View full solar forecast"><FontAwesomeIcon icon={faArrowRight} /></a>}
             main={formatPower(powerFlow.pv_power)}
             mainTone={getOverviewPowerTone(powerFlow.pv_power, powerFlow.pv_generating ? 'is-solar' : '')}
             mainAside={detailedWeather && weather.temperature !== null ? formatTemperature(weather.temperature, weather.temperature_unit) : undefined}

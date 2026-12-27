@@ -108,6 +108,7 @@ from const import (
     EXPORT_STATUS_NONE,
     EXPORT_STATUS_TARGET,
     EXPORT_STATUS_FREEZE,
+    PREDICT_STEP,
 )
 
 STARTUP_GRACE_MINUTES = 15  # /api/status: how long after a start Predbat may go without finishing a run before it counts as unhealthy
@@ -144,7 +145,7 @@ def YAML(*args, **kwargs):  # noqa: N802 - keeps the ruamel class name so every 
 
 # Overview Solar & Weather card: how long a fetched forecast is reused, and the forecast fields it keeps
 WEATHER_FORECAST_CACHE_SECONDS = 15 * 60
-WEATHER_FORECAST_FIELDS = ("datetime", "condition", "temperature", "templow", "precipitation", "precipitation_probability")
+WEATHER_FORECAST_FIELDS = ("datetime", "condition", "temperature", "templow", "precipitation", "precipitation_probability", "cloud_coverage")
 
 
 class LazyPage:
@@ -938,6 +939,7 @@ class WebInterface(ComponentBase):
         self.web_username = str(web_username) if web_username not in (None, "") else ""
         self.web_password = str(web_password) if web_password not in (None, "") else ""
 
+        self.solar_generation = None
         self.weather_forecast_cache = None
 
         # Plugin registration system
@@ -3742,6 +3744,10 @@ chart.render();
         cache = self.weather_forecast_cache
         if not cache or cache["entity_id"] != entity_id or now - cache["fetched"] >= WEATHER_FORECAST_CACHE_SECONDS:
             forecast = await asyncio.get_running_loop().run_in_executor(None, self.fetch_weather_forecast, entity_id)
+            # Providers start at the present hour, so the earlier hours of today are kept from the last forecast for the Solar Forecast page
+            if cache and cache["entity_id"] == entity_id and forecast["hourly"]:
+                first = str2time(forecast["hourly"][0]["datetime"])
+                forecast["hourly"] = [item for item in cache["hourly"] if self.midnight_utc <= str2time(item["datetime"]) < first] + forecast["hourly"]
             cache = {"entity_id": entity_id, "fetched": now, **forecast}
             # An empty answer isn't kept, so a weather entity that is still starting up is retried on the next request
             if forecast["hourly"] or forecast["daily"]:
@@ -3751,12 +3757,36 @@ chart.render();
         data = {"hourly": cache["hourly"], "daily": cache["daily"], "temperature_unit": temperature_unit, "precipitation_unit": precipitation_unit}
         return web.Response(content_type="application/json", text=json.dumps(data))
 
+    def get_solar_hours(self, slots, starts, estimate):
+        """
+        Today's forecast slots averaged into local hours, in kW, leaving out hours without sun, each with the average generated in it so far.
+        """
+        hours = {}
+        for slot, start in zip(slots, starts):
+            hours.setdefault(start.astimezone(self.local_tz).replace(minute=0, second=0, microsecond=0), []).append(slot[estimate])
+        # Cumulative kWh by minutes back from now_utc. Each run empties it while it fetches, so the last reading stands in until then
+        if self.base.pv_today:
+            self.solar_generation = (self.now_utc, self.base.pv_today)
+        now, generated = self.solar_generation or (self.now_utc, {})
+        result = []
+        for start, powers in hours.items():
+            forecast = dp2(sum(powers) / len(powers))
+            if forecast <= 0:
+                continue
+            age = int((now - start).total_seconds() / 60)
+            length = min(age, 60)
+            # An hour that has only just begun has too little in it to average
+            known = length >= PREDICT_STEP and age in generated and age - length in generated
+            result.append({"start": start.isoformat(), "forecast": forecast, "generated": dp2(max(generated[age - length] - generated[age], 0) * 60 / length) if known else None})
+        return result
+
     def get_solar_forecast_data(self):
         """
         The published solar forecast by day for the modern interface, from today onwards, with today's forecast split at the present time.
         """
         estimates = {"total": "pv_estimate", "total10": "pv_estimate10", "total90": "pv_estimate90", "totalCL": "pv_estimateCL"}
         now = self.now_utc_exact
+        calibrated = self.get_arg("metric_pv_calibration_enable", default=True)
         days = []
         for name in ("today", "tomorrow", "d2", "d3", "d4", "d5", "d6"):
             entity_id = "sensor.{}_pv_{}".format(self.prefix, name)
@@ -3778,9 +3808,10 @@ chart.render();
                 day["so_far"] = {total: dp2(sum(slot[key] * seconds / 3600 for slot, seconds in zip(slots, elapsed))) for total, key in estimates.items()}
                 current = next((slot for slot, start in zip(slots, starts) if 0 <= (now - start).total_seconds() < period), None)
                 day["now"] = {total: current[key] if current else 0 for total, key in estimates.items()}
+                day["hours"] = self.get_solar_hours(slots, starts, "pv_estimateCL" if calibrated else "pv_estimate")
             days.append(day)
         return {
-            "calibrated": self.get_arg("metric_pv_calibration_enable", default=True),
+            "calibrated": calibrated,
             # Without a generation sensor today's total stays at 0, which would read as a failed array
             "measured": "pv_today" in self.base.args or bool(self.get_arg("ge_cloud_data", default=False)),
             "days": days,

@@ -347,13 +347,14 @@ def run_weather_forecast_api_tests(my_predbat, web_interface):
     original_args = my_predbat.args.copy()
     original_call_service = my_predbat.call_service_wrapper
     calls = []
+    hourly_from = 0
 
     def fake_call_service(service, **kwargs):
         """Answer weather/get_forecasts like Home Assistant, counting the calls."""
         calls.append((service, kwargs))
         if kwargs.get("entity_id") != "weather.card_test":
             return None
-        hourly = [{"datetime": f"2026-12-{16 + hour // 24}T{hour % 24:02d}:00:00+00:00", "condition": "rainy", "temperature": 8 + hour, "precipitation": 1.6, "precipitation_probability": 70, "humidity": 90} for hour in range(200)]
+        hourly = [{"datetime": f"2026-12-{16 + hour // 24}T{hour % 24:02d}:00:00+00:00", "condition": "rainy", "temperature": 8 + hour, "precipitation": 1.6, "precipitation_probability": 70, "humidity": 90} for hour in range(hourly_from, 200)]
         daily = [{"datetime": f"2026-12-{16 + day}T00:00:00+00:00", "condition": "cloudy", "temperature": 10, "templow": 4, "wind_speed": 20} for day in range(10)]
         return {kwargs["entity_id"]: {"forecast": hourly if kwargs.get("type") == "hourly" else daily}}
 
@@ -368,7 +369,7 @@ def run_weather_forecast_api_tests(my_predbat, web_interface):
         if len(data.get("hourly", [])) != 168 or len(data.get("daily", [])) != 7:
             print(f"  ERROR: forecast should keep 7 days of hours and 7 days, got {len(data.get('hourly', []))} and {len(data.get('daily', []))}")
             failed += 1
-        if data.get("hourly", [{}])[0] != {"datetime": "2026-12-16T00:00:00+00:00", "condition": "rainy", "temperature": 8, "templow": None, "precipitation": 1.6, "precipitation_probability": 70}:
+        if data.get("hourly", [{}])[0] != {"datetime": "2026-12-16T00:00:00+00:00", "condition": "rainy", "temperature": 8, "templow": None, "precipitation": 1.6, "precipitation_probability": 70, "cloud_coverage": None}:
             print(f"  ERROR: hourly item not trimmed to the card's fields: {data.get('hourly', [{}])[0]!r}")
             failed += 1
         if data.get("precipitation_unit") != "mm":
@@ -386,11 +387,29 @@ def run_weather_forecast_api_tests(my_predbat, web_interface):
             print("  ERROR: a second request within the cache window should not call Home Assistant again")
             failed += 1
 
+        # A provider that now starts at 02:00 leaves today's earlier hours to the last forecast, but not yesterday's
+        original_now = my_predbat.now_utc
+        try:
+            my_predbat.now_utc = datetime(2026, 12, 16, 2, 0, tzinfo=timezone.utc)
+            cached = web_interface.weather_forecast_cache
+            cached["fetched"] = 0
+            cached["hourly"] = [dict(cached["hourly"][0], datetime=f"{day}:00:00+00:00", temperature=99) for day in ("2026-12-15T23", "2026-12-16T00", "2026-12-16T01", "2026-12-16T02")]
+            hourly_from = 2
+            data = json.loads(asyncio.run(web_interface.html_api_weather_forecast(None)).text)
+            kept = [(item["datetime"][:13], item["temperature"]) for item in data["hourly"][:3]]
+            if kept != [("2026-12-16T00", 99), ("2026-12-16T01", 99), ("2026-12-16T02", 10)]:
+                print(f"  ERROR: today's earlier hours should be kept from the last forecast, got {kept!r}")
+                failed += 1
+        finally:
+            my_predbat.now_utc = original_now
+            hourly_from = 0
+            calls.clear()
+
         # A weather entity with no forecast yet is asked again on the next request rather than cached empty
         my_predbat.args["weather"] = "weather.missing"
         empty = json.loads(asyncio.run(web_interface.html_api_weather_forecast(None)).text)
         asyncio.run(web_interface.html_api_weather_forecast(None))
-        if empty.get("hourly") != [] or empty.get("daily") != [] or len(calls) != 6:
+        if empty.get("hourly") != [] or empty.get("daily") != [] or len(calls) != 4:
             print(f"  ERROR: an empty forecast should be returned and retried, got {empty!r} after {len(calls)} calls")
             failed += 1
     finally:
@@ -409,7 +428,8 @@ def run_solar_forecast_api_tests(my_predbat, web_interface):
     names = [prefix + "_pv_today", prefix + "_pv_tomorrow", prefix + "_pv_d2"]
     original_args = my_predbat.args.copy()
     original_values = {name: my_predbat.dashboard_values.get(name) for name in names}
-    midnight = datetime(2026, 6, 10, tzinfo=web_interface.local_tz)
+    original_clock = (my_predbat.now_utc, my_predbat.pv_today)
+    midnight = web_interface.local_tz.localize(datetime(2026, 6, 10))
 
     def slot(day, hour, minute, power):
         """A published half-hour slot, stamped in UTC as the solar component does."""
@@ -418,6 +438,7 @@ def run_solar_forecast_api_tests(my_predbat, web_interface):
 
     def fetch(now):
         """The endpoint's answer at the given time."""
+        my_predbat.now_utc = now
         with patch.object(WebInterface, "now_utc_exact", new=now):
             return json.loads(asyncio.run(web_interface.html_api_solar_forecast(None)).text)
 
@@ -433,6 +454,7 @@ def run_solar_forecast_api_tests(my_predbat, web_interface):
             slots = [slot(day, 0, 0, 0), slot(day, 0, 30, 0), slot(day, 12, 0, 2), slot(day, 12, 30, 4)]
             my_predbat.dashboard_values[name] = {"state": 3 + day, "attributes": {"total": 6 + day, "total10": 1.5, "total90": 9, "totalCL": 3 + day, "detailedForecast": slots}}
         my_predbat.args["pv_today"] = ["sensor.pv_today"]
+        my_predbat.pv_today = {minute: 2.5 - minute / 30 if minute <= 45 else 1.0 for minute in range(2 * 24 * 60)}
         my_predbat.args.pop("ge_cloud_data", None)
 
         # A quarter of an hour into the second slot: 2 kW for half an hour, then 4 kW for a quarter
@@ -442,6 +464,13 @@ def run_solar_forecast_api_tests(my_predbat, web_interface):
         failed += check("now", data["days"][0]["now"], {"total": 8, "total10": 2.0, "total90": 12, "totalCL": 4})
         failed += check("split on a later day", "so_far" in data["days"][1], False)
         failed += check("measured", data["measured"], True)
+
+        # 1 kWh by 12:00 and 2.5 kWh by 12:45, so 2 kW on average through the hour so far
+        failed += check("hours", [(hour["start"][11:16], hour["forecast"], hour["generated"]) for hour in data["days"][0]["hours"]], [("12:00", 3.0, 2.0)])
+        failed += check("generation in an hour just begun", fetch(midnight + timedelta(hours=12, minutes=2))["days"][0]["hours"][0]["generated"], None)
+        fetch(midnight + timedelta(hours=12, minutes=45))
+        my_predbat.pv_today = {}
+        failed += check("generation while a run fetches", fetch(midnight + timedelta(hours=12, minutes=50))["days"][0]["hours"][0]["generated"], 2.0)
 
         # Just after midnight the entities still hold the days they were published for
         data = fetch(midnight + timedelta(days=1, minutes=1))
@@ -454,6 +483,7 @@ def run_solar_forecast_api_tests(my_predbat, web_interface):
             my_predbat.dashboard_values.pop(name)
         failed += check("days without a forecast", fetch(midnight)["days"], [])
     finally:
+        my_predbat.now_utc, my_predbat.pv_today = original_clock
         my_predbat.args = original_args
         for name, value in original_values.items():
             my_predbat.dashboard_values.pop(name, None)

@@ -277,6 +277,17 @@
   text-transform: uppercase;
 }
 
+/* A 44px target, pulled out so that the icon itself lines up with the card's edge */
+.overview-card-link {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  margin: -0.75rem -14px -0.75rem auto;
+  color: var(--color-charge);
+}
+
 .overview-card-icon {
   display: grid;
   place-items: center;

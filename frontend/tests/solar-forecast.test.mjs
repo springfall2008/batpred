@@ -13,14 +13,14 @@ const forecast = {
   calibrated: true,
   measured: true,
   days: [
-    { ...day(0, '2026-12-27', 12.1), so_far: totals(6.5, 4, 8, 5.8), now: totals(1.6, 1.3, 2, 1.5) },
+    { ...day(0, '2026-12-27', 12.1), so_far: totals(6.5, 4, 8, 5.8), now: totals(1.6, 1.3, 2, 1.5), hours: [{ start: '2026-12-27T11:00:00+00:00', forecast: 1.2, generated: 1.3 }, { start: '2026-12-27T12:00:00+00:00', forecast: 1.5, generated: null }] },
     day(1, '2026-12-28', 9.8), day(2, '2026-12-29', 4.2), day(3, '2026-12-30', 7), day(4, '2026-12-31', 8)
   ]
 }
 
 const weatherItem = (datetime, extra) => ({ datetime, condition: 'rainy', temperature: 8.6, precipitation_probability: 60, ...extra })
 const weather = {
-  hourly: [weatherItem('2026-12-27T12:00:00+00:00', {})],
+  hourly: [weatherItem('2026-12-27T12:00:00+00:00', { cloud_coverage: 85 })],
   daily: [weatherItem('2026-12-28T12:00:00+00:00', { condition: 'sunny', temperature: 11, templow: 3, precipitation: 0.4, precipitation_probability: 10 })],
   temperature_unit: '°C', precipitation_unit: 'mm'
 }
@@ -110,4 +110,16 @@ test('a home without a solar forecast has no card, and a failed load says so', a
   assert.match((await renderPage(none)).text, /Predbat has no solar forecast/)
   assert.match((await renderCard({ ok: false })).text, /The solar forecast is unavailable/)
   assert.match((await renderPage({ ok: false })).text, /The solar forecast is unavailable/)
+})
+
+test("today has a graph by the hour with the weather below it, and every day's slots start closed", async () => {
+  const { html, text } = await renderPage({ showWeather: true })
+  assert.equal(html.match(/<canvas/g).length, 1)
+  assert.match(text, /Forecast\|Generated\|View solar chart/)
+  assert.match(text, /Time\|11:00\|12:00\|Sky\|Rainy\|Temp\|9°\|Cloud\|85%\|Rain\|60%/)
+  assert.doesNotMatch(html, /<details open/)
+
+  const { text: plain } = await renderPage()
+  assert.match(plain, /Time\|11:00\|12:00\|/)
+  assert.doesNotMatch(plain, /Sky/)
 })

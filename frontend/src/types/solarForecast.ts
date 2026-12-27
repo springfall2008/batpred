@@ -14,6 +14,8 @@ export type SolarForecastDay = SolarForecastTotals & {
   /** Today only: the energy forecast up to the present, in kWh, and the power forecast for the present slot, in kW. */
   so_far?: SolarForecastTotals
   now?: SolarForecastTotals
+  /** Today only: the hours with sun, as average kW. generated is null for hours still to come, or without a reading. */
+  hours?: { start: string; forecast: number; generated: number | null }[]
 }
 
 export type SolarForecastData = {

@@ -1,5 +1,6 @@
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 
+import SolarDayChart from '../components/SolarDayChart'
 import { SolarForecastSummary } from '../components/SolarForecastCard'
 import { conditionIcon } from '../components/weatherIcons'
 import { useOverviewOptions } from '../hooks/useOverviewOptions'
@@ -67,6 +68,8 @@ function DaySection({ day, data, generated, weather, timezone }: { day: SolarFor
         </p>
       )}
 
+      {!!day.hours?.length && <SolarDayChart hours={day.hours} measured={data.measured} weather={weather} timezone={timezone} />}
+
       <div className="solar-table" tabIndex={0} role="region" aria-label={`${label}'s totals`}>
         <table>
           <thead><tr><th scope="col">Figure</th>{headings}</tr></thead>
@@ -78,7 +81,7 @@ function DaySection({ day, data, generated, weather, timezone }: { day: SolarFor
       {day.offset === 0 && generated !== null && <p>Generated so far: <strong>{solarNumber(generated, 2)} kWh</strong></p>}
 
       {slots.length ? (
-        <details open={day.offset === 0}>
+        <details>
           <summary>Power through the day (kW), {time(slots[0].period_start)} onwards, peaking at {time(peak(columns[0].slot).period_start)}</summary>
           <div className="solar-table" tabIndex={0} role="region" aria-label={`${label}'s forecast through the day`}>
             <table className={showWeather ? 'has-weather' : undefined}>
@@ -92,7 +95,7 @@ function DaySection({ day, data, generated, weather, timezone }: { day: SolarFor
                       <td>
                         {slot.weather && (
                           <span className="solar-slot-weather">
-                            <FontAwesomeIcon icon={conditionIcon(slot.weather.condition)} title={formatWeatherStatus(slot.weather.condition)} />
+                            <span title={formatWeatherStatus(slot.weather.condition)}><FontAwesomeIcon icon={conditionIcon(slot.weather.condition)} aria-hidden="true" /><span className="visually-hidden">{formatWeatherStatus(slot.weather.condition)}</span></span>
                             <span>{formatForecastTemperature(slot.weather.temperature)}</span>
                             {(slot.weather.precipitation_probability ?? 0) >= 20 && <small>{Math.round(slot.weather.precipitation_probability!)}%<span className="visually-hidden"> chance of rain</span></small>}
                           </span>

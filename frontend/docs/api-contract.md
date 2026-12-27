@@ -59,5 +59,6 @@ or the freshness of independently updated weather and daily totals.
 The solar-forecast response has one entry in `days` per forecast day from today onwards. `total`, `total10`,
 `total90` and `totalCL` are kWh before calibration, at 10% and 90% likelihood, and calibrated; `calibrated` says
 whether the plan uses `totalCL` or `total`. The figures in `slots` and `now` are kW. `so_far` is the kWh forecast
-from midnight to the present, and only today has it. `measured` is false without a solar generation sensor, when
+from midnight to the present, and only today has it. `hours`, also only on today, lists the local hours with sun:
+`forecast` and `generated` are average kW, and `generated` is null for hours still to come or without a reading. `measured` is false without a solar generation sensor, when
 `totals.pv_today` in the power-flow response stays at 0.

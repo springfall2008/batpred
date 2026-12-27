@@ -1,0 +1,64 @@
+.solar-day-chart-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.5rem;
+}
+
+.solar-day-chart-header .battery-chart-legend {
+  padding: 0;
+}
+
+.solar-day-chart-header .battery-chart-legend-item {
+  cursor: default;
+}
+
+/* A long summer day is wider than a phone, so the graph and its weather scroll sideways together.
+   Positioned, so the icons' hidden names are clipped with it and can't widen the page */
+.solar-day-chart-scroll {
+  position: relative;
+  overflow-x: auto;
+}
+
+.solar-day-chart-scroll > div {
+  min-width: calc(var(--solar-axis) + var(--solar-hours) * 2.4rem);
+}
+
+.solar-day-chart-canvas {
+  position: relative;
+  height: 220px;
+}
+
+.solar-day-chart table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  color: var(--color-text);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.solar-day-chart th,
+.solar-day-chart td {
+  padding: 0.25rem 0;
+  text-align: center;
+}
+
+.solar-day-chart th {
+  color: var(--color-text-muted);
+  font-weight: 600;
+}
+
+.solar-day-chart th:first-child {
+  position: sticky;
+  left: 0;
+  width: var(--solar-axis);
+  background: var(--color-surface);
+  text-align: left;
+}
+
+.solar-day-chart td svg {
+  color: var(--color-text-secondary);
+  font-size: 1.1rem;
+}

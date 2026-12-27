@@ -199,6 +199,7 @@ export interface ForecastItem {
   templow?: number | null
   precipitation?: number | null
   precipitation_probability?: number | null
+  cloud_coverage?: number | null
 }
 
 export interface WeatherForecast {

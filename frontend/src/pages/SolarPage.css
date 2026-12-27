@@ -163,6 +163,7 @@
 }
 
 .solar-slot-weather {
+  position: relative;
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
