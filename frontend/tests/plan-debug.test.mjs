@@ -624,6 +624,19 @@ test('phone layout hides action labels by class, so layered icons and split badg
   assert.doesNotMatch(css, /\.plan-action > span:first-of-type/)
 })
 
+test('plan cells are filled with colour unless dots were chosen', () => {
+  const stored = value => ({ localStorage: { getItem: key => key === 'predbat-plan-colours' ? value : null } })
+  assert.match(renderPlanTable(false, plan, stored(null)), /class="plan-table is-cell-colours/)
+  assert.doesNotMatch(renderPlanTable(false, plan, stored('dots')), /is-cell-colours/)
+})
+
+test('on a wide screen the plan is only as wide as its contents', () => {
+  const read = path => fs.readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8')
+  assert.match(read('../src/components/PlanTable.css'), /@media \(min-width: 1025px\) \{\s*\.plan-table-card:has\(\.plan-table\) \{\s*width: fit-content;/)
+  // PlanPage.css loads later, so a width there would stretch the table again
+  assert.doesNotMatch(read('../src/pages/PlanPage.css'), /^\.plan-table \{[^}]*width:/m)
+})
+
 test('a past slot is described by its explanation instead of being disabled', () => {
   const html = renderPlanTable(false, {
     ...plan,

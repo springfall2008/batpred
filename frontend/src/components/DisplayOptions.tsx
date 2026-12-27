@@ -10,7 +10,7 @@ export type Appearance = {
   setTextSize: (size: 'standard' | 'large') => void
 }
 
-const PLAN_COLOUR_STYLES = ['dots', 'cells'] as const
+const PLAN_COLOUR_STYLES = ['cells', 'dots'] as const
 const PLAN_PHONE_LAYOUTS = ['fit', 'compact', 'scroll'] as const
 
 function Choice<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: readonly (readonly [T, string])[]; onChange: (value: T) => void }) {
@@ -40,13 +40,14 @@ export function AppearanceOptions({ theme, setTheme, layout, setLayout, textSize
 /** Plan page display options. */
 export function PlanOptions() {
   // The plan tables read the same key when they mount
-  const [colourStyle, setColourStyle] = useStoredState('predbat-plan-colour-style', 'dots', PLAN_COLOUR_STYLES)
+  // Not the old 'predbat-plan-colour-style' key: opening this page saved its default, dots, there even when nobody chose it
+  const [colourStyle, setColourStyle] = useStoredState('predbat-plan-colours', 'cells', PLAN_COLOUR_STYLES)
   const [phoneLayout, setPhoneLayout] = useStoredState('predbat-plan-phone-layout', 'fit', PLAN_PHONE_LAYOUTS)
   return (
     <section id="plan-options" className="theme-section">
       <h2>Plan</h2>
       <p>Choose how the Detailed Plan shows each slot's colours, and how it fits a phone or tablet screen (up to 1024 px wide): <strong>Fit to width</strong> shrinks the whole table to fit, <strong>Compact</strong> shows only Time, Action, Import, Export, SOC, Cost and Total, and <strong>Scroll</strong> keeps full size and scrolls sideways. These apply on this device only.</p>
-      <Choice label="Plan colours" value={colourStyle} options={[['dots', 'Dots'], ['cells', 'Cells']]} onChange={setColourStyle} />
+      <Choice label="Plan colours" value={colourStyle} options={[['cells', 'Cells'], ['dots', 'Dots']]} onChange={setColourStyle} />
       <Choice label="On phones and tablets" value={phoneLayout} options={[['fit', 'Fit to width'], ['compact', 'Compact'], ['scroll', 'Scroll']]} onChange={setPhoneLayout} />
     </section>
   )

@@ -49,7 +49,29 @@
   font-size: 0.85rem;
 }
 
+/*
+ * On a wide screen the card is only as wide as its contents, because stretched columns are hard to read across (#7047).
+ * Not on small screens: Fit to width measures this box, which would then never grow back after the screen is rotated.
+ */
+@media (min-width: 1025px) {
+  .plan-table-card:has(.plan-table) {
+    width: fit-content;
+    max-width: 100%;
+  }
+
+  .plan-table {
+    min-width: 0;
+  }
+
+  .plan-table-scroll {
+    /* Counts the scrollbar in the card's width, or it would take room from the columns and add a sideways scrollbar */
+    scrollbar-gutter: stable;
+  }
+}
+
 .plan-debug-notice {
+  /* Wraps to the table's width instead of widening the card */
+  contain: inline-size;
   display: flex;
   flex-wrap: wrap;
   align-items: center;

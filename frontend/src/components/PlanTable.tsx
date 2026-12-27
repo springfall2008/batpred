@@ -1453,11 +1453,11 @@ export default function PlanTable({
   }
 
   // Set on the Theme & UI page (Plan section)
-  const [colourStyle] = useState<'dots' | 'cells'>(() => {
+  const [colourStyle] = useState<'cells' | 'dots'>(() => {
     try {
-      return localStorage.getItem('predbat-plan-colour-style') === 'cells' ? 'cells' : 'dots'
+      return localStorage.getItem('predbat-plan-colours') === 'dots' ? 'dots' : 'cells'
     } catch {
-      return 'dots'
+      return 'cells'
     }
   })
 
