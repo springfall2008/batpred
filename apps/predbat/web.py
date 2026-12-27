@@ -7097,20 +7097,25 @@ chart.render();
 
     async def html_default(self, request):
         """
-        Redirect to the default page
+        Open the modern interface, or the classic one if this browser chose it from the modern menu.
+
+        The page chooses, not the server, as the choice is kept in the browser. An installation without
+        the modern interface's files always opens the classic one.
         """
         destination = json.dumps(self.default_page).replace("<", "\\u003c")
+        modern_page = os.path.join(os.path.dirname(os.path.realpath(__file__)), "predbat_ui.html")
+        modern_available = json.dumps(os.path.isfile(modern_page))
         text = """<!doctype html><html><head><title>Predbat</title></head><body>
 <script>
 const key = 'predbat-interface:' + location.pathname;
-let modern = false;
+let classic = new URLSearchParams(location.search).get('ui') === 'classic';
 try {
-    if (new URLSearchParams(location.search).get('ui') === 'classic') localStorage.removeItem(key);
-    modern = localStorage.getItem(key) === 'modern';
+    if (classic) localStorage.setItem(key, 'classic');
+    classic = localStorage.getItem(key) === 'classic';
 } catch {}
-location.replace(modern ? './ui/' : DESTINATION);
+location.replace(MODERN_AVAILABLE && !classic ? './ui/' : DESTINATION);
 </script>
-<a href="./dash">Open Predbat</a></body></html>""".replace("DESTINATION", destination)
+<a href="./dash">Open Predbat</a></body></html>""".replace("MODERN_AVAILABLE", modern_available).replace("DESTINATION", destination)
         return web.Response(text=text, content_type="text/html", headers={"Cache-Control": "no-store"})
 
     def get_grid_power_icon(self):

@@ -901,5 +901,11 @@ def run_web_page_refresh_tests(my_predbat):
         print("  ERROR: refresh=0 should not add any page refresh")
         failed += 1
 
+    print("Test: every classic page says the interface is being removed, once, and links to the new one")
+    notice = header[header.find('<div class="classic-removal-notice"') :]
+    if header.count('<div class="classic-removal-notice"') != 1 or "will be removed in a future release" not in notice or 'href="./ui/"' not in notice:
+        print("  ERROR: the classic header should carry one removal notice with a link to the new interface")
+        failed += 1
+
     print("**** Web page refresh tests completed ****")
     return failed

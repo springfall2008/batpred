@@ -1406,4 +1406,4 @@ If you want to set days_previous to take an average of the house load over all t
 
 ## Use the modern interface
 
-Both web interfaces are always available. Use **Try the new interface** or **Classic interface** in the menu to switch; your browser remembers your choice. The `web_ui` setting is no longer needed. See [Use the modern interface](web-interface.md#use-the-modern-interface) for the optional EV and heat-pump entities used by Overview.
+The modern interface is the default. The classic interface is still available from **Classic interface** in the menu, but will be removed in a future release. Your browser remembers your choice. The `web_ui` setting is no longer needed. See [Use the modern interface](web-interface.md#use-the-modern-interface) for the optional EV and heat-pump entities used by Overview.

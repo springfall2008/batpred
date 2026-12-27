@@ -75,7 +75,9 @@ async def check_modern_ui_assets():
             try:
                 landing = await client.get("/")
                 assert landing.status == 200
-                assert "predbat-interface:" in await landing.text()
+                landing_text = await landing.text()
+                assert "predbat-interface:" in landing_text
+                assert "location.replace(true && !classic ? './ui/' : \"./plan\")" in landing_text, landing_text
                 assert landing.headers["Cache-Control"] == "no-store"
                 redirect = await client.get("/ui", allow_redirects=False)
                 assert redirect.status == 302 and redirect.headers["Location"] == "./ui/"
@@ -160,6 +162,8 @@ async def check_modern_ui_assets():
                 (root / "predbat_ui.html").unlink()
                 response = await client.get("/ui/")
                 assert response.status == 503
+                landing_text = await (await client.get("/")).text()
+                assert "location.replace(false && !classic ? './ui/' : \"./plan\")" in landing_text, "without its files the modern interface can't be the default"
             finally:
                 await client.close()
 
