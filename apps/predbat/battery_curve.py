@@ -16,6 +16,7 @@ sensor for the power the battery would accept, when there is one (find_available
 BatteryCurve is a mixin of Inverter, so the scanners read the inverter's own settings and history; the module-level functions are pure.
 """
 
+import math
 from datetime import timedelta
 
 from const import (
@@ -38,8 +39,9 @@ def unreadable_minutes(entries, now_utc):
     """
     The minutes before now in which an entity had no reading, from its raw history records (oldest first).
 
-    A state that is not a number, such as unavailable or unknown, lasts until the next record. minute_data() holds the last
-    reading across that gap, which is fine for a slow display but would count as evidence here.
+    A state that is not a number, such as unavailable, unknown or nan, lasts until the next record. minute_data() holds the
+    last reading across that gap, which would count as evidence here. BATTERY_RATE_GRID_EDGE_MINUTES either side go too, as
+    an integration that is stopping or starting up can publish a wrong value.
     """
     unreadable = set()
     since = None  # how many minutes back the current gap started
@@ -49,15 +51,23 @@ def unreadable_minutes(entries, now_utc):
         except (KeyError, TypeError, ValueError):
             continue
         if since is not None:
-            unreadable.update(range(max(age + 1, 0), since + 1))
+            unreadable.update(range(max(age + 1 - BATTERY_RATE_GRID_EDGE_MINUTES, 0), since + 1 + BATTERY_RATE_GRID_EDGE_MINUTES))
             since = None
         try:
-            float(entry.get("state"))
+            readable = math.isfinite(float(entry.get("state")))
         except (TypeError, ValueError):
+            readable = False
+        if not readable:
             since = age
     if since is not None:
-        unreadable.update(range(0, since + 1))
+        unreadable.update(range(0, since + 1 + BATTERY_RATE_GRID_EDGE_MINUTES))
     return unreadable
+
+
+def available_power_sensors(base):
+    """The entities battery_charge_power_available names, empty when it is not set or resolves to none (a re: pattern with no match gives [None])."""
+    sensors = base.get_arg("battery_charge_power_available", indirect=False)
+    return [sensor for sensor in (sensors if isinstance(sensors, list) else [sensors]) if is_entity_id(sensor)]
 
 
 def charge_day(now_utc, minutes_ago, local_tz=None):
@@ -357,32 +367,27 @@ class BatteryCurve:
             grid_power = {minute: -power for minute, power in grid_power.items()}
         return grid_power
 
-    def load_battery_temperature_minutes(self, days):
+    def load_battery_temperature_entries(self, days):
+        """The raw history of each battery_temperature_history sensor: [(entity, records or None)], empty when it is not set."""
+        entries = []
+        for temperature_sensor in battery_temperature_entities(self.base.get_arg("battery_temperature_history", indirect=False)):
+            temperature_data = self.base.get_history_wrapper(entity_id=temperature_sensor, days=days, required=False, tracked=days <= self.base.max_days_previous)
+            entries.append((temperature_sensor, temperature_data[0] if temperature_data else None))
+        return entries
+
+    def load_battery_temperature_minutes(self, days, entries=None):
         """
         The battery temperature history by minute before now, or None when battery_temperature_history is not set, has
-        no history, or only ever reads exactly 0 (how several integrations report a missing reading).
+        no history, or only ever reads exactly 0 (how several integrations report a missing reading). entries is what
+        load_battery_temperature_entries() returned, when the caller has read it already.
         """
         series = []
         # One sensor or a list of them (one per inverter): the combined battery's temperature is their average, the same
         # one the plan reads (fetch_battery_temperature)
-        for temperature_sensor in battery_temperature_entities(self.base.get_arg("battery_temperature_history", indirect=False)):
-            temperature_data = self.base.get_history_wrapper(entity_id=temperature_sensor, days=days, required=False, tracked=days <= self.base.max_days_previous)
-            if not temperature_data:
+        for _, records in self.load_battery_temperature_entries(days) if entries is None else entries:
+            if not records:
                 continue
-            temperature, _ = minute_data(
-                temperature_data[0],
-                days,
-                self.base.now_utc,
-                "state",
-                "last_updated",
-                backwards=True,
-                clean_increment=False,
-                smoothing=False,
-                divide_by=1.0,
-                scale=1.0,
-                can_modify_history=True,  # history is not accessed after this point
-                pad=False,  # only the history that exists, so the scan stops where it does
-            )
+            temperature = self.history_minutes(records, days)
             series.append(temperature)
         temperature = average_temperature_minutes(series)
         if not any(value != 0 for value in temperature.values()):
@@ -418,6 +423,14 @@ class BatteryCurve:
         soc_max = sum(inverter.soc_max for inverter in fleet)
         if rated_power <= 0 or soc_max <= 0:
             return None
+
+        def gone(label, sensor):
+            """True, after a warning, for an entity no longer in Home Assistant: its history just stops, and would be read as its last value until now."""
+            if self.base.get_state_wrapper(sensor) is not None:
+                return False
+            self.log("Warn: Inverter {} Cannot learn the battery charge rate grid from battery_charge_power_available, {} ({}) is no longer in Home Assistant".format(self.id, label, sensor))
+            return True
+
         series = []  # (SoC in kWh, available W, the least W that is a reading, minutes with no reading, the kWh it is full at) of each inverter
         sensors = []
         for inverter in fleet:
@@ -427,9 +440,7 @@ class BatteryCurve:
             unreadable = set()
             for label, sensor in ((soc_label, soc_sensor), ("battery_charge_power_available", available_sensor)):
                 data = self.base.get_history_wrapper(entity_id=sensor, days=days, required=False, tracked=tracked) if is_entity_id(sensor) else None
-                if data and self.base.get_state_wrapper(sensor) is None:
-                    # Its history just stops, and would be read as its last value from then until now
-                    self.log("Warn: Inverter {} Cannot learn the battery charge rate grid from battery_charge_power_available, {} ({}) is no longer in Home Assistant".format(inverter.id, label, sensor))
+                if data and gone(label, sensor):
                     return None
                 if data:
                     unreadable |= unreadable_minutes(data[0], self.base.now_utc)
@@ -445,7 +456,17 @@ class BatteryCurve:
                 return None
             series.append((minutes[soc_label], available, least, unreadable, inverter.soc_max * BATTERY_RATE_GRID_FULL_SOC / 100.0))
             sensors.append(available_sensor)
-        temperature = self.load_battery_temperature_minutes(days)
+        temperature_entries = self.load_battery_temperature_entries(days)
+        temperature_unreadable = set()
+        for sensor, records in temperature_entries:
+            if not records:
+                # Samples with no temperature would replace the stored days that have one
+                self.log("Warn: Inverter {} Cannot learn the battery charge rate grid from battery_charge_power_available, battery_temperature_history ({}) has no history".format(self.id, sensor))
+                return None
+            if gone("battery_temperature_history", sensor):
+                return None
+            temperature_unreadable |= unreadable_minutes(records, self.base.now_utc)
+        temperature = self.load_battery_temperature_minutes(days, temperature_entries)
         min_len = min([len(values) for soc, available, *_ in series for values in (soc, available)] + ([len(temperature)] if temperature is not None else []))
         self.record_curve_scan_coverage("grid_charge", min_len)
         battery_loss = self.base.battery_loss if self.base.battery_loss > 0 else 1.0
@@ -456,7 +477,7 @@ class BatteryCurve:
         found = 0
         for minute in range(min_len):
             temp = temperature.get(minute) if temperature is not None else None
-            if temperature is not None and not temp:
+            if temperature is not None and (not temp or minute in temperature_unreadable):
                 continue
             total = 0.0
             for soc, available, least, unreadable, full_kwh in series:
@@ -535,7 +556,7 @@ class BatteryCurve:
             # No coverage: a coverage left from an earlier scan would make the merge drop the stored days after it as "found nothing"
             self.record_curve_scan_coverage("grid_discharge", 0)
             return {}
-        if not discharge and self.base.get_arg("battery_charge_power_available", indirect=False):
+        if not discharge and available_power_sensors(self.base):
             return self.find_available_power_samples(days)
         history = self.load_curve_history(discharge, purpose, days=days)
         if history is None:

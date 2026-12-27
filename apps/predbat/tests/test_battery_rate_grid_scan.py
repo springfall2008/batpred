@@ -202,7 +202,7 @@ def _available(block, readings, sensors=(AVAILABLE_SENSOR,), unit="W", args=None
         return [[{"state": str(value), "last_updated": (start + timedelta(minutes=minute)).strftime("%Y-%m-%dT%H:%M:%S%z"), "attributes": {"unit_of_measurement": unit}} for minute, value in enumerate(values) if value is not None]]
 
     my_predbat.ha_interface.get_history = mock_get_history
-    for entity_id in [*sensors, "sensor.soc_percent", "sensor.soc_percent_1"]:
+    for entity_id in [*sensors, TEMP_SENSOR, "sensor.soc_percent", "sensor.soc_percent_1"]:
         my_predbat.ha_interface.dummy_items[entity_id] = "0"
     logs = []
     inv.log = logs.append
@@ -293,6 +293,35 @@ def _run_available_power_tests():
     my_predbat, inv, logs = _available(block, [2600] * 30)
     del my_predbat.ha_interface.dummy_items[AVAILABLE_SENSOR]
     failed |= _check("t17h a removed sensor is a failed scan", inv.find_rate_grid_samples(False) is None and any("no longer in Home Assistant" in line for line in logs), logs)
+
+    _, inv, _ = _available(block, [2600] * 10 + ["nan"] * 10 + [1300] * 10)
+    segments = sorted(_segments(inv.find_rate_grid_samples(False)))
+    failed |= _check("t17h nan is not a reading", segments == [[60.0, 15.3, 1.0], [90.0, 15.3, 0.5]], segments)
+    _, inv, _ = _available(block, [2600] * 10 + ["unavailable"] + [100] * 5 + [1300] * 14)
+    segments = sorted(_segments(inv.find_rate_grid_samples(False)))
+    failed |= _check("t17h a wrong value just after the gap is left out", segments == [[60.0, 15.3, 1.0], [80.0, 15.3, 0.5], [90.0, 15.3, 0.5]], segments)
+
+    print("Test 17j: a temperature sensor that is missing, removed or unavailable does not file evidence under the wrong temperature")
+    cold = [("Demand", 0, 0, 60, 15.3, 0)] * 10 + [("Demand", 0, 0, 80, "unavailable", 0)] * 10 + [("Demand", 0, 0, 90, 5.3, 0)] * 10
+    _, inv, _ = _available(cold, [2600] * 30)
+    segments = sorted(_segments(inv.find_rate_grid_samples(False)))
+    failed |= _check("t17j unavailable", segments == [[60.0, 15.3, 1.0], [90.0, 5.3, 1.0]], segments)
+    my_predbat, inv, _ = _available(block, [2600] * 30)
+    del my_predbat.ha_interface.dummy_items[TEMP_SENSOR]
+    failed |= _check("t17j removed is a failed scan", inv.find_rate_grid_samples(False) is None)
+    my_predbat, inv, _ = _available(block, [2600] * 30)
+    real = my_predbat.ha_interface.get_history
+    my_predbat.ha_interface.get_history = lambda entity_id, now=None, days=30: None if entity_id == TEMP_SENSOR else real(entity_id, now=now, days=days)
+    failed |= _check("t17j no history is a failed scan", inv.find_rate_grid_samples(False) is None)
+    my_predbat, inv, _ = _available(block, [2600] * 30)
+    del my_predbat.args["battery_temperature_history"]
+    segments = _segments(inv.find_rate_grid_samples(False))
+    failed |= _check("t17j not set learns without temperature", len(segments) == 3 and all(entry[1] is None for entry in segments), segments)
+
+    print("Test 17k: a setting that names no entity (a re: pattern with no match) leaves the full-rate scan on")
+    my_predbat, inv, _ = _available(_charge(25), [2600] * 25)
+    my_predbat.args["battery_charge_power_available"] = [None]
+    failed |= _check("t17k", len(_segments(inv.find_rate_grid_samples(False))) == 3)
 
     print("Test 17i: three low power charges to full make a grid that follows the sensor's taper (#7031)")
 

@@ -245,6 +245,12 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
         _update(removed, inv2)
         failed |= _check("t4b the full-rate evidence is back", rate_grid_curve(removed.battery_charge_rate_grid, 15)[30] > 0.95, rate_grid_curve(removed.battery_charge_rate_grid, 15)[30])
 
+        # Removed while running (the web editor changes the live settings before the restart): the same, and nothing is mixed
+        del with_sensor.args["battery_charge_power_available"]
+        inv.scan[False] = None
+        _update(with_sensor, inv)
+        failed |= _check("t4b removed while running", rate_grid_curve(with_sensor.battery_charge_rate_grid, 15)[30] > 0.95, rate_grid_curve(with_sensor.battery_charge_rate_grid, 15)[30])
+
         print("Test 5: auto off - the manual curve is used, the evidence is still gathered and stored")
         my_predbat = _make({"battery_charge_power_curve": {100: 0.5}, "battery_rate_grid_auto": False})
         storage = make_test_storage(my_predbat, tmpdir + "/t5")
