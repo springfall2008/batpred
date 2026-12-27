@@ -424,15 +424,15 @@ test('plan view selection maps history and baseline data', () => {
   assert.equal(getEffectivePlanState({ state: 'Demand', reasons: [] }), 'Demand')
 })
 
-test('plan rows show local slot times and mark only weather alerts', () => {
+test('plan rows show local weekdays and slot times and mark only weather alerts', () => {
   const rows = [
     { ...row, time: '2099-01-01T23:30:00Z', alert: true },
     { ...row, time: '2099-01-02T00:00:00Z', alert: false }
   ]
   const render = timezone => renderPlanTable(false, { ...plan, rows, timezone })
   const html = render('Europe/London')
-  assert.match(html, /class="plan-time">23:30/)
-  assert.match(render('Europe/Madrid'), /class="plan-time">00:30/)
+  assert.match(html, /class="plan-time"><span class="plan-weekday">Thu <\/span>23:30/)
+  assert.match(render('Europe/Madrid'), /class="plan-time"><span class="plan-weekday">Fri <\/span>00:30/)
   assert.match(html, /class="plan-number plan-soc[^"]*"[^>]*>(?:(?!<\/td>).)*<span>\d+%<\/span><svg[^>]*data-icon="cloud-bolt"/)
   assert.equal(html.match(/data-icon="cloud-bolt"/g)?.length, 1)
 })
@@ -628,6 +628,11 @@ test('plan cells are filled with colour unless dots were chosen', () => {
   const stored = value => ({ localStorage: { getItem: key => key === 'predbat-plan-colours' ? value : null } })
   assert.match(renderPlanTable(false, plan, stored(null)), /class="plan-table is-cell-colours/)
   assert.doesNotMatch(renderPlanTable(false, plan, stored('dots')), /is-cell-colours/)
+})
+
+test('the phone layout hides the weekday on each slot', () => {
+  const css = fs.readFileSync(fileURLToPath(new URL('../src/pages/PlanPage.css', import.meta.url)), 'utf8')
+  assert.match(css, /\.plan-table \.plan-weekday,\s*\.plan-table \.plan-now-label \{\s*display: none;/)
 })
 
 test('on a wide screen the plan is only as wide as its contents', () => {

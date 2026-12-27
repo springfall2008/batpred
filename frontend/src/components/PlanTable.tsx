@@ -1962,6 +1962,7 @@ export default function PlanTable({
                     } : undefined}
                   >
                     <td className="plan-time">
+                      <span className="plan-weekday">{formatPlanTime(row.time, plan.timezone, { weekday: 'short' })} </span>
                       {formatTime(row.time, plan.timezone)}
 
                       {isCurrent && <span className="plan-now-label">Now</span>}

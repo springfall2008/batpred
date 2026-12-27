@@ -161,6 +161,10 @@
   white-space: nowrap;
 }
 
+.plan-weekday {
+  font-weight: 500;
+}
+
 .plan-now-label {
   display: inline-block;
   margin-left: 0.4rem;
