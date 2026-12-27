@@ -3067,6 +3067,7 @@ APPS_SCHEMA = {
     "givtcp_rest": {"type": "string_list", "entries": "num_inverters", "description": "GivTCP REST base URL for each inverter. Direct REST control is faster and more reliable than writing Home Assistant entities."},
     "geserial": {"type": "string", "description": "GivTCP serial-number value or regular-expression lookup used by {geserial} placeholders in entity IDs."},
     "geserial2": {"type": "string", "description": "Second GivTCP serial-number value or lookup used by {geserial2} placeholders in multi-inverter entity IDs."},
+    "ge_local": {"type": "string", "empty": True, "description": "Start of the GE Local (givenergy-hass) entity names, with the Home Assistant area first if the inverter is in one, used by {ge_local} placeholders in entity IDs."},
     "givtcp_automatic": {"type": "boolean", "description": "Allows Predbat to discover GivTCP REST entities and populate inverter settings automatically. Disable to keep all mappings under manual control."},
     "charge_rate": {"type": "sensor_list", "sensor_type": "float", "modify": True, "entries": "num_inverters", "description": "Writable Home Assistant number entity for each inverter's battery charge-rate limit."},
     "discharge_rate": {"type": "sensor_list", "sensor_type": "float", "modify": True, "entries": "num_inverters", "description": "Writable Home Assistant number entity for each inverter's battery discharge-rate limit."},

@@ -215,7 +215,7 @@ This is being worked on by the author of GivTCP, e.g. see [GivTCP issue: unable 
 
 This is for [givenergy-hass](https://github.com/dewet22/givenergy-hass). Other integrations also use the name GivEnergy Local, such as givenergy-local, but their entities are different and this template won't work with them.
 
-It needs a single-phase inverter that has a **Charge Slot 1 Target SOC** control in GE Local, such as a Gen 3 hybrid on firmware 303 or later. Gen 1, Gen 2 and AC-coupled inverters don't have that control, so use GivTCP or GE Cloud for those. It has been tested against a simulated Gen 3 hybrid, but not yet on a real inverter, so watch the first few charges and exports.
+It needs a single-phase inverter that has a **Charge Slot 1 Target SOC** control in GE Local, such as a Gen 3 hybrid on firmware 303 or later. Gen 1, Gen 2 and AC-coupled inverters don't have that control, so use GivTCP or GE Cloud for those. Charging, exporting, pausing and changing the reserve have each been tested briefly on a Gen 3 hybrid with firmware 316, so watch the first few charges and exports.
 
 - Install GE Local version 1.6.3 or later from the [Marketplace](install.md#hacs-and-the-marketplace) (or from HACS on Home Assistant 2026.10 or older), and configure it for your inverter
 - Copy the template [givenergy_local.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/givenergy_local.yaml) over your `apps.yaml` and edit
