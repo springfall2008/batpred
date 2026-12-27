@@ -1508,30 +1508,29 @@ and Predbat can't write that directly because it sets **charge_rate** in watts w
 
 ## Sungrow SH Inverters
 
-Sungrow SH hybrid inverters (SH5.0RT, SH10RT, SH6.0RS, etc.) are read and controlled locally over Modbus by mkaiser's [Sungrow SHx Modbus package](https://github.com/mkaiser/Sungrow-SHx-Inverter-Modbus-Home-Assistant). Predbat has no built-in Sungrow inverter type, so it uses a custom inverter definition and controls the inverter through Home Assistant services.
+Sungrow SH hybrid inverters (SH5.0RT, SH10RT, SH6.0RS, etc.) are read and controlled locally over Modbus by mkaiser's [Sungrow SHx Modbus integration](https://github.com/mkaiser/Sungrow-SHx-Inverter-Modbus-Home-Assistant). Predbat has no built-in Sungrow inverter type, so it uses a custom inverter definition and controls the inverter through Home Assistant services.
 
-When Predbat charges or exports, it sets the forced charge/discharge power, puts the inverter's **EMS mode** into "Forced mode", and sets **Battery forced charge discharge** to "Forced charge" or "Forced discharge". When it stops, it sets the command back to "Stop (default)" and the EMS mode back to "Self-consumption mode (default)".
-The order matters: the EMS mode has to be in "Forced mode" before the forced command is sent, and the command has to be stopped before leaving forced mode.
+When Predbat charges or exports, it sets the forced charge/discharge power, puts the inverter's **EMS mode** into `forced`, and sets **Battery forced charge discharge** to `charge` or `discharge`. When it stops, it sets the command back to `stop` and the EMS mode back to `self_consumption`.
+The order matters: the EMS mode has to be `forced` before the forced command is sent, and the command has to be stopped before leaving forced mode.
 Thanks @shelldor, @A-ssson and @fllash333 for this configuration.
 
-**Which version of mkaiser's package this covers:** the template and these instructions were written for mkaiser's YAML Modbus package, up to its last release ([yaml-package-2026-12-21](https://github.com/mkaiser/Sungrow-SHx-Inverter-Modbus-Home-Assistant/tree/yaml-package-2026-12-21)).
-From v1.0.0 (22 December 2026) mkaiser's project is a Home Assistant integration instead, and the template hasn't been tested with it yet. If you use the integration, two things change.
-The **EMS mode** and **Battery forced charge discharge** options have new names, so change them in the template's services:
+**Which version of mkaiser's package this covers:** the template is for mkaiser's Home Assistant integration (v1.0.0 and later), and has been tested with v1.0.9.
+Before v1.0.0 mkaiser's project was a YAML Modbus package (last release [yaml-package-2026-12-21](https://github.com/mkaiser/Sungrow-SHx-Inverter-Modbus-Home-Assistant/tree/yaml-package-2026-12-21)), whose **EMS mode** and **Battery forced charge discharge** options have different names. If you are still on the YAML package, change them in the template's services:
 
-| YAML package | Integration v1.0.0 and later |
+| Integration (as in the template) | YAML package |
 | --- | --- |
-| `Self-consumption mode (default)` | `self_consumption` |
-| `Forced mode` | `forced` |
-| `Stop (default)` | `stop` |
-| `Forced charge` | `charge` |
-| `Forced discharge` | `discharge` |
+| `self_consumption` | `Self-consumption mode (default)` |
+| `forced` | `Forced mode` |
+| `stop` | `Stop (default)` |
+| `charge` | `Forced charge` |
+| `discharge` | `Forced discharge` |
 
-The integration also gives its entities new IDs that include the inverter model (e.g. `select.sh10rt_ems_mode`), unless you choose to keep the old IDs when you set it up. If you take the new IDs, change every entity ID in the template to match.
-
-- Install mkaiser's Modbus package as described in its README and confirm that its sensors are working, and that you can change the **EMS mode**, **Battery forced charge discharge**, **Battery forced charge discharge power** and **Battery max charge/discharge power** controls from Home Assistant
+- Install mkaiser's integration as described in its README and confirm that its sensors are working, and that you can change the **EMS mode**, **Battery forced charge discharge**, **Battery forced charge discharge power** and **Battery max charge/discharge power** controls from Home Assistant
+- Check the entity IDs. The integration's IDs include the device name even if you choose to keep the old IDs during setup, so either rename its entities in Home Assistant to the IDs the template uses (`select.ems_mode`, `select.battery_forced_charge_discharge`, `number.battery_forced_charge_discharge_power`, `number.battery_max_charge_power`, `number.battery_max_discharge_power` and the sensors), or change the template to match
 - Copy the template [sungrow_sh.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sungrow_sh.yaml) over your `apps.yaml`
 - Set **soc_max** to the *usable* size of your battery in kWh. The package's `sensor.battery_level` runs from 0 to 100% across the range between the inverter's minimum and maximum SoC settings, so usable size = capacity × (max SoC - min SoC) / 100
-- Set **battery_rate_max** to your battery's maximum charge/discharge power (the `sungrow_modbus_battery_max_power` value in your `secrets.yaml`) and **inverter_limit** to the AC rating of your inverter (e.g. 10000 for an SH10RT)
+- Set **battery_rate_max** to your battery's maximum charge/discharge power and **inverter_limit** to the AC rating of your inverter (e.g. 10000 for an SH10RT).
+  The integration caps the battery power controls by battery model (e.g. 8100 W for an SBR160), and rejects writes above that cap, so raise the battery max power in the integration's options if your battery can take more, or keep **battery_rate_max** within the cap
 - Delete the `template: True` line and restart Predbat
 
 Notes:
@@ -1543,7 +1542,9 @@ Notes:
   Update to the current version, or if you can't, use the helper names in the services and create a house load sensor as described in [Data from Home Assistant](apps-yaml.md#data-from-home-assistant)
 - **Thermal management:** Sungrow inverters can get hot at full charge or export power. If yours does, lower **battery_rate_max** to a power it can sustain, as that is the figure Predbat plans with.
   An automation that lowers `number.battery_forced_charge_discharge_power` (or the battery max charge/discharge power) when `sensor.inverter_temperature` is high doesn't work as a substitute: Predbat writes those controls itself each time it starts a charge or export, so it overwrites the lower value and doesn't plan around it
-- **Master/slave pairs** (e.g. two SH10RT with solar on the master only): users have run these as one Predbat inverter, with `soc_max`, `battery_rate_max` and `inverter_limit` set to the totals for both, and each service calling the EMS mode and forced command controls of both inverters (master first)
+- **Master/slave pairs** (e.g. two SH10RT with solar on the master only): users have run these as one Predbat inverter, with `soc_max`, `battery_rate_max` and `inverter_limit` set to the totals for both, and each service calling the EMS mode and forced command controls of both inverters (master first).
+  Predbat's `{power}` is then the total for the pair, so if each service writes it to both inverters' forced charge/discharge power, the pair runs at twice the planned power. A tested way round this for two inverters is still wanted
+- **Modbus proxies:** one user found that, through a Modbus proxy, some back-to-back writes were lost without an error, leaving an inverter in forced discharge. A direct Modbus connection didn't show this
 - Freeze charge and freeze export are turned off in the inverter definition. Some users approximate them with `charge_freeze_service` and `discharge_freeze_service` services that set the battery max discharge (or charge) power to its minimum, but as Predbat also writes those controls as its **charge_rate** and **discharge_rate**, test this carefully on your own system first
 
 ## Sunsynk inverters
