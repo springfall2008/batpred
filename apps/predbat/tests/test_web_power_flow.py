@@ -346,6 +346,8 @@ def run_weather_forecast_api_tests(my_predbat, web_interface):
     print("**** Running Overview weather forecast API tests ****")
     original_args = my_predbat.args.copy()
     original_call_service = my_predbat.call_service_wrapper
+    # The test interface has no Home Assistant to ask for the hours that have passed
+    my_predbat.ha_interface.api_call = lambda *args, **kwargs: None
     calls = []
     hourly_from = 0
 
@@ -387,18 +389,34 @@ def run_weather_forecast_api_tests(my_predbat, web_interface):
             print("  ERROR: a second request within the cache window should not call Home Assistant again")
             failed += 1
 
-        # A provider that now starts at 02:00 leaves today's earlier hours to the last forecast, but not yesterday's
+        # A provider that starts at 03:00 leaves today's earlier hours to the recorder, each with the last weather in it
         original_now = my_predbat.now_utc
+        history_requests = []
+
+        def fake_api_call(endpoint, data_in=None, **kwargs):
+            """Answer the history request like Home Assistant, whose first record is the state at the start."""
+            history_requests.append((endpoint, data_in))
+            records = [("00:00:00", "cloudy", 5, 90), ("01:10:00", "rainy", 6, 100), ("01:50:00.5", "sunny", 7, 10), ("02:20:00", "unavailable", None, None)]
+            return [[{"state": state, "last_updated": f"2026-12-16T{time}+00:00", "attributes": {"temperature": temperature, "cloud_coverage": cloud}} for time, state, temperature, cloud in records]]
+
         try:
-            my_predbat.now_utc = datetime(2026, 12, 16, 2, 0, tzinfo=timezone.utc)
-            cached = web_interface.weather_forecast_cache
-            cached["fetched"] = 0
-            cached["hourly"] = [dict(cached["hourly"][0], datetime=f"{day}:00:00+00:00", temperature=99) for day in ("2026-12-15T23", "2026-12-16T00", "2026-12-16T01", "2026-12-16T02")]
-            hourly_from = 2
+            my_predbat.now_utc = datetime(2026, 12, 16, 3, 0, tzinfo=timezone.utc)
+            my_predbat.ha_interface.api_call = fake_api_call
+            web_interface.weather_forecast_cache = None
+            hourly_from = 3
             data = json.loads(asyncio.run(web_interface.html_api_weather_forecast(None)).text)
-            kept = [(item["datetime"][:13], item["temperature"]) for item in data["hourly"][:3]]
-            if kept != [("2026-12-16T00", 99), ("2026-12-16T01", 99), ("2026-12-16T02", 10)]:
-                print(f"  ERROR: today's earlier hours should be kept from the last forecast, got {kept!r}")
+            got = [(item["datetime"][11:13], item["condition"], item["temperature"], item["cloud_coverage"]) for item in data["hourly"][:4]]
+            if got != [("00", "cloudy", 5, 90), ("01", "sunny", 7, 10), ("02", "sunny", 7, 10), ("03", "rainy", 11, None)]:
+                print(f"  ERROR: today's earlier hours should come from the recorder, got {got!r}")
+                failed += 1
+            if len(history_requests) != 1 or history_requests[0][1].get("significant_changes_only") != "0":
+                print(f"  ERROR: the history should be asked for once, with every attribute change, got {history_requests!r}")
+                failed += 1
+            my_predbat.ha_interface.api_call = lambda *args, **kwargs: None
+            web_interface.weather_forecast_cache = None
+            data = json.loads(asyncio.run(web_interface.html_api_weather_forecast(None)).text)
+            if data["hourly"][0]["datetime"][11:13] != "03":
+                print(f"  ERROR: without a history the forecast should stand alone, got {data['hourly'][0]!r}")
                 failed += 1
         finally:
             my_predbat.now_utc = original_now
@@ -414,6 +432,7 @@ def run_weather_forecast_api_tests(my_predbat, web_interface):
             failed += 1
     finally:
         my_predbat.call_service_wrapper = original_call_service
+        del my_predbat.ha_interface.api_call
         my_predbat.args = original_args
         my_predbat.ha_interface.dummy_items.pop("weather.card_test", None)
         web_interface.weather_forecast_cache = None

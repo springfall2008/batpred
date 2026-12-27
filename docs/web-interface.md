@@ -561,7 +561,7 @@ Select **View full solar forecast** on the card, the arrow at the top right of t
 - for today, a graph of the average power forecast and generated in each hour with sun, with **View solar chart** to open the full [Solar chart](#charts-view)
 - **History**, which opens the history of the day's [solar forecast sensor](output-data.md#solar-forecast-data).
 
-To see the weather on this page too, turn on **Detailed weather forecast** in the [Overview settings](#overview-settings). Each day then shows its conditions, high and low temperatures and rain, and each slot the weather for its hour, as far ahead as your weather integration forecasts. Below today's graph, each hour has its conditions and temperature, with the cloud cover and chance of rain if your weather integration supplies them. Hours that had passed before Predbat last started are blank, because weather integrations only forecast from the present hour.
+To see the weather on this page too, turn on **Detailed weather forecast** in the [Overview settings](#overview-settings). Each day then shows its conditions, high and low temperatures and rain, and each slot the weather for its hour, as far ahead as your weather integration forecasts. Below today's graph, each hour has its conditions and temperature, with the cloud cover and chance of rain if your weather integration supplies them. Hours that have passed show the weather Home Assistant recorded, without a chance of rain. They are blank if your recorder leaves out the weather entity.
 
 ### Read the Dashboard Power Flow diagram
 

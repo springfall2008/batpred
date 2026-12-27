@@ -3733,7 +3733,29 @@ chart.render();
             result = self.call_service_wrapper("weather/get_forecasts", type=kind, entity_id=entity_id, return_response=True)
             items = result.get(entity_id, {}).get("forecast", []) if isinstance(result, dict) else []
             forecast[kind] = [{field: item.get(field) for field in WEATHER_FORECAST_FIELDS} for item in items[:limit] if isinstance(item, dict)]
+        if forecast["hourly"] and str2time(forecast["hourly"][0]["datetime"]) > self.midnight_utc:
+            # Providers start at the present hour, so the Solar Forecast page's earlier hours of today come from the recorder
+            forecast["hourly"] = self.fetch_weather_history(entity_id, str2time(forecast["hourly"][0]["datetime"])) + forecast["hourly"]
         return forecast
+
+    def fetch_weather_history(self, entity_id, end):
+        """
+        The recorded weather at the end of each hour from midnight today until the given time, as hourly forecast items.
+        """
+        start = self.midnight_utc
+        # get_history leaves out changes to the attributes alone, which is most of a weather entity's
+        params = {"filter_entity_id": entity_id, "end_time": self.now_utc_exact.strftime(TIME_FORMAT_HA), "significant_changes_only": "0"}
+        history = self.base.ha_interface.api_call("/api/history/period/" + start.strftime(TIME_FORMAT_HA), params)
+        records = history[0] if isinstance(history, list) and history else []
+        records = [(str2time(record["last_updated"]), record) for record in records if record.get("state") not in (None, "unknown", "unavailable")]
+        items = []
+        while start < end:
+            hour_end = start + timedelta(hours=1)
+            latest = next((record for updated, record in reversed(records) if updated < hour_end), None)
+            if latest:
+                items.append({**{field: latest.get("attributes", {}).get(field) for field in WEATHER_FORECAST_FIELDS}, "datetime": start.isoformat(), "condition": latest["state"]})
+            start = hour_end
+        return items
 
     async def html_api_weather_forecast(self, request):
         """
@@ -3744,10 +3766,6 @@ chart.render();
         cache = self.weather_forecast_cache
         if not cache or cache["entity_id"] != entity_id or now - cache["fetched"] >= WEATHER_FORECAST_CACHE_SECONDS:
             forecast = await asyncio.get_running_loop().run_in_executor(None, self.fetch_weather_forecast, entity_id)
-            # Providers start at the present hour, so the earlier hours of today are kept from the last forecast for the Solar Forecast page
-            if cache and cache["entity_id"] == entity_id and forecast["hourly"]:
-                first = str2time(forecast["hourly"][0]["datetime"])
-                forecast["hourly"] = [item for item in cache["hourly"] if self.midnight_utc <= str2time(item["datetime"]) < first] + forecast["hourly"]
             cache = {"entity_id": entity_id, "fetched": now, **forecast}
             # An empty answer isn't kept, so a weather entity that is still starting up is retried on the next request
             if forecast["hourly"] or forecast["daily"]:
