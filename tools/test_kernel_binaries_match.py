@@ -327,6 +327,28 @@ class KernelBinariesMatchTests(unittest.TestCase):
             os.environ["HOME"] = saved
 
 
+class ReproducibleBuildTests(unittest.TestCase):
+    """The macOS install name that keeps the build path out of the binaries, which the whole check relies on."""
+
+    def test_build_script_gives_each_macos_library_a_fixed_install_name(self):
+        """Both macOS build lines pass -install_name,@rpath/<its own file>; without it a Mach-O library records the path it was built at."""
+        script = BUILD_SCRIPT.read_text(encoding="utf-8")
+        for arch in ("darwin_arm64", "darwin_x86_64"):
+            name = "prediction_kernel_lib_{}.so".format(arch)
+            lines = [line for line in script.splitlines() if line.startswith("build ") and '"{}"'.format(name) in line]
+            self.assertEqual(len(lines), 1, "expected one build line for {}".format(name))
+            self.assertIn("-Wl,-install_name,@rpath/{}".format(name), lines[0])
+
+    def test_committed_macos_binaries_carry_no_build_path(self):
+        """The committed macOS binaries name themselves by @rpath and hold no absolute build path, so a build anywhere matches them."""
+        for arch in ("darwin_arm64", "darwin_x86_64"):
+            name = "prediction_kernel_lib_{}.so".format(arch)
+            data = (REPO / "apps" / "predbat" / name).read_bytes()
+            self.assertIn("@rpath/{}".format(name).encode(), data)
+            for path in (b"/home/runner", b"/Users/", b"/tmp/"):
+                self.assertNotIn(path, data, "{} contains the build path {}".format(name, path))
+
+
 class WorkflowTests(unittest.TestCase):
     """The workflow file: what it runs, with what rights, and that it agrees with the script."""
 
@@ -417,6 +439,8 @@ class WorkflowTests(unittest.TestCase):
         steps = self.workflow["jobs"]["kernel-binaries-match"]["steps"]
         run = [step["run"] for step in steps if "kernel_binaries_match.sh" in step.get("run", "")][0]
         self.assertIn('"$HEAD_SHA" "$MERGE_BASE"', run)
+        # gh --jq prints "null" for a missing field, so the empty-merge-base guard needs // empty to ever fire
+        self.assertIn("--jq '.merge_base_commit.sha // empty'", self.text)
         self.assertNotIn("changed.txt", run)
 
     def test_zig_version_matches_kernel_binaries(self):
