@@ -31,9 +31,9 @@ ROW_DEFAULTS = {
     "rate_step_percent_of_capacity": 0,
     "min_export_minutes": 5,
     "reserve_above_soc_charges_from_grid": False,
-    "reserve_hold_below_soc_percent": 0,
     "reserve_full_only_above_80": False,
     "reserve_via_discharge_rate": False,
+    "hold_in_charge_window": False,
 }
 
 # Row fields the record is not expected to rebuild: the display name, and two fields nothing reads

@@ -52,14 +52,14 @@ small set of **containers**, each declaring the *type* of value it accepts:
 | `coverage` | A number/boolean, or a list of lowercase tokens |
 | `entities` | An entity descriptor: `access` (`rw` or `r`, required), exactly one of `entity_id` or a fixed `value`, and typed fields such as `domain`, `unit`, `format`, `min`/`max`, `invert` |
 | `extra_entities` | Inverter records only. For a summed setting (`load_today`, `import_today`, `export_today`, `pv_today`, `pv_power`), a list of entity descriptors, each with an `entity_id`: more entities to count in that setting wherever the inverter is configured, beside the one `entities` binds. Fox uses it for a third-party generator the inverter meters. A list with any entry that does not fit is dropped whole |
-| `capabilities` | `true`/`false` for the seven behaviour keys of an inverter definition (`support_charge_freeze`, `support_discharge_freeze`, `support_feedin_first`, `can_span_midnight`, `charge_discharge_with_rate`, `charge_control_immediate`, `target_soc_used_for_discharge`) and the optional `reserve_above_soc_charges_from_grid`, `reserve_full_only_above_80` and `reserve_via_discharge_rate`; a positive whole number of minutes for `min_export_minutes`; and a positive whole number of percent for `reserve_hold_below_soc_percent` |
+| `capabilities` | `true`/`false` for the seven behaviour keys of an inverter definition (`support_charge_freeze`, `support_discharge_freeze`, `support_feedin_first`, `can_span_midnight`, `charge_discharge_with_rate`, `charge_control_immediate`, `target_soc_used_for_discharge`) and the optional `reserve_above_soc_charges_from_grid`, `reserve_full_only_above_80`, `reserve_via_discharge_rate` and `hold_in_charge_window`; and a positive whole number of minutes for `min_export_minutes` |
 | `account_ids` | Any scalar: an identifier that names your account or site rather than hardware (an MPAN, an account number, a site id) |
 | `functions` / `flags` / `effects` | Lists of short lowercase tokens |
 
 A value that does not fit its container's declared type is silently **dropped**, not coerced and
 not raised as an error - a string offered to `ratings`, or free text over 64 characters offered to
-`info`, simply never reaches the assembled catalogue. The only keys typed differently inside their container are
-`min_export_minutes` and `reserve_hold_below_soc_percent` in `capabilities`: they take a positive whole number, and `true`/`false` or any other value is
+`info`, simply never reaches the assembled catalogue. The one key typed differently inside its container is
+`min_export_minutes` in `capabilities`: it takes a positive whole number, and `true`/`false` or any other value is
 dropped the same way. This is the actual safety property the design
 rests on: it does not depend on enumerating every dangerous field name a component might one day
 introduce, because a container that only accepts numbers structurally cannot carry a name, an

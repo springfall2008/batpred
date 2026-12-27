@@ -394,13 +394,8 @@ Any other rate read-back above the rate written still has to be within 5% of the
 
 ### reserve_above_soc_charges_from_grid
 
-Optional, defaults to False. Set it True when setting the reserve above the battery's current SoC makes the inverter charge from the grid to reach it (a Tesla Powerwall does this, even with grid charging disallowed, and so does a Solis inverter controlled through Solis Cloud).
+Optional, defaults to False. Set it True when setting the reserve above the battery's current SoC makes the inverter charge from the grid to reach it (a Tesla Powerwall does this, even with grid charging disallowed).
 Predbat then holds the battery with a reserve no higher than the current SoC, rather than one percent above the target, so a hold does not turn into a grid import.
-
-### reserve_hold_below_soc_percent
-
-Optional, defaults to 0, and only has an effect together with **reserve_above_soc_charges_from_grid**. Set it to a whole number of percent when the inverter also charges from the grid with the reserve equal to its SoC. The built-in `SolisCloud` type uses 2.
-Predbat then holds the battery with the reserve this far below the SoC, but never below the minimum reserve, and leaves it there while the SoC drifts. It only moves the reserve when the SoC falls to it, or when it is more than this percentage below where a new hold would put it.
 
 ### reserve_full_only_above_80
 
@@ -410,6 +405,12 @@ Optional, defaults to False, and only has an effect together with **reserve_abov
 
 Optional, defaults to False. For an inverter with no reserve setting (**has_reserve_soc** False) on which a discharge rate of zero stops the battery discharging but still lets solar charge it (Sigenergy).
 When True, Predbat holds the battery at the reserve by setting the discharge rate to zero as the SoC nears it, instead of letting the inverter discharge down to its own cut-off.
+
+### hold_in_charge_window
+
+Optional, defaults to False, and has no effect on an inverter with a timed pause (**has_timed_pause** True). Set it True when an open charge window with a charge rate of zero holds the battery still, and the inverter cannot hold on its reserve. The built-in `SolisCloud` type sets it, because that inverter charges from the grid when its reserve is at or above the SoC.
+To hold the battery (at the charge target, for a freeze charge, or while a car or iBoost charges), Predbat then keeps a charge window open around the current time with the charge rate at zero and leaves the reserve at its minimum, instead of clearing the window and raising the reserve.
+The inverter must not charge from the grid at a rate of zero, and must not discharge inside a charge window.
 
 ### min_export_minutes
 

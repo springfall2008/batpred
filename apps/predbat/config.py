@@ -2832,11 +2832,9 @@ INVERTER_DEF = {
         "can_span_midnight": False,
         "charge_discharge_with_rate": False,
         "target_soc_used_for_discharge": True,
-        # The inverter imports at full rate to reach a Battery Reserve SOC above its SoC, even with no charge slot set,
-        # so a hold at SoC+1 cycled the battery between charging and discharging (#6333)
-        "reserve_above_soc_charges_from_grid": True,
-        # It does the same with the reserve equal to its SoC, so a hold keeps the reserve this far below it (#6333)
-        "reserve_hold_below_soc_percent": 2,
+        # The inverter imports at full rate with the Battery Reserve SOC at or above its SoC, even with no charge slot set, so
+        # a hold on the reserve cycled the battery between charging and discharging. A charge slot left live at 0A held it (#6333)
+        "hold_in_charge_window": True,
     },
     "SIGCLOUD": {
         "name": "SigEnergyCloud",

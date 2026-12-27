@@ -1024,24 +1024,6 @@ def test_optional_capability_survives_validation():
     return 0
 
 
-def test_reserve_hold_margin_capability():
-    """reserve_hold_below_soc_percent is kept as a positive whole number; absent, True/False or nonsense leaves the default of 0 (#6333)."""
-    for value, expected in ((2, 2), (None, 0), (True, 0), (-1, 0), ("2", 0), (1.5, 0)):
-        logs = []
-        capabilities = {} if value is None else {"reserve_hold_below_soc_percent": value}
-        cleaned = validate_report({"inverters": [{"device_id": "x:1", "capabilities": dict(capabilities)}]}, "x", logs.append)
-        kept = cleaned["inverters"][0].get("capabilities", {}).get("reserve_hold_below_soc_percent")
-        assert kept == (expected or None), (value, cleaned)
-        assert bool(logs) == (value is not None and not expected), (value, logs)
-        record = _full_record()
-        record["capabilities"].update(capabilities)
-        definition, gaps, _ = inverter_definition(record, 2)
-        assert definition["reserve_hold_below_soc_percent"] == expected and definition["reserve_hold_below_soc_percent"] is not True, (value, definition)
-        assert gaps == [], (value, gaps)
-    print("PASS: the hold margin capability is a positive whole number, and defaults to 0")
-    return 0
-
-
 def test_definition_write_retry_from_component():
     """write_max_retry and write_backoff come from the component, like write_and_poll_sleep, and are left out when not given."""
     definition, _, _ = inverter_definition(_full_record(), 10, write_max_retry=3, write_backoff=True)
@@ -1536,7 +1518,6 @@ def test_coordinator_all(my_predbat=None):
     failures += test_charger_record_omits_empty_containers()
     failures += test_optional_capability_defaults_false_without_a_gap()
     failures += test_optional_capability_survives_validation()
-    failures += test_reserve_hold_margin_capability()
     failures += test_definition_write_retry_from_component()
     failures += test_solax_and_sigenergy_rows_give_soc_units_kwh()
     failures += test_charger_and_car_record_parameters_match_their_sections()

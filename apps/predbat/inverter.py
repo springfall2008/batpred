@@ -500,6 +500,8 @@ class Inverter(BatteryCurve):
         self.requested_discharge_w = None
         # Whether execute_plan() held this inverter at its reserve with a zero discharge rate last cycle (reserve_via_discharge_rate)
         self.reserve_hold_active = False
+        # Whether execute_plan() left this inverter holding in a live charge window last cycle (hold_in_charge_window)
+        self.charge_window_hold_active = False
         # Directions ("charge", "discharge") mimic_target_soc is holding at 0 A on the timed current, which
         # set_current_from_power() then writes as 0 A for every caller (#5972). See hold_current_at_zero()
         self.current_holds = set()
@@ -619,10 +621,10 @@ class Inverter(BatteryCurve):
         # True when a reserve above the SoC makes the battery charge from the grid to reach it, so a
         # hold on reserve must not lead the SoC. Defaults False so an inverter type has to opt in.
         self.inv_reserve_above_soc_charges_from_grid = INVERTER_DEF[self.inverter_type].get("reserve_above_soc_charges_from_grid", False)
-        # How far below the held level such an inverter's hold reserve has to sit, for one that also imports with the
-        # reserve equal to its SoC (SolisCloud, #6333). Defaults to 0, as the others hold at the SoC itself, and only
-        # applies with the flag above: without it a hold is written above the SoC on purpose.
-        self.inv_reserve_hold_below_soc_percent = int(INVERTER_DEF[self.inverter_type].get("reserve_hold_below_soc_percent", 0)) if self.inv_reserve_above_soc_charges_from_grid else 0
+        # True when a hold keeps the charge window live with the charge rate at 0, and the reserve at its minimum, instead of
+        # clearing the window and holding on the reserve (SolisCloud, #6333). Defaults False so an inverter type has to opt
+        # in, and an inverter with a timed pause holds with that.
+        self.inv_hold_in_charge_window = INVERTER_DEF[self.inverter_type].get("hold_in_charge_window", False) and not self.inv_has_timed_pause
         # True when no reserve between 80 and 100 is honoured (a Powerwall, GH#6046), so above 80% a hold that must not
         # discharge at all can only ask for 100. Defaults False so an inverter type has to opt in.
         self.inv_reserve_full_only_above_80 = INVERTER_DEF[self.inverter_type].get("reserve_full_only_above_80", False)

@@ -59,10 +59,11 @@ class ActiveTestInverter:
         self.battery_target_calls = []
         self.ems_discharge_slot_resets = 0
         self.inv_reserve_above_soc_charges_from_grid = False
-        self.inv_reserve_hold_below_soc_percent = 0
         self.inv_reserve_full_only_above_80 = False
         self.inv_reserve_via_discharge_rate = False
         self.reserve_hold_active = False
+        self.inv_hold_in_charge_window = False
+        self.charge_window_hold_active = False
         self.inv_has_discharge_enable_time = True
         self.inv_has_ge_eco_toggle = False
         self.inv_has_ge_inverter_mode = False
@@ -294,10 +295,9 @@ def run_execute_test(
     has_timed_pause=True,
     has_timed_pause_array=None,
     reserve_above_soc_charges_from_grid=False,
-    reserve_hold_below_soc_percent=0,
-    current_reserve_percent=None,
     reserve_full_only_above_80=False,
     reserve_via_discharge_rate=False,
+    hold_in_charge_window=False,
     has_target_soc=True,
     has_charge_enable_time=True,
     has_ge_eco_toggle=False,
@@ -416,9 +416,9 @@ def run_execute_test(
         inverter.battery_rate_max_export = inv_export_w / 1000.0 / 60.0
         inverter.inv_has_timed_pause = has_timed_pause_array[inverter.id] if has_timed_pause_array else has_timed_pause
         inverter.inv_reserve_above_soc_charges_from_grid = reserve_above_soc_charges_from_grid
-        inverter.inv_reserve_hold_below_soc_percent = reserve_hold_below_soc_percent
         inverter.inv_reserve_full_only_above_80 = reserve_full_only_above_80
         inverter.inv_reserve_via_discharge_rate = reserve_via_discharge_rate
+        inverter.inv_hold_in_charge_window = hold_in_charge_window
         inverter.inv_has_target_soc = has_target_soc
         inverter.inv_has_charge_enable_time = has_charge_enable_time
         inverter.inv_has_ge_eco_toggle = has_ge_eco_toggle
@@ -426,8 +426,7 @@ def run_execute_test(
         reserve_percent = calc_percent_limit(reserve_kwh, inverter.soc_max)
         inverter.reserve_percent = reserve_percent
         inverter.reserve_current = reserve_percent
-        # What the reserve reads at the start of the cycle: the minimum, unless a test carries on from an earlier hold
-        inverter.reserve_percent_current = reserve_percent if current_reserve_percent is None else current_reserve_percent
+        inverter.reserve_percent_current = reserve_percent
         inverter.reserve = reserve_kwh
         inverter.reserve_max = reserve_max_array[inverter.id] if reserve_max_array else reserve_max
         inverter.battery_temperature = battery_temperature
@@ -2395,235 +2394,270 @@ def test_reserve_above_soc_inverter_types():
 
     failed = False
     opted_in = sorted(name for name, idef in INVERTER_DEF.items() if idef.get("reserve_above_soc_charges_from_grid", False))
-    if opted_in != ["EnphaseCloud", "SolisCloud", "TESLA"]:
-        print("ERROR: reserve_above_soc_charges_from_grid should be set for EnphaseCloud, SolisCloud and TESLA only, got {}".format(opted_in))
-        failed = True
-    margins = {name: idef["reserve_hold_below_soc_percent"] for name, idef in INVERTER_DEF.items() if idef.get("reserve_hold_below_soc_percent", 0)}
-    if margins != {"SolisCloud": 2}:
-        print("ERROR: reserve_hold_below_soc_percent should be 2 for SolisCloud and unset for every other type, got {}".format(margins))
+    if opted_in != ["EnphaseCloud", "TESLA"]:
+        print("ERROR: reserve_above_soc_charges_from_grid should be set for EnphaseCloud and TESLA only, got {}".format(opted_in))
         failed = True
     return failed
 
 
-def test_reserve_hold_margin_reaches_the_inverter(my_predbat):
-    """The hold margin reaches a real Inverter from INVERTER_DEF, and is ignored without reserve_above_soc_charges_from_grid (#6333)."""
+def test_hold_in_charge_window_inverter_types(my_predbat):
+    """Only SolisCloud holds in a live charge window, the flag reaches a real Inverter, and a timed pause overrides it (#6333)."""
     from config import INVERTER_DEF
     from inverter import Inverter
 
     failed = False
+    opted_in = sorted(name for name, idef in INVERTER_DEF.items() if idef.get("hold_in_charge_window", False))
+    if opted_in != ["SolisCloud"]:
+        print("ERROR: hold_in_charge_window should be set for SolisCloud only, got {}".format(opted_in))
+        failed = True
     # An Inverter adds dummy entities to args for the settings its type lacks, so all of args is put back
     saved_args = my_predbat.args
     my_predbat.args = copy.deepcopy(saved_args)
-    saved_ge = dict(INVERTER_DEF["GE"])
+    saved_solis = dict(INVERTER_DEF["SolisCloud"])
     my_predbat.args["givtcp_rest"] = None
-    # A margin on a type that holds with the reserve above its SoC would put that reserve at the SoC or below it
-    INVERTER_DEF["GE"]["reserve_hold_below_soc_percent"] = 2
     try:
-        for inverter_type, expected in (("SolisCloud", 2), ("TESLA", 0), ("EnphaseCloud", 0), ("GE", 0)):
+        for inverter_type, timed_pause, expected in (("SolisCloud", False, True), ("TESLA", False, False), ("EnphaseCloud", False, False), ("GE", True, False), ("SolisCloud", True, False)):
+            if inverter_type == "SolisCloud":
+                INVERTER_DEF["SolisCloud"]["has_timed_pause"] = timed_pause
             my_predbat.args["inverter_type"] = [inverter_type]
             inverter = Inverter(my_predbat, 0, quiet=True)
-            if inverter.inv_reserve_hold_below_soc_percent != expected:
-                print("ERROR: {} inverter has inv_reserve_hold_below_soc_percent {}, expected {}".format(inverter_type, inverter.inv_reserve_hold_below_soc_percent, expected))
+            if inverter.inv_hold_in_charge_window is not expected:
+                print("ERROR: {} inverter (timed pause {}) has inv_hold_in_charge_window {}, expected {}".format(inverter_type, timed_pause, inverter.inv_hold_in_charge_window, expected))
                 failed = True
     finally:
-        INVERTER_DEF["GE"].clear()
-        INVERTER_DEF["GE"].update(saved_ge)
+        INVERTER_DEF["SolisCloud"].clear()
+        INVERTER_DEF["SolisCloud"].update(saved_solis)
         my_predbat.args = saved_args
     return failed
 
 
-def test_hold_reserve_to_write(my_predbat):
-    """
-    The reserve written for a hold, swept over every SoC and every reserve already set (#6333).
-
-    SolisCloud never gets a reserve at or above its live SoC unless its minimum reserve is there already, and never one more
-    than twice the margin below the hold level. TESLA and EnphaseCloud get the hold level whatever the reserve was.
-    """
-    from config import INVERTER_DEF
-    from execute import hold_reserve_percent, hold_reserve_to_write
-
-    failed = False
-    minimum = 8
-    for inverter_type in ("SolisCloud", "TESLA", "EnphaseCloud"):
-        inverter = ActiveTestInverter(0, 0, 13.104, my_predbat.now_utc)
-        inverter.inv_reserve_above_soc_charges_from_grid = INVERTER_DEF[inverter_type]["reserve_above_soc_charges_from_grid"]
-        margin = inverter.inv_reserve_hold_below_soc_percent = INVERTER_DEF[inverter_type].get("reserve_hold_below_soc_percent", 0)
-        inverter.reserve_percent = minimum
-        for soc_percent in range(minimum + 1, 101):
-            inverter.soc_kw = dp3(soc_percent * inverter.soc_max / 100.0)
-            level = hold_reserve_percent(inverter, soc_percent)
-            if level != soc_percent:
-                print("ERROR: {} hold level at {}% should be the SoC, got {}".format(inverter_type, soc_percent, level))
-                failed = True
-            for current in range(minimum, 101):
-                inverter.reserve_percent_current = current
-                reserve = hold_reserve_to_write(inverter, level)
-                if inverter_type == "SolisCloud":
-                    good = minimum <= reserve < soc_percent and reserve >= level - 2 * margin
-                else:
-                    good = reserve == level
-                if not good:
-                    print("ERROR: {} hold at {}% with the reserve at {}% should not write {}%".format(inverter_type, soc_percent, current, reserve))
-                    failed = True
-    return failed
-
-
-class ReserveRecordingInverter(ActiveTestInverter):
-    """Test inverter that records every change of the reserve and discharge rate, so a test can count them as well as see the last one."""
+class WriteRecordingInverter(ActiveTestInverter):
+    """Test inverter that records, in order, each write that changes its charge window, rates, target or reserve, as the real one sends nothing otherwise."""
 
     def __init__(self, *args, **kwargs):
-        """Start with no writes recorded."""
+        """Start in Demand: no charge window, full rates and nothing recorded."""
         super().__init__(*args, **kwargs)
-        self.reserve_writes = []
-        self.discharge_rate_calls = []
+        self.soc_target = 100
+        self.registers = None
+        self.writes = []
 
-    def adjust_reserve(self, reserve):
-        """Record the write if it changes the reserve, as the real one sends nothing otherwise, then apply it as usual."""
-        target = max(reserve, self.reserve_percent)
-        if target != self.reserve_percent_current:
-            self.reserve_writes.append(target)
-        super().adjust_reserve(reserve)
-        self.reserve_percent_current = target
+    def record(self, name, old, new):
+        """Record a write of new to name, if it differs from old."""
+        if old != new:
+            self.writes.append((name, new))
+
+    def window(self):
+        """The charge window last written as (start, end) minutes, or None when it is off."""
+        return (self.charge_start_time_minutes, self.charge_end_time_minutes) if self.charge_time_enable else None
+
+    def disable_charge_window(self):
+        """Record the window being turned off, then park its times beyond the horizon as the real one does."""
+        self.record("window", self.registers, None)
+        self.registers = None
+        super().disable_charge_window()
+        self.charge_start_time_minutes = self.charge_end_time_minutes = 9999
+
+    def adjust_charge_window(self, charge_start_time, charge_end_time, minutes_now):
+        """Record the window, then apply it as usual."""
+        old = self.registers
+        super().adjust_charge_window(charge_start_time, charge_end_time, minutes_now)
+        self.record("window", old, self.window())
+        self.registers = self.window()
+
+    def adjust_charge_rate(self, charge_rate, notify=True):
+        """Record the rate, then apply it as usual."""
+        self.record("charge_rate", self.charge_rate, charge_rate)
+        super().adjust_charge_rate(charge_rate, notify=notify)
 
     def adjust_discharge_rate(self, discharge_rate, notify=True, strict_limit=False):
-        """Record the rate asked for, then apply it as usual."""
-        self.discharge_rate_calls.append(discharge_rate)
+        """Record the rate, then apply it as usual."""
+        self.record("discharge_rate", self.discharge_rate, discharge_rate)
         return super().adjust_discharge_rate(discharge_rate, notify=notify, strict_limit=strict_limit)
 
+    def adjust_battery_target(self, soc, isCharging=False, isExporting=False, isFreezeCharge=False):
+        """Record the target, then apply it as usual."""
+        self.record("target", self.soc_target, soc)
+        super().adjust_battery_target(soc, isCharging=isCharging, isExporting=isExporting, isFreezeCharge=isFreezeCharge)
 
-def test_soliscloud_hold_reserve(my_predbat):
+    def adjust_reserve(self, reserve):
+        """Record the reserve after its clamp to the minimum, then apply it as usual."""
+        self.record("reserve", self.reserve_percent_current, max(reserve, self.reserve_percent))
+        super().adjust_reserve(reserve)
+
+
+def test_soliscloud_hold_in_charge_window(my_predbat):
     """
-    A SolisCloud hold keeps the reserve below the live SoC, writes it once, and leaves it alone while the battery drifts (#6333).
+    A SolisCloud inverter holds in a live charge window at a rate of 0, with the reserve left at its minimum (#6333).
 
-    The inverter charges from the grid at full rate with the reserve at or above its SoC, so a hold at SoC+1, and then one at the
-    SoC that followed it down every cycle, cycled the battery between charging and discharging. The definition comes from
-    INVERTER_DEF, so this fails if SolisCloud loses it. The sizes are the reporter's: a 13.104kWh battery whose SoC arrives as a
-    whole percent and is stored in soc_kw to 3 decimal places, so 33% reads back as 32.998%. The minimum reserve is 8%.
+    It charges from the grid at full rate with the reserve at or above its SoC, so every hold on the reserve cycled the battery,
+    and nothing else stops its discharge outside a slot. The flags come from INVERTER_DEF, so this fails if SolisCloud loses
+    its own. The battery is the reporter's 13.104kWh and the minimum reserve 8%.
     """
     from config import INVERTER_DEF
 
     failed = False
     soc_max = 13.104
     solis = INVERTER_DEF["SolisCloud"]
-    window = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + 60, "average": 1}]
-    car_slot = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + 60, "kwh": 7.5}]
+    noon = 12 * 60
     target = 33 * soc_max / 100.0
     freeze = 1
-    freeze_car = "Freeze charging, Hold for car"
-    # Each freeze here is tracked by the control-failure monitor, which must not carry on to the inverters put back afterwards
-    saved_monitor = my_predbat.control_monitor
-    my_predbat.control_monitor = ControlMonitor()
-    saved_inverters = my_predbat.inverters
+    demand_state = {"window": None, "charge_rate": 1000, "discharge_rate": 1000, "target": 100, "active": False}
+    # The freezes here are tracked by the control-failure monitor, which must not carry on to the inverters put back afterwards
+    saved = {name: getattr(my_predbat, name) for name in ("control_monitor", "inverters", "iboost_enable", "iboost_prevent_discharge", "iboost_running_full")}
     saved_num_inverters = my_predbat.args.get("num_inverters")
-    inverter = ReserveRecordingInverter(0, 0, soc_max, my_predbat.now_utc)
+    my_predbat.control_monitor = ControlMonitor()
+    inverter = WriteRecordingInverter(0, 0, soc_max, my_predbat.now_utc)
+    inverter.inv_can_span_midnight = solis["can_span_midnight"]
     my_predbat.inverters = [inverter]
     my_predbat.args["num_inverters"] = 1
 
-    def run_hold(name, soc_percent, limit, car, status, discharge_rate, current, expect_reserve, expect_writes, soc_target=-1, margin=solis["reserve_hold_below_soc_percent"]):
-        """Run one cycle from a reserve of current, checking the reserve it ends on and the writes that took it there."""
-        inverter.reserve_writes = []
-        inverter.discharge_rate_calls = []
+    def start_from(state):
+        """Put the inverter in a state left by an earlier cycle."""
+        inverter.registers = state["window"]
+        inverter.charge_time_enable = state["window"] is not None
+        inverter.charge_start_time_minutes, inverter.charge_end_time_minutes = state["window"] or (9999, 9999)
+        inverter.charge_rate = state["charge_rate"]
+        inverter.discharge_rate = state["discharge_rate"]
+        inverter.soc_target = state["target"]
+        inverter.charge_window_hold_active = state["active"]
+
+    def held(start, end, percent):
+        """The state a hold at percent leaves in a window from start to end."""
+        return {"window": (start, end), "charge_rate": 0, "discharge_rate": 0, "target": percent, "active": True}
+
+    def cycle(name, soc_percent, status, expect, writes=None, limit=None, planned=(noon, noon + 60), car=False, now=noon, state=None, flag=solis["hold_in_charge_window"], **kwargs):
+        """Run one cycle, from state or carrying on from the last one, checking what it ends on and the writes that took it there."""
+        if state is not None:
+            start_from(state)
+        inverter.writes = []
         bad = run_execute_test(
             my_predbat,
-            "soliscloud_hold_" + name,
-            charge_window_best=window if limit is not None else [],
+            "soliscloud_window_hold_" + name,
+            charge_window_best=[{"start": planned[0], "end": planned[1], "average": 1}] if limit is not None else [],
             charge_limit_best=[limit] if limit is not None else [],
-            car_slot=car_slot if car else [],
+            car_charging_now=car,
             soc_kw=dp3(soc_percent * soc_max / 100.0),
             soc_max=soc_max,
+            minutes_now=now,
             set_charge_window=True,
             set_export_window=True,
             has_timed_pause=solis["has_timed_pause"],
             has_target_soc=solis["has_target_soc"],
             has_charge_enable_time=solis["has_charge_enable_time"],
-            reserve_above_soc_charges_from_grid=solis["reserve_above_soc_charges_from_grid"],
-            reserve_hold_below_soc_percent=margin,
-            current_reserve_percent=current,
+            hold_in_charge_window=flag,
             inverter_hybrid=True,
+            inverter_charge_time_minutes_start=inverter.charge_start_time_minutes,
+            inverter_charge_time_minutes_end=inverter.charge_end_time_minutes,
             assert_status=status,
-            assert_discharge_rate=discharge_rate,
-            assert_reserve=expect_reserve,
-            # Untouched by a hold: a hybrid with a charge enable switch has no target written while its window is off
-            assert_soc_target=soc_target,
-            assert_immediate_charge_soc_target_array=[soc_percent if limit in (None, freeze) else 33],
+            assert_charge_time_enable=expect["window"] is not None,
+            assert_charge_start_time_minutes=(expect["window"] or (None, None))[0],
+            assert_charge_end_time_minutes=(expect["window"] or (None, None))[1],
+            assert_charge_rate=expect["charge_rate"],
+            assert_discharge_rate=expect["discharge_rate"],
+            assert_soc_target=expect["target"],
+            **dict({"assert_reserve": 0, "assert_immediate_charge_soc_target_array": [expect["target"] if limit is not None and expect["window"] else soc_percent if car or expect["active"] else 0]}, **kwargs),
         )
-        if inverter.reserve_writes != expect_writes:
-            print("ERROR: soliscloud_hold_{} should write the reserve as {} got {}".format(name, expect_writes, inverter.reserve_writes))
+        if inverter.charge_window_hold_active is not expect["active"]:
+            print("ERROR: soliscloud_window_hold_{} charge_window_hold_active should be {}".format(name, expect["active"]))
+            bad = True
+        if writes is not None and inverter.writes != writes:
+            print("ERROR: soliscloud_window_hold_{} should write {} got {}".format(name, writes, inverter.writes))
+            bad = True
+        # Whatever else a hold does, the reserve is never touched, and its window only opens once it cannot charge
+        names = [write for write, _ in inverter.writes]
+        if expect["active"] and "reserve" in names:
+            print("ERROR: soliscloud_window_hold_{} should leave the reserve at its minimum, got {}".format(name, inverter.writes))
             bad = True
         return bad
 
+    def entry_writes(start, end, percent):
+        """The writes that take the inverter from Demand to a hold, in the order that cannot start a charge."""
+        return [("target", percent), ("charge_rate", 0), ("discharge_rate", 0), ("window", (start, end))]
+
     try:
-        # Entering each kind of hold from the minimum reserve: one write, 2% below the level held, and no discharge.
-        # name, live SoC %, charge limit, car charging, status, discharge rate, reserve
-        for name, soc_percent, limit, car, status, discharge_rate, expect_reserve in (
-            ("at_target", 33, target, False, "Hold charging", 0, 31),
-            # Not yet down to the target: set_discharge_during_charge has the battery cover the house until it is
-            ("above_target", 35, target, False, "Hold charging", 1000, 31),
-            ("at_target_car", 33, target, True, "Hold charging, Hold for car", 0, 31),
-            # The target hold wants 33 and the car hold 35: only the car's is written
-            ("above_target_car", 35, target, True, "Hold charging, Hold for car", 0, 33),
-            ("freeze", 75, freeze, False, "Freeze charging", 0, 73),
+        # Entering each kind of hold from Demand
+        hour = (noon, noon + 60)
+        for name, soc_percent, limit, car, status, percent in (
+            ("at_target", 33, target, False, "Hold charging", 33),
+            ("just_above_target", 34, target, False, "Hold charging", 33),
+            ("at_target_car", 33, target, True, "Hold charging, Hold for car", 33),
+            ("freeze", 75, freeze, False, "Freeze charging", 75),
             # The 24 Nov and 27 Dec captures: a freeze charge with the car charging
-            ("freeze_car", 75, freeze, True, freeze_car, 0, 73),
-            ("car_only", 34, None, True, "Hold for car", 0, 32),
-            # The minimum reserve is never undercut
-            ("near_minimum", 9, freeze, True, freeze_car, 0, 8),
+            ("freeze_car", 75, freeze, True, "Freeze charging, Hold for car", 75),
+            ("car_only", 34, None, True, "Hold for car", 34),
+            # Well above the target the plan has the battery cover the house, but not the car
+            ("above_target_car", 50, target, True, "Hold charging, Hold for car", 50),
         ):
-            failed |= run_hold(name, soc_percent, limit, car, status, discharge_rate, 8, expect_reserve, [expect_reserve] if expect_reserve != 8 else [])
+            failed |= cycle(name, soc_percent, status, held(*hour, percent), entry_writes(*hour, percent), limit=limit, car=car, state=demand_state)
+            failed |= cycle(name + "_again", soc_percent, status, held(*hour, percent), [], limit=limit, car=car, now=noon + 5)
+        my_predbat.iboost_enable = my_predbat.iboost_prevent_discharge = my_predbat.iboost_running_full = True
+        failed |= cycle("iboost_only", 34, "Hold for iBoost", held(*hour, 34), entry_writes(*hour, 34), state=demand_state)
+        for name in ("iboost_enable", "iboost_prevent_discharge", "iboost_running_full"):
+            setattr(my_predbat, name, saved[name])
 
-        # Later cycles of a hold, by the reserve already set
-        # name, live SoC %, reserve already set, reserve wanted
-        for name, soc_percent, current, expect_reserve in (
-            ("drift_kept", 74, 73, 73),
-            ("drift_reached_soc", 73, 73, 71),
-            ("drift_passed_soc", 72, 73, 70),
-            ("rise_kept", 77, 73, 73),
-            ("rise_too_far", 78, 73, 76),
-            # What an earlier version of the hold left behind
-            ("at_soc", 75, 75, 73),
-            ("above_soc", 75, 76, 73),
-        ):
-            failed |= run_hold(name, soc_percent, freeze, True, freeze_car, 0, current, expect_reserve, [] if expect_reserve == current else [expect_reserve])
+        # The window would stop the battery covering the house, so it stays off until the SoC is within 1% of the target...
+        failed |= cycle("above_target", 35, "Hold charging", demand_state, [], limit=target, state=demand_state)
+        # ... unless the user does not want it to discharge in a charge window
+        failed |= cycle("above_target_no_discharge", 35, "Hold charging", held(*hour, 33), entry_writes(*hour, 33), limit=target, state=demand_state, set_discharge_during_charge=False)
 
-        # A settings change during a hold resets the inverter first. The plan writes the reserve and rate in the same run, so the
-        # reset must not send the minimum reserve and full rate ahead of them...
+        # A dip of 1% below the target stays held, as the Solis component keeps the slot. More charges again, as does 1% with no hold to keep
+        charging = {"window": hour, "charge_rate": 1000, "discharge_rate": 1000, "target": 33, "active": False}
+        failed |= cycle("dip_kept", 32, "Hold charging", held(*hour, 33), [], limit=target, now=noon + 5, state=held(*hour, 33))
+        failed |= cycle("dip_too_far", 31, "Charging", charging, [("charge_rate", 1000), ("discharge_rate", 1000)], limit=target, now=noon + 10)
+        failed |= cycle("dip_without_hold", 32, "Charging", charging, [], limit=target, now=noon + 15)
+        failed |= cycle("target_reached", 33, "Hold charging", held(*hour, 33), [("charge_rate", 0), ("discharge_rate", 0)], limit=target, now=noon + 20)
+        # A charge to 100% is left to the battery to finish, not held
+        failed |= cycle("full_target", 99, "Charging", dict(charging, target=100), limit=soc_max, now=noon + 25)
+
+        # The end of the hold: the window goes off and the rates come back, as in any Demand cycle
+        demand_after = dict(demand_state, target=75)
+        release = [("window", None), ("charge_rate", 1000), ("discharge_rate", 1000)]
+        failed |= cycle("ended", 75, "Demand", demand_after, release, now=noon + 60, state=held(*hour, 75))
+
+        # A car hold with no charge planned: the window is extended before it runs out, about twice an hour
+        failed |= cycle("car_start", 75, "Hold for car", held(noon, noon + 60, 75), car=True, now=noon + 10, state=demand_state)
+        failed |= cycle("car_mid", 75, "Hold for car", held(noon, noon + 60, 75), [], car=True, now=noon + 45)
+        failed |= cycle("car_extend", 75, "Hold for car", held(noon, noon + 90, 75), [("window", (noon, noon + 90))], car=True, now=noon + 50)
+        # The charge window about to start is not written over it, only once the hold is over
+        soon = {"limit": soc_max, "planned": (noon + 80, noon + 140)}
+        failed |= cycle("car_charge_soon", 75, "Hold for car", held(noon, noon + 90, 75), [], car=True, now=noon + 55, assert_immediate_charge_soc_target_array=[75], **soon)
+        armed = {"window": (noon + 80, noon + 140), "charge_rate": 1000, "discharge_rate": 1000, "target": 100, "active": False}
+        failed |= cycle("car_stops_charge_soon", 75, "Demand", armed, now=noon + 60, assert_immediate_charge_soc_target_array=[0], **soon)
+        # A hold outlasting the charge window it began in carries on in the same window, extended
+        failed |= cycle("outlasts_window", 75, "Freeze charging, Hold for car", held(noon, noon + 90, 75), limit=freeze, car=True, now=noon + 50, state=held(*hour, 75))
+        failed |= cycle("outlasted_window", 75, "Hold for car", held(noon, noon + 90, 75), [], car=True, now=noon + 60)
+        # ... but a freeze alone ends with its window
+        failed |= cycle("freeze_near_end", 75, "Freeze charging", held(*hour, 75), [], limit=freeze, now=noon + 55, state=held(*hour, 75))
+        # It stops at a planned export, which needs the same slot, and at midnight, which the inverter cannot span
+        export = {"export_window_best": [{"start": noon + 25, "end": noon + 60, "average": 1}], "export_limits_best": [0]}
+        failed |= cycle("before_export", 75, "Hold for car", held(noon, noon + 25, 75), car=True, state=demand_state, **export, assert_force_export=True, assert_discharge_start_time_minutes=noon + 25, assert_discharge_end_time_minutes=noon + 60)
+        late = 23 * 60
+        failed |= cycle("before_midnight", 75, "Hold for car", held(late + 30, late + 59, 75), car=True, now=late + 50, state=demand_state)
+        failed |= cycle("after_midnight", 75, "Hold for car", held(0, 60, 75), car=True, now=0, state=held(late + 30, late + 59, 75))
+
+        # A settings change during a hold resets the inverter first, which must not close the window or send the full rates
         my_predbat.inverter_needs_reset = True
-        failed |= run_hold("reset", 75, freeze, True, freeze_car, 0, 73, 73, [], soc_target=100)
-        if any(inverter.discharge_rate_calls):
-            print("ERROR: a reset during a SolisCloud hold should not write a discharge rate above 0, got {}".format(inverter.discharge_rate_calls))
+        failed |= cycle("reset", 75, "Freeze charging, Hold for car", held(*hour, 75), [], limit=freeze, car=True, now=noon + 5, state=held(*hour, 75))
+        # ... though one that ends the hold still ends in Demand
+        my_predbat.inverter_needs_reset = True
+        failed |= cycle("reset_ends_hold", 75, "Demand", demand_after, release, now=noon + 5)
+        # A forced reset may be leaving control altogether, so it writes everything
+        my_predbat.inverter_needs_reset = True
+        my_predbat.inverter_needs_reset_force = "mode"
+        failed |= cycle("reset_forced", 75, "Freeze charging", held(*hour, 75), limit=freeze, now=noon + 5, state=held(*hour, 75))
+        if [write for write in inverter.writes if write[0] == "window"] != [("window", None), ("window", hour)]:
+            print("ERROR: a forced reset should close the window before the hold opens it again, got {}".format(inverter.writes))
             failed = True
-        # ... but a reset out of a hold still ends on the minimum reserve and full rate
-        my_predbat.inverter_needs_reset = True
-        failed |= run_execute_test(
-            my_predbat,
-            "soliscloud_reset_to_demand",
-            soc_kw=dp3(75 * soc_max / 100.0),
-            soc_max=soc_max,
-            set_charge_window=True,
-            set_export_window=True,
-            has_timed_pause=False,
-            reserve_above_soc_charges_from_grid=True,
-            reserve_hold_below_soc_percent=2,
-            current_reserve_percent=73,
-            inverter_hybrid=True,
-            assert_status="Demand",
-            assert_discharge_rate=1000,
-            assert_reserve=0,
-            assert_soc_target=100,
-        )
-        # A forced reset may be leaving control, and other inverter types keep the reset they had
-        for name, force, margin, hold in (("reset_forced", "mode", 2, 73), ("reset_other_type", "", 0, 75)):
-            my_predbat.inverter_needs_reset = True
-            my_predbat.inverter_needs_reset_force = force
-            failed |= run_hold(name, 75, freeze, True, freeze_car, 0, hold, hold, [8, hold], soc_target=100, margin=margin)
-            if inverter.discharge_rate_calls != [1000, 0]:
-                print("ERROR: soliscloud_hold_{} should write the full discharge rate then 0, got {}".format(name, inverter.discharge_rate_calls))
-                failed = True
+
+        # Any other type still clears the window and holds on the reserve
+        off = dict(demand_state, discharge_rate=0)
+        failed |= cycle("other_type", 75, "Freeze charging", off, limit=freeze, state=demand_state, flag=False, assert_reserve=76, assert_immediate_charge_soc_target_array=[75])
+        failed |= cycle("other_type_car", 75, "Hold for car", off, car=True, state=demand_state, flag=False, assert_reserve=76)
     finally:
         my_predbat.inverter_needs_reset = False
         my_predbat.inverter_needs_reset_force = ""
-        my_predbat.control_monitor = saved_monitor
-        my_predbat.inverters = saved_inverters
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
         if saved_num_inverters is None:
             my_predbat.args.pop("num_inverters", None)
         else:
@@ -2829,8 +2863,7 @@ def run_execute_tests(my_predbat):
     failed |= test_inverter_reads_battery_export_permitted(my_predbat)
     failed |= test_fetch_inverter_data_battery_export_not_permitted(my_predbat)
     failed |= test_reserve_above_soc_inverter_types()
-    failed |= test_reserve_hold_margin_reaches_the_inverter(my_predbat)
-    failed |= test_hold_reserve_to_write(my_predbat)
+    failed |= test_hold_in_charge_window_inverter_types(my_predbat)
     failed |= test_discharge_to_target_inverter_types()
     failed |= test_reserve_full_only_above_80_inverter_types()
     failed |= test_reserve_full_only_above_80_reaches_the_inverter(my_predbat)
@@ -2844,7 +2877,7 @@ def run_execute_tests(my_predbat):
         return failed
 
     reset_inverter(my_predbat)
-    failed |= test_soliscloud_hold_reserve(my_predbat)
+    failed |= test_soliscloud_hold_in_charge_window(my_predbat)
     if failed:
         return failed
 

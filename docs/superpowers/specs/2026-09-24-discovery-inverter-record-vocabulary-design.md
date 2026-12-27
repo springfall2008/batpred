@@ -97,8 +97,7 @@ Values are `True` or `False`. An unknown key, or a non-bool value, is dropped by
 
 One further key is optional (D16): `reserve_above_soc_charges_from_grid`. A record may state it; when it
 is left out the definition takes `False` and it is not a gap, so only the types whose rows set it
-(EnphaseCloud, SolisCloud, TESLA) need to. `reserve_hold_below_soc_percent` (GH#6333) is optional in the same
-way, but is a positive whole number that defaults to 0; SolisCloud alone states it. While
+(EnphaseCloud, TESLA) need to. `hold_in_charge_window` (GH#6333) is optional in the same way; SolisCloud alone states it. While
 reporters migrate, a key left out keeps the row's value; a converted reporter states all seven (section 2's
 completeness test enforces it).
 

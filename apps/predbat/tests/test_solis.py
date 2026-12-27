@@ -27,7 +27,8 @@ from solis import SOLIS_READ_ENDPOINT, SOLIS_READ_BATCH_ENDPOINT, SOLIS_CONTROL_
 from solis import get_solis_mode_enum, compute_solis_mode_value
 from solis import ENUM_OTHER, ENUM_SELF_USE, ENUM_SELF_USE_NO_GRID_CHARGING, ENUM_FEED_IN_PRIORITY, ENUM_FEED_IN_PRIORITY_NO_GRID_CHARGING, ENUM_SELF_USE_HOLD
 from solis import SOLIS_BIT_SELF_USE, SOLIS_BIT_FEED_IN_PRIORITY, SOLIS_BIT_OFF_GRID
-from solis import SOLIS_CID_MAX_EXPORT_POWER, SOLIS_CLOUD_CAPABILITIES
+from solis import SOLIS_CID_MAX_EXPORT_POWER, SOLIS_CLOUD_CAPABILITIES, SOLIS_HOLD_HYSTERESIS
+from const import CHARGE_WINDOW_HOLD_HYSTERESIS_PERCENT
 from coordinator import inverter_definition, validate_report
 from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 
@@ -5601,6 +5602,11 @@ async def test_write_time_windows_hold_in_charge_slot():
         (True, 40, 60, 50, "Self-Use"),
         (False, 60, 60, 50, "Self-Use - No Grid Charging"),
         (False, 40, 60, 50, "Self-Use"),
+        # Predbat holds for a target, a freeze or the car in a slot at 0A (#6333). It cannot charge, so a SoC that has
+        # fallen since the target was set must not turn the hold into Feed-in priority
+        (False, 60, 60, 0, "Self-Use - No Grid Charging"),
+        (True, 40, 60, 0, "Self-Use - No Grid Charging"),
+        (False, 40, 60, 0, "Self-Use - No Grid Charging"),
     ]
     for v2, battery_soc, charge_soc, charge_current, expected in cases:
         api, inverter_sn = _hold_slot_api(v2, battery_soc, charge_soc, charge_current)
@@ -5611,6 +5617,8 @@ async def test_write_time_windows_hold_in_charge_slot():
 
     # Hysteresis: once holding, a dip of 1% stays in the hold rather than re-importing it; more than that
     # charges again. Without a hold to stay in, 1% below the target is an ordinary charge that finishes.
+    # The plan allows a hold the same dip, or one side would go back to charging while the other still held.
+    assert SOLIS_HOLD_HYSTERESIS == CHARGE_WINDOW_HOLD_HYSTERESIS_PERCENT
     api, inverter_sn = _hold_slot_api(True, 60, 60)
     for battery_soc, expected in [(60, "Self-Use - No Grid Charging"), (59, "Self-Use - No Grid Charging"), (58, "Self-Use"), (59, "Self-Use"), (60, "Self-Use - No Grid Charging")]:
         api.inverter_details[inverter_sn]["batteryCapacitySoc"] = battery_soc

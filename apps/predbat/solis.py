@@ -430,7 +430,8 @@ def slot_direction_to_defer(current_time, slot_data):
     each inverter's charge window before its export, so a charge the plan moves to start now is armed moments
     before the same execute withdraws the export it replaces, and a 60s write tick can land in between. The
     later start is that new window, and handing it the slot cuts off only a window about to be withdrawn. (An
-    export moved to now never meets a running charge: the charge is withdrawn first.) Should both ever be
+    export moved to now can meet a running charge or hold the same way round, as execute.py withdraws that just
+    after arming the export: its window is written once the cycle's holds are known, #6333.) Should both ever be
     asked for in earnest, the earlier window would be cut off, as before this check existed.
 
     Args:
@@ -621,7 +622,7 @@ SOLIS_DATALOGGER_COOLDOWN_REASONS = {
 # capabilities. Stated here as literals, never read back from INVERTER_DEF["SolisCloud"]: the record
 # has to rebuild that row on its own, and reading the row would make the completeness test prove
 # nothing (docs/superpowers/specs/2026-09-24-discovery-inverter-record-vocabulary-design.md, 1.1).
-# reserve_above_soc_charges_from_grid and reserve_hold_below_soc_percent are optional, stated as the row sets them (#6333).
+# hold_in_charge_window is optional, stated as the row sets it (#6333).
 SOLIS_CLOUD_CAPABILITIES = {
     "support_charge_freeze": True,
     "support_discharge_freeze": True,
@@ -630,8 +631,7 @@ SOLIS_CLOUD_CAPABILITIES = {
     "charge_discharge_with_rate": False,
     "charge_control_immediate": False,
     "target_soc_used_for_discharge": True,
-    "reserve_above_soc_charges_from_grid": True,
-    "reserve_hold_below_soc_percent": 2,
+    "hold_in_charge_window": True,
 }
 
 # Time options for selectors (HH:MM:SS format)
@@ -1610,18 +1610,22 @@ class SolisAPI(ComponentBase, OAuthMixin):
             self.slot_direction_deferred[key] = held
         return deferred
 
-    def is_holding_in_charge_slot(self, inverter_sn, slot_data):
-        """True when slot_data is a charge slot open now with the battery already at its target SOC.
+    def is_holding_in_charge_slot(self, inverter_sn, slot_data, charge_current):
+        """True when slot_data is a charge slot open now with the battery already at its target SOC, or with no charge current.
 
-        That is what a freeze charge looks like here - Predbat keeps the charge window with the target at the
-        current SoC - and what the end of a charge looks like once the target is reached. The slot keeps the
+        That is what a freeze charge, a hold at the charge target and a car or iBoost hold look like here - Predbat
+        keeps a charge window open at 0A with the target at the SoC it is holding (hold_in_charge_window, #6333) - and
+        what the end of a charge looks like once the target is reached. The slot keeps the
         battery from discharging, so with grid charging off it holds without importing to top up. Once holding,
         a dip of up to SOLIS_HOLD_HYSTERESIS below the target stays in the hold, so the mode does not flip
         (and re-import the dip) across the target boundary; the answer is remembered for the next call.
+        At 0A the slot cannot charge whatever its target, so a SoC that has moved since Predbat set the target
+        does not end the hold and select Feed-in priority, the 0A rule for a freeze export.
 
         Args:
             inverter_sn: Inverter serial number
             slot_data: The charge slot to check, or None when no charge slot is open
+            charge_current: That slot's charge current in amps, the whole group's on a parallel master
 
         Returns: True when the slot is only holding the battery
         """
@@ -1636,6 +1640,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
                     holding = battery_soc >= charge_soc - (SOLIS_HOLD_HYSTERESIS if holding_before else 0)
                 except (TypeError, ValueError):
                     holding = False
+                holding = holding or charge_current == 0
         self.charge_slot_holding[inverter_sn] = holding
         return holding
 
@@ -1646,7 +1651,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
         Args:
             inverter_sn: Inverter serial number
         """
-        self.log(f"Solis API: In a charge slot at its target SOC on {inverter_sn}, setting storage mode to 'Self-Use - No Grid Charging' so it holds without importing")
+        self.log(f"Solis API: In a charge slot at its target SOC or at 0A on {inverter_sn}, setting storage mode to 'Self-Use - No Grid Charging' so it holds without importing")
         await self.set_storage_mode_if_needed(inverter_sn, "Self-Use - No Grid Charging")
 
     def slot_current_limits(self, inverter_sn, include_probed=True, group=False):
@@ -2107,8 +2112,8 @@ class SolisAPI(ComponentBase, OAuthMixin):
                 # On a parallel master the slot carries the whole group's current, so the 0A rule below goes by that
                 charge_current = self.parallel_slot_current(inverter_sn, 1, "charge", charge_current)
 
-                # Whether slot 1 is a charge slot open now with the battery at its target
-                holding = self.is_holding_in_charge_slot(inverter_sn, time_windows.get(1))
+                # Whether slot 1 is a charge slot open now that is only holding the battery
+                holding = self.is_holding_in_charge_slot(inverter_sn, time_windows.get(1), charge_current)
 
                 # Pass 1: Clear all disabled slots first.
                 # This prevents stale times on the inverter from blocking active-slot writes due to overlap conflicts.
@@ -2312,9 +2317,10 @@ class SolisAPI(ComponentBase, OAuthMixin):
                 detail = self.inverter_details.get(inverter_sn, {})
                 battery_soc = detail.get("batteryCapacitySoc", 0)
 
-                # Whether the open charge slot is only holding the battery at its target - the one reading of "at
-                # target" that both the zeroed current and the mode decision below follow
-                holding = self.is_holding_in_charge_slot(inverter_sn, time_windows.get(in_charge_slot) if in_charge_slot and not in_discharge_slot else None)
+                # Whether the open charge slot is only holding the battery - the one reading of "holding" that both the
+                # zeroed current and the mode decision below follow
+                hold_slot = time_windows.get(in_charge_slot) if in_charge_slot and not in_discharge_slot else None
+                holding = self.is_holding_in_charge_slot(inverter_sn, hold_slot, hold_slot.get("charge_current") if hold_slot else None)
 
                 # Adjust currents based on SOC and active slots
                 if in_discharge_slot:

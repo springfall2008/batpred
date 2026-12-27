@@ -95,6 +95,14 @@ RESERVE_HOLD_MARGIN_PERCENT = 1
 # Once held, how much further the SoC must rise before the hold is released, so solar that only just
 # covers the load doesn't switch the discharge rate on and off every cycle.
 RESERVE_HOLD_HYSTERESIS_PERCENT = 1
+# A hold in a live charge window (hold_in_charge_window, #6333): once holding, how far below the charge target the SoC may
+# dip before it charges again. The Solis component applies the same dip to a slot it is holding in
+CHARGE_WINDOW_HOLD_HYSTERESIS_PERCENT = 1
+# With no planned charge window to hold in (a car or iBoost hold in Demand), the window ends on one of these boundaries, one
+# to two of them ahead, and is extended once it has less than the margin left - so its times are written about twice an hour,
+# and a window Predbat stops renewing closes by itself
+CHARGE_WINDOW_HOLD_MINUTES = 30
+CHARGE_WINDOW_HOLD_RENEW_MARGIN = 15
 
 # Lowest rate (in the currency's 1/100 unit per kWh, e.g. p or c) a manual SoC target is penalised at:
 # the import rate below a manual_soc or alert floor, and the export rate above a manual_soc_max

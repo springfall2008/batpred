@@ -45,9 +45,28 @@ from const import (
     EXPORT_STATUS_FREEZE,
     RESERVE_HOLD_MARGIN_PERCENT,
     RESERVE_HOLD_HYSTERESIS_PERCENT,
+    CHARGE_WINDOW_HOLD_HYSTERESIS_PERCENT,
+    CHARGE_WINDOW_HOLD_MINUTES,
+    CHARGE_WINDOW_HOLD_RENEW_MARGIN,
 )
 from battery_rate_grid import COLUMNS, rate_grid_curve
-from utils import services_send_power, dp0, dp2, dp3, calc_percent_limit, find_charge_rate, balance_inverters, learn_rate_ceilings, allocate_export_rates, export_mode_of, export_power_of, export_target_of, get_charge_rate_curve, get_discharge_rate_curve
+from utils import (
+    services_send_power,
+    dp0,
+    dp2,
+    dp3,
+    calc_percent_limit,
+    find_charge_rate,
+    balance_inverters,
+    learn_rate_ceilings,
+    allocate_export_rates,
+    export_mode_of,
+    export_power_of,
+    export_target_of,
+    get_charge_rate_curve,
+    get_discharge_rate_curve,
+    compute_window_minutes,
+)
 from predbat_metrics import metrics
 from inverter import Inverter, calibration_reported
 import time
@@ -70,9 +89,7 @@ def hold_reserve_percent(inverter, target_percent, no_discharge=False):
     drifting down. An inverter that charges from the grid to reach a reserve above its SoC (a Tesla
     Powerwall does, even with grid charging disallowed) would turn that into a grid import, and each
     cycle's rounded-up SoC would ratchet the reserve higher again, so it never gets a reserve above
-    the SoC rounded down. SolisCloud reports a whole percent, which soc_kw holds rounded to 3
-    decimal places: 33% of 13.104kWh is stored as 4.324kWh, which is 32.998%. Rounding that down would put
-    the reserve 1% under a target the battery is already at, so one step of soc_kw is added back first.
+    the SoC rounded down.
 
     A Powerwall also honours no reserve between 80 and 100 (inv_reserve_full_only_above_80, GH#6046), and
     its component holds a request up there near the requested level, letting the battery give up a few
@@ -80,38 +97,12 @@ def hold_reserve_percent(inverter, target_percent, no_discharge=False):
     the car - and above 80% it asks for 100 on such an inverter, accepting a grid top-up to full instead.
     """
     if inverter.inv_reserve_above_soc_charges_from_grid:
-        percent = min(target_percent, live_soc_percent(inverter), 100)
+        live_percent = int(inverter.soc_kw / inverter.soc_max * 100.0) if inverter.soc_max > 0 else 0
+        percent = min(target_percent, live_percent, 100)
         if no_discharge and inverter.inv_reserve_full_only_above_80 and percent > 80:
             return 100
         return percent
     return min(target_percent + 1, 100)
-
-
-def live_soc_percent(inverter):
-    """An inverter's SoC as a whole percent rounded down, with one step of soc_kw's 3 decimal places added back first."""
-    return int((inverter.soc_kw + 0.001) / inverter.soc_max * 100.0) if inverter.soc_max > 0 else 0
-
-
-def hold_reserve_to_write(inverter, hold_percent):
-    """Reserve percent to write for a hold at hold_percent, the level hold_reserve_percent() gave.
-
-    The two are the same unless the inverter also imports with the reserve equal to its SoC, as SolisCloud does
-    (inv_reserve_hold_below_soc_percent, #6333). The reserve then sits that margin below the hold level, but never
-    below the inverter's own minimum.
-
-    It is also latched there: a battery that drifts down during the hold would otherwise have the reserve lowered
-    after it every cycle. The reserve already set is kept unless it has reached the live SoC, where the inverter
-    would import, or is more than the margin below the reserve this cycle works out, where the battery could give up
-    too much. reserve_percent_current is the reserve read at the start of the cycle, so a reset earlier in the same
-    cycle does not lose it.
-    """
-    margin = inverter.inv_reserve_hold_below_soc_percent
-    if margin <= 0:
-        return hold_percent
-    reserve = max(hold_percent - margin, inverter.reserve_percent)
-    if reserve - margin <= inverter.reserve_percent_current < live_soc_percent(inverter):
-        return inverter.reserve_percent_current
-    return reserve
 
 
 def resolve_multi_inverter_status(status_per_inverter, current_status):
@@ -867,6 +858,10 @@ class Execute:
         # (#5252). See queue_immediate().
         immediate_calls = [] if services_send_power(self.args) else None
         capped_export_calls = []
+        # For an inverter that holds in a live charge window (hold_in_charge_window): the window the charge plan wants, kept
+        # until the cycle's holds are known, and the calls that open a hold's window, made after the rates are set
+        charge_window_requests = {}
+        charge_window_hold_calls = []
         export_rate_alloc = self.allocate_fleet_export_rates()
         # Inverter id -> (mode, slot start minutes, slot end minutes, target percent), for the
         # control-failure monitor. Only the four judged modes are recorded.
@@ -886,6 +881,7 @@ class Execute:
             for inverter in self.inverters:
                 # Calibration runs at full rate, so a 0 A current hold must not survive into the writes below (#5972)
                 inverter.release_current_holds()
+                inverter.charge_window_hold_active = False
                 inverter.adjust_charge_rate(inverter.battery_rate_max_charge * MINUTE_WATT)
                 inverter.adjust_discharge_rate(inverter.battery_rate_max_discharge * MINUTE_WATT)
                 inverter.adjust_battery_target(100.0, False)
@@ -916,6 +912,7 @@ class Execute:
                     status = RUN_STATE_READ_ONLY + " (Axle)"
                 else:
                     status = RUN_STATE_READ_ONLY
+                inverter.charge_window_hold_active = False
                 continue
 
             charge_rate = None
@@ -932,6 +929,11 @@ class Execute:
             resetPause = self.set_charge_window or self.set_export_window
             resetReserve = self.set_charge_window or self.set_export_window
             hold_reserve = None
+            # The SoC to hold at in a live charge window, for an inverter that holds that way, or None when nothing holds it.
+            # window_hold_dip keeps such a hold through a small dip below the target, as the Solis component does with the slot
+            window_hold_percent = None
+            window_hold_dip = CHARGE_WINDOW_HOLD_HYSTERESIS_PERCENT if inverter.inv_hold_in_charge_window and inverter.charge_window_hold_active else 0
+            running_charge_window = (inverter.charge_start_time_minutes, inverter.charge_end_time_minutes)
             disabled_charge_window = False
             discharging_to_target = False
             disabled_export = False
@@ -1069,10 +1071,13 @@ class Execute:
                         can_freeze_charge = True
                         if inverter.soc_kw < inverter.reserve:
                             can_freeze_charge = False
-                        if not inverter.inv_has_timed_pause and (inverter.reserve_max < inverter.soc_percent):
+                        if not inverter.inv_has_timed_pause and not inverter.inv_hold_in_charge_window and (inverter.reserve_max < inverter.soc_percent):
                             can_freeze_charge = False
                         if self.is_freeze_charge(self.charge_limit_best[0]) and can_freeze_charge:
-                            if self.set_soc_enable and ((self.set_reserve_enable and self.set_reserve_hold and inverter.reserve_max >= inverter.soc_percent) or inverter.inv_has_timed_pause):
+                            if inverter.inv_hold_in_charge_window:
+                                self.request_charge_window(charge_window_requests, inverter, charge_start_time, charge_end_time)
+                                window_hold_percent = inverter.soc_percent
+                            elif self.set_soc_enable and ((self.set_reserve_enable and self.set_reserve_hold and inverter.reserve_max >= inverter.soc_percent) or inverter.inv_has_timed_pause):
                                 inverter.disable_charge_window()
                                 disabled_charge_window = True
                                 if self.set_reserve_enable and (not inverter.inv_has_timed_pause):
@@ -1096,7 +1101,7 @@ class Execute:
                         else:
                             # We can only hold charge if a) we have a way to hold the charge level on the reserve or with a pause feature
                             # and the current charge level is above the target for all inverters
-                            if self.set_soc_enable and inverter.soc_percent >= inv_target_soc_percent:
+                            if self.set_soc_enable and (inverter.soc_percent >= inv_target_soc_percent or (inv_target_soc_percent < 100.0 and inverter.soc_percent >= inv_target_soc_percent - window_hold_dip)):
                                 status = RUN_STATE_HOLD_CHARGING
                                 status_per_inverter[inverter.id] = status
                                 self.log(
@@ -1108,7 +1113,11 @@ class Execute:
                                 if (inv_target_soc_percent < 100.0) and (inverter.soc_percent >= inv_target_soc_percent - 1.0):
                                     # If we are at or above the target, or within 1% below it, hold charge by disabling the charge window.
                                     # Only keep charging enabled if SOC is more than 1% below target.
-                                    if self.set_soc_enable and ((self.set_reserve_enable and self.set_reserve_hold and inverter.reserve_max >= inv_target_soc_percent) or inverter.inv_has_timed_pause):
+                                    if inverter.inv_hold_in_charge_window and not (self.set_discharge_during_charge and inverter.soc_percent > inv_target_soc_percent + 1.0):
+                                        # Hold by leaving the window live with no charge rate, rather than clearing it for the reserve (#6333)
+                                        self.request_charge_window(charge_window_requests, inverter, charge_start_time, charge_end_time)
+                                        window_hold_percent = inv_target_soc_percent
+                                    elif not inverter.inv_hold_in_charge_window and self.set_soc_enable and ((self.set_reserve_enable and self.set_reserve_hold and inverter.reserve_max >= inv_target_soc_percent) or inverter.inv_has_timed_pause):
                                         inverter.disable_charge_window()
                                         disabled_charge_window = True
 
@@ -1116,11 +1125,12 @@ class Execute:
                                         if self.set_reserve_enable and (not inverter.inv_has_timed_pause or (inverter.soc_percent > inv_target_soc_percent)):
                                             hold_reserve = min(hold_reserve_percent(inverter, inv_target_soc_percent), inverter.reserve_max)
                                             resetReserve = False
-                                    elif self.set_discharge_during_charge and not inverter.inv_has_target_soc and inverter.soc_percent > inv_target_soc_percent + 1.0:
+                                    elif self.set_discharge_during_charge and (inverter.inv_hold_in_charge_window or not inverter.inv_has_target_soc) and inverter.soc_percent > inv_target_soc_percent + 1.0:
                                         # Neither the reserve nor a pause can floor the battery at the target, and nor can the window, as the inverter has
-                                        # no target SoC. It would be frozen at the current SoC (#5937), but the plan has the battery cover the house until it
+                                        # no target SoC - or it does not discharge at all inside a window (hold_in_charge_window). It would be frozen at
+                                        # the current SoC (#5937), but the plan has the battery cover the house until it
                                         # is within 1% of the target (see prediction.py), so run in demand mode with no charge window until the target is reached.
-                                        inverter.disable_charge_window()
+                                        self.request_charge_window(charge_window_requests, inverter)
                                         disabled_charge_window = True
                                         discharging_to_target = True
                                         # Leave the rates as demand would, or the crosscharge balancer treats this inverter as charging
@@ -1144,12 +1154,12 @@ class Execute:
                                     # Else we will be holding on reserve
                                 else:
                                     # Still charging or we have no way to hold on either reserve or pause the discharge
-                                    inverter.adjust_charge_window(charge_start_time, charge_end_time, self.minutes_now)
+                                    self.request_charge_window(charge_window_requests, inverter, charge_start_time, charge_end_time)
                             else:
                                 status = RUN_STATE_CHARGING
                                 status_per_inverter[inverter.id] = status
                                 monitor_slots[inverter.id] = (MODE_CHARGING, charge_slot[0], charge_slot[1], inv_target_soc_percent)
-                                inverter.adjust_charge_window(charge_start_time, charge_end_time, self.minutes_now)
+                                self.request_charge_window(charge_window_requests, inverter, charge_start_time, charge_end_time)
 
                             status_extra_parts.append((inverter.id, "target", status, "{}%-{}%".format(inverter.soc_percent, inv_target_soc_percent)))  # append multi-inverter target SoC's together
 
@@ -1172,7 +1182,7 @@ class Execute:
                             # If we are going into freeze mode but haven't yet then don't configure the charge window as it will mean a spike of charging first
                             if not isCharging and self.is_freeze_charge(self.charge_limit_best[0]):
                                 self.log("Charge window will be disabled as freeze charging is planned")
-                                inverter.disable_charge_window()
+                                self.request_charge_window(charge_window_requests, inverter)
                             else:
                                 self.log(
                                     "Inverter {} configuring charge window now (now {} target set_window_minutes {} charge start time {}".format(inverter.id, self.time_abs_str(self.minutes_now), self.set_window_minutes, self.time_abs_str(minutes_start))
@@ -1193,7 +1203,7 @@ class Execute:
                                         metrics().iog_actions_total.labels(status="success").inc()
                                         self.log("IOG action latency: {:.1f} seconds from slot start".format(latency))
 
-                                inverter.adjust_charge_window(charge_start_time, charge_end_time, self.minutes_now)
+                                self.request_charge_window(charge_window_requests, inverter, charge_start_time, charge_end_time)
                         else:
                             # If there is a previous set charge window, but its more than the set window minutes in the future but we are not close to it then we can leave it enabled for now
                             # saves register writes and avoids turning off the window before the inverter knows it finished
@@ -1213,17 +1223,17 @@ class Execute:
                                         inverter.id, self.time_abs_str(self.minutes_now), self.set_window_minutes, self.time_abs_str(minutes_start), self.time_abs_str(inverter.charge_start_time_minutes)
                                     )
                                 )
-                                inverter.disable_charge_window()
+                                self.request_charge_window(charge_window_requests, inverter)
                 else:
                     self.log(
                         "Inverter {} Disabled charge window while waiting for schedule (now {} target set_window_minutes {} charge start time {})".format(
                             inverter.id, self.time_abs_str(self.minutes_now), self.set_window_minutes, self.time_abs_str(minutes_start)
                         )
                     )
-                    inverter.disable_charge_window()
+                    self.request_charge_window(charge_window_requests, inverter)
             elif self.set_charge_window:
                 self.log("Inverter {} No charge window yet, waiting for schedule.".format(inverter.id))
-                inverter.disable_charge_window()
+                self.request_charge_window(charge_window_requests, inverter)
             else:
                 self.log("Inverter {} Set charge window is disabled".format(inverter.id))
                 # Control SOC only: the inverter runs its own charge window and Predbat only sets the target, so none
@@ -1448,7 +1458,9 @@ class Execute:
                                 else:
                                     if discharge_rate is None:
                                         discharge_rate = 0
-                                    if self.set_reserve_enable:
+                                    if inverter.inv_hold_in_charge_window:
+                                        window_hold_percent = inverter.soc_percent if window_hold_percent is None else window_hold_percent
+                                    elif self.set_reserve_enable:
                                         hold_reserve = hold_reserve_percent(inverter, inverter.soc_percent, no_discharge=True)
                                         resetReserve = False
                                 if hold_applied:
@@ -1480,7 +1492,9 @@ class Execute:
                     else:
                         if discharge_rate is None:
                             discharge_rate = 0
-                        if self.set_reserve_enable:
+                        if inverter.inv_hold_in_charge_window:
+                            window_hold_percent = inverter.soc_percent if window_hold_percent is None else window_hold_percent
+                        elif self.set_reserve_enable:
                             hold_reserve = hold_reserve_percent(inverter, inverter.soc_percent)
                             resetReserve = False
                     boostHolding = True
@@ -1495,7 +1509,24 @@ class Execute:
             # last one to claim it wins. Written once here, as a write from each of them flipped the register
             # between two values on every cycle for as long as the holds overlapped (#6333).
             if hold_reserve is not None:
-                inverter.adjust_reserve(hold_reserve_to_write(inverter, hold_reserve))
+                inverter.adjust_reserve(hold_reserve)
+
+            # The same for the charge window of an inverter that holds in one: the charge plan's window, unless something above
+            # holds the battery. A hold's window is opened only after its target and rate of 0 are set, or an inverter coming
+            # from Demand could charge at the full rate until they were. The reserve is left to go to its minimum below
+            inverter.charge_window_hold_active = window_hold_percent is not None
+            if window_hold_percent is not None:
+                charge_rate = 0
+                discharge_rate = 0
+                hold_start, hold_end = self.charge_window_for_hold(inverter, charge_window_requests.get(inverter.id), running_charge_window, carHolding or boostHolding)
+                charge_window_hold_calls.append(partial(inverter.adjust_charge_window, hold_start, hold_end, self.minutes_now))
+                self.log("Inverter {} holding at {}% in a charge window {} - {} with no charge rate".format(inverter.id, dp0(window_hold_percent), hold_start, hold_end))
+            elif inverter.id in charge_window_requests:
+                window_start, window_end = charge_window_requests[inverter.id]
+                if window_start is None:
+                    inverter.disable_charge_window()
+                else:
+                    inverter.adjust_charge_window(window_start, window_end, self.minutes_now)
 
             # An inverter with no reserve register only has the reserve in the plan: in Demand its own
             # self-consumption carries on serving the house from the battery down to the device's cut-off
@@ -1558,6 +1589,13 @@ class Execute:
                             self.queue_immediate(immediate_calls, partial(inverter.adjust_export_immediate, immediate_target))
                     else:
                         self.queue_immediate(immediate_calls, partial(inverter.adjust_export_immediate, int(EXPORT_LIMIT_IDLE)))  # Dead code right, but kept in case other logic changes
+
+                elif window_hold_percent is not None:
+                    # The hold's window is not open yet, so its target cannot be decided from the window times as below
+                    self.log("Inverter {} setting charging SoC to {}% for the hold in its charge window".format(inverter.id, dp0(window_hold_percent)))
+                    inverter.adjust_battery_target(window_hold_percent, isCharging, isExporting, isFreezeCharge=True)
+                    if isCharging:
+                        self.queue_immediate(immediate_calls, partial(inverter.adjust_charge_immediate, window_hold_percent, freeze=True))
 
                 elif self.charge_limit_best and (self.minutes_now < inverter.charge_end_time_minutes) and ((inverter.charge_start_time_minutes - self.minutes_now) <= self.set_soc_minutes) and not (disabled_charge_window):
                     if inverter.inv_has_charge_enable_time or isCharging:
@@ -1690,6 +1728,10 @@ class Execute:
         # branch (continue), or skipped while an inverter calibrates, recorded no intent and are not written.
         self.apply_rate_intent(intent)
 
+        # A hold's charge window opens only now its rate is 0
+        for call in charge_window_hold_calls:
+            call()
+
         # Now the rates are set, start or stop each inverter through its services, in the order the loop chose
         for call in (immediate_calls or []) + capped_export_calls:
             call()
@@ -1735,6 +1777,67 @@ class Execute:
             status += " [Manual SoC Max]"
 
         return status, status_extra
+
+    def request_charge_window(self, requests, inverter, start_time=None, end_time=None):
+        """
+        Write the charge window the charge plan wants, or for an inverter that holds in a live one, keep it until the holds are known.
+
+        Such an inverter (inv_hold_in_charge_window) has a car or iBoost hold's window in the same registers, and those holds
+        are only worked out after the charge plan and the export. Writing the plan's window first would close or move the hold's
+        window, and the hold put it back, on every cycle. Its window times are still updated here, as the export reads them.
+
+        Args:
+            requests (dict): inverter id -> (start, end) kept for later, (None, None) being no window
+            inverter: the inverter to write
+            start_time (datetime): window start, or None to turn the window off
+            end_time (datetime): window end, or None to turn the window off
+        """
+        if inverter.inv_hold_in_charge_window:
+            requests[inverter.id] = (start_time, end_time)
+            if start_time is None:
+                inverter.charge_start_time_minutes = inverter.charge_end_time_minutes = self.forecast_minutes
+            else:
+                inverter.charge_start_time_minutes, inverter.charge_end_time_minutes = compute_window_minutes(start_time, end_time, self.minutes_now)
+        elif start_time is None:
+            inverter.disable_charge_window()
+        else:
+            inverter.adjust_charge_window(start_time, end_time, self.minutes_now)
+
+    def charge_window_for_hold(self, inverter, requested, running, extend):
+        """
+        The charge window to hold an inverter's battery in, open now (#6333).
+
+        The charge plan's own window is used when it covers now, then the one the inverter is already running, so a hold does
+        not move the start once it has begun. A car or iBoost hold can have neither, or outlast it, so its window is given an
+        end on a CHARGE_WINDOW_HOLD_MINUTES boundary once less than CHARGE_WINDOW_HOLD_RENEW_MARGIN is left. The window never
+        runs into a planned export: an inverter that shares one slot between the two would hold the export back.
+
+        Args:
+            inverter: the inverter to hold
+            requested (tuple): (start, end) datetimes the charge plan asked for, (None, None) for no window, or None
+            running (tuple): (start, end) minutes of the inverter's window as the cycle began
+            extend (bool): the hold is for a car or iBoost, so it can go on past the end of the charge plan's window
+
+        Returns:
+            tuple: (start, end) datetimes
+        """
+        windows = [running]
+        if requested and requested[0] is not None:
+            windows.insert(0, compute_window_minutes(requested[0], requested[1], self.minutes_now))
+        this_slot = self.minutes_now // CHARGE_WINDOW_HOLD_MINUTES * CHARGE_WINDOW_HOLD_MINUTES
+        start, end = next(((start, end) for start, end in windows if start <= self.minutes_now < end), (this_slot, self.minutes_now))
+        if extend and end - self.minutes_now < CHARGE_WINDOW_HOLD_RENEW_MARGIN:
+            end = this_slot + 2 * CHARGE_WINDOW_HOLD_MINUTES
+        if self.set_export_window:
+            for window, limit in zip(self.export_window_best, self.export_limits_best):
+                if window["start"] > self.minutes_now and export_mode_of(limit) == EXPORT_MODE_TARGET:
+                    end = min(end, window["start"])
+        if not inverter.inv_can_span_midnight:
+            start = max(start, 0)
+            end = min(end, (start // (24 * 60) + 1) * (24 * 60) - 1)
+        # Registers hold clock times, so a window of a day or more would read as none at all
+        start = max(start, end - (24 * 60 - 1))
+        return self.midnight_utc + timedelta(minutes=start), self.midnight_utc + timedelta(minutes=end)
 
     def adjust_battery_target_multi(self, inverter, soc, is_charging, is_exporting, isFreezeCharge=False, check=False):
         """
@@ -1838,12 +1941,15 @@ class Execute:
                 if solis and inverter.inverter_type == "SolisCloud":
                     continue  # Local slot entities cannot confirm this asynchronous controller's cleanup.
                 self.log("Reset inverter settings to safe mode (set_charge_window={} set_export_window={} force={})".format(self.set_charge_window, self.set_export_window, self.inverter_needs_reset_force))
-                # execute_plan() calls this just before it applies the plan, which writes the reserve and discharge rate itself
-                # whenever it controls a window. For an inverter whose holds are upset by a reserve write, leave both to it: a
-                # reset during a hold otherwise sent the minimum reserve and full rate, then the hold's again (#6333). A forced
-                # reset may be leaving control altogether, so it still writes them.
-                plan_writes_next = inverter.inv_reserve_hold_below_soc_percent > 0 and not self.inverter_needs_reset_force and (self.set_charge_window or self.set_export_window)
-                if self.set_charge_window or (self.inverter_needs_reset_force in ["set_read_only", "mode"]):
+                # execute_plan() calls this just before it applies the plan, which writes the charge window and both rates itself
+                # while it controls the charge window. Leave them to it for an inverter holding in a live charge window: a settings
+                # change otherwise closed the window and sent the full rates, then put the hold back, and the battery cycled in
+                # between (#6333). A forced reset may be leaving control altogether, so it still writes them.
+                keep_window_hold = inverter.charge_window_hold_active and self.set_charge_window and not self.inverter_needs_reset_force
+                if keep_window_hold:
+                    self.log("Inverter {} is holding in its charge window, so the plan that follows sets its window and rates".format(inverter.id))
+                    self.isCharging = False
+                elif self.set_charge_window or (self.inverter_needs_reset_force in ["set_read_only", "mode"]):
                     # Safe mode is not a hold, so a 0 A current hold must not survive into the rate write below. The
                     # adjust_battery_target(100) below releases both directions on GS anyway, through mimic_target_soc's ECO
                     # path; an export-only reset leaves the charge hold for end_current_hold_cycle() (#5972)
@@ -1855,12 +1961,10 @@ class Execute:
                     inverter.adjust_pause_mode()
                     self.isCharging = False
                 if self.set_charge_window or self.set_export_window or (self.inverter_needs_reset_force in ["set_read_only", "mode"]):
-                    # The plan only writes the reserve with set_reserve_enable on
-                    if not (plan_writes_next and self.set_reserve_enable):
-                        inverter.adjust_reserve(0)
+                    inverter.adjust_reserve(0)
                 if self.set_export_window or (self.inverter_needs_reset_force in ["set_read_only", "mode"]):
                     inverter.release_current_holds(["discharge"])
-                    if not plan_writes_next:
+                    if not keep_window_hold:
                         inverter.adjust_discharge_rate(inverter.battery_rate_max_discharge * MINUTE_WATT)
                     inverter.adjust_force_export(False)
                     inverter.adjust_export_immediate(int(EXPORT_LIMIT_IDLE))
