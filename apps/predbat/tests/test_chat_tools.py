@@ -1566,8 +1566,8 @@ def test_set_apps_config_file_error_paths(my_predbat):
     """Filesystem failures around the apps.yaml write are results, not exceptions, and never
     leave the file or the running config half-changed.
 
-    The write failure is scripted with a patched open rather than a permissions change: a test
-    running as root would sail past a chmod-444 file, while a patched open fails for every user
+    The write failure is scripted with a patched fsync rather than a permissions change: a test
+    running as root would sail past a chmod-444 file, while a patched fsync fails for every user
     alike. The backup failure is real - copy2 into a directory that does not exist fails for
     everyone.
     """
@@ -1601,7 +1601,7 @@ def test_set_apps_config_file_error_paths(my_predbat):
         valid_path = _apps_yaml_fixture(root)
         valid_original = open(valid_path, "r", encoding="utf-8").read()
         result = set_apps_config(my_predbat, "num_inverters", 2, apps_yaml_path=valid_path, backup_path=os.path.join(root, "no_such_dir", "apps.yaml.backup"))
-        if result.get("success") or "could not back up" not in str(result.get("error", "")).lower():
+        if result.get("success") or "could not back up and save" not in str(result.get("error", "")).lower():
             print("ERROR: a failed backup was not reported cleanly: {}".format(result))
             failed = True
         if open(valid_path, "r", encoding="utf-8").read() != valid_original:
@@ -1610,17 +1610,9 @@ def test_set_apps_config_file_error_paths(my_predbat):
 
         # A failed write leaves the file and the running config alone.
         my_predbat.args["num_inverters"] = 1
-        real_open = open
-
-        def write_refusing_open(file, mode="r", *args, **kwargs):
-            """Refuse only the write of apps.yaml itself; reads and the backup copy pass through."""
-            if mode == "w":
-                raise OSError(30, "Read-only file system")
-            return real_open(file, mode, *args, **kwargs)
-
-        with patch("builtins.open", new=write_refusing_open):
+        with patch("utils.os.fsync", side_effect=OSError(28, "No space left on device")):
             result = set_apps_config(my_predbat, "num_inverters", 2, apps_yaml_path=valid_path, backup_path=valid_path + ".backup")
-        if result.get("success") or "could not write apps.yaml" not in str(result.get("error", "")).lower():
+        if result.get("success") or "no space left on device" not in str(result.get("error", "")).lower():
             print("ERROR: a failed write was not reported cleanly: {}".format(result))
             failed = True
         if open(valid_path, "r", encoding="utf-8").read() != valid_original:

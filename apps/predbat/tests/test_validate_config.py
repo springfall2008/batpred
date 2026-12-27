@@ -77,6 +77,26 @@ def test_validate_config(my_predbat):
     print("  [string] plain hostname passes")
     _run(my_predbat, {"gateway_mqtt_host": "mqtt.predbat.com"}, expect_clean=["gateway_mqtt_host"])
 
+    print("  [blank] a setting with no value counts as not set")
+    blanks = {"kraken_mpan": None, "temperature_latitude": None, "gateway_inverter_serial": None, "gateway_live_display_binding": None, "solax_region": "", "fox_auth_method": ""}
+    _run(my_predbat, blanks, expect_clean=list(blanks))
+
+    print("  [blank] a required setting with no value still fails")
+    _run(my_predbat, {"load_today": None}, expect_errors=["load_today"])
+
+    print("  [string_list|integer_list] serial numbers pass quoted or not, alone or in a list")
+    for serials in ("SA123", 12345, ["SA123", 12345]):
+        _run(my_predbat, {"gateway_inverter_serial": serials}, expect_clean=["gateway_inverter_serial"])
+    _run(my_predbat, {"gateway_inverter_serial": [{"serial": 12345}]}, expect_errors=["gateway_inverter_serial"])
+
+    print("  [dict|boolean] dummy_inverter takes its settings or just true")
+    for block in ({"battery_size": 10}, True):
+        _run(my_predbat, {"dummy_inverter": block}, expect_clean=["dummy_inverter"])
+
+    print("  [allowed] a value that is not one of the choices fails, and case only matters where the setting reads it")
+    _run(my_predbat, {"solax_region": "uk", "fox_auth_method": "OAuth", "myenergi_auth_method": "cloud"}, expect_errors=["solax_region", "fox_auth_method", "myenergi_auth_method"])
+    _run(my_predbat, {"solax_region": "us", "myenergi_auth_method": "OAuth"}, expect_clean=["solax_region", "myenergi_auth_method"])
+
     print("  [string] bare hostname without dots passes")
     _run(my_predbat, {"gateway_mqtt_host": "localhost"}, expect_clean=["gateway_mqtt_host"])
 
@@ -641,6 +661,11 @@ def test_validate_config_inverter_definition(my_predbat):
 
         print("  a scalar 'inverter:' is an error")
         _run(my_predbat, {"inverter": "SolisRC"}, expect_errors=["inverter"])
+
+        print("  a credential quoted in the error is masked, as the web pages and metrics show the message")
+        _run(my_predbat, {"inverter": "uses sk-inverter-1234", "octopus_api_key": "sk-inverter-1234"}, expect_errors=["inverter"])
+        message = my_predbat.arg_errors["inverter"]
+        assert "sk-inverter-1234" not in message and "<octopus_api_key>" in message, "the credential was not masked: {}".format(message)
 
         print("  no 'inverter:' at all is clean, and a stranded inverter setting beside it is logged, not an error")
         _run(my_predbat, {}, expect_clean=["inverter"])

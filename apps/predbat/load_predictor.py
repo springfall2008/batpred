@@ -952,7 +952,7 @@ class LoadPredictor:
 
         return patterns
 
-    def _create_dataset(self, load_minutes, now_utc, pv_minutes=None, temp_minutes=None, import_rates=None, export_rates=None, is_finetune=False, time_decay_days=7, validation_holdout_hours=24):
+    def _create_dataset(self, load_minutes, now_utc, pv_minutes=None, temp_minutes=None, import_rates=None, export_rates=None, time_decay_days=7, validation_holdout_hours=24):
         """
         Create training dataset from load_minutes dict at CHUNK_MINUTES resolution.
 
@@ -970,7 +970,6 @@ class LoadPredictor:
             temp_minutes: Dict of {minute: temperature_celsius}
             import_rates: Dict of {minute: rate_per_kwh}
             export_rates: Dict of {minute: rate_per_kwh}
-            is_finetune: If True, only use last 24 hours; else use full data with time-decay
             time_decay_days: Time constant for exponential decay weighting
             validation_holdout_hours: Hours of most recent data to hold out for validation
 
@@ -1486,7 +1485,7 @@ class LoadPredictor:
         Train or fine-tune the model.
 
         Training uses all available data (most recent to as far back as data goes).
-        Validation uses the most recent 24 hours (subset of training data) to check model fit.
+        Validation uses the most recent validation_holdout_hours (subset of training data) to check model fit.
 
         Args:
             load_minutes: Dict of {minute: cumulative_kwh}
@@ -1495,7 +1494,7 @@ class LoadPredictor:
             temp_minutes: Dict of {minute: temperature_celsius} Temperature (backwards for history, negative for future)
             import_rates: Dict of {minute: rate_per_kwh} Import rates (backwards for history, negative for future)
             export_rates: Dict of {minute: rate_per_kwh} Export rates (backwards for history, negative for future)
-            is_initial: If True, full training; else fine-tuning on last 24h
+            is_initial: If True, initial training; else fine-tuning the existing weights. Both use the full dataset
             epochs: Number of training epochs
             time_decay_days: Time constant for sample weighting
             patience: Early stopping patience
@@ -1519,9 +1518,7 @@ class LoadPredictor:
         self._forget_state_file()
 
         # Create dataset with train/validation split
-        result = self._create_dataset(
-            load_minutes, now_utc, pv_minutes=pv_minutes, temp_minutes=temp_minutes, import_rates=import_rates, export_rates=export_rates, is_finetune=not is_initial, time_decay_days=time_decay_days, validation_holdout_hours=validation_holdout_hours
-        )
+        result = self._create_dataset(load_minutes, now_utc, pv_minutes=pv_minutes, temp_minutes=temp_minutes, import_rates=import_rates, export_rates=export_rates, time_decay_days=time_decay_days, validation_holdout_hours=validation_holdout_hours)
 
         if result[0] is None:
             self.log("Warn: ML Predictor: Failed to create dataset")
@@ -1795,14 +1792,14 @@ class LoadPredictor:
     ):
         """
                 Train using curriculum learning: progressively expand the training window
-                from the oldest available data forward, using the following 24 hours as the
-                holdout at each intermediate pass.
+                from the oldest available data forward, validating each pass on the most recent
+                validation_holdout_hours of its own slice.
 
-                Pass structure (example: 4 weeks of data, window=1, step=1):
-                  Pass 1/4: slice = oldest 1 week, holdout = most-recent 24 h of that slice
-                  Pass 2/4: slice = oldest 2 weeks, holdout = most-recent 24 h of that slice
-                  Pass 3/4: slice = oldest 3 weeks, holdout = most-recent 24 h of that slice
-                  Final 4/4: full data, holdout = most-recent validation_holdout_hours
+                Pass structure (example: 4 weeks of data, 7-day window, 7-day step):
+                  Pass 1/4: slice = oldest 1 week, holdout = most recent validation_holdout_hours of that slice
+                  Pass 2/4: slice = oldest 2 weeks, holdout = most recent validation_holdout_hours of that slice
+                  Pass 3/4: slice = oldest 3 weeks, holdout = most recent validation_holdout_hours of that slice
+                  Final 4/4: full data, holdout = most recent validation_holdout_hours
 
                 If there is insufficient data for even one intermediate pass (less than
         curriculum_window_days days of history), falls back to a single train() call.
@@ -1820,7 +1817,7 @@ class LoadPredictor:
                     epochs: Epochs per pass
                     time_decay_days: Time-decay constant for sample weighting
                     patience: Early-stopping patience per pass
-                    validation_holdout_hours: Holdout window for the final pass
+                    validation_holdout_hours: Holdout window, the same for every pass
                     norm_ema_alpha: Normalisation EMA alpha for passes after the first
                     progress_callback: Called with no arguments once per epoch across every pass, so a
                                        run that lasts longer than the caller's liveness timeout can

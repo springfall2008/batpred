@@ -2,19 +2,30 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
-import ts from 'typescript'
+
+import { compile } from './load-ts.mjs'
 
 const source = readFileSync(new URL('../src/components/Popup.tsx', import.meta.url), 'utf8')
-const code = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText
+const code = compile(source)
 
-function setup(placement, left, top, height = 60) {
+function setup(placement, left, top, height = 60, passive) {
   const window = Object.assign(new EventTarget(), { visualViewport: Object.assign(new EventTarget(), { offsetLeft: 20, offsetTop: 10, width: 400, height: 300 }) })
   const document = new EventTarget()
-  // flush() runs the pending hover-leave wait.
-  let timer
-  const context = { window, document, exports: {}, require: () => ({}), setTimeout: (callback) => { timer = callback }, clearTimeout: () => { timer = undefined } }
-  const flush = () => { const run = timer; timer = undefined; run?.() }
+  // Run one round of pending timers, leaving timers created by their callbacks for the next flush.
+  const timers = new Set()
+  const context = {
+    window, document, exports: {}, require: () => ({}),
+    setTimeout(callback) { timers.add(callback); return callback },
+    clearTimeout(callback) { timers.delete(callback) }
+  }
+  const flush = () => {
+    for (const run of [...timers]) if (timers.delete(run)) run()
+  }
   vm.runInNewContext(code, context)
+  return { ...bind(context, placement, left, top, height, passive), window, document, flush, context }
+}
+
+function bind(context, placement, left, top, height, passive) {
   const trigger = Object.assign(new EventTarget(), {
     matches: () => false,
     contains: (node) => node === trigger,
@@ -22,12 +33,61 @@ function setup(placement, left, top, height = 60) {
   })
   const popup = Object.assign(new EventTarget(), {
     matches: () => false,
-    parentElement: trigger, hidden: true, style: {}, dataset: { placement },
+    parentElement: trigger, hidden: true, style: {}, dataset: { placement, passive },
     getBoundingClientRect: () => ({ width: 200, height: popup.style.maxHeight ? Math.min(height, parseFloat(popup.style.maxHeight)) : height })
   })
   const cleanup = context.bindPopup(popup)
-  return { popup, trigger, window, document, cleanup, flush }
+  return { popup, trigger, cleanup }
 }
+
+const hover = target => target.dispatchEvent(Object.assign(new Event('pointerenter'), { pointerType: 'mouse' }))
+
+test('passive tips ignore fly-bys, tolerate a brief exit and disappear when crossed', () => {
+  const { popup, trigger, flush, document } = setup('above', 100, 200, 60, 'true')
+  popup.getBoundingClientRect = () => ({ left: 28, right: 228, top: 132, bottom: 192, width: 200, height: 60 })
+  hover(trigger)
+  assert.equal(popup.hidden, true)
+  trigger.dispatchEvent(new Event('mouseleave'))
+  flush()
+  assert.equal(popup.hidden, true, 'leaving cancels the pending reveal')
+  hover(trigger)
+  flush()
+  assert.equal(popup.hidden, false)
+  trigger.dispatchEvent(new Event('mouseleave'))
+  assert.equal(popup.hidden, false)
+  hover(trigger)
+  flush()
+  assert.equal(popup.hidden, false, 're-entry cancels dismissal')
+  trigger.dispatchEvent(new Event('mouseleave'))
+  flush()
+  assert.equal(popup.hidden, true)
+  hover(trigger)
+  flush()
+  trigger.dispatchEvent(new Event('mouseleave'))
+  document.dispatchEvent(Object.assign(new Event('pointermove'), { clientX: 110, clientY: 160 }))
+  assert.equal(popup.hidden, true, 'crossing the tip dismisses it without waiting')
+})
+
+test('a new passive trigger replaces the old one, and Escape cancels a pending reveal', () => {
+  const { popup, trigger, cleanup, context, document, flush } = setup('above', 100, 200, 60, 'true')
+  const { popup: next, trigger: other } = bind(context, 'above', 100, 240, 60, 'true')
+  trigger.dispatchEvent(new Event('focusin'))
+  assert.equal(popup.hidden, false, 'keyboard focus opens immediately')
+  hover(other)
+  assert.equal(popup.hidden, true)
+  assert.equal(next.hidden, true)
+  document.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }))
+  flush()
+  assert.equal(next.hidden, true)
+  hover(trigger)
+  flush()
+  trigger.dispatchEvent(new Event('mouseleave'))
+  hover(other)
+  assert.equal(popup.hidden, true, 'switching rows skips the grace period')
+  cleanup()
+  flush()
+  assert.equal(next.hidden, false, 'removing the old row leaves the new timer alone')
+})
 
 test('hover flips above the bottom edge and clamps to the zoomed viewport', () => {
   const { popup, trigger, window, flush } = setup('below', 330, 260)

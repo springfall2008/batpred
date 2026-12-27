@@ -1,0 +1,98 @@
+/* The shared button and switch. Pages only position them. */
+.button,
+.modal-footer button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: 2.1rem;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--color-field-border);
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.2;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.button:hover,
+.modal-footer button:hover { border-color: var(--color-current); }
+
+.button.is-primary,
+.modal-footer button.is-primary {
+  border-color: var(--color-current);
+  background: var(--color-current);
+  color: var(--color-semantic-contrast);
+}
+
+.button.is-primary:hover,
+.modal-footer button.is-primary:hover { background: color-mix(in srgb, var(--color-current) 88%, var(--color-text)); }
+
+.button.is-danger { border-color: currentColor; color: var(--color-danger-text); }
+.button.is-danger:hover { background: color-mix(in srgb, var(--color-danger) 10%, var(--color-surface)); }
+
+/* One of a set of choices, with the chosen one marked. */
+.button[aria-pressed='true'] {
+  border-color: var(--color-current);
+  background: color-mix(in srgb, var(--color-current) 10%, var(--color-surface));
+  color: var(--color-charge-text);
+}
+
+.button:disabled,
+.button[aria-disabled='true'],
+.modal-footer button:disabled { opacity: 0.5; cursor: not-allowed; }
+.button[aria-disabled='true']:hover { border-color: var(--color-field-border); }
+
+/* A checkbox drawn as a switch: green and filled when on, an outline when off. */
+.switch {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 2.4rem;
+  height: 1.35rem;
+  margin: 0;
+  border: 2px solid var(--color-field-border);
+  border-radius: 999px;
+  background: var(--color-surface);
+  cursor: inherit;
+  transition: background-color 160ms ease;
+}
+
+.switch::after {
+  position: absolute;
+  top: 50%;
+  left: 0.15rem;
+  width: 0.8rem;
+  height: 0.8rem;
+  border-radius: 50%;
+  background: var(--color-field-border);
+  content: '';
+  transform: translateY(-50%);
+  transition: transform 160ms ease;
+}
+
+.switch:checked { border-color: var(--color-success); background: var(--color-success); }
+.switch:checked::after { background: var(--color-surface); transform: translate(1.05rem, -50%); }
+.switch:disabled { opacity: 0.55; }
+.switch:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+/* The label is the part to press, so it is larger than the switch. */
+.switch-label {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 2rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  .button,
+  .modal-footer button,
+  .switch-label { min-height: 44px; }
+  .button { min-width: 44px; }
+}

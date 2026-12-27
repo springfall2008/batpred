@@ -1,29 +1,27 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 const source = fs.readFileSync(new URL('../src/pages/PlanPage.tsx', import.meta.url), 'utf8')
-const compiled = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } }).outputText
 
 function render(states, fetch, props = {}) {
   let index = 0
   const updates = []
   let effect
   let deps
-  const module = { exports: {} }
   const react = { useState(initial) { const slot = index++; return [states[slot] ?? initial, (value) => { updates[slot] = value }] }, useEffect(callback, effectDeps) { effect = callback; deps = effectDeps } }
-  vm.runInNewContext(compiled, { module, exports: module.exports, fetch, AbortController, encodeURIComponent, require(name) {
+  const tree = runTs(source, { fetch, AbortController, encodeURIComponent, require(name) {
     if (name === 'react') return react
     if (name === 'react/jsx-runtime') return require(name)
     if (name.endsWith('.css')) return {}
+    if (name.endsWith('/useDebugSnapshots')) return { useDebugSnapshots: () => [] }
     if (name === '../utils/plan') return { selectPlanView: (view, plan, yesterday, baseline) => view === 'plan' ? plan : view === 'yesterday' ? yesterday : baseline, shouldShowPlanDebug: () => false }
-    return { __esModule: true, default: () => null }
-  } })
-  const tree = module.exports.default({ plan: { rows: [] }, yesterday: { rows: [] }, historyDays: ['2026-12-03', '2026-12-05'], historyDayEvents: { '2026-12-05': ['Free electricity'] }, baseline: null, overrides: {}, socBoundaries: {}, onOverrideSubmitted() {}, ...props })
+    return { __esModule: true, default: Object.assign(() => null, { module: name }) }
+  } }).default({ plan: { rows: [] }, yesterday: { rows: [] }, historyDays: ['2026-12-03', '2026-12-05'], historyDayEvents: { '2026-12-05': ['Free electricity'] }, baseline: null, overrides: {}, socBoundaries: {}, onOverrideSubmitted() {}, ...props })
   return { tree, effect, deps, updates }
 }
 
@@ -131,4 +129,11 @@ test('the shown history day reloads on each new plan, so a billing revision of t
   const next = render(states, () => {}, { plan: { rows: [], timestamp: '2026-12-12T10:05:00+00:00' } })
   assert.deepEqual([...same.deps], [...first.deps])
   assert.notDeepEqual([...next.deps], [...first.deps])
+})
+
+test('the billing summary shows above the table on History only', () => {
+  const yesterday = { rows: [{}], billing_summary: {} }
+  const summaryFor = (view) => find(render([view], () => {}, { plan: { rows: [{}] }, yesterday }).tree, (node) => node.type?.module === '../components/PlanBillingSummary')
+  assert.equal(summaryFor('yesterday').props.plan, yesterday)
+  assert.equal(summaryFor('plan'), null)
 })

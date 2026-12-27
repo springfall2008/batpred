@@ -558,9 +558,18 @@ def run_overview_api_tests(my_predbat, web_interface):
         # Per-car charging comes from the fetch cycle's reading, not a fresh read per poll
         my_predbat.car_charging_now_state = [False, True]
         cars_data = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]
-        if cars_data["cars"] != [{"name": None, "status": "EV Connected", "soc": 68, "charging": False}, {"name": None, "status": "unplugged", "soc": 42, "charging": True}] or cars_data["energy_today"] != 4.25:
+        if cars_data["cars"] != [{"name": None, "status": "EV Connected", "soc": 68, "charging": False, "plugged": None}, {"name": None, "status": "unplugged", "soc": 42, "charging": True, "plugged": None}] or cars_data["energy_today"] != 4.25:
             print(f"  ERROR: per-car readings or shared energy were incorrect: {cars_data!r}")
             failed += 1
+        # Only a car_charging_plugged sensor says whether a car is plugged in; without a reading it is unknown, not unplugged
+        my_predbat.args["car_charging_plugged"] = ["binary_sensor.car_plugged", "binary_sensor.car_plugged_2"]
+        for states, wanted in ((("on", "off"), [True, False]), (("unavailable", "on"), [None, True])):
+            my_predbat.ha_interface.dummy_items.update({"binary_sensor.car_plugged": {"state": states[0]}, "binary_sensor.car_plugged_2": {"state": states[1]}})
+            plugged = [car["plugged"] for car in json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"]]
+            if plugged != wanted:
+                print(f"  ERROR: plug sensors reading {states} should give {wanted}, got {plugged}")
+                failed += 1
+        my_predbat.args.pop("car_charging_plugged")
         my_predbat.ha_interface.dummy_items.pop("sensor.car_soc")
         missing_first = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"]
         if [car["soc"] for car in missing_first] != [None, 42]:
@@ -596,7 +605,7 @@ def run_overview_api_tests(my_predbat, web_interface):
         my_predbat.ha_interface.dummy_items["sensor.car_soc_2"]["state"] = "unavailable"
         my_predbat.ha_interface.dummy_items["sensor.car_status_2"]["state"] = "unavailable"
         missing_car = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"][1]
-        if missing_car != {"name": None, "status": None, "soc": None, "charging": True}:
+        if missing_car != {"name": None, "status": None, "soc": None, "charging": True, "plugged": None}:
             print(f"  ERROR: unavailable readings must not be assigned to the second car: {missing_car!r}")
             failed += 1
         my_predbat.num_cars = 3

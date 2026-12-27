@@ -20,6 +20,7 @@ import asyncio
 from datetime import datetime, timedelta
 from utils import dp1
 from component_base import ComponentBase
+from heating_load import temperature_feed_wanted
 from predbat_metrics import record_api_call
 
 
@@ -39,6 +40,11 @@ class TemperatureAPI(ComponentBase):
         self.temperature_data = None
         self.last_updated_timestamp = None
         self.failures_total = 0
+        self.feed_running = None  # Whether the last cycle wanted the feed, None before the first
+
+    def feed_wanted(self):
+        """Whether to fetch: as temperature_enable says or, when it is not set, while the heat pump setting is yes."""
+        return bool(self.temperature_enable) and temperature_feed_wanted(self.get_arg("temperature_enable", None), self.get_arg("heat_pump", "auto"))
 
     async def select_event(self, entity_id, value):
         pass
@@ -70,7 +76,12 @@ class TemperatureAPI(ComponentBase):
         Main run loop - polls API every hour
         """
         try:
-            if not self.temperature_enable:
+            wanted = self.feed_wanted()
+            if self.feed_running is False:
+                # Just switched on, so start as after a restart rather than at the next hour
+                first = True
+            self.feed_running = wanted
+            if not wanted:
                 self.update_success_timestamp()
                 return True
 
@@ -101,6 +112,11 @@ class TemperatureAPI(ComponentBase):
                 # Keep publishing old data even on error
                 self.publish_temperature_sensor()
 
+        if not self.get_arg("temperature_enable", None):
+            # Only on because of the heat pump setting. Predbat plans without it, and warns that it has no temperatures,
+            # so having no location or no answer must not fail the health check
+            self.update_success_timestamp()
+
         # Filed every enabled cycle, after any fetch and publish. refresh_discovery() owns the
         # compare/retry/guard loop and never raises.
         self.refresh_discovery()
@@ -122,7 +138,7 @@ class TemperatureAPI(ComponentBase):
 
         Returns None while the temperature forecast is switched off.
         """
-        if not self.temperature_enable:
+        if not self.feed_wanted():
             return None
         open_meteo = "open-meteo" in str(self.temperature_url or "")
         record = {"device_id": "temperature:open-meteo" if open_meteo else "temperature:custom", "kind": "temperature"}

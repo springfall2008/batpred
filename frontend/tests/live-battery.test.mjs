@@ -1,26 +1,24 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 function load(path) {
   const source = fs.readFileSync(new URL(path, import.meta.url), 'utf8')
-  const module = { exports: {} }
-  vm.runInNewContext(ts.transpileModule(source, {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-  }).outputText, {
-    module, exports: module.exports, URLSearchParams,
+  return runTs(source, {
+    URLSearchParams,
     window: { location: { pathname: '/ui', search: '' }, matchMedia: () => ({ matches: false }) },
     localStorage: { getItem: () => 'light' },
     require(specifier) {
       if (/\.(css|png)$/.test(specifier)) return {}
       if (specifier === '../utils/currency') return load('../src/utils/currency.ts')
       if (specifier === '../utils/plan') return load('../src/utils/plan.ts')
+      if (specifier === '../utils/defaultPage') return load('../src/utils/defaultPage.ts')
       if (specifier === '../utils/planTime') return load('../src/utils/planTime.ts')
       if (specifier === './RestartDialog') return { default: () => null }
       if (specifier === '../utils/uiNavigation') return load('../src/utils/uiNavigation.ts')
@@ -30,7 +28,6 @@ function load(path) {
       return require(specifier)
     }
   })
-  return module.exports
 }
 
 const PlanSummary = load('../src/components/PlanSummary.tsx').default

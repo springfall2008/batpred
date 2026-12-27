@@ -46,17 +46,14 @@ import sys
 import threading
 import time
 
+from utils import BLAS_THREAD_VARIABLES
+
 # Printed by unit_test.py --worker after each test, to ask for the next one
 WORKER_FINISHED = re.compile(r"^\*\*\*\* Worker finished: (\S+) (passed|failed)")
 
 # The lines unit_test.py prints for each test and at the end of a run. Tests print "****" headings of their own,
 # which stay in the worker's log
 PROGRESS_LINE = re.compile(r"^\*\*\*\* (Running: |Skipping: |ERROR|All tests passed)|^\*\*\*\* .*(PASSED|FAILED) in [0-9.]+s")
-
-# The thread counts numpy's BLAS libraries read when they load: OpenBLAS (Linux and Windows wheels), OpenMP builds,
-# MKL, and Accelerate's vecLib (macOS wheels)
-BLAS_THREAD_VARIABLES = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")
-
 
 # The test a worker's "Running:" line starts, and the time its PASSED or FAILED line says it took
 RUNNING_LINE = re.compile(r"^\*\*\*\* Running: (\S+)")

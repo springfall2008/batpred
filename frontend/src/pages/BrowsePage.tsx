@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { FileManager, type FileManagerFile } from '@cubone/react-file-manager'
 import '@cubone/react-file-manager/dist/style.css'
 
-import { previewBlockedByContent, previewBlockedBySize } from '../utils/browsePreview'
+import { mergeListing, previewBlockedByContent, previewBlockedBySize } from '../utils/browsePreview'
 
 import './BrowsePage.css'
 
@@ -56,7 +56,7 @@ export function FilePreview({ file }: { file: FileManagerFile }) {
       </div>
     )
   }
-  return <pre className="browse-file-preview">{'text' in preview ? preview.text : ''}</pre>
+  return <pre className="browse-file-preview" tabIndex={0} role="region" aria-label="File preview">{'text' in preview ? preview.text : ''}</pre>
 }
 
 /** Browse and download files from Predbat's working directory. */
@@ -66,17 +66,34 @@ export default function BrowsePage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
+  const managerRef = useRef<HTMLDivElement>(null)
+
+  // The library puts a second <main> inside ours, and its folder list scrolls without being able to take focus.
+  useEffect(() => {
+    const manager = managerRef.current
+    if (!manager) return
+    const tidy = () => {
+      manager.querySelector('main')?.setAttribute('role', 'presentation')
+      const folders = manager.querySelector('.sb-folders-list')
+      if (folders?.hasAttribute('tabindex') !== false) return
+      folders.setAttribute('tabindex', '0')
+      folders.setAttribute('role', 'region')
+      folders.setAttribute('aria-label', 'Folders')
+    }
+    tidy()
+    // The folder list is built again each time it is opened
+    const observer = new MutationObserver(tidy)
+    observer.observe(manager, { childList: true, subtree: true })
+    return () => observer.disconnect()
+  }, [])
+
   const loadFolder = useCallback(async (path = '') => {
     setLoading(true)
     try {
       const response = await fetch(`../api/browse?path=${encodeURIComponent(path.replace(/^\//, ''))}`, { cache: 'no-store' })
       const data = await response.json() as BrowseResponse
       if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`)
-      setFiles((current) => {
-        const next = new Map(current.map((file) => [file.path, file]))
-        data.files.forEach((file) => next.set(file.path, file))
-        return [...next.values()]
-      })
+      setFiles((current) => mergeListing(current, path, data.files))
       setError('')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to browse files')
@@ -115,15 +132,17 @@ export default function BrowsePage() {
 
       {error && <div className="browse-page-error" role="alert">Unable to load files: {error}</div>}
 
+      <div ref={managerRef} className="browse-manager">
       <FileManager
         files={files}
         isLoading={loading}
         layout="list"
-        height="calc(100dvh - 8rem)"
+        height="auto"
         primaryColor="#3b82f6"
         fontFamily="inherit"
         className="browse-file-manager"
         collapsibleNav
+        defaultNavExpanded={!window.matchMedia('(max-width: 680px)').matches}
         enableFilePreview
         filePreviewComponent={(file) => <FilePreview key={file.path} file={file} />}
         onFolderChange={changeFolder}
@@ -131,6 +150,7 @@ export default function BrowsePage() {
         onDownload={download}
         permissions={{ create: false, upload: false, move: false, copy: false, rename: false, delete: false, download: true }}
       />
+      </div>
     </section>
   )
 }

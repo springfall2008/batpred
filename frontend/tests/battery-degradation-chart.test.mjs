@@ -14,7 +14,7 @@ function objectProperty(node, name) {
   return node.forEachChild((child) => objectProperty(child, name))
 }
 
-const scales = runInNewContext(`(${objectProperty(parsed, 'scales').getText(parsed)})`, { Ticks, window: {}, textColour: '', gridColour: '' })
+const scales = runInNewContext(`(${objectProperty(parsed, 'scales').getText(parsed)})`, { Ticks, roundTimeTicks() {}, window: {}, textColour: '', gridColour: '' })
 
 /** Run Chart.js's tick generator and the real axis callback at a fixed layout size. */
 function axisLabels(axis, min, max, tickLimit = 9) {

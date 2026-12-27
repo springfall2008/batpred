@@ -1,3 +1,4 @@
+import InverterRefresh from './InverterRefresh'
 import SimplePowerFlow from './SimplePowerFlow'
 import type { PowerFlowData } from '../types/powerFlow'
 
@@ -17,6 +18,8 @@ function PowerFlow({ data, stale = false, socBoundaries }: PowerFlowProps) {
           <h2>Power Flow</h2>
           <span className="power-flow-subtitle">{stale ? 'Last known energy flow · refresh overdue or failed' : 'Energy flow at the latest live snapshot'}</span>
         </div>
+
+        <InverterRefresh />
       </div>
 
       <SimplePowerFlow data={data} socBoundaries={socBoundaries} />
