@@ -1184,9 +1184,9 @@ def _cli_clock(start):
 
         @classmethod
         def now(cls, tz=None):
-            """Return the shifted time, naive when no timezone is given, as datetime.now() does."""
+            """Return the shifted time in tz, or as naive local time when no timezone is given, as datetime.now() does."""
             moment = start + (datetime.now(pytz.utc) - real_start)
-            return moment.astimezone(tz) if tz else moment.replace(tzinfo=None)
+            return moment.astimezone(tz) if tz else moment.astimezone().replace(tzinfo=None)
 
     return CliClock
 
@@ -2855,7 +2855,8 @@ def test_growatt_write_test_unconfirmed_writes():
     client._post = device.post
     client.write_slots_verified = AsyncMock(return_value=False)
     output = io.StringIO()
-    with tempfile.TemporaryDirectory() as tmp_dir, patch("growatt.asyncio.sleep", new=AsyncMock()), contextlib.redirect_stdout(output):
+    # A fixed slot, as on the real clock near UTC midnight no slot is built and nothing is written
+    with tempfile.TemporaryDirectory() as tmp_dir, patch("growatt.asyncio.sleep", new=AsyncMock()), patch("growatt.build_cli_test_slots", new=fixed_slots), contextlib.redirect_stdout(output):
         assert not run_async_local(growatt_write_test(client, sn, ["charge"], 1000, 2, lambda prompt: True, tmp_dir, settle_seconds=0))
     text = output.getvalue()
     assert "could not be confirmed by read-back after 2 attempts" in text
@@ -2867,7 +2868,13 @@ def test_growatt_write_test_unconfirmed_writes():
     client, sn = _ready_client()
     client._post = device.post
     output = io.StringIO()
-    with tempfile.TemporaryDirectory() as tmp_dir, patch("growatt.asyncio.sleep", new=AsyncMock()), patch("growatt.cli_slot_end", new=lambda built_utc, slots: datetime(2000, 1, 1, tzinfo=pytz.utc)), contextlib.redirect_stdout(output):
+    with (
+        tempfile.TemporaryDirectory() as tmp_dir,
+        patch("growatt.asyncio.sleep", new=AsyncMock()),
+        patch("growatt.build_cli_test_slots", new=fixed_slots),
+        patch("growatt.cli_slot_end", new=lambda built_utc, slots: datetime(2000, 1, 1, tzinfo=pytz.utc)),
+        contextlib.redirect_stdout(output),
+    ):
         assert not run_async_local(growatt_write_test(client, sn, ["charge"], 1000, 2, lambda prompt: True, tmp_dir, settle_seconds=0))
     text = output.getvalue()
     assert "the slot has ended, so watching stops here" in text
