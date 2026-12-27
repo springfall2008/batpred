@@ -67,15 +67,38 @@ class KernelBinariesMatchTests(unittest.TestCase):
         self.env.pop("ZIG", None)
 
     def build_with_fake_zig(self):
-        """Build all six binaries from the repository's .cpp with the real build script and the fake zig."""
-        shutil.copy(BUILD_SCRIPT, self.repo / "apps" / "predbat" / "build_kernel_cross.sh")
-        subprocess.run(["bash", "apps/predbat/build_kernel_cross.sh"], cwd=self.repo, env=self.env, check=True, capture_output=True)
-        os.remove(self.repo / "apps" / "predbat" / "build_kernel_cross.sh")
+        """Build all six binaries from the repository's .cpp with main's build script and the fake zig, leaving the repository's script alone."""
+        build_dir = self.tmp / "build"
+        (build_dir / "apps" / "predbat").mkdir(parents=True, exist_ok=True)
+        shutil.copy(self.repo / "apps" / "predbat" / "prediction_kernel.cpp", build_dir / "apps" / "predbat" / "prediction_kernel.cpp")
+        shutil.copy(BUILD_SCRIPT, build_dir / "apps" / "predbat" / "build_kernel_cross.sh")
+        subprocess.run(["bash", "apps/predbat/build_kernel_cross.sh"], cwd=build_dir, env=self.env, check=True, capture_output=True)
+        for name in BINARIES:
+            shutil.copy(build_dir / name, self.repo / name)
         self.zig_log.unlink(missing_ok=True)
 
-    def commit(self, source="int kernel() { return 1; }\n", binaries=True, tamper=None, drop=None):
-        """Commit a .cpp and (by default) the binaries built from it; tamper flips a byte in one, drop leaves one out."""
+    def commit_base(self):
+        """Commit a main-like base: a .cpp, the build script and the binaries built from them. Returns its hash."""
+        (self.repo / "apps" / "predbat" / "prediction_kernel.cpp").write_text("int kernel() { return 0; }\n")
+        self.build_with_fake_zig()
+        shutil.copy(BUILD_SCRIPT, self.repo / "apps" / "predbat" / "build_kernel_cross.sh")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "base")
+        return git(self.repo, "rev-parse", "HEAD")
+
+    def commit(self, source="int kernel() { return 1; }\n", binaries=True, tamper=None, drop=None, other=None, script_change=False):
+        """
+        Commit a PR on top of the base: a .cpp and (by default) the binaries built from it. tamper flips a byte in one
+        binary, drop deletes one, other also changes a non-kernel file and script_change edits the build script.
+        """
+        self.base = self.commit_base() if not hasattr(self, "base") else self.base
         (self.repo / "apps" / "predbat" / "prediction_kernel.cpp").write_text(source)
+        if other:
+            (self.repo / other).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / other).write_text("changed\n")
+        if script_change:
+            with open(self.repo / "apps" / "predbat" / "build_kernel_cross.sh", "a") as handle:
+                handle.write("# changed by the PR\n")
         if binaries:
             self.build_with_fake_zig()
             if tamper:
@@ -89,11 +112,9 @@ class KernelBinariesMatchTests(unittest.TestCase):
         git(self.repo, "commit", "-q", "-m", "pr")
         return git(self.repo, "rev-parse", "HEAD")
 
-    def run_check(self, commit, changed):
-        """Run the script on commit with the given changed-file list, building with the real build script."""
-        changed_file = self.tmp / "changed.txt"
-        changed_file.write_text("".join(path + "\n" for path in changed))
-        return subprocess.run(["bash", str(SCRIPT), commit, str(changed_file), str(BUILD_SCRIPT)], cwd=self.repo, env=self.env, capture_output=True, text=True)
+    def run_check(self, commit, base=None):
+        """Run the script on a PR commit against its base, building with main's build script."""
+        return subprocess.run(["bash", str(SCRIPT), commit, base or self.base, str(BUILD_SCRIPT)], cwd=self.repo, env=self.env, capture_output=True, text=True)
 
     def builds_run(self):
         """The targets the fake zig was asked to build."""
@@ -101,16 +122,20 @@ class KernelBinariesMatchTests(unittest.TestCase):
 
     def test_no_kernel_files_changed_passes_without_building(self):
         """A PR that touches no kernel source, build script or binary passes at once and builds nothing."""
-        commit = self.commit()
-        result = self.run_check(commit, ["docs/index.md", "apps/predbat/predbat.py", "apps/predbat/prediction_kernel.py"])
+        self.base = self.commit_base()
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs" / "index.md").write_text("docs\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "docs only")
+        result = self.run_check(git(self.repo, "rev-parse", "HEAD"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("nothing to check", result.stdout)
         self.assertEqual(self.builds_run(), [])
 
     def test_binaries_built_from_the_source_pass(self):
         """Binaries that are exactly what the PR's source builds to pass, all six compared."""
-        commit = self.commit()
-        result = self.run_check(commit, ["apps/predbat/prediction_kernel.cpp"] + BINARIES)
+        commit = self.commit(other="docs/index.md")
+        result = self.run_check(commit)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(len(self.builds_run()), 6)
         for name in BINARIES:
@@ -119,42 +144,61 @@ class KernelBinariesMatchTests(unittest.TestCase):
     def test_one_changed_byte_fails(self):
         """A single flipped byte in one binary fails the check and names that binary."""
         commit = self.commit(tamper="apps/predbat/prediction_kernel_lib_aarch64.so")
-        result = self.run_check(commit, BINARIES)
+        result = self.run_check(commit)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("::error file=apps/predbat/prediction_kernel_lib_aarch64.so::", result.stdout)
         self.assertNotIn("::error file=apps/predbat/prediction_kernel_lib_x86_64.so::", result.stdout)
 
-    def test_binaries_from_other_source_fail(self):
-        """Binaries built from different source than the PR commits fail, every one of them."""
-        self.commit()
+    def test_source_changed_without_new_binaries_fails(self):
+        """A PR that changes the source but keeps the old binaries fails for all six."""
         commit = self.commit(source="int kernel() { return 2; }\n", binaries=False)
-        result = self.run_check(commit, ["apps/predbat/prediction_kernel.cpp"])
+        result = self.run_check(commit)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(result.stdout.count("::error file="), 6)
 
     def test_missing_binary_fails(self):
-        """A binary absent from the PR commit fails the check and is named as missing."""
+        """A binary deleted by the PR fails the check and is named as missing."""
         commit = self.commit(drop="apps/predbat/prediction_kernel_lib_i686.so")
-        result = self.run_check(commit, ["apps/predbat/prediction_kernel.cpp"])
+        result = self.run_check(commit)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("prediction_kernel_lib_i686.so is missing from the PR", result.stdout)
 
-    def test_each_kernel_file_alone_triggers_the_rebuild(self):
-        """Changing any one kernel input or output - the source, the build script or any of the six binaries - rebuilds."""
-        commit = self.commit()
-        for path in ["apps/predbat/prediction_kernel.cpp", "apps/predbat/build_kernel_cross.sh"] + BINARIES:
-            with self.subTest(path=path):
+    def test_each_binary_changed_alone_is_rebuilt_and_caught(self):
+        """A PR that changes only one binary, with no source change, is still rebuilt and that binary fails."""
+        for name in BINARIES:
+            with self.subTest(binary=name):
+                self.base = self.commit_base()
+                path = self.repo / name
+                data = bytearray(path.read_bytes())
+                data[5] ^= 0x01
+                path.write_bytes(bytes(data))
+                git(self.repo, "add", "-A")
+                git(self.repo, "commit", "-q", "-m", "binary only")
+                result = self.run_check(git(self.repo, "rev-parse", "HEAD"))
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(len(self.builds_run()), 6, "changing {} alone did not rebuild".format(name))
+                self.assertIn("::error file={}::".format(name), result.stdout)
+
+    def test_build_script_change_fails_without_building(self):
+        """A PR that changes the build script fails at once, with or without new binaries, as main's script cannot verify it."""
+        for binaries in (False, True):
+            with self.subTest(binaries=binaries):
                 self.zig_log.unlink(missing_ok=True)
-                result = self.run_check(commit, [path])
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(len(self.builds_run()), 6, "changing {} alone did not rebuild".format(path))
+                if hasattr(self, "base"):
+                    del self.base
+                commit = self.commit(source="int kernel() { return 0; }\n" if not binaries else "int kernel() { return 3; }\n", binaries=binaries, script_change=True)
+                result = self.run_check(commit)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("::error file=apps/predbat/build_kernel_cross.sh::", result.stdout)
+                self.assertIn("maintainer", result.stdout)
+                self.assertEqual(self.builds_run(), [])
 
     def test_failure_message_points_at_mains_build_script(self):
-        """The failure message tells a contributor to build with main's copy of the script, and when to ask a maintainer."""
+        """The failure message tells a contributor to merge main and build with main's copy of the script."""
         commit = self.commit(tamper="apps/predbat/prediction_kernel_lib_x86_64.so")
-        result = self.run_check(commit, BINARIES)
+        result = self.run_check(commit)
         self.assertIn("origin/main", result.stdout)
-        self.assertIn("maintainer", result.stdout)
+        self.assertIn("main's copy", result.stdout)
 
 
 class WorkflowTests(unittest.TestCase):
@@ -199,11 +243,26 @@ class WorkflowTests(unittest.TestCase):
         skill = (REPO / ".claude" / "skills" / "pr-review" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("`kernel binaries match`", skill)
 
-    def test_workflow_and_script_select_the_same_files(self):
-        """The workflow's early exit and the script use the same pattern, so neither skips a file the other checks."""
-        pattern = re.compile(r"'(\^apps/predbat/\(prediction_kernel[^']*)'")
-        self.assertEqual(pattern.findall(self.text), pattern.findall(self.script))
-        self.assertEqual(len(pattern.findall(self.text)), 1)
+    def test_fast_path_pattern_covers_every_kernel_file(self):
+        """The workflow's quick skip matches the source, the build script and all six binaries, and nothing else."""
+        pattern = re.search(r"grep -qE '([^']+)'", self.text).group(1)
+        for path in ["apps/predbat/prediction_kernel.cpp", "apps/predbat/build_kernel_cross.sh"] + BINARIES:
+            self.assertRegex(path, pattern)
+        for path in ["apps/predbat/prediction_kernel.py", "apps/predbat/prediction.py", "docs/developing.md"]:
+            self.assertNotRegex(path, pattern)
+
+    def test_fast_path_only_trusts_a_complete_file_list(self):
+        """The quick skip needs the listed files to match the PR's changed_files count and stay under the API's 3000 cap."""
+        self.assertIn("github.event.pull_request.changed_files", self.text)
+        self.assertIn('[ "$listed" -eq "$CHANGED_COUNT" ]', self.text)
+        self.assertIn('[ "$listed" -lt 3000 ]', self.text)
+
+    def test_script_gets_the_merge_base_not_a_file_list(self):
+        """The script is handed the head commit and its merge base, so it decides from git, not from the API's list."""
+        steps = self.workflow["jobs"]["kernel-binaries-match"]["steps"]
+        run = [step["run"] for step in steps if "kernel_binaries_match.sh" in step.get("run", "")][0]
+        self.assertIn('"$HEAD_SHA" "$MERGE_BASE"', run)
+        self.assertNotIn("changed.txt", run)
 
     def test_zig_version_matches_kernel_binaries(self):
         """The rebuild uses the same zig as the kernel-binaries job that builds main's binaries."""

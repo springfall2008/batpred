@@ -6,7 +6,9 @@ name: kernel binaries check
 # the six differs by a byte. The PR review accepts kernel binaries on a fork PR only when this has passed.
 #
 # Cheap for everything else: it lists the PR's files first and stops within seconds when the PR changes no
-# kernel source, build script or binary. On a branch in this repository it passes at once, as kernel-binaries
+# kernel source, build script or binary. That list is only trusted when it is complete: the API returns at
+# most 3000 files, so when its length does not match the PR's changed_files count (or reaches the cap) the
+# job goes on, and the script decides from the PR's head commit and its merge base, never from the list. On a branch in this repository it passes at once, as kernel-binaries
 # rebuilds the binaries from source on every push there and commits any that differ (and a commit pushed
 # with the workflow token starts no new run, so a check here would stay failed after that commit). It always
 # finishes, so it can be a required status without leaving unrelated PRs at "Expected".
@@ -14,8 +16,9 @@ name: kernel binaries check
 # pull_request_target, so the job runs this file and the check script as they are on main, which a PR cannot
 # change. It never runs code from the PR: it checks out main, reads the PR's prediction_kernel.cpp and
 # binaries as data, and compiles that one source file with main's build script. The token is read-only and
-# the job uses no secrets and no caches. A fork PR that changes build_kernel_cross.sh itself cannot pass, as
-# main's script will not reproduce its binaries: that change needs a maintainer to take it into this repository.
+# the job uses no secrets and no caches. A fork PR that changes build_kernel_cross.sh fails outright, as a check
+# that builds with main's script cannot verify a change to the script: that needs a maintainer to take it into
+# this repository, where kernel-binaries rebuilds with the PR's own script.
 #
 # GitHub only runs pull_request_target workflows on this repo that are on the include list of the repo's
 # Actions policy "Allow pull_request_target for the label-only bot workflows" (Settings -> Actions ->
@@ -41,19 +44,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-    - name: List the files the PR changes
+    - name: Decide whether there is anything to check
       id: files
       env:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
         PR: ${{ github.event.pull_request.number }}
         HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        CHANGED_COUNT: ${{ github.event.pull_request.changed_files }}
       run: |
-        gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename' > "$RUNNER_TEMP/changed.txt"
-        if ! grep -qE '^apps/predbat/(prediction_kernel\.cpp|build_kernel_cross\.sh|prediction_kernel_lib_[^/]+\.so)$' "$RUNNER_TEMP/changed.txt"; then
-          echo "This PR changes no prediction kernel source, build script or binary, so there is nothing to check."
-        elif [ "$HEAD_REPO" = "$REPO" ]; then
+        if [ "$HEAD_REPO" = "$REPO" ]; then
           echo "A branch in $REPO: the kernel-binaries job rebuilds its binaries from source, so there is nothing to check here."
+          exit 0
+        fi
+        gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename' > "$RUNNER_TEMP/changed.txt"
+        listed=$(wc -l < "$RUNNER_TEMP/changed.txt")
+        if [ "$listed" -eq "$CHANGED_COUNT" ] && [ "$listed" -lt 3000 ] && ! grep -qE '^apps/predbat/(prediction_kernel\.cpp|build_kernel_cross\.sh|prediction_kernel_lib_[^/]+\.so)$' "$RUNNER_TEMP/changed.txt"; then
+          echo "This PR changes no prediction kernel source, build script or binary ($listed files listed), so there is nothing to check."
         else
           echo "needed=true" >> "$GITHUB_OUTPUT"
         fi
@@ -61,14 +68,26 @@ jobs:
       if: steps.files.outputs.needed == 'true'
       with:
         persist-credentials: false
-    - name: Fetch the PR's head commit
+    - name: Fetch the PR's head commit and its merge base
+      id: commits
       if: steps.files.outputs.needed == 'true'
       env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
         PR: ${{ github.event.pull_request.number }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
+        merge_base=$(gh api "repos/$REPO/compare/$BASE_SHA...$HEAD_SHA" --jq '.merge_base_commit.sha')
+        if [ -z "$merge_base" ]; then
+          echo "::error::Could not find the PR's merge base with $BASE_SHA"
+          exit 1
+        fi
         git fetch --no-tags --depth=1 origin "$HEAD_SHA" || git fetch --no-tags --depth=1 origin "+refs/pull/$PR/head:refs/remotes/pr/head"
+        git fetch --no-tags --depth=1 origin "$merge_base"
         git cat-file -e "$HEAD_SHA^{commit}"
+        git cat-file -e "$merge_base^{commit}"
+        echo "merge_base=$merge_base" >> "$GITHUB_OUTPUT"
     # Keep the version in step with the kernel-binaries job in code-quality.yml: the binaries only match a build
     # with the same zig
     - uses: mlugg/setup-zig@v2
@@ -79,4 +98,5 @@ jobs:
       if: steps.files.outputs.needed == 'true'
       env:
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      run: bash .github/scripts/kernel_binaries_match.sh "$HEAD_SHA" "$RUNNER_TEMP/changed.txt" apps/predbat/build_kernel_cross.sh
+        MERGE_BASE: ${{ steps.commits.outputs.merge_base }}
+      run: bash .github/scripts/kernel_binaries_match.sh "$HEAD_SHA" "$MERGE_BASE" apps/predbat/build_kernel_cross.sh
