@@ -231,6 +231,9 @@ class KernelBinariesMatchTests(unittest.TestCase):
             "apps/predbat/component.pyd",
             "apps/predbat/helper.SO",
             "apps/predbat/helper.Dylib",
+            # A path made of kernel file names joined by a space must not pass as a kernel file
+            "apps/predbat/prediction_kernel_lib_x86_64.so apps/predbat/prediction_kernel_lib_aarch64.so",
+            "apps/predbat/prediction_kernel.cpp apps/predbat/build_kernel_cross.sh",
         ]:
             with self.subTest(extra=extra):
                 self.zig_log.unlink(missing_ok=True)
@@ -241,7 +244,8 @@ class KernelBinariesMatchTests(unittest.TestCase):
                 git(self.repo, "commit", "-q", "-m", "adds a library")
                 result = self.run_check(git(self.repo, "rev-parse", "HEAD"))
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn("::error::{} is a native library".format(extra), result.stdout)
+                # The path is printed with printf %q, which escapes a space as "\ "
+                self.assertIn("::error::{} is a native library".format(extra.replace(" ", "\\ ")), result.stdout)
                 self.assertEqual(self.builds_run(), [])
 
     def test_genuine_rebuild_beside_other_library_still_fails(self):

@@ -64,11 +64,20 @@ if ! git diff -z --no-renames --diff-filter=d --name-only "$BASE_COMMIT" "$PR_CO
     echo "::error::Could not list the files the PR changes between $BASE_COMMIT and $PR_COMMIT"
     exit 1
 fi
+# Exact membership: a substring test against the space-joined list would let a path such as
+# "apps/predbat/prediction_kernel_lib_x86_64.so apps/predbat/prediction_kernel_lib_aarch64.so" pass as a kernel file
+is_kernel_file() {
+    local known
+    for known in $KERNEL_FILES; do
+        [ "$1" = "$known" ] && return 0
+    done
+    return 1
+}
 others=()
 while IFS= read -r -d '' path; do
-    case " $KERNEL_FILES " in
-        *" $path "*) continue ;;
-    esac
+    if is_kernel_file "$path"; then
+        continue
+    fi
     if is_native "$path"; then
         others+=("$path")
     fi
