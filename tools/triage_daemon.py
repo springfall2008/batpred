@@ -427,6 +427,14 @@ ALLOWED_TOOLS = ",".join(_ALLOWED_TOOLS_BASE)
 # branch has an upstream. PUSH_GUARD_HOOK is the layer that actually enforces this; these
 # rules stop the attempt earlier and say why.
 _PR_PUSH_ALLOWED = ["Bash(git push)"] + [f"Bash(git push{flag} origin {prefix}*)" for prefix in PR_BRANCH_PREFIXES for flag in ("", " -u")]
+# The Modern UI in frontend/ is a React app whose built files (apps/predbat/predbat_ui*) are committed, and
+# the Frontend build workflow fails any PR whose bundle does not match its source - so without these a PR or
+# cleanup run could not fix a Modern UI bug at all (#6679). They are the commands frontend/README.md asks of a
+# contributor, run from frontend/: install from the lockfile, test, lint (not a CI check), build. Not "npm *": no npm install
+# (it rewrites the lockfile), no publish, exec or npx, and no dev server. This narrows the subcommands, not the reach:
+# the trailing " *" also admits npm config flags, and package.json scripts run arbitrary code anyway, which is no
+# wider than the Bash(python3 *) grant every flow already has.
+_FRONTEND_BUILD_ALLOWED = [f"Bash(npm {command}{suffix})" for command in ("ci", "test", "run lint", "run build") for suffix in ("", " *")]
 _ALLOWED_TOOLS_PR_EXTRA = [
     "Bash(git add*)",
     "Bash(git commit*)",
@@ -434,6 +442,7 @@ _ALLOWED_TOOLS_PR_EXTRA = [
     "Bash(gh pr create*)",
     "Bash(./run_pre_commit*)",
     "Bash(./run_pre_commit)",
+    *_FRONTEND_BUILD_ALLOWED,
 ]
 ALLOWED_TOOLS_PR = ",".join(_ALLOWED_TOOLS_BASE + _ALLOWED_TOOLS_PR_EXTRA)
 # Deny wins over allow, so these carve the publishing commands back out of
@@ -569,6 +578,7 @@ _CLEANUP_EXTRA_WRITE = [
     "Bash(git push)",
     "Bash(./run_pre_commit*)",
     "Bash(./run_pre_commit)",
+    *_FRONTEND_BUILD_ALLOWED,
 ]
 ALLOWED_TOOLS_CLEANUP = ",".join(_ALLOWED_GH_PR_READ + _CLEANUP_EXTRA_GH + _ALLOWED_TOOLS_NON_GH + _CLEANUP_EXTRA_MERGE + _CLEANUP_EXTRA_WRITE + _REVIEW_EXTRA_ALLOWED)
 _CLEANUP_REMOVED_DENIALS = {"Bash(git push*)", "Bash(git commit*)"} | _REVIEW_REMOVED_DENIALS
