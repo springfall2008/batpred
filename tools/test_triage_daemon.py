@@ -582,9 +582,26 @@ class PermissionModelTests(unittest.TestCase):
                 "Bash(gh pr create*)",
                 "Bash(./run_pre_commit*)",
                 "Bash(./run_pre_commit)",
-            },
+            }
+            | set(triage_daemon._FRONTEND_BUILD_ALLOWED),
         )
         self.assertNotIn("Bash(git push*)", pr)
+
+    def test_only_the_flows_that_change_code_may_build_the_frontend(self):
+        """#6679: a Modern UI fix must ship its rebuilt bundle, so the PR and cleanup flows may run the
+        install, test, lint and build commands frontend/README.md names - and nothing wider from npm."""
+        allowed = ["npm ci", "npm test", "npm run lint", "npm run build", "npm ci --no-audit", "npm test -- tests/plan.test.mjs"]
+        never = ["npm install", "npm install left-pad", "npm publish", "npm exec foo", "npx foo", "npm run dev", "npm run builder", "npm cit", "npm testing"]
+        for name in ("ALLOWED_TOOLS_PR", "ALLOWED_TOOLS_CLEANUP"):
+            rules = [rule for rule in getattr(triage_daemon, name).split(",") if rule.startswith("Bash(")]
+            for command in allowed:
+                self.assertTrue(any(bash_rule_matches(rule, command) for rule in rules), f"{name}: {command}")
+            for command in never:
+                self.assertFalse(any(bash_rule_matches(rule, command) for rule in rules), f"{name}: {command}")
+        for name in ("ALLOWED_TOOLS", "ALLOWED_TOOLS_REVIEW", "ALLOWED_TOOLS_JOURNAL"):
+            rules = [rule for rule in getattr(triage_daemon, name).split(",") if rule.startswith("Bash(")]
+            for command in allowed + never:
+                self.assertFalse(any(bash_rule_matches(rule, command) for rule in rules), f"{name}: {command}")
 
     def test_pr_disallowed_tools_still_blocks_force_push_variants(self):
         """Even though the PR flow can push, force-push stays denied - defense in depth
