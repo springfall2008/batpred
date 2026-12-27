@@ -1000,6 +1000,34 @@ class SyncRepoTests(unittest.TestCase):
         self.assertIn("triage-daemon", stash_calls[0][stash_calls[0].index("-m") + 1])
         self.assertLess(calls.index(stash_calls[0]), calls.index(checkout_call))
 
+    def sync_from(self, before, after):
+        """Run sync_repo() with the clone's main at `before` and origin/main at `after`, and return the daemon's own lines."""
+        heads = iter([before, after])
+
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, next(heads) + "\n" if "rev-parse" in cmd else "", "")
+
+        with (
+            patch("triage_daemon.subprocess.run", side_effect=run),
+            patch.object(triage_daemon, "set_aside_leftovers"),
+            patch.object(triage_daemon, "install_push_guard"),
+            patch.object(triage_daemon, "raise_if_daemon_changed"),
+            patch.object(triage_daemon, "refresh_gitnexus_index"),
+            patch("builtins.print") as mock_print,
+        ):
+            triage_daemon.sync_repo()
+        return [call.args[0] for call in mock_print.call_args_list]
+
+    def test_says_when_the_clone_moves_to_a_newer_main(self):
+        """The log names the old and new commits, so it shows which code a flow ran on."""
+        lines = self.sync_from("a" * 40, "b" * 40)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("updated the clone to main bbbbbbbbb (was aaaaaaaaa)", lines[0])
+
+    def test_says_nothing_when_main_has_not_moved(self):
+        """A sync runs before every flow, so an unchanged main must not add a line each time."""
+        self.assertEqual(self.sync_from("a" * 40, "a" * 40), [])
+
 
 class SetAsideLeftoversTests(DaemonPathsTestCase):
     """set_aside_leftovers() - what sync_repo() does with a tree the previous flow left dirty."""
@@ -5125,6 +5153,8 @@ def stub_main_cycle(case, **overrides):
         promote_quiet_pending_reviews=MagicMock(),
         should_flush_journal=MagicMock(return_value=False),
         check_for_update=MagicMock(),
+        daemon_version=MagicMock(return_value="abc1234"),
+        _WORKED_SINCE_IDLE=True,
     )
     mocks.update(overrides)
     patchers = [patch.object(triage_daemon, name, mock) for name, mock in mocks.items()]
@@ -5374,6 +5404,34 @@ class SelfUpdateHelperTests(DaemonPathsTestCase):
         self.assertEqual(code, triage_daemon.RESTART_EXIT_CODE)
         later.assert_not_called()
         check.assert_not_called()
+
+    def run_cycles(self, count, **overrides):
+        """Run main() for `count` stubbed poll cycles and return everything it printed."""
+        stub_main_cycle(self, **overrides)
+        with patch.object(triage_daemon.time, "sleep", side_effect=[None] * (count - 1) + [KeyboardInterrupt]), patch("builtins.print") as mock_print, self.assertRaises(KeyboardInterrupt):
+            triage_daemon.main()
+        return [call.args[0] for call in mock_print.call_args_list]
+
+    def test_start_names_the_version_running(self):
+        """After a restart the log shows which commit's daemon came up."""
+        self.assertIn("started, daemon version abc1234", self.run_cycles(1)[0])
+
+    def test_idle_is_said_once_not_every_poll(self):
+        """Quiet polls add nothing: one line when the bot goes idle, then silence."""
+        idle = [line for line in self.run_cycles(4) if " idle - " in line]
+        self.assertEqual(len(idle), 1)
+        self.assertIn("every 5 minutes", idle[0])
+
+    def test_idle_is_said_again_after_a_flow(self):
+        """A flow in the third cycle is followed by a new idle line, so the last line always says the bot is free."""
+        fetch = MagicMock(side_effect=[[], [], [{"number": 9, "title": "t"}], []])
+        lines = self.run_cycles(4, fetch_bot_review_prs=fetch, process_bot_review_pr=MagicMock(side_effect=lambda pr: triage_daemon.reset_scratch()))
+        self.assertEqual(len([line for line in lines if " idle - " in line]), 2)
+
+    def test_idle_is_said_again_after_a_journal_flush(self):
+        """The journal flush does not clear the scratch directory, so it has to be counted on its own."""
+        lines = self.run_cycles(3, should_flush_journal=MagicMock(side_effect=[False, True, False]), sync_repo=MagicMock(), prepare_journal_branch=MagicMock(), flush_journal=MagicMock())
+        self.assertEqual(len([line for line in lines if " idle - " in line]), 2)
 
 
 class RestartSafeOrderingTests(DaemonPathsTestCase):

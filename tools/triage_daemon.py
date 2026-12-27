@@ -49,6 +49,10 @@ Setup (one-time, on whichever always-on machine will run this):
    directly still works, but then a merged daemon change needs a manual
    restart, and the daemon prints a reminder when one is waiting.
 
+   Its output says which version started, when the clone moves to a newer
+   main, when it restarts to update itself, and when it goes idle (once,
+   not on every quiet poll).
+
    Add --ollama <model> to run every 'claude' invocation against an Ollama
    model instead of the default Claude model, e.g.:
 
@@ -1476,6 +1480,12 @@ def set_aside_leftovers():
         print(f"[triage] warning: the previous flow left uncommitted changes in the clone - stashed as '{label}' (see `git stash list` in {CLONE_DIR})", flush=True)
 
 
+def clone_head():
+    """Return the commit the clone has checked out, or "" when git cannot say."""
+    result = subprocess.run(["git", "-C", str(CLONE_DIR), "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
 def sync_repo():
     """Sync the clone to origin/main, always returning to main first.
 
@@ -1491,7 +1501,11 @@ def sync_repo():
     subprocess.run(["git", "-C", str(CLONE_DIR), "fetch", "origin", "main"], check=True)
     set_aside_leftovers()
     subprocess.run(["git", "-C", str(CLONE_DIR), "checkout", "main"], check=True)
+    before = clone_head()
     subprocess.run(["git", "-C", str(CLONE_DIR), "reset", "--hard", "origin/main"], check=True)
+    after = clone_head()
+    if before != after:
+        print(f"[triage] {log_time()} updated the clone to main {after[:9]} (was {before[:9]})", flush=True)
     # Drop untracked leftovers from the previous run's investigation. Not -x:
     # coverage/venv/ is gitignored and expensive to rebuild every issue.
     subprocess.run(["git", "-C", str(CLONE_DIR), "clean", "-fd"], check=True)
@@ -1502,7 +1516,32 @@ def sync_repo():
     refresh_gitnexus_index()
 
 
+# True until the bot has said it is idle, and again once a flow has run since.
+_WORKED_SINCE_IDLE = True
+
+
+def log_time():
+    """Local date and time for the daemon's own status lines."""
+    return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def note_work():
+    """Record that a flow is about to run, so the bot says when it is idle again afterwards."""
+    global _WORKED_SINCE_IDLE
+    _WORKED_SINCE_IDLE = True
+
+
+def report_idle():
+    """Say the bot is idle, once each time it runs out of work rather than on every quiet poll."""
+    global _WORKED_SINCE_IDLE
+    if _WORKED_SINCE_IDLE:
+        _WORKED_SINCE_IDLE = False
+        print(f"[triage] {log_time()} idle - checking GitHub for work every {POLL_SECONDS // 60} minutes", flush=True)
+
+
 def reset_scratch():
+    """Empty the scratch directory for a flow that is about to start."""
+    note_work()
     shutil.rmtree(SCRATCH_DIR, ignore_errors=True)
     SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -3145,7 +3184,7 @@ def process_bot_cleanup_pr(pr):
 def exit_for_restart(state, update):
     """Save the state and exit with RESTART_EXIT_CODE, for the supervisor to start the new code."""
     save_state(state)
-    print(f"[triage] {DAEMON_RELPATH} changed on main ({LOADED_DAEMON_BLOB[:8]} -> {str(update)[:8]}) - exiting for the supervisor to restart it", flush=True)
+    print(f"[triage] {log_time()} updating: {DAEMON_RELPATH} changed on main ({LOADED_DAEMON_BLOB[:8]} -> {str(update)[:8]}) - exiting for the supervisor to restart it", flush=True)
     raise SystemExit(RESTART_EXIT_CODE)
 
 
@@ -3185,6 +3224,7 @@ def main():
 
     if not CLONE_DIR.exists():
         raise SystemExit(f"Expected a git clone at {CLONE_DIR} - see setup steps before running this daemon.")
+    print(f"[triage] {log_time()} started, daemon version {daemon_version() or 'unknown'}", flush=True)
     if OLLAMA_MODEL:
         print(f"[triage] using Ollama model {OLLAMA_MODEL!r} via {OLLAMA_BASE_URL} for every claude invocation", flush=True)
     elif OLLAMA_REVIEW_MODEL:
@@ -3225,6 +3265,7 @@ def main():
                 # poll for the rest of the day. The queue survives a failure, so the findings
                 # just wait for tomorrow.
                 sync_repo()
+                note_work()
                 state["last_journal_flush"] = today
                 save_state(state)
                 flush_journal(today, prepare_journal_branch(today))
@@ -3236,6 +3277,7 @@ def main():
             check_for_update()
         except RestartRequested as update:
             exit_for_restart(state, update)
+        report_idle()
         time.sleep(POLL_SECONDS)
 
 
