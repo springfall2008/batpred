@@ -11,8 +11,9 @@
 # comments are the Dutch localisation of the integration - yours will differ
 # by language, but the underlying entities are the same.
 #
-# Seven Home Assistant helpers are required first; see the companion post for
-# the template sensor YAML.
+# Seven Home Assistant helpers are required first (four template sensors and
+# three input_number helpers); see the Indevolt Battery section of the inverter
+# setup docs for the template sensor YAML.
 # ---------------------------------------------------------------------------
 
 pred_bat:
