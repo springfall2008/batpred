@@ -959,6 +959,11 @@ def run_edge_case_tests(my_predbat):
         ("band_hold_flag_off", dict(band_hold, inverter_reserve_full_only_above_80=False), [93.0], full_window, [], [], 0, 0.5, forecast_minutes),
     ]
 
+    # Exercise both sides of a midnight pause, a disabled pause and a held battery.
+    charging = next(case for case in cases if case[0] == "iboost_charging")
+    for suffix, pause, limit in (("overnight", (1410, 330), 100.0), ("open", (0, 0), 100.0), ("hold", (0, 0), 0.0)):
+        cases.append(("eddi_" + suffix, dict(charging[1], eddi_pause=pause), [limit], *charging[3:]))
+    previous_pause = getattr(my_predbat, "eddi_pause", None)
     for name, overrides, charge_limit, charge_window, export_window, export_limits, pv_kw, load_kw, end_record in cases:
         reset_inverter(my_predbat)
         reset_rates(my_predbat, 10.0, 5.0)
@@ -984,6 +989,8 @@ def run_edge_case_tests(my_predbat):
             )
     my_predbat.io_adjusted = {}
     my_predbat.io_confirmed_credit = {}
+
+    my_predbat.eddi_pause = previous_pause
 
     # pv90: the kernel must select the p90 arrays, skip the pv10 charge de-rate, and skip the
     # io_adjusted worst-case import rate. Distinct series per scenario so a wrong selection shows up.

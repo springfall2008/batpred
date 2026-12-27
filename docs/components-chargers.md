@@ -130,6 +130,14 @@ Per Eddi:
 
 The Eddi temperature sensors are only published when a probe is connected.
 
+#### Boost hot water while the battery charges
+
+With one automatically configured Eddi on the direct API, enable `switch.predbat_eddi_charge` to follow PredBat battery charging. This is off by default. It uses the iBoost power and daily energy limits. The defaults are 2,400 W and 3 kWh per day. Enable iBoost to adjust these limits for your immersion heater. Leave smart iBoost scheduling off and check that heater 1 has priority. The automatic plan needs a day of metered Eddi history to establish daily consumption.
+
+Set `select.predbat_eddi_pause_start` and `select.predbat_eddi_pause_end` in local time. The default pause runs from 23:30 to 05:30. Equal times remove the pause. Use the pause to leave an overnight timer to the Eddi.
+
+PredBat needs charge window control, device controls enabled and a fresh reading. During a planned charge it checks that the battery is taking more than 100 W. If the Eddi is paused and heater 1 is idle, PredBat can request a timed boost for the whole minutes left in the five-minute slot. Switching off prevents new boosts. A boost already sent expires on its own. If a confirmed boost stops early, PredBat waits until the end of the current charge window before trying again. This hold is in memory and clears on restart. PredBat leaves existing timers, manual boosts and solar diversion alone.
+
 ### Controls (myenergi)
 
 Turning a boost switch on sends a boost of the amount selected on the companion number entity — kWh for a Zappi, minutes for an Eddi. Turning it off cancels the boost. The switch state is read back from the device, so a boost started or stopped in the myenergi app is reflected here too.

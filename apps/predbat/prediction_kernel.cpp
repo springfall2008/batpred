@@ -70,7 +70,8 @@
 // ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
 // ABI 17: calculate_export_on_pv is removed from PkContext, so set_export_low_power is followed by inverter_can_charge_during_export (GH#6841).
 // ABI 18: export_charge_slot_minutes follows has_iboost_plan in PkContext (#6553).
-#define PK_ABI_VERSION 18
+// ABI 19: daily Eddi pause boundaries in PkContext.
+#define PK_ABI_VERSION 19
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
 // loop (see the ABI 6 note); the floor a target exports to now reads the target field, matching
@@ -102,7 +103,8 @@
 // Parity 29: the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
 // Parity 30: with export-on-charge off, each active export clips charge windows out to whole plan slots, so no
 // slot both charges and exports (#6553).
-#define PK_PARITY_REVISION 30
+// Parity 31: Eddi charging follows the battery target and daily pause.
+#define PK_PARITY_REVISION 31
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -407,6 +409,8 @@ struct PkContext {
     int32_t iboost_gas;
     int32_t iboost_gas_export;
     int32_t iboost_charging;
+    int32_t eddi_start;
+    int32_t eddi_end;
     int32_t iboost_prevent_discharge;
     int32_t iboost_on_export;
     int32_t has_rate_gas;
@@ -1352,7 +1356,9 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
 
             // iBoost based on Predbat charging - prediction.py:735-738
             if (c->iboost_charging && iboost_rate_okay && iboost_today_kwh < c->iboost_max_energy) {
-                if (charge_window_active) {
+                const bool allowed = c->eddi_start < 0 ||
+                    (soc < charge_limit_n && (minute_absolute + 1440 - c->eddi_start) % 1440 >= (c->eddi_end + 1440 - c->eddi_start) % 1440);
+                if (charge_window_active && allowed) {
                     iboost_amount = std::min(c->iboost_max_power * step, std::max(c->iboost_max_energy - iboost_today_kwh, 0.0));
                 }
             }

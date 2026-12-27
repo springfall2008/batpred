@@ -1911,6 +1911,14 @@ class Fetch:
             if iboost_energy_age >= 1:
                 self.iboost_today = dp2(abs(self.iboost_energy_today[0] - self.iboost_energy_today[self.minutes_since_day_start()]))
                 self.log("iBoost energy today from sensor reads {} kWh".format(self.iboost_today))
+                # Only add a timed load with measured daily usage and a live, controllable diverter.
+                # Preserve a separately configured smart plan.
+                if self.components and self.get_arg("eddi_charge", False) is True and not self.iboost_smart:
+                    component = self.components.get_component("myenergi")
+                    if component and component.eddi_ready(component.now_utc_exact):
+                        self.eddi_pause = component.eddi_pause_minutes()
+                        if self.eddi_pause is not None:
+                            self.iboost_enable = self.iboost_charging = True
 
         # Fetch ML forecast if enabled
         load_ml_forecast = {}
@@ -5810,6 +5818,7 @@ class Fetch:
         self.iboost_today = self.get_arg("iboost_today")
         self.iboost_value_scaling = self.get_arg("iboost_value_scaling")
         self.iboost_energy_subtract = self.get_arg("iboost_energy_subtract")
+        self.eddi_pause = None
         self.iboost_next = self.iboost_today
         self.iboost_running = False
         self.iboost_running_solar = False

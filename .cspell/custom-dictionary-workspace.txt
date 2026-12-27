@@ -388,6 +388,7 @@ homeassistant
 hookfail
 houseb
 hovertemplate
+hpri
 htmlcov
 hultenvp
 husforbrukning

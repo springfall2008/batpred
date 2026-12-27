@@ -2582,6 +2582,31 @@ def test_reserve_hold_via_discharge_rate(my_predbat):
     return failed
 
 
+def test_eddi_charge_execution(my_predbat):
+    """Drive the Eddi from a real executing charge window, then stop drawing battery power."""
+    from unittest.mock import AsyncMock, patch
+    from tests.test_infra import run_async
+    from tests.test_myenergi import _make_component, normalise_direct_device, MOCK_DIRECT_EDDI, DEVICE_KIND_EDDI
+
+    unit = _make_component()
+    unit.base.args.update(eddi_charge=True, eddi_pause_start="00:00:00", eddi_pause_end="00:00:00")
+    unit.base.set_charge_window = True
+    unit.base.set_read_only = False
+    unit.transport = AsyncMock()
+    device = normalise_direct_device(dict(MOCK_DIRECT_EDDI, sta=1, div=0, bsm=0, bst=0, hno=1, hpri=1), DEVICE_KIND_EDDI)
+    unit.devices = {device.device_id: device}
+    device.reported_at = my_predbat.now_utc
+    with patch.object(my_predbat, "components") as registry, patch.multiple(my_predbat, create=True, eddi_pause=(0, 0), battery_power=-1500, plan_valid=True, update_pending=False, iboost_max_power=3 / 60, iboost_max_energy=3, iboost_today=0):
+        registry.get_component.return_value = unit
+        my_predbat.execute_plan()
+        assert unit.eddi_request
+        run_async(unit.eddi_tick([device], my_predbat.now_utc + timedelta(seconds=30)))
+        unit.transport.send_boost.assert_awaited_once_with(device, 4)
+        my_predbat.battery_power = 0
+        my_predbat.execute_plan()
+        assert unit.eddi_request is None
+
+
 def run_execute_tests(my_predbat):
     print("**** Running execute tests ****\n")
 
@@ -2792,6 +2817,7 @@ def run_execute_tests(my_predbat):
     if failed:
         return failed
 
+    test_eddi_charge_execution(my_predbat)
     my_predbat.iboost_prevent_discharge = False
     failed |= run_execute_test(my_predbat, "no_charge_iboost2", set_charge_window=True, set_export_window=True)
     my_predbat.iboost_running_full = False
