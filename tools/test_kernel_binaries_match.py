@@ -372,7 +372,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(job["name"], "kernel binaries check")
         self.assertEqual(job["permissions"], {"contents": "read", "statuses": "write"})
         record = job["steps"][-1]
-        self.assertEqual(record["if"], "${{ !cancelled() }}")
+        # Only a fork PR gets a status from here: on a branch in this repository nothing was checked, so it posts nothing
+        self.assertEqual(record["if"], "${{ !cancelled() && steps.files.outputs.needed == 'true' }}")
+        self.assertIn("post_status || { sleep 2; post_status; }", record["run"])
         self.assertIn('statuses/$HEAD_SHA" -f state="$state" -f context="kernel binaries match"', record["run"])
         self.assertEqual(record["env"]["JOB_STATUS"], "${{ job.status }}")
 
@@ -393,15 +395,22 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("pulls/", decide)
         self.assertNotIn("grep", decide)
 
-    def test_kernel_binaries_posts_the_status_on_its_own_commit(self):
-        """kernel-binaries records a kernel binaries match status on the commit it pushes, which no workflow run will check."""
+    def test_kernel_binaries_owns_the_status_for_in_repo_branches(self):
+        """
+        kernel-binaries posts kernel binaries match after every rebuild, whether or not it pushed, on the commit it left
+        at HEAD, with a retry, and only after the build and any push have succeeded.
+        """
         code_quality = yaml.safe_load((REPO / ".github" / "workflows" / "code-quality.yml").read_text(encoding="utf-8"))
         job = code_quality["jobs"]["kernel-binaries"]
         self.assertEqual(job["permissions"].get("statuses"), "write")
-        commit_step = [step for step in job["steps"] if "git push" in step.get("run", "")][0]
-        self.assertRegex(commit_step["run"], r"git push\n\s*gh api -X POST \"repos/\$GITHUB_REPOSITORY/statuses/\$\(git rev-parse HEAD\)\"")
-        self.assertIn('context="kernel binaries match"', commit_step["run"])
-        self.assertEqual(commit_step["env"]["GH_TOKEN"], "${{ github.token }}")
+        names = [step.get("name", step.get("uses", "")) for step in job["steps"]]
+        self.assertLess(names.index("Cross-build prediction kernel binaries"), names.index("Commit updated kernel binaries"))
+        run = [step for step in job["steps"] if step.get("name") == "Commit updated kernel binaries"][0]
+        # Posted after the if/else, so an unchanged head gets it too, not only a pushed commit
+        self.assertRegex(run["run"], r"git push\n\s*fi\n(?:\s*#[^\n]*\n)*\s*post_status\(\) \{")
+        self.assertIn('statuses/$(git rev-parse HEAD)" -f state=success -f context="kernel binaries match"', run["run"])
+        self.assertIn("post_status || { sleep 2; post_status; }", run["run"])
+        self.assertEqual(run["env"]["GH_TOKEN"], "${{ github.token }}")
 
     def test_script_gets_the_merge_base_not_a_file_list(self):
         """The script is handed the head commit and its merge base, so it decides from git, not from the API's list."""

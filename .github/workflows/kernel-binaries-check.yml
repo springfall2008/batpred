@@ -14,9 +14,10 @@ name: kernel binaries check
 # stops at 3000 files and only gives names) and compiles only when a kernel file changed, so a fork PR that touches
 # no kernel file and adds no native library finishes in about a minute. On a branch in this repository it passes
 # at once, as kernel-binaries rebuilds the binaries from source on every push there and commits any that differ.
-# A commit pushed with the workflow token starts no new run, so kernel-binaries also posts a "kernel binaries
-# match" commit status on the commit it pushes, and the check can be a required status without leaving that head
-# at "Expected".
+# For a branch in this repository, kernel-binaries posts the "kernel binaries match" status itself after every
+# rebuild, on its own commit or on the head it found up to date (a commit pushed with the workflow token starts no
+# new run, so nothing else could). This workflow posts the status only for a fork PR, so a green status always
+# means a rebuild happened, and a failed or rejected kernel-binaries run leaves it at "Expected", not green.
 #
 # The result is that commit status, not this job's check run. A fork PR's own pull_request workflows run from its
 # own files, so it can create a check run of any name on its head commit, but their token is read-only and cannot
@@ -105,9 +106,11 @@ jobs:
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         MERGE_BASE: ${{ steps.commits.outputs.merge_base }}
       run: bash .github/scripts/kernel_binaries_match.sh "$HEAD_SHA" "$MERGE_BASE" apps/predbat/build_kernel_cross.sh
-    # The result reviewers and the ruleset rely on. A run cancelled by a newer push posts nothing: the newer run does
+    # The result reviewers and the ruleset rely on, for a fork PR only: on a branch in this repository nothing was
+    # checked here, and kernel-binaries posts the status after it rebuilds. A run cancelled by a newer push posts
+    # nothing either: the newer run does
     - name: Record the result as the kernel binaries match commit status
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && steps.files.outputs.needed == 'true' }}
       env:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
@@ -122,4 +125,7 @@ jobs:
           state=failure
           description="The kernel binaries do not match a rebuild from source, see the run"
         fi
-        gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" -f state="$state" -f context="kernel binaries match" -f description="$description" -f target_url="$RUN_URL" > /dev/null
+        post_status() {
+          gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" -f state="$state" -f context="kernel binaries match" -f description="$description" -f target_url="$RUN_URL" > /dev/null
+        }
+        post_status || { sleep 2; post_status; } || { echo "::error::Could not record the kernel binaries match status - push again to record it"; exit 1; }
