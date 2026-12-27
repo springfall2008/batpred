@@ -99,20 +99,20 @@ export default function HouseEditor({ hasCar, hasHeatPump }: { hasCar?: boolean;
   return <div id="house-images" className="house-editor"><h3>Custom house images</h3>
     <p>Replace the Overview artwork with your own PNG or WebP images (up to 10 MB, 5:4 recommended) and move the energy lines to match. All images share one set of line positions, so keep the house features in the same places.</p>
     {error && <p role="alert" className="theme-message">{error}</p>}
-    {!settings ? <button type="button" onClick={() => void refresh(true).catch(() => setError('Unable to load custom house settings.'))}>Retry loading images</button> : <>
+    {!settings ? <button type="button" className="button" onClick={() => void refresh(true).catch(() => setError('Unable to load custom house settings.'))}>Retry loading images</button> : <>
       <div className="house-editor-controls">
         <label>Variation <select ref={variantRef} value={variant} onChange={event => setVariant(event.target.value)}>{(['day', 'night'] as const).map(time => <optgroup key={time} label={time === 'day' ? 'Day' : 'Night'}>{variants.filter(name => name.startsWith(`${time}-`)).map(name => <option value={name} key={name}>{describeVariant(name)}{settings.images.includes(name) ? ' (custom)' : ''}</option>)}</optgroup>)}</select></label>
         <span className="house-variant-state">{custom ? 'Custom image' : 'Original artwork'}</span>
         <span className="house-image-actions">
-          <label className={`house-upload${busy ? ' is-disabled' : ''}`}>{custom ? 'Replace image' : 'Upload image'}<input className="visually-hidden" type="file" accept="image/png,image/webp" disabled={busy} onChange={event => { upload(event.target.files?.[0]); event.target.value = '' }} /></label>
-          {custom && <button type="button" disabled={busy} onClick={() => void request(houseImageUrl(variant), { method: 'DELETE' }).then(() => variantRef.current?.focus())}>Remove image</button>}
+          <label className={`button house-upload${busy ? ' is-disabled' : ''}`}>{custom ? 'Replace image' : 'Upload image'}<input className="visually-hidden" type="file" accept="image/png,image/webp" disabled={busy} onChange={event => { upload(event.target.files?.[0]); event.target.value = '' }} /></label>
+          {custom && <button type="button" className="button" disabled={busy} onClick={() => void request(houseImageUrl(variant), { method: 'DELETE' }).then(() => variantRef.current?.focus())}>Remove image</button>}
         </span>
       </div>
       <div className="house-editor-controls">
         <label>Line <select value={group.name} onChange={event => setGroupName(event.target.value)}>{groups.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}</select></label>
         {!locked && <small>Drag the points, or focus one and use the arrow keys (Shift moves further).</small>}
       </div>
-      <div className="house-preview"><img src={preview} alt={`${describeVariant(variant)}, ${custom ? 'custom image' : 'original artwork'}`} /><svg ref={svgRef} viewBox="0 0 1500 1200" preserveAspectRatio="none" aria-label="Line position editor" onPointerMove={movePoint} onPointerUp={() => { dragging.current = null }} onPointerCancel={() => { dragging.current = null }}>
+      <div className="house-preview"><img src={preview} alt={`${describeVariant(variant)}, ${custom ? 'custom image' : 'original artwork'}`} /><svg ref={svgRef} viewBox="0 0 1500 1200" preserveAspectRatio="none" role="group" aria-label="Line position editor" onPointerMove={movePoint} onPointerUp={() => { dragging.current = null }} onPointerCancel={() => { dragging.current = null }}>
         {group.keys.length > 1 && <polyline points={group.keys.map(key => `${shown[key].x},${shown[key].y}`).join(' ')} />}
         {group.keys.map((key, index) => <g key={key}>
           {locked ? <circle className="is-locked" cx={shown[key].x} cy={shown[key].y} r="12" /> : <circle cx={draft[key].x} cy={draft[key].y} r="18" tabIndex={0} role="button" aria-label={`${group.name} ${group.keys.length === 1 ? 'endpoint' : ['start', 'bend', 'end'][index]}, position ${draft[key].x}, ${draft[key].y}`} onKeyDown={event => keyboardMove(event, key)} onPointerDown={event => { dragging.current = key; event.currentTarget.setPointerCapture(event.pointerId); event.preventDefault() }} />}
@@ -120,12 +120,12 @@ export default function HouseEditor({ hasCar, hasHeatPump }: { hasCar?: boolean;
         </g>)}
       </svg></div>
       {locked && <p className="house-preview-note">Overview uses the original line positions for this variation while any custom image is uploaded. Upload an image for it, or choose a variation with one, to adjust the lines.</p>}
-      <div className="theme-actions"><span role="status">{dirty ? 'Unsaved position changes' : 'Positions saved'}</span>
-        <button type="button" disabled={busy} onClick={() => void request('../api/house/positions', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ positions: null }) }, true)}>Reset positions</button>
-        <button type="button" disabled={!dirty || busy} onClick={() => setDraft(clonePositions(savedPositions))}>Cancel</button>
-        <button type="button" disabled={!dirty || busy} onClick={() => void request('../api/house/positions', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ positions: draft }) }, true)}>Save positions</button>
+      <div className="house-editor-actions"><span role="status">{dirty ? 'Unsaved position changes' : 'Positions saved'}</span>
+        <button type="button" className="button" disabled={busy} onClick={() => void request('../api/house/positions', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ positions: null }) }, true)}>Reset positions</button>
+        <button type="button" className="button" disabled={!dirty || busy} onClick={() => setDraft(clonePositions(savedPositions))}>Cancel</button>
+        <button type="button" className="button is-primary" disabled={!dirty || busy} onClick={() => void request('../api/house/positions', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ positions: draft }) }, true)}>Save positions</button>
       </div>
-      <button type="button" className="house-reset-all" disabled={busy} onClick={() => setConfirmingReset(true)}>Reset all customisations</button>
+      <button type="button" className="button is-danger house-reset-all" disabled={busy} onClick={() => setConfirmingReset(true)}>Reset all customisations</button>
       {confirmingReset && <ConfirmDialog title="Reset customisations" confirmLabel="Reset" onConfirm={() => void request('../api/house', { method: 'DELETE' }, true)} onClose={() => setConfirmingReset(false)}><p>Remove all custom house images and reset their line positions?</p></ConfirmDialog>}
     </>}
   </div>

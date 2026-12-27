@@ -13,6 +13,8 @@ export type AppsNode = {
   /** What a {template} stands for. */
   resolved?: string
   entity_id?: string
+  /** The entity's name holds a credential, so it is masked and can't be linked to. */
+  hidden?: boolean
   state?: string
   unit?: string
   missing?: boolean

@@ -44,31 +44,6 @@
   font-size: 0.8rem;
 }
 
-.components-page-header button,
-.component-actions button,
-.component-actions a {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0.42rem 0.65rem;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  background: var(--color-surface);
-  color: var(--color-text);
-  font: inherit;
-  font-size: 0.72rem;
-  font-weight: 700;
-  text-decoration: none;
-  cursor: pointer;
-}
-
-.components-page-header button:hover,
-.component-actions button:hover,
-.component-actions a:hover {
-  border-color: var(--color-current);
-  color: var(--color-current);
-}
-
 .component-summary {
   gap: 0.6rem;
   padding: 0.8rem;
@@ -78,12 +53,12 @@
 }
 
 .component-summary > div {
-  display: grid;
-  grid-template-columns: auto auto;
+  /* Not a grid: in Safari the label overlapped a two-digit count */
+  display: flex;
   align-items: baseline;
+  justify-content: center;
   gap: 0.35rem;
   flex: 0 0 auto;
-  width: max-content;
   min-width: 5.5rem;
   padding: 0.45rem 0.65rem;
   border-radius: 7px;
@@ -103,7 +78,7 @@
 }
 
 .component-summary .is-active strong { color: var(--color-success-text); }
-.component-summary .is-error strong { color: var(--color-danger); }
+.component-summary .is-error strong { color: var(--color-danger-text); }
 .component-summary .is-disabled strong { color: var(--color-text-muted); }
 
 .component-summary label {
@@ -176,11 +151,6 @@
   margin-left: auto;
 }
 
-.component-actions button:disabled {
-  opacity: 0.55;
-  cursor: wait;
-}
-
 .component-meta {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -217,10 +187,11 @@
 
 .component-meta dd.is-error,
 .component-error-detail {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 
 .component-error-detail {
+  margin-bottom: 1rem;
   padding: 0.65rem;
   border-radius: 7px;
   background: color-mix(in srgb, var(--color-danger) 9%, transparent);
@@ -293,10 +264,6 @@
   background: var(--color-surface);
   color: var(--color-success-text);
   font-size: 0.8rem;
-}
-
-.component-actions button.is-icon {
-  padding-inline: 0.55rem;
 }
 
 .component-discovery-line {

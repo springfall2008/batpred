@@ -647,6 +647,8 @@ This applies whether the dispatches come from the Octopus Energy integration or 
 
 - When a dispatch is withdrawn, the Octopus Energy integration's import rate sensor can keep showing its cheap rate for a while. Predbat puts those minutes back to your normal rate once no dispatch covers them, as long as it saw a dispatch covering them before.
 Nothing is changed while a car is charging, as Octopus briefly lists no dispatches while it re-plans a running charge. With **switch.predbat_octopus_intelligent_dynamic** Off the half hour in progress is left alone too, as the car may have charged in it before the dispatch was withdrawn.
+- When Octopus shortens or withdraws a dispatch that the plan charges the home battery in, the next plan replaces it outright rather than having to beat it by **input_number.predbat_metric_min_improvement_plan**.
+Otherwise the old plan could be kept for holding more in the battery, and go on charging it at your normal rate through the minutes the dispatch gave up.
 
 - Let the Octopus app control when your car charges.
 

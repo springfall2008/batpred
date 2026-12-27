@@ -122,7 +122,7 @@ export default function ChatPage() {
   return (
     <section className="chat-page">
       <aside className={`chat-list ${listOpen ? 'is-open' : ''}`} id="chat-list" aria-label="Chats">
-        <button type="button" className="chat-button is-primary" onClick={() => { setListOpen(false); void chat.create() }}><FontAwesomeIcon icon={faPlus} /> New chat</button>
+        <button type="button" className="button is-primary" onClick={() => { setListOpen(false); void chat.create() }}><FontAwesomeIcon icon={faPlus} /> New chat</button>
         <ul>{chat.conversations.map((entry) => (
           <li key={entry.id} className={entry.id === chat.conversation ? 'is-current' : ''}>
             <button type="button" aria-current={entry.id === chat.conversation || undefined} onClick={() => openChat(entry.id)}>
@@ -138,14 +138,14 @@ export default function ChatPage() {
 
       <div className="chat-main">
         <header>
-          <button type="button" className="chat-button chat-list-toggle" aria-expanded={listOpen} aria-controls="chat-list" onClick={() => { setListOpen(!listOpen); void chat.refresh() }}><FontAwesomeIcon icon={faBars} /> Chats</button>
+          <button type="button" className="button chat-list-toggle" aria-expanded={listOpen} aria-controls="chat-list" onClick={() => { setListOpen(!listOpen); void chat.refresh() }}><FontAwesomeIcon icon={faBars} /> Chats</button>
           <h1>{title(current)}</h1>
-          <button type="button" className="chat-button" disabled={!settings} onClick={() => setDialog({ kind: 'settings' })}><FontAwesomeIcon icon={faGear} /> Settings</button>
+          <button type="button" className="button" disabled={!settings} onClick={() => setDialog({ kind: 'settings' })}><FontAwesomeIcon icon={faGear} /> Settings</button>
         </header>
 
-        {settings && !settings.ready && <p className="chat-notice">No AI provider is set up yet, so Chat can’t answer. <button type="button" className="chat-button" onClick={() => setDialog({ kind: 'settings' })}>Open settings</button></p>}
-        {privacy && <p className="chat-notice"><span>What the model looks up, including log lines and settings, is sent to your AI provider and to whoever runs the model.</span> <button type="button" className="chat-button" onClick={() => { setPrivacy(false); try { localStorage.setItem(PRIVACY_KEY, '1') } catch { /* it just shows again */ } }}>Dismiss</button></p>}
-        {chat.busy && !here && <p className="chat-notice" role="status"><span>Replying in “{title(chat.busy)}”.</span> <button type="button" className="chat-button" onClick={() => chat.busy && openChat(chat.busy.conversation)}>Switch to it</button></p>}
+        {settings && !settings.ready && <p className="chat-notice">No AI provider is set up yet, so Chat can’t answer. <button type="button" className="button" onClick={() => setDialog({ kind: 'settings' })}>Open settings</button></p>}
+        {privacy && <p className="chat-notice"><span>What the model looks up, including log lines and settings, is sent to your AI provider and to whoever runs the model.</span> <button type="button" className="button" onClick={() => { setPrivacy(false); try { localStorage.setItem(PRIVACY_KEY, '1') } catch { /* it just shows again */ } }}>Dismiss</button></p>}
+        {chat.busy && !here && <p className="chat-notice" role="status"><span>Replying in “{title(chat.busy)}”.</span> <button type="button" className="button" onClick={() => chat.busy && openChat(chat.busy.conversation)}>Switch to it</button></p>}
         {notice && <p className="chat-notice" role="status">{notice}</p>}
         {chat.error && <p className="chat-notice is-error" role="alert">{chat.error}</p>}
 
@@ -158,13 +158,13 @@ export default function ChatPage() {
             event.preventDefault()
             void send()
           }} />
-          {chat.busy ? <button type="button" className="chat-button" title="Stops after the current step" onClick={() => void chat.stop()}>Stop</button>
-            : <button type="submit" className="chat-button is-primary" disabled={!draft.trim() || locked}>Send</button>}
+          {chat.busy ? <button type="button" className="button" title="Stops after the current step" onClick={() => void chat.stop()}>Stop</button>
+            : <button type="submit" className="button is-primary" disabled={!draft.trim() || locked}>Send</button>}
         </form>
 
         <footer>
           {Boolean(settings?.providers.length) && <label>Provider<select value={settings?.providers.find(({ active }) => active)?.name ?? ''} onChange={(event) => void chooseProvider(event.target.value)}>{settings?.providers.map(({ name }) => <option key={name}>{name}</option>)}</select></label>}
-          <button type="button" className="chat-button chat-model" disabled={!models} onClick={() => { setDialog({ kind: 'model' }); if (!models?.catalogue_available) void loadProvider() }}>{!models ? 'Loading models…' : modelEntry?.name || model || 'Choose a model'}</button>
+          <button type="button" className="button chat-model" disabled={!models} onClick={() => { setDialog({ kind: 'model' }); if (!models?.catalogue_available) void loadProvider() }}>{!models ? 'Loading models…' : modelEntry?.name || model || 'Choose a model'}</button>
           {chat.conversation && settings?.system_context && <label className="chat-check"><input type="checkbox" checked={chat.systemContext} onChange={(event) => { void chat.chooseSystemContext(event.target.checked); setNotice('This applies from your next message.') }} /> System context</label>}
           <span className="chat-usage">
             {usage.turn && <span>Last reply: {count(usage.turn.prompt_tokens ?? 0)} in, {count(usage.turn.completion_tokens ?? 0)} out, {formatChatCost(usage.turn.cost)}{usage.turn.cached_tokens ? ` (${count(usage.turn.cached_tokens)} cached)` : ''}</span>}
