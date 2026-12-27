@@ -738,6 +738,62 @@ test('the plan column headers stay in view while the page scrolls, or the box wh
   assert.match(block('.plan-table-scroll.is-wide thead th'), /top: 0;/)
 })
 
+/** Call PlanTable with real hooks and stand-ins for the page; returns its tree and the callbacks it registered. */
+function mountPlanTable(globals = {}) {
+  const hooks = fakeHooks()
+  const react = { ...React, ...hooks.react }
+  const observers = []
+  const target = { addEventListener() {}, removeEventListener() {} }
+  const { default: PlanTable } = loadTs(new URL('../src/components/PlanTable.tsx', import.meta.url), {
+    mocks: { react },
+    document: target, window: target,
+    ResizeObserver: class { constructor(callback) { observers.push(callback) } observe() {} disconnect() {} },
+    ...globals
+  })
+  const rows = [{ ...row, time: '2099-01-01T23:30:00Z' }, { ...row, time: '2099-01-02T00:00:00Z' }]
+  hooks.begin()
+  return { hooks, react, observers, tree: PlanTable({ plan: { ...plan, rows, timezone: 'UTC' }, overrides, debugEnabled: false, onOverrideSubmitted() {} }) }
+}
+
+test('only a table wider than its box gets a scroll box, and loses it once it fits (#7047)', () => {
+  const { hooks, observers, tree } = mountPlanTable()
+  const classes = new Set()
+  const scroll = { offsetWidth: 800, classList: { toggle: (name, on) => on ? classes.add(name) : classes.delete(name) } }
+  const table = { offsetWidth: 900, style: { removeProperty() {} } }
+  nodes(tree).find(node => node.props?.className === 'plan-table-scroll').props.ref.current = scroll
+  nodes(tree).find(node => node.type === 'table').props.ref.current = table
+  hooks.flush()
+  assert.deepEqual([...classes], ['is-wide'])
+  scroll.offsetWidth = 900
+  observers.forEach(callback => callback())
+  assert.deepEqual([...classes], [])
+  table.offsetWidth = 901
+  observers.forEach(callback => callback())
+  assert.deepEqual([...classes], ['is-wide'])
+})
+
+test('the phone heading follows the day in view, both ways', () => {
+  const listeners = {}
+  const { react, tree } = mountPlanTable({ window: { addEventListener: (name, listener) => { listeners[name] = listener }, removeEventListener() {} } })
+  const { type: DayInView, props } = nodes(tree).find(node => node.type?.name === 'DayInView')
+  const hooks = fakeHooks()
+  Object.assign(react, hooks.react)
+  let scrolled = 0, visible = true
+  // The heading's bottom edge is at 50, the day rows start at 100 and 500
+  const days = [['Thu', 100], ['Fri', 500]].map(([day, top]) => ({ dataset: { day }, getBoundingClientRect: () => ({ top: top - scrolled }) }))
+  const heading = { getBoundingClientRect: () => ({ bottom: 50 }), closest: () => ({ querySelectorAll: () => days }) }
+  const label = { closest: () => heading, getClientRects: () => visible ? [{}] : [] }
+  const render = () => { hooks.begin(); const span = DayInView(props); span.props.ref.current = label; hooks.flush(); return text(span) }
+  const at = position => { scrolled = position; listeners.scroll(); return render() }
+  assert.equal(render(), 'Thu')
+  assert.equal(at(449), 'Thu')
+  assert.equal(at(451), 'Fri')
+  assert.equal(at(200), 'Thu')
+  // Not worked out while the heading is hidden, as on a desktop
+  visible = false
+  assert.equal(at(451), 'Thu')
+})
+
 test('on a phone the value editor sits at the top of the screen, where the keyboard cannot cover it (#7044)', () => {
   const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
   const editor = css.match(/^  \.plan-cell-popover \{([^}]*)\}/m)[1]
