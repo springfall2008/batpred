@@ -1061,8 +1061,11 @@ class WebInterface(ComponentBase):
         if error is not None:
             return error
 
+        # The shell's links are relative to Predbat's root, which is one or more levels above /plugin/<path>
+        root = "../" * (page["path"].count("/") - 1)
+        header = re.sub(r"""(["'])\./""", r"\1" + root, self.get_header(page["title"]))
         return web.Response(
-            text=self.get_header(page["title"]) + '<main class="plugin-page-content">' + fragment + "</main></body></html>",
+            text=header + '<main class="plugin-page-content">' + fragment + "</main></body></html>",
             content_type="text/html",
         )
 
@@ -4427,13 +4430,18 @@ chart.render();
         """Serve the built React entry point for a modern UI page."""
         return await self.html_modern_ui_asset(request, "predbat_ui.html")
 
+    def modern_ui_file(self, filename):
+        """Return the path of one of the modern interface's files, or None if it isn't there or is a link, which is never served."""
+        asset_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
+        return None if os.path.islink(asset_path) or not os.path.isfile(asset_path) else asset_path
+
     async def html_modern_ui_asset(self, request, filename=None):
         """Serve only flat, prefixed UI assets from the installation directory."""
         filename = filename if filename is not None else request.match_info.get("filename", "")
         if not UI_ASSET_FILENAME_PATTERN.fullmatch(filename):
             raise web.HTTPNotFound()
-        asset_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
-        if os.path.islink(asset_path) or not os.path.isfile(asset_path):
+        asset_path = self.modern_ui_file(filename)
+        if asset_path is None:
             if filename == "predbat_ui.html":
                 return web.Response(status=503, text="Modern web interface files are unavailable")
             raise web.HTTPNotFound()
@@ -7103,8 +7111,7 @@ chart.render();
         the modern interface's files always opens the classic one.
         """
         destination = json.dumps(self.default_page).replace("<", "\\u003c")
-        modern_page = os.path.join(os.path.dirname(os.path.realpath(__file__)), "predbat_ui.html")
-        modern_available = json.dumps(os.path.isfile(modern_page))
+        modern_available = json.dumps(self.modern_ui_file("predbat_ui.html") is not None)
         text = """<!doctype html><html><head><title>Predbat</title></head><body>
 <script>
 const key = 'predbat-interface:' + location.pathname;

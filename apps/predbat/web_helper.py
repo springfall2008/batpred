@@ -5284,16 +5284,20 @@ body.dark-mode mark.search-highlight {
 def get_editor_css():
     text = """
 <style>
-.editor-container {
-    position: fixed;
-    top: 70px; /* Account for fixed header */
-    left: 0;
-    right: 0;
-    bottom: 0;
+/* The editor fills the window below the menu bar and the removal notice, however many lines that takes */
+body {
     display: flex;
     flex-direction: column;
-    background-color: inherit;
-    z-index: 10;
+    box-sizing: border-box; /* So the padding that clears the fixed menu bar is part of the height */
+    height: calc(100vh - 10px); /* The body's own 5px margins */
+    overflow: hidden;
+}
+
+.editor-container {
+    flex: 1 1 auto;
+    min-height: 0; /* Shrink to fit rather than push the buttons off the window */
+    display: flex;
+    flex-direction: column;
 }
 
 .editor-header {

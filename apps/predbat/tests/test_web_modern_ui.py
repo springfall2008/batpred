@@ -160,10 +160,14 @@ async def check_modern_ui_assets():
                 assert response.status == 200
                 assert await response.read() == html + b"updated"
                 (root / "predbat_ui.html").unlink()
-                response = await client.get("/ui/")
-                assert response.status == 503
-                landing_text = await (await client.get("/")).text()
-                assert "location.replace(false && !classic ? './ui/' : \"./plan\")" in landing_text, "without its files the modern interface can't be the default"
+                for kind in ("missing", "linked"):
+                    if kind == "linked":
+                        (root / "other.html").write_bytes(html)
+                        (root / "predbat_ui.html").symlink_to(root / "other.html")
+                    response = await client.get("/ui/")
+                    assert response.status == 503, kind
+                    landing_text = await (await client.get("/")).text()
+                    assert "location.replace(false && !classic ? './ui/' : \"./plan\")" in landing_text, f"{kind}: the main address must not open a page that can't be served"
             finally:
                 await client.close()
 
