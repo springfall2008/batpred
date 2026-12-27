@@ -493,11 +493,13 @@ As it says, toggles the Predbat web interface between light and dark mode.
 
 ## Use the modern interface
 
-Both interfaces are available together. The classic interface is the default; select **Try the new interface** in its menu to open the modern interface at `./ui/`.
+Predbat has two web interfaces. The modern interface is the default, and opens at `./ui/`.
 
-The modern interface includes the Overview, Dashboard, Plan, Charts, Compare, configuration and system pages in one responsive interface. Its **Classic interface** link returns to the original interface.
+**The classic interface will be removed in a future release.** Every classic page shows a notice saying so, with a link to the modern interface. If the modern interface is missing something you need, please raise a [Predbat GitHub issue](https://github.com/springfall2008/batpred/issues).
 
-Your browser remembers the interface you choose for this Predbat installation. Opening the main address uses that preference. No configuration change or restart is needed. If browser storage is unavailable, the main address uses the classic interface. Existing classic page links continue to work.
+The modern interface includes the Overview, Dashboard, Plan, Charts, Compare, configuration and system pages in one responsive interface. Until the classic interface is removed, **Classic interface** in the menu opens it, and **New interface** in the classic menu takes you back.
+
+Your browser remembers the interface you choose for this Predbat installation. Opening the main address uses that preference. If you haven't chosen one, or browser storage is unavailable, it opens the modern interface. No configuration change or restart is needed. Links to individual classic pages, such as `/plan`, still open the classic page for now; change saved ones to the modern address, such as `/ui/plan`.
 
 Open **Theme & UI** from the modern interface's menu to change how it looks. **Appearance** chooses light, dark or automatic mode (following your device), puts the menu along the top or down the side, and offers a larger text size. **Plan** chooses whether the Detailed Plan colours each slot with dots or fills whole cells, and, under **On phones and tablets**, how it fits screens up to 1024 px wide: **Fit to width** (the default) shrinks the whole table to fit the screen; on a touch screen you can then press anywhere in an action, rate, load or target cell to change it, **Compact** keeps only the Time, Action, Import, Export, SOC, Cost and Total columns (and Billed on the History view) at full size, and **Scroll** keeps every column at full size and scrolls sideways. These choices apply straight away and are saved in this browser only. The page also holds the theme colours, the battery SOC levels and the [Overview settings](#overview-settings). Theme colours and battery levels preview until you press **Save** in the bar at the top, which stays in view as you scroll.
 
