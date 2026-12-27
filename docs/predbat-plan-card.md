@@ -293,3 +293,43 @@ type: custom:predbat-visual-timeline
 ```
 
 See the card's repository for its optional settings (your own battery SoC, battery capacity and savings sensors) and troubleshooting.
+
+## Predbat Savings Card
+
+[Predbat Savings Card](https://github.com/peterbuch4/predbat-savings-card) is an independent community card, a companion to the [Predbat Visual Timeline Card](#predbat-visual-timeline-card),
+that shows the financial benefit of Predbat's optimisation separately from the overall value of your solar and battery system:
+
+- Total Predbat savings, average daily savings and the date tracking began
+- Yesterday's real and battery-adjusted Predbat savings, and yesterday's actual energy cost against Predbat's simulated alternatives
+- Total system savings compared with having no solar or battery
+- 7-day, 30-day, 1-year and lifetime history views, with partial history clearly labelled
+- Visual editor, with a custom title, currency (automatic or a chosen ISO currency, falling back to GBP) and optional entity overrides
+
+It reads Predbat's own [cost saving sensors](output-data.md#cost-saving-data) (`predbat.savings_total_predbat`, `predbat.savings_total_pvbat`, `predbat.savings_total_actual`,
+`predbat.savings_yesterday_predbat` and `predbat.savings_yesterday_pvbat`), so it needs no extra helpers or template sensors, and it is read-only.
+If you run Predbat with a different `prefix`, set it (or the individual entities) in the card's settings.
+
+Predbat's savings are the extra benefit of its optimisation over a simulated baseline that already charges the battery at the cheapest rate, not everything your solar and battery save you,
+and the total system savings already include them, so don't add the two totals together. The figures are Predbat's estimates, not supplier bills.
+
+The history views use Home Assistant's recorder history of `predbat.savings_total_predbat`. If your recorder only keeps the entities you list,
+add it to your existing `include` list (see the [recorder example in the FAQ](faq.md#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log)):
+
+```yaml
+recorder:
+  include:
+    entities:
+      - predbat.savings_total_predbat
+```
+
+A history period only shows what your recorder has kept: a 1-year view needs a year of recorder history, not just a year-old install. The lifetime total always comes from Predbat itself.
+
+Install it as a custom repository (Dashboard) with the link `https://github.com/peterbuch4/predbat-savings-card`:
+on Home Assistant 2026.11 or newer use **Add from link** in the [Marketplace](install.md#hacs-and-the-marketplace), or on 2026.10 or older add it to HACS as a custom repository.
+Then add the **Predbat Savings Card** card to your dashboard, or add it in YAML:
+
+```yaml
+type: custom:predbat-savings-card
+```
+
+See the card's repository for manual installation, its optional settings and troubleshooting.
