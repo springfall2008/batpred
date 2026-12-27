@@ -1731,7 +1731,7 @@ class Fetch:
     def is_native_edf_dispatch_tariff(self, import_entity):
         """Identify EDF's own tariff and dispatch sensors on the same Kraken account."""
         kraken = self.components.get_component("kraken") if self.components else None
-        if not kraken or getattr(kraken, "provider", None) != "edf" or import_entity != kraken.get_entity_name("sensor", "import_rates"):
+        if not kraken or kraken.provider != "edf" or import_entity != kraken.get_entity_name("sensor", "import_rates"):
             return False
         entities = self.get_arg("octopus_intelligent_slot", None, indirect=False)
         entities = entities if isinstance(entities, list) else [entities]
