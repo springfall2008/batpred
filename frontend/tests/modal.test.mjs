@@ -1,67 +1,92 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
-import { createRequire } from 'node:module'
 import { test } from 'node:test'
-import ts from 'typescript'
 
-const require = createRequire(import.meta.url)
-const source = fs.readFileSync(new URL('../src/components/Modal.tsx', import.meta.url), 'utf8')
+import { fakeHooks, loadTs, nodes } from './load-ts.mjs'
 
-// Render Modal through stub hooks that run an effect only when its dependencies change, as React does
 function modal() {
-  const refs = [], effects = [], listeners = {}
-  let cursor = 0, focusCount = 0
-  const dialog = { focus() { focusCount++ } }
-  const hooks = {
-    useRef(initial) {
-      const index = cursor++
-      if (!(index in refs)) refs[index] = { current: index === 0 ? dialog : initial }
-      return refs[index]
-    },
-    useEffect(effect, deps) {
-      const index = cursor++
-      const previous = effects[index]
-      const changed = !previous || !deps || deps.length !== previous.deps.length || deps.some((dep, position) => !Object.is(dep, previous.deps[position]))
-      if (changed) {
-        previous?.cleanup?.()
-        effects[index] = { deps, cleanup: effect() }
-      }
-    }
-  }
-  const module = { exports: {} }
-  vm.runInNewContext(ts.transpileModule(source, {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-  }).outputText, {
-    module, exports: module.exports,
-    window: { addEventListener(type, listener) { listeners[type] = listener }, removeEventListener(type) { delete listeners[type] } },
-    require(specifier) {
-      if (specifier === 'react') return hooks
-      if (specifier.endsWith('.css')) return {}
-      return require(specifier)
-    }
-  })
+  const hooks = fakeHooks()
+  const calls = []
+  const element = { showModal() { calls.push('showModal') }, focus() { calls.push('focus') }, close() { calls.push('close') } }
+  const react = { ...hooks.react, useRef: initial => { const ref = hooks.react.useRef(initial); ref.current = element; return ref } }
+  const { default: Modal } = loadTs(new URL('../src/components/Modal.tsx', import.meta.url), { mocks: { react } })
   return {
-    render(onClose) { cursor = 0; module.exports.default({ title: 'Edit', onClose, children: null }) },
-    press(key) { listeners.keydown?.({ key }) },
-    get focusCount() { return focusCount }
+    calls,
+    unmount: hooks.unmount,
+    render(onClose) { hooks.begin(); const tree = Modal({ title: 'Edit', onClose, children: null }); hooks.flush(); return tree }
   }
 }
 
-test('the dialog takes focus once, not again when its onClose changes', () => {
+test('the dialog opens as a modal and takes focus once, and closes on unmount so focus returns', () => {
   const dialog = modal()
-  dialog.render(() => {})
-  dialog.render(() => {})
-  dialog.render(() => {})
-  assert.equal(dialog.focusCount, 1)
+  for (let count = 0; count < 3; count++) assert.equal(dialog.render(() => {}).type, 'dialog')
+  assert.deepEqual(dialog.calls, ['showModal', 'focus'])
+  dialog.unmount()
+  assert.deepEqual(dialog.calls, ['showModal', 'focus', 'close'])
 })
 
-test('Escape calls the latest onClose', () => {
+test('dialogs the browser closes by itself are shown again in the order they were opened', () => {
+  const hooks = [fakeHooks(), fakeHooks()]
+  const order = []
+  const element = name => ({ open: false, showModal() { this.open = true; order.push(name) }, focus() {}, close() { this.open = false } })
+  const elements = [element('editor'), element('question')]
+  let current = 0
+  const react = { useRef: () => ({ current: elements[current] }), useLayoutEffect: (...args) => hooks[current].react.useLayoutEffect(...args) }
+  const { default: Modal } = loadTs(new URL('../src/components/Modal.tsx', import.meta.url), { mocks: { react } })
+  const [, question] = elements.map((_, index) => {
+    current = index
+    hooks[index].begin()
+    const tree = Modal({ title: 'Edit', onClose() {}, children: null })
+    hooks[index].flush()
+    return tree
+  })
+  elements[0].open = false
+  question.props.onClose()
+  assert.deepEqual(order, ['editor', 'question'], 'a dialog that is still open is left alone')
+  elements[1].open = false
+  question.props.onClose()
+  assert.deepEqual(order, ['editor', 'question', 'editor', 'question'])
+  assert.ok(elements.every(dialog => dialog.open))
+  // Once its owner has closed the question, only the editor comes back
+  hooks[1].unmount()
+  elements[0].open = false
+  current = 0
+  hooks[0].begin()
+  Modal({ title: 'Edit', onClose() {}, children: null }).props.onClose()
+  assert.deepEqual(order.slice(4), ['editor'])
+})
+
+test('Escape asks the latest onClose and stops the browser hiding a dialog its owner keeps open', () => {
   const dialog = modal()
+  const closed = []
+  let prevented = 0
+  const preventDefault = () => { prevented++ }
+  dialog.render(() => closed.push('first'))
+  const { onKeyDown, onCancel, onMouseDown } = dialog.render(() => closed.push('second')).props
+  onKeyDown({ key: 'Enter', preventDefault })
+  assert.equal(closed.length + prevented, 0)
+  onKeyDown({ key: 'Escape', preventDefault })
+  onCancel({ target: 1, currentTarget: 1, preventDefault })
+  assert.equal(prevented, 2)
+  onMouseDown({ target: 1, currentTarget: 2 })
+  assert.deepEqual(closed, ['second', 'second'])
+  onMouseDown({ target: 1, currentTarget: 1 })
+  assert.equal(closed.length, 3)
+})
+
+test('a confirmation closes and runs its action, and nothing uses window.confirm', () => {
+  const Modal = () => null
+  const { default: ConfirmDialog } = loadTs(new URL('../src/components/ConfirmDialog.tsx', import.meta.url), { mocks: { './Modal': { __esModule: true, default: Modal } } })
   const calls = []
-  dialog.render(() => calls.push('first'))
-  dialog.render(() => calls.push('second'))
-  dialog.press('Escape')
-  dialog.press('Enter')
-  assert.deepEqual(calls, ['second'])
+  const tree = ConfirmDialog({ title: 'Save', confirmLabel: 'Save', onConfirm: () => calls.push('confirm'), onClose: () => calls.push('close'), children: null })
+  const [cancel, confirm] = nodes(tree.props.footer).filter(node => node.type === 'button')
+  cancel.props.onClick()
+  assert.deepEqual(calls, ['close'])
+  confirm.props.onClick()
+  assert.deepEqual(calls, ['close', 'close', 'confirm'])
+
+  const source = new URL('../src/', import.meta.url)
+  for (const file of fs.readdirSync(source, { recursive: true }).filter(name => /\.tsx?$/.test(name))) {
+    assert.doesNotMatch(fs.readFileSync(new URL(file, source), 'utf8'), /window\.confirm\([^)]/, file)
+  }
 })

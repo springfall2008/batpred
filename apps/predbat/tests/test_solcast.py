@@ -212,9 +212,9 @@ class TestSolarAPI:
         """Return a context manager that patches now_utc_exact to use mock_base value"""
         return patch.object(type(self.solar), "now_utc_exact", new_callable=lambda: property(lambda self: self.base.now_utc_exact))
 
-    def set_mock_response(self, url_substring, response, status_code=200, json_exception=None):
+    def set_mock_response(self, url_substring, response, status_code=200, json_exception=None, headers=None):
         """Set a mock HTTP response for URLs containing the substring; json_exception makes decoding its body raise"""
-        self.mock_responses[url_substring] = {"data": response, "status_code": status_code, "json_exception": json_exception}
+        self.mock_responses[url_substring] = {"data": response, "status_code": status_code, "json_exception": json_exception, "headers": headers or {}}
 
     def set_mock_ha_state(self, entity_id, value):
         """Set a mock HA state"""
@@ -241,6 +241,7 @@ class TestSolarAPI:
             for url_substring, mock in self.mock_responses.items():
                 if url_substring in request_url:
                     mock_response = create_aiohttp_mock_response(status=mock["status_code"], json_data=mock["data"], json_exception=mock.get("json_exception"))
+                    mock_response.headers = mock["headers"]
                     # Create mock context manager for the response
                     mock_context = MagicMock()
 
@@ -760,6 +761,200 @@ def test_download_solcast_data_multi_site(my_predbat):
                 print(f"ERROR: Expected aggregated pv_estimate ~{expected_pv}, got {actual_pv}")
                 failed = True
 
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
+def _solcast_forecast_response():
+    """A minimal Solcast forecast reply: one half-hour slot averaging 1 kW."""
+    return {"forecasts": [{"period_end": "2025-06-15T12:30:00.0000000Z", "period": "PT30M", "pv_estimate": 1.0, "pv_estimate10": 0.5, "pv_estimate90": 1.5}]}
+
+
+def _backoff_minutes(solar, hash_key):
+    """Minutes until a refused Solcast download may be tried again, to the nearest minute, or None when it is not being held off."""
+    entry = getattr(solar, "solcast_backoff", {}).get(hash_key)
+    return round((entry["until"] - datetime.now(timezone.utc)).total_seconds() / 60) if entry else None
+
+
+def test_solcast_rate_limit_backoff(my_predbat):
+    """
+    A Solcast 429 holds off the next download for a time that doubles with each refusal in a row and
+    resets on a success (#4244). While held, the cached forecast is still served and the source is still
+    reported as not refreshed. Any other failure is not held off.
+    """
+    print("  - test_solcast_rate_limit_backoff")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        solar = test_api.solar
+        solar.solcast_host = "https://api.solcast.com.au"
+        solar.solcast_api_key = "test_key"
+        solar.solcast_sites = ["site1"]
+        url = "https://api.solcast.com.au/rooftop_sites/site1/forecasts"
+        hash_key = solar.solar_cache_key(url, {"format": "json", "api_key": "test_key", "hours": 168})
+
+        def create_mock_session(*args, **kwargs):
+            """Return the test harness's mocked aiohttp session, ignoring the real constructor args."""
+            return test_api.mock_aiohttp_session()
+
+        def fetch():
+            """Run one fetch as fetch_pv_forecast() does, returning its data and how many requests it made."""
+            solar.stale_forecast_sources = {}
+            solar.uncached_forecast_sources = []
+            test_api.request_log.clear()
+            data = run_async(solar.download_solcast_data())
+            return data, len(test_api.request_log)
+
+        def expire_cache():
+            """Age the cached download past solcast_poll_hours."""
+            _backdate_storage_meta(solar.storage, "solar", hash_key, hours_ago=solar.solcast_poll_hours + 1)
+
+        with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session), patch("solcast.record_api_call") as mock_record:
+            test_api.set_mock_response("forecasts", _solcast_forecast_response(), 200)
+            good_data, requests = fetch()
+            if requests != 1 or not good_data or _backoff_minutes(solar, hash_key) is not None:
+                print(f"ERROR: expected one clean download and no wait, got {requests} requests, {good_data}")
+                failed = True
+            expire_cache()
+
+            # Each 429 in a row waits longer, up to the maximum, and nothing is requested during the wait.
+            # The waits stop just short of the 30 minute plan intervals they are meant to end on.
+            test_api.set_mock_response("forecasts", {"error": "rate limit"}, 429)
+            for refusal, expected_minutes in enumerate([25, 55, 115, 115], start=1):
+                data, requests = fetch()
+                minutes = _backoff_minutes(solar, hash_key)
+                if requests != 1 or minutes != expected_minutes:
+                    print(f"ERROR: refusal {refusal}: expected one request then a {expected_minutes} minute wait, got {requests} requests and {minutes}")
+                    return True
+                if mock_record.call_args.args != ("solcast", False, "rate_limit"):
+                    print(f"ERROR: refusal {refusal}: expected a rate_limit API call record, got {mock_record.call_args}")
+                    failed = True
+
+                failures_before = solar.solcast_failures_total
+                records_before = mock_record.call_count
+                data, requests = fetch()
+                if requests != 0 or solar.solcast_failures_total != failures_before or mock_record.call_count != records_before:
+                    print(f"ERROR: refusal {refusal}: expected no request and no new failure during the wait, got {requests} requests")
+                    failed = True
+                if data != good_data:
+                    print(f"ERROR: refusal {refusal}: expected the cached forecast during the wait, got {data}")
+                    failed = True
+                if list(solar.stale_forecast_sources) != ["Solcast"]:
+                    print(f"ERROR: refusal {refusal}: a skipped download must still report Solcast as not refreshed, got {solar.stale_forecast_sources}")
+                    failed = True
+                solar.solcast_backoff[hash_key]["until"] = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+            # A success clears the wait, so the next refusal starts from the shortest one
+            test_api.set_mock_response("forecasts", _solcast_forecast_response(), 200)
+            data, requests = fetch()
+            if requests != 1 or solar.solcast_backoff or solar.stale_forecast_sources:
+                print(f"ERROR: expected a recovered download to clear the wait, got {requests} requests, {solar.solcast_backoff}, {solar.stale_forecast_sources}")
+                failed = True
+            expire_cache()
+            test_api.set_mock_response("forecasts", {"error": "rate limit"}, 429)
+            fetch()
+            if _backoff_minutes(solar, hash_key) != 25:
+                print(f"ERROR: expected the wait to start again at 25 minutes after a success, got {_backoff_minutes(solar, hash_key)}")
+                failed = True
+
+            # A failure that is not a rate limit is retried on the next fetch
+            solar.solcast_backoff = {}
+            test_api.set_mock_response("forecasts", {}, 503)
+            for attempt in range(2):
+                data, requests = fetch()
+                if requests != 1 or solar.solcast_backoff:
+                    print(f"ERROR: HTTP 503 attempt {attempt}: expected a request and no wait, got {requests} requests, {solar.solcast_backoff}")
+                    failed = True
+            if mock_record.call_args.args != ("solcast", False, "server_error"):
+                print(f"ERROR: expected a server_error API call record for HTTP 503, got {mock_record.call_args}")
+                failed = True
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
+def test_solcast_rate_limit_retry_after(my_predbat):
+    """
+    A Retry-After sent with a Solcast 429 lengthens the wait but never shortens it, is limited to a day,
+    and is ignored when it cannot be read (#4244).
+    """
+    print("  - test_solcast_rate_limit_retry_after")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        solar = test_api.solar
+        url = "https://api.solcast.com.au/rooftop_sites/site1/forecasts"
+        hash_key = solar.solar_cache_key(url, {})
+
+        def create_mock_session(*args, **kwargs):
+            """Return the test harness's mocked aiohttp session, ignoring the real constructor args."""
+            return test_api.mock_aiohttp_session()
+
+        with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+            for retry_after, expected_minutes in [("10800", 180), ("60", 25), ("99999999999999", 24 * 60), ("soon", 25), (None, 25)]:
+                solar.solcast_backoff = {}
+                headers = {"Retry-After": retry_after} if retry_after else {}
+                test_api.set_mock_response("forecasts", {"error": "rate limit"}, 429, headers=headers)
+                result = run_async(solar.cache_get_url(url, {}, max_age=60))
+                if result is not None:
+                    print(f"ERROR: Retry-After {retry_after}: expected no data with nothing cached, got {result}")
+                    failed = True
+                minutes = _backoff_minutes(solar, hash_key)
+                if minutes != expected_minutes:
+                    print(f"ERROR: Retry-After {retry_after}: expected a {expected_minutes} minute wait, got {minutes}")
+                    failed = True
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
+def test_solcast_rate_limit_per_site(my_predbat):
+    """
+    Each Solcast site waits on its own refusals: one site's 429 does not stop another being downloaded,
+    and two sites refused in the same fetch each count one refusal, not two (#4244).
+    """
+    print("  - test_solcast_rate_limit_per_site")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        solar = test_api.solar
+        solar.solcast_host = "https://api.solcast.com.au"
+        solar.solcast_api_key = "test_key"
+        solar.solcast_sites = ["site1", "site2"]
+        site1_key, site2_key = [solar.solar_cache_key(f"https://api.solcast.com.au/rooftop_sites/{site}/forecasts", {"format": "json", "api_key": "test_key", "hours": 168}) for site in solar.solcast_sites]
+
+        def create_mock_session(*args, **kwargs):
+            """Return the test harness's mocked aiohttp session, ignoring the real constructor args."""
+            return test_api.mock_aiohttp_session()
+
+        with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+            test_api.set_mock_response("site1", {"error": "rate limit"}, 429)
+            test_api.set_mock_response("site2", {"error": "rate limit"}, 429)
+            run_async(solar.download_solcast_data())
+            waits = [_backoff_minutes(solar, site1_key), _backoff_minutes(solar, site2_key)]
+            if waits != [25, 25]:
+                print(f"ERROR: expected a 25 minute wait for each of the two sites, got {waits}")
+                return True
+
+            # Only site2's wait ends: it is downloaded while site1 is still left alone
+            solar.solcast_backoff[site2_key]["until"] = datetime.now(timezone.utc) - timedelta(seconds=1)
+            test_api.set_mock_response("site2", _solcast_forecast_response(), 200)
+            test_api.request_log.clear()
+            result = run_async(solar.download_solcast_data())
+            requested = [request["url"] for request in test_api.request_log]
+            if requested != ["https://api.solcast.com.au/rooftop_sites/site2/forecasts"]:
+                print(f"ERROR: expected only site2 to be requested, got {requested}")
+                failed = True
+            if not result or list(solar.solcast_backoff) != [site1_key]:
+                print(f"ERROR: expected site2's data and only site1 still waiting, got {result}, {solar.solcast_backoff}")
+                failed = True
     finally:
         test_api.cleanup()
 
@@ -3258,6 +3453,170 @@ def test_run_first_fetch_when_no_timestamp(my_predbat):
                 print(f"ERROR: fetch_pv_forecast should be called when last_fetched_timestamp is None, call count: {len(fetch_called)}")
                 failed = True
 
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
+def run_empty_read_cycles(test_api, configure_sensors, populate_before_retry, cloud_source=False):
+    """Run SolarAPI.run() at startup and 2, 5 and 6 minutes later; return the cumulative fetch count after each cycle (#6855). cloud_source also configures the Solcast API, whose downloads fail as no mock response is set."""
+    test_api.mock_base.plan_interval_minutes = 30
+    test_api.solar.solcast_host = "https://api.solcast.com.au" if cloud_source else None
+    test_api.solar.solcast_api_key = "test_api_key" if cloud_source else None
+    test_api.solar.solcast_sites = ["site123"] if cloud_source else None
+    test_api.solar.forecast_solar = None
+    test_api.solar.open_meteo_forecast = None
+    test_api.solar.pv_forecast_today = "sensor.solcast_pv_forecast_today" if configure_sensors else None
+    test_api.solar.pv_forecast_tomorrow = None
+    test_api.solar.pv_forecast_d3 = None
+    test_api.solar.pv_forecast_d4 = None
+    if configure_sensors:
+        # Solcast has not loaded yet: the sensor exists but carries no forecast attributes
+        test_api.set_mock_ha_state("sensor.solcast_pv_forecast_today", {"state": "unknown"})
+
+    real_fetch = test_api.solar.fetch_pv_forecast
+    fetch_calls = []
+
+    async def counting_fetch():
+        """Count each fetch and run the real one."""
+        fetch_calls.append(test_api.mock_base.now_utc_exact)
+        await real_fetch()
+
+    test_api.solar.fetch_pv_forecast = counting_fetch
+    start = test_api.mock_base.now_utc_exact
+    counts = []
+
+    def create_mock_session(*args, **kwargs):
+        """Return the mock aiohttp session."""
+        return test_api.mock_aiohttp_session()
+
+    with test_api.patch_now_utc_exact(), patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+        # Startup cycle (seconds=0 is a plan interval boundary)
+        run_async(test_api.solar.run(seconds=0, first=True))
+        counts.append(len(fetch_calls))
+
+        if populate_before_retry:
+            test_api.set_mock_ha_state(
+                "sensor.solcast_pv_forecast_today",
+                {
+                    "state": "4.5",
+                    "detailedForecast": [
+                        {"period_start": "2025-06-15T12:00:00+0000", "pv_estimate": 2.0},
+                        {"period_start": "2025-06-15T12:30:00+0000", "pv_estimate": 2.5},
+                    ],
+                },
+            )
+
+        # Two minutes later: retry not yet due
+        test_api.mock_base.now_utc_exact = start + timedelta(minutes=2)
+        run_async(test_api.solar.run(seconds=120, first=False))
+        counts.append(len(fetch_calls))
+
+        # Five minutes after the empty read: retry due if a configured sensor came back empty
+        test_api.mock_base.now_utc_exact = start + timedelta(minutes=5)
+        run_async(test_api.solar.run(seconds=300, first=False))
+        counts.append(len(fetch_calls))
+
+        # Six minutes: after a successful retry nothing more is due until the next interval
+        test_api.mock_base.now_utc_exact = start + timedelta(minutes=6)
+        run_async(test_api.solar.run(seconds=360, first=False))
+        counts.append(len(fetch_calls))
+
+    return counts
+
+
+def test_run_retries_empty_ha_sensor_read(my_predbat):
+    """
+    An empty read of a configured HA forecast sensor (Solcast not loaded yet after a restart) is retried
+    after PV_FORECAST_EMPTY_RETRY_MINUTES rather than at the next plan_interval_minutes boundary (#6855).
+    """
+    print("  - test_run_retries_empty_ha_sensor_read")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        counts = run_empty_read_cycles(test_api, configure_sensors=True, populate_before_retry=True)
+        if counts != [1, 1, 2, 2]:
+            print(f"ERROR: expected fetch counts [1, 1, 2, 2] (startup, no retry at 2 min, retry at 5 min, nothing more at 6 min), got {counts}")
+            failed = True
+        if test_api.solar.empty_ha_read_timestamp is not None:
+            print(f"ERROR: a successful retry should clear empty_ha_read_timestamp, got {test_api.solar.empty_ha_read_timestamp}")
+            failed = True
+        if f"sensor.{test_api.mock_base.prefix}_pv_today" not in test_api.dashboard_items:
+            print("ERROR: the retried fetch should have published the forecast")
+            failed = True
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
+def test_run_keeps_retrying_while_ha_sensor_empty(my_predbat):
+    """
+    While a configured HA forecast sensor stays empty, run() keeps retrying every PV_FORECAST_EMPTY_RETRY_MINUTES (#6855).
+    """
+    print("  - test_run_keeps_retrying_while_ha_sensor_empty")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        counts = run_empty_read_cycles(test_api, configure_sensors=True, populate_before_retry=False)
+        if counts != [1, 1, 2, 2]:
+            print(f"ERROR: expected fetch counts [1, 1, 2, 2] (retry at 5 min, next not due until 10 min), got {counts}")
+            failed = True
+        if test_api.solar.empty_ha_read_timestamp != test_api.mock_base.now_utc_exact - timedelta(minutes=1):
+            print(f"ERROR: the empty retry at 5 min should re-arm empty_ha_read_timestamp, got {test_api.solar.empty_ha_read_timestamp}")
+            failed = True
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
+def test_run_no_retry_when_no_pv_source_configured(my_predbat):
+    """
+    With no PV forecast source configured at all (battery-only installs) the empty read is not retried early,
+    so run() does not re-read every few minutes forever (#6855).
+    """
+    print("  - test_run_no_retry_when_no_pv_source_configured")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        counts = run_empty_read_cycles(test_api, configure_sensors=False, populate_before_retry=False)
+        if counts != [1, 1, 1, 1]:
+            print(f"ERROR: expected fetch counts [1, 1, 1, 1] with no PV source configured, got {counts}")
+            failed = True
+        if test_api.solar.empty_ha_read_timestamp is not None:
+            print(f"ERROR: empty_ha_read_timestamp should stay None with no source configured, got {test_api.solar.empty_ha_read_timestamp}")
+            failed = True
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
+def test_run_no_retry_when_cloud_source_empty(my_predbat):
+    """
+    A cloud forecast source that came back empty is not retried early, even with a leftover pv_forecast_* entity
+    still configured, so a rate-limited API is not re-fetched every PV_FORECAST_EMPTY_RETRY_MINUTES (#6855).
+    """
+    print("  - test_run_no_retry_when_cloud_source_empty")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        counts = run_empty_read_cycles(test_api, configure_sensors=True, populate_before_retry=False, cloud_source=True)
+        if counts != [1, 1, 1, 1]:
+            print(f"ERROR: expected fetch counts [1, 1, 1, 1] when the Solcast API returned nothing, got {counts}")
+            failed = True
+        if test_api.solar.empty_ha_read_timestamp is not None:
+            print(f"ERROR: empty_ha_read_timestamp should stay None for an empty cloud fetch, got {test_api.solar.empty_ha_read_timestamp}")
+            failed = True
+        if not any("api.solcast.com.au" in request["url"] for request in test_api.request_log):
+            print(f"ERROR: the fetch should have gone to the Solcast API, not the HA sensor; requests {test_api.request_log}")
+            failed = True
     finally:
         test_api.cleanup()
 
@@ -7321,6 +7680,9 @@ def run_solcast_tests(my_predbat):
     # Solcast download tests
     failed |= test_download_solcast_data(my_predbat)
     failed |= test_download_solcast_data_multi_site(my_predbat)
+    failed |= test_solcast_rate_limit_backoff(my_predbat)
+    failed |= test_solcast_rate_limit_retry_after(my_predbat)
+    failed |= test_solcast_rate_limit_per_site(my_predbat)
 
     # Forecast.Solar download tests
     failed |= test_download_forecast_solar_data(my_predbat)
@@ -7353,6 +7715,10 @@ def run_solcast_tests(my_predbat):
     failed |= test_run_data_older_than_60_minutes(my_predbat)
     failed |= test_run_no_fetch_when_recent(my_predbat)
     failed |= test_run_first_fetch_when_no_timestamp(my_predbat)
+    failed |= test_run_retries_empty_ha_sensor_read(my_predbat)
+    failed |= test_run_keeps_retrying_while_ha_sensor_empty(my_predbat)
+    failed |= test_run_no_retry_when_no_pv_source_configured(my_predbat)
+    failed |= test_run_no_retry_when_cloud_source_empty(my_predbat)
 
     # Integration tests (one per mode)
     failed |= test_fetch_pv_forecast_solcast_direct(my_predbat)

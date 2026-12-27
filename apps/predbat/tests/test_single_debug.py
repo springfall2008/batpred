@@ -96,6 +96,7 @@ def load_debug_dump(my_predbat, debug_file):
     my_predbat.rate_import_pre_saving = {}
     my_predbat.rate_export_pre_saving = {}
     my_predbat.rate_import_tariff_max = None
+    my_predbat.load_inday_carry = 0.0
     my_predbat.read_debug_yaml(debug_file)
     if my_predbat.rate_import_tariff_max is None:
         my_predbat.rate_import_tariff_max = my_predbat.rate_max
@@ -126,6 +127,7 @@ def rebuild_load_pv_models(my_predbat, load_override=1.0):
         my_predbat.minutes_now,
         forward=False,
         scale_today=my_predbat.load_inday_adjustment,
+        scale_today_carry=my_predbat.load_inday_carry,
         scale_fixed=my_predbat.load_scaling * load_override,
         type_load=True,
         load_forecast=my_predbat.load_forecast,
@@ -139,6 +141,7 @@ def rebuild_load_pv_models(my_predbat, load_override=1.0):
         my_predbat.minutes_now,
         forward=False,
         scale_today=my_predbat.load_inday_adjustment,
+        scale_today_carry=my_predbat.load_inday_carry,
         scale_fixed=my_predbat.load_scaling10 * load_override,
         type_load=True,
         load_forecast=my_predbat.load_forecast,
@@ -244,7 +247,6 @@ def run_single_debug(test_name, my_predbat, debug_file, expected_file=None, comp
         # my_predbat.charge_limit_best[1] = 0
         # my_predbat.iboost_solar_excess = True
         # my_predbat.iboost_min_power = 500 / MINUTE_WATT
-        # my_predbat.calculate_export_on_pv = False
         # my_predbat.export_more_solar = True
         # my_predbat.prediction_kernel_enable = True
         pass

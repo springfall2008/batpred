@@ -124,6 +124,27 @@ def writes(func):
     return func
 
 
+def note_apps_yaml_override(base, log, arg, value, overwrite):
+    """ComponentBase.note_apps_yaml_override() for a caller that is not a component (the discovery coordinator): the same lines and once-per-key record."""
+    raw_args = getattr(base, "args_from_apps_yaml", None) or {}
+    raw_value = raw_args.get(arg)
+    user_configured = raw_value is not None and raw_value != value
+    overridden = getattr(base, "apps_yaml_overridden", None)
+    if user_configured and overwrite and overridden is not None:
+        overridden.add(arg)
+    warned = getattr(base, "apps_yaml_override_warned", None)
+    if user_configured and warned is not None and arg not in warned:
+        warned.add(arg)
+        if overwrite:
+            # car_charging_energy once also listed other loads, so removing the entry can be the wrong advice:
+            # Fetch's car_charging_energy_check() names each entry auto-discovery dropped, from apps_yaml_overridden (#6769)
+            if arg != "car_charging_energy":
+                log(f"Note: apps.yaml sets '{arg}: {raw_value}' but auto-discovery is using '{value}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message")
+        else:
+            log(f"Info: apps.yaml sets '{arg}: {raw_value}' - keeping your apps.yaml setting rather than auto-discovering '{value}'")
+    return user_configured
+
+
 class ComponentBase(ABC):
     """
     Base class for all Predbat components.
@@ -317,6 +338,14 @@ class ComponentBase(ABC):
         """
         return self.base.set_arg(arg, value)
 
+    def expose_config(self, name, value, **kwargs):
+        """
+        Write a setting the user can change in Home Assistant, as PredBat.expose_config() does.
+
+        get_arg() reads these from the UI before apps.yaml, so set_arg() would not change them.
+        """
+        return self.base.expose_config(name, value, **kwargs)
+
     def set_arg_auto(self, arg, value, overwrite=True):
         """
         Like set_arg(), but for auto-discovery code (typically automatic_config()) binding an
@@ -350,23 +379,7 @@ class ComponentBase(ABC):
         For a caller that decides which value wins some other way (GE Cloud, whose kept settings the discovery coordinator
         keeps), so the user sees the same line and it shares set_arg_auto()'s once-per-key record. Writes nothing.
         """
-        raw_args = getattr(self.base, "args_from_apps_yaml", None) or {}
-        raw_value = raw_args.get(arg)
-        user_configured = raw_value is not None and raw_value != value
-        overridden = getattr(self.base, "apps_yaml_overridden", None)
-        if user_configured and overwrite and overridden is not None:
-            overridden.add(arg)
-        warned = getattr(self.base, "apps_yaml_override_warned", None)
-        if user_configured and warned is not None and arg not in warned:
-            warned.add(arg)
-            if overwrite:
-                # car_charging_energy once also listed other loads, so removing the entry can be the wrong advice:
-                # Fetch's car_charging_energy_check() names each entry auto-discovery dropped, from apps_yaml_overridden (#6769)
-                if arg != "car_charging_energy":
-                    self.log(f"Note: apps.yaml sets '{arg}: {raw_value}' but auto-discovery is using '{value}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message")
-            else:
-                self.log(f"Info: apps.yaml sets '{arg}: {raw_value}' - keeping your apps.yaml setting rather than auto-discovering '{value}'")
-        return user_configured
+        return note_apps_yaml_override(self.base, self.log, arg, value, overwrite)
 
     def apps_yaml_value(self, arg):
         """The raw value the user's apps.yaml gives arg - the snapshot set_arg_auto() decides by - or None.
@@ -374,6 +387,56 @@ class ComponentBase(ABC):
         None when apps.yaml does not set it. Read only.
         """
         return self.base.args_from_apps_yaml.get(arg)
+
+    def user_set_arg(self, other_args):
+        """
+        Return the first of other_args the user's own apps.yaml sets, or None.
+
+        Read-only: it binds and logs nothing. It is the check set_arg_unless_user_set() applies, exposed so a component can
+        describe what it would bind (for discovery) with exactly the same test, rather than repeating it.
+        """
+        raw_args = getattr(self.base, "args_from_apps_yaml", None) or {}
+        for other in other_args:
+            if raw_args.get(other) is not None:
+                return other
+        return None
+
+    def user_fixed_arg(self, arg):
+        """
+        Return True if the user's own apps.yaml sets `arg` to a fixed value (a number, a sensor name), False if it is unset or a "re:" pattern.
+
+        A "re:" pattern is auto-discovery, which is what the shipped templates use for settings such as metric_standing_charge, so it does not
+        count as the user choosing a value and the component may still bind it. Read-only: it binds and logs nothing.
+        """
+        raw_value = (getattr(self.base, "args_from_apps_yaml", None) or {}).get(arg)
+        if raw_value is None:
+            return False
+        return not (isinstance(raw_value, str) and raw_value.startswith("re:"))
+
+    def set_arg_unless_user_set(self, arg, value, other_args):
+        """
+        Like set_arg(), for auto-discovery code binding `arg` when the user may have chosen a different apps.yaml key to
+        supply the same thing from another source. set_arg_auto() only compares a key with itself, so it cannot see that.
+
+        If the user's own apps.yaml sets any of other_args, `arg` is left alone, so the user's choice is not silently
+        out-ranked by the auto-discovered one, and a note is logged once. Otherwise `arg` is bound exactly as set_arg() does.
+
+        :param arg: The apps.yaml key to bind
+        :param value: The auto-discovered value
+        :param other_args: apps.yaml keys that, when the user has set one, mean `arg` must not be bound
+        :return: True if `arg` was bound, False if it was left alone
+        """
+        user_arg = self.user_set_arg(other_args)
+        if user_arg:
+            raw_args = getattr(self.base, "args_from_apps_yaml", None) or {}
+            warned = getattr(self.base, "apps_yaml_override_warned", None)
+            warn_key = "unless_user_set:" + arg
+            if warned is not None and warn_key not in warned:
+                warned.add(warn_key)
+                self.log(f"Info: apps.yaml sets '{user_arg}: {raw_args[user_arg]}' - keeping your apps.yaml setting rather than auto-discovering '{arg}: {value}'")
+            return False
+        self.set_arg(arg, value)
+        return True
 
     def get_arg(self, arg, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
         """
@@ -444,7 +507,7 @@ class ComponentBase(ABC):
             return []
         return coordinator.standby_records(self.component_name)
 
-    def allow_automatic_config(self, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=(), match_account_ids=False):
+    def allow_automatic_config(self, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=(), match_account_ids=False, match_own_entities=False):
         """Ask the coordinator to configure this component's inverters; returns whether it will (see Coordinator.allow_automatic()).
 
         False when there is no coordinator - a standalone CLI harness with no CoordinatorHarness. On False nothing
@@ -453,7 +516,41 @@ class ComponentBase(ABC):
         coordinator = self._coordinator()
         if not coordinator:
             return False
-        return coordinator.allow_automatic(self.component_name, skip_settings=skip_settings, keep_user_settings=keep_user_settings, include_pv_only=include_pv_only, reset_settings=reset_settings, match_account_ids=match_account_ids)
+        return coordinator.allow_automatic(
+            self.component_name, skip_settings=skip_settings, keep_user_settings=keep_user_settings, include_pv_only=include_pv_only, reset_settings=reset_settings, match_account_ids=match_account_ids, match_own_entities=match_own_entities
+        )
+
+    def allow_automatic_charger_config(self, **options):
+        """Ask the coordinator to write this component's chargers into the car settings; returns whether it will (see Coordinator.allow_automatic_chargers()).
+
+        False when there is no coordinator, as for allow_automatic_config().
+        """
+        coordinator = self._coordinator()
+        if not coordinator:
+            return False
+        return coordinator.allow_automatic_chargers(self.component_name, **options)
+
+    def discovery_charger_car(self, device_id):
+        """(car, when given) for one of this component's chargers, or None when it has not been told (see Coordinator.charger_car())."""
+        coordinator = self._coordinator()
+        if not coordinator:
+            return None
+        return coordinator.charger_car(self.component_name, device_id)
+
+    def discovery_car_pass_failed(self):
+        """Whether the coordinator's last car pass was undone, so the car settings are not yet what they will be (see Coordinator.car_pass_failed())."""
+        coordinator = self._coordinator()
+        return bool(coordinator) and coordinator.car_pass_failed()
+
+    def held_skip_settings(self):
+        """The skip_settings the coordinator holds for this component, None when it has not opted in or there is no coordinator (see Coordinator.automatic_skip_settings()).
+
+        The coordinator outlives the component, so after a restart a new instance finds the previous one's here.
+        """
+        coordinator = self._coordinator()
+        if not coordinator:
+            return None
+        return coordinator.automatic_skip_settings(self.component_name)
 
     def refresh_discovery(self):
         """Rebuild this component's discovery report and file it if it has moved on.
@@ -463,7 +560,7 @@ class ComponentBase(ABC):
         describe yet (no serial, no account) - a component with no build_discovery() is a no-op.
 
         This is the whole reporting loop, so that a reporter only has to write the part that is
-        actually its own. Three rules the reporters are otherwise each expected to remember are
+        actually its own. Four rules the reporters are otherwise each expected to remember are
         structural here instead:
 
         - The report is rebuilt and compared IN FULL on every call, never keyed on a hand-maintained
@@ -480,6 +577,8 @@ class ComponentBase(ABC):
           call belongs OUTSIDE any one-shot "if first:" gate: "first" is a start()-local that flips
           to False forever the instant run() returns True, so a single failed cycle inside it can
           never be retried.
+        - A car pass of the coordinator's that failed is run again by the next cycle of any component with
+          chargers in it (Coordinator.retry_car_pass()), as an unchanged report would not bring another.
         - A failure is caught and logged here, never raised. An observer must not be able to degrade
           the health of the component it observes: an exception escaping run() withholds
           update_success_timestamp() and eventually pushes a healthy component toward unhealthy.
@@ -493,7 +592,12 @@ class ComponentBase(ABC):
             return
         try:
             report = build()
-            if report is None or report == self._discovery_report:
+            if report is None:
+                return
+            if report == self._discovery_report:
+                coordinator = self._coordinator()
+                if coordinator:
+                    coordinator.retry_car_pass(self.component_name)
                 return
             self.report_discovery(report)
             self._discovery_report = report
@@ -579,6 +683,25 @@ class ComponentBase(ABC):
         """Real minutes since the start of today, for reading history keyed by real minutes back from now; minutes_now on any day but a clock-change one (GH#5760)."""
         now_utc = self.base.now_utc
         return minutes_since_midnight(now_utc, now_utc.replace(hour=0, minute=0, second=0, microsecond=0)) - clock_change_minutes(now_utc, self.base.local_tz)
+
+    def _window_controlled(self, flag):
+        """
+        Whether the base's window flag (set_charge_window or set_export_window) is on and Predbat is not read only
+
+        Read from the base's attributes rather than the settings, as an Axle event forces read only through the attribute.
+        fetch_config() creates the window flags, so until the first update they are absent and nothing is controlled.
+        """
+        return not getattr(self.base, "set_read_only", True) and bool(getattr(self.base, flag, False))
+
+    @property
+    def charge_window_controlled(self):
+        """Whether Predbat is driving the charge window: a Control charge mode, and not read only"""
+        return self._window_controlled("set_charge_window")
+
+    @property
+    def export_window_controlled(self):
+        """Whether Predbat is driving the export window: the Control charge & discharge mode, and not read only"""
+        return self._window_controlled("set_export_window")
 
     @property
     def plan_interval_minutes(self):
@@ -843,6 +966,14 @@ class ComponentBase(ABC):
 
     def call_notify(self, message):
         return self.base.call_notify(message)
+
+    def call_service_wrapper(self, service, **kwargs):
+        """Call a Home Assistant service through the base, e.g. call_service_wrapper("weather/get_forecasts", entity_id=..., return_response=True)."""
+        return self.base.call_service_wrapper(service, **kwargs)
+
+    def carbon_forecast_available(self):
+        """True when the last completed fetch read a carbon forecast, False when it read none, None when carbon is disabled."""
+        return bool(self.base.carbon_forecast_ready) if self.base.carbon_enable else None
 
     def wait_api_started(self, timeout=10 * 60):
         """

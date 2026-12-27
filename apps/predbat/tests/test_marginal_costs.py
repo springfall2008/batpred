@@ -264,7 +264,7 @@ def marginal_costs_thresholds_non_positive_min(my_predbat):
             print("ERROR: thresholds for {}..{} are {}/{} but expected the unchanged {}/{}".format(rate_min, rate_max, cheap, moderate, expected_cheap, expected_moderate))
             failed = True
 
-    # A 0p or negative minimum: cheap is 5% of the range above it, never below 0p. rate_minmax() never lets rate_max fall below 0
+    # A 0p or negative minimum: cheap is 5% of the range above it, never below 0p. Include a tariff with a zero maximum.
     for rate_min, rate_max, expected_cheap, expected_moderate in ((0.0, 30.0, 1.5, 15.0), (-1.0, 35.0, 0.8, 17.5), (-5.0, 35.0, 0.0, 17.5), (-20.0, 35.0, 0.0, 17.5), (-20.0, 0.0, 0.0, 0.0)):
         cheap, moderate = marginal_thresholds(rate_min, rate_max)
         if abs(cheap - expected_cheap) > 1e-9 or abs(moderate - expected_moderate) > 1e-9:

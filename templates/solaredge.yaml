@@ -179,7 +179,8 @@ pred_bat:
   # Automatically set to detect Wallbox and Zappi, if it doesn't match manually enter your sensor name
   car_charging_power: 're:(sensor.myenergi_zappi_[0-9a-z]+_internal_load_ct1|sensor.wallbox_portal_charging_power)'
 
-  num_cars: 1
+  # Counted for you, 0 until a car or charger is found; set it here only to add cars you wire up by hand
+  #num_cars: 1
 
   # car_charging_planned is set to a sensor which when positive indicates the car will charged in the upcoming low rate slots
   # This should not be needed if you use Octopus Intelligent Slots which will take priority if enabled

@@ -18,6 +18,8 @@ oversizes the overnight charge.
 """
 
 from const import PREDICT_STEP
+from tests.test_infra import reset_inverter, reset_rates
+from tests.test_single_debug import rebuild_load_pv_models
 
 MINUTES_DAY = 24 * 60
 
@@ -34,11 +36,93 @@ def expected_carry(minute_absolute, scale_today):
     return 1.0 + (scale_today - 1.0) * weight
 
 
-def measure_factor(my_predbat, minutes_now, scale_today, minute):
+def measure_factor(my_predbat, minutes_now, scale_today, minute, carry=0.0):
     """Run step_data_history over a flat 1.0 kWh/minute series and recover the factor applied at a slot."""
     flat = {i: 1.0 for i in range(0, 4 * MINUTES_DAY)}
-    values = my_predbat.step_data_history(flat, minutes_now, forward=True, scale_today=scale_today, scale_fixed=1.0)
+    values = my_predbat.step_data_history(flat, minutes_now, forward=True, scale_today=scale_today, scale_fixed=1.0, scale_today_carry=carry)
     return values[minute] / float(PREDICT_STEP)
+
+
+def _test_carried_part_fades_today(my_predbat):
+    """
+    The part of today's factor that came from yesterday fades through the rest of today, on the weight each slot will
+    really have when it arrives, instead of applying to every slot as strongly as it does now.
+    """
+    print("Test 7: the part carried from yesterday fades through today")
+    failed = False
+    # minutes_now, factor now, carry (yesterday's final factor less 1), slot from midnight today, expected factor
+    cases = [
+        (60, 1.4, 0.4, 60, 1.4),
+        (60, 1.4, 0.4, 20 * 60, 1.0667),
+        (720, 1.25, 0.4, 720, 1.25),
+        (720, 1.25, 0.4, 18 * 60, 1.15),
+        (720, 1.25, 0.4, 23 * 60 + 55, 1.0514),
+        # A very high yesterday and a very low today: 0.5 - 0.4965 would leave almost no load
+        (720, 0.5, 1.0, 23 * 60 + 55, 0.5),
+        # A very low yesterday and a very high today: 2.0 + 0.2483 would pass the 2x limit
+        (720, 2.0, -0.5, 23 * 60 + 55, 2.0),
+        # Tomorrow and later follow the factor now, whatever part of it was carried
+        (720, 1.25, 0.4, MINUTES_DAY + 360, expected_carry(MINUTES_DAY + 360, 1.25)),
+        (720, 1.25, 0.4, 2 * MINUTES_DAY + 600, 1.0),
+    ]
+    for minutes_now, scale_today, carry, minute_absolute, want in cases:
+        factor = measure_factor(my_predbat, minutes_now, scale_today, minute_absolute - minutes_now, carry=carry)
+        if abs(factor - want) > 1e-3:
+            print("ERROR: now {} scale {} carry {} slot {} factor {:.4f} != expected {:.4f}".format(minutes_now, scale_today, carry, minute_absolute, factor, want))
+            failed = True
+
+    # With nothing carried the result is identical, including a factor outside the 0.5 - 2.0 limits
+    flat = {i: 1.0 for i in range(0, 4 * MINUTES_DAY)}
+    for scale_today in (0.7, 2.5):
+        without = my_predbat.step_data_history(flat, 720, forward=True, scale_today=scale_today)
+        if my_predbat.step_data_history(flat, 720, forward=True, scale_today=scale_today, scale_today_carry=0.0) != without:
+            print("ERROR: a carry of 0 changed the result for a factor of {}".format(scale_today))
+            failed = True
+    if not failed:
+        print("The carried part fades through today and nothing else moves")
+    return failed
+
+
+def _test_plan_uses_faded_factor(my_predbat):
+    """All three load scenarios the plan is built from fade the carried part, and a debug replay rebuilds them the same way."""
+    print("Test 8: the plan's load scenarios fade the carried part")
+    failed = False
+    names = ["load_minutes", "load_minutes_age", "load_forecast_only", "load_forecast", "days_previous", "days_previous_weight", "load_inday_adjustment", "load_inday_carry", "minutes_now"]
+    names += ["load_scaling_dynamic", "manual_load_adjust", "dynamic_load_baseline", "house_load_additional_forecast_adjust"]
+    saved = {name: getattr(my_predbat, name) for name in names}
+    try:
+        reset_inverter(my_predbat)
+        reset_rates(my_predbat, 10, 5)
+        my_predbat.minutes_now = 60
+        my_predbat.load_forecast_only = False
+        my_predbat.load_forecast = {}
+        my_predbat.load_minutes = {minute: (3000 - minute) * 0.2 for minute in range(0, 3001)}
+        my_predbat.load_minutes_age = 1
+        my_predbat.days_previous = [1]
+        my_predbat.days_previous_weight = [1.0]
+        my_predbat.load_scaling_dynamic = {}
+        my_predbat.manual_load_adjust = {}
+        my_predbat.dynamic_load_baseline = {}
+        my_predbat.house_load_additional_forecast_adjust = {}
+        my_predbat.load_inday_adjustment = 1.4
+        my_predbat.load_inday_carry = 0.4
+        my_predbat.calculate_plan(recompute=True)
+        models = [("plan " + name, getattr(my_predbat, name)) for name in ("load_minutes_step", "load_minutes_step10", "load_minutes_step90")]
+        # A debug replay rebuilds the first two itself and has to match the plan
+        rebuild_load_pv_models(my_predbat)
+        models += [("replayed " + name, getattr(my_predbat, name)) for name in ("load_minutes_step", "load_minutes_step10")]
+        for name, steps in models:
+            ratio = steps[20 * 60 - 60] / steps[0]
+            # 1.0667 at 20:00 against 1.4 at 01:00
+            if abs(ratio - 1.0667 / 1.4) > 0.002:
+                print("ERROR: {} at 20:00 is {:.4f} of its 01:00 value, expected {:.4f}".format(name, ratio, 1.0667 / 1.4))
+                failed = True
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+    if not failed:
+        print("All three load scenarios use the faded factor")
+    return failed
 
 
 def test_inday_adjustment_carry(my_predbat):
@@ -136,6 +220,9 @@ def test_inday_adjustment_carry(my_predbat):
             failed = True
     if not failed:
         print("A neutral in-day adjustment leaves the whole horizon untouched")
+
+    failed |= _test_carried_part_fades_today(my_predbat)
+    failed |= _test_plan_uses_faded_factor(my_predbat)
 
     my_predbat.forecast_minutes = original_forecast_minutes
     my_predbat.plan_interval_minutes = original_plan_interval

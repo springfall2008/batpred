@@ -10,7 +10,7 @@
   font-size: 0.75rem;
 }
 
-.component-discovery-message.is-error { color: var(--color-danger); }
+.component-discovery-message.is-error { color: var(--color-danger-text); }
 
 .component-discovery-record {
   min-width: 0;
