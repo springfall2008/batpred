@@ -14,7 +14,18 @@ name: kernel binaries check
 # pull_request_target, so the job runs this file and the check script as they are on main, which a PR cannot
 # change. It never runs code from the PR: it checks out main, reads the PR's prediction_kernel.cpp and
 # binaries as data, and compiles that one source file with main's build script. The token is read-only and
-# the job uses no secrets and no caches.
+# the job uses no secrets and no caches. A fork PR that changes build_kernel_cross.sh itself cannot pass, as
+# main's script will not reproduce its binaries: that change needs a maintainer to take it into this repository.
+#
+# GitHub only runs pull_request_target workflows on this repo that are on the include list of the repo's
+# Actions policy "Allow pull_request_target for the label-only bot workflows" (Settings -> Actions ->
+# Policies); an unlisted one ends in startup_failure and records nothing. Add this file to that list before
+# main's ruleset requires kernel binaries match, or every PR waits for a status that never comes. Unlike the
+# label-only workflows already on it, this one compiles PR-supplied C++ (with main's script, on a read-only
+# token), so adding it is a decision for the owner, not a formality.
+#
+# A fork PR opened before this workflow reached main has no run on its head commit until its next push, so the
+# PR review reports its kernel binaries as unchecked until then.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened]

@@ -8,7 +8,7 @@
 # Usage: kernel_binaries_match.sh <pr-commit> <changed-files-list> <build-script>
 #   pr-commit           the PR head commit, already fetched into this repository
 #   changed-files-list  a file listing the paths the PR changes, one per line
-#   build-script        the build_kernel_cross.sh to build with (main's copy for a fork PR)
+#   build-script        the build_kernel_cross.sh to build with: always main's copy, so a PR cannot change how it is checked
 # Needs zig on PATH (or ZIG set) at the version kernel-binaries uses. Exits 0 when the PR changes none of
 # the kernel's inputs or outputs, or when every binary matches; 1 when any binary is missing or differs.
 set -euo pipefail
@@ -48,7 +48,9 @@ done
 if [ "$failed" -ne 0 ]; then
     echo
     echo "The committed kernel binaries do not match a rebuild of this PR's prediction_kernel.cpp."
-    echo "Rebuild them with apps/predbat/build_kernel_cross.sh and zig $(${ZIG:-zig} version), unchanged, and commit all six."
-    echo "On a branch in springfall2008/batpred the kernel-binaries job does this for you; this check then runs again."
+    echo "This check always builds with main's copy of apps/predbat/build_kernel_cross.sh. Merge origin/main into your branch"
+    echo "first, so your copy is the same, then rebuild with it unchanged and zig $(${ZIG:-zig} version), and commit all six."
+    echo "A PR that changes build_kernel_cross.sh itself cannot pass this check: ask a maintainer to take it into"
+    echo "springfall2008/batpred, where the kernel-binaries job rebuilds the binaries instead."
 fi
 exit "$failed"
