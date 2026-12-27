@@ -175,6 +175,19 @@ def test_snap_writes(my_predbat):
     inv.adjust_charge_window(collapse_start, collapse_start + timedelta(minutes=15), my_predbat.minutes_now)
     failed |= expect("charge collapse in window", "switch.scheduled_charge_enable", "off")
 
+    # A charge window the opposite-signed clock skews collapse is turned off too, not left enabled with start == end:
+    # planned now-5 to now+5, it is now to now on the inverter's clock
+    ha.dummy_items["switch.scheduled_charge_enable"] = "on"
+    my_predbat.inverter_clock_skew_start = 5
+    my_predbat.inverter_clock_skew_end = -5
+    try:
+        skew_start = midnight + timedelta(minutes=my_predbat.minutes_now - 5)
+        inv.adjust_charge_window(skew_start, skew_start + timedelta(minutes=10), my_predbat.minutes_now)
+        failed |= expect("charge collapsed by skew", "switch.scheduled_charge_enable", "off")
+    finally:
+        my_predbat.inverter_clock_skew_start = 0
+        my_predbat.inverter_clock_skew_end = 0
+
     # The steps are independent: charge snapping alone leaves export times as planned
     inv = make_snap_inverter(my_predbat, {"charge_time_snap": 30})
     inv.adjust_force_export(True, midnight + timedelta(minutes=20 * 60 + 55), midnight + timedelta(minutes=21 * 60 + 31))
@@ -295,6 +308,12 @@ def test_snap_export_collapse_check(my_predbat):
         # An empty planned window is not a collapse the step caused
         (15, 0, 0, 21 * 60, 21 * 60, False),
         (1, 0, 0, 21 * 60, 21 * 60 + 10, False),
+        # Opposite-signed skews that empty a real window are a collapse: 20:50-21:00 is 20:55-20:55 on the inverter's clock
+        (15, 5, -5, 20 * 60 + 50, 21 * 60, True),
+        # ...as are skews that turn it inside out (21:00-20:50 there), which the step writes start == end
+        (15, 10, -10, 20 * 60 + 50, 21 * 60, True),
+        # With no step the window is written as before, whatever the skews
+        (1, 5, -5, 20 * 60 + 50, 21 * 60, False),
     ]
     try:
         for step, skew_start, skew_end, start_minute, end_minute, expected in cases:

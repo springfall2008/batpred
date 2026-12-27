@@ -536,14 +536,16 @@ class Inverter(BatteryCurve):
         return value
 
     def export_window_collapses(self, start_time, end_time):
-        """Return True when discharge_time_snap leaves no whole step in this export window once the clock skew is added, so adjust_force_export() writes it as no export (GH#4947)."""
+        """
+        Return True when discharge_time_snap leaves no whole step in this export window once the clock skew is added, so
+        adjust_force_export() writes it as no export (GH#4947). A planned window that is already empty is not a collapse,
+        but one the opposite-signed skews empty (or turn inside out) is, as the step then writes it start == end.
+        """
         step = self.inv_discharge_time_snap
-        if step <= 1 or start_time is None or end_time is None:
+        if step <= 1 or start_time is None or end_time is None or start_time == end_time:
             return False
         start_time = start_time + timedelta(minutes=self.base.inverter_clock_skew_discharge_start)
         end_time = end_time + timedelta(minutes=self.base.inverter_clock_skew_discharge_end)
-        if start_time == end_time:
-            return False
         new_start, new_end = snap_window_times(start_time, end_time, step)
         return new_start is not None and new_start == new_end
 
@@ -3328,6 +3330,10 @@ class Inverter(BatteryCurve):
         # disable window synthesised below.
         times_supplied = (new_start_time is not None) or (new_end_time is not None)
 
+        # Whether the plan itself asked for an empty window, judged before the clock skew: opposite-signed skews can empty a
+        # real window, and that one must be caught as a collapse below rather than enabled with start == end
+        planned_empty = new_start_time is not None and new_start_time == new_end_time
+
         # Start time to correct format
         if new_start_time:
             new_start_time += timedelta(seconds=self.base.inverter_clock_skew_discharge_start * 60)
@@ -3344,15 +3350,14 @@ class Inverter(BatteryCurve):
 
         # Onto the step the inverter accepts times on, else a select rejects every write (GH#4947)
         if new_start_time and new_end_time:
-            planned_empty = new_start_time == new_end_time
             new_start_time, new_end_time = self.snap_window("export", new_start_time, new_end_time)
             new_start = new_start_time.strftime(TIME_FORMAT_HMS)
             new_end = new_end_time.strftime(TIME_FORMAT_HMS)
-            if force_export and new_start_time == new_end_time and not planned_empty:
-                # The step left no time to export in. Write it as no export, the way adjust_charge_window() never
+            if force_export and self.inv_discharge_time_snap > 1 and new_start_time == new_end_time and not planned_empty:
+                # The step (or the clock skew before it) left no time to export in. Write it as no export, the way adjust_charge_window() never
                 # enables an equal-time window, rather than relying on how a device reads an enabled start == end
                 # window: one that reads it as a whole day would export for the rest of it.
-                self.log("Inverter {} export window collapsed to {} - {} by the time step, so scheduled export is turned off rather than enabled".format(self.id, new_start, new_end))
+                self.log("Inverter {} export window collapsed to {} - {} by the time step and clock skew, so scheduled export is turned off rather than enabled".format(self.id, new_start, new_end))
                 force_export = False
 
         # If the inverter doesn't have a discharge enable time then use midnight-midnight as an alternative disable
@@ -3939,15 +3944,17 @@ class Inverter(BatteryCurve):
         # Store the new start/end minutes using helper to handle midnight-spanning windows
         self.charge_start_time_minutes, self.charge_end_time_minutes = compute_window_minutes(charge_start_time, charge_end_time, minutes_now)
 
+        # Whether the plan itself asked for an empty window, judged before the clock skew, as opposite-signed skews can empty a real one
+        planned_empty = charge_start_time == charge_end_time
+
         # Apply clock skew
         charge_start_time += timedelta(seconds=self.base.inverter_clock_skew_start * 60)
         charge_end_time += timedelta(seconds=self.base.inverter_clock_skew_end * 60)
 
         # Onto the step the inverter accepts times on, else a select rejects every write (GH#4947)
-        planned_empty = charge_start_time == charge_end_time
         charge_start_time, charge_end_time = self.snap_window("charge", charge_start_time, charge_end_time)
-        # The step left no time to charge in, so this must not leave an earlier enable on (see below)
-        collapsed = charge_start_time == charge_end_time and not planned_empty
+        # The step (or the clock skew before it) left no time to charge in, so this must not leave an earlier enable on (see below)
+        collapsed = self.inv_charge_time_snap > 1 and charge_start_time == charge_end_time and not planned_empty
 
         # Convert to string
         new_start = charge_start_time.strftime(TIME_FORMAT_HMS)
