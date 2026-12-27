@@ -7,6 +7,7 @@ import re
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from ruamel.yaml import YAML
 
@@ -170,11 +171,30 @@ def check_first_setup_and_switch():
     assert save(page, {"changes": dict.fromkeys(needed)})[0] == 200 and saved_section() is None
 
 
+def check_suggestions():
+    """The suggestions are returned as they are, and a failure is a message rather than a broken page."""
+    page = make_page({"predheat": {"weather": "weather.home"}}, [])
+    page.interface.log = lambda message: None
+    found = [{"name": "heat_output", "value": "9000", "basis": "history"}]
+
+    def ask(page, suggest):
+        """Ask for the suggestions with the history reader replaced."""
+        with patch("predheat_suggest.PredheatSuggester", lambda base: SimpleNamespace(suggest=suggest)):
+            response = asyncio.run(page.suggest(None))
+        return response.status, json.loads(response.text)
+
+    assert ask(page, lambda: found) == (200, {"suggestions": found})
+    status, reply = ask(page, lambda: 1 / 0)
+    assert status == 500 and "division by zero" in reply["message"]
+    assert ask(make_page({}, []), lambda: found)[0] == 400, "there are no sensors to read yet"
+
+
 def run_web_predheat_tests(my_predbat):
     """Run the Predheat settings page tests in a scratch directory, as the page writes apps.yaml in the current one."""
     print("**** Running web Predheat settings tests ****")
     check_settings_match_model()
     check_get()
+    check_suggestions()
     previous = os.getcwd()
     with tempfile.TemporaryDirectory(prefix="predbat_test_predheat_") as directory:
         os.chdir(directory)

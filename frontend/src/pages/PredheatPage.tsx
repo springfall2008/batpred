@@ -5,6 +5,7 @@ import { faMagnifyingGlass, faPlus, faXmark } from '@fortawesome/free-solid-svg-
 
 import ConfirmDialog from '../components/ConfirmDialog'
 import EntityPicker from '../components/EntityPicker'
+import PredheatSuggestions from '../components/PredheatSuggestions'
 import { draftOf, predheatChanges, type Draft, type DraftValue, type PredheatData, type PredheatSetting } from '../utils/predheatSettings'
 
 import './ConfigPage.css'
@@ -104,6 +105,7 @@ export default function PredheatPage() {
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const [saving, setSaving] = useState(false)
+  const [suggesting, setSuggesting] = useState(false)
   const [confirming, setConfirming] = useState<'save' | 'discard' | null>(null)
 
   const load = useCallback(async () => {
@@ -190,6 +192,7 @@ export default function PredheatPage() {
           <input type="checkbox" role="switch" className="switch" aria-label="Predheat" checked={enabled} disabled={!data || saving} onChange={(event) => { setEnabled(event.target.checked); setMessage('') }} />
           <strong>Predheat is {enabled ? 'on' : 'off'}</strong>
         </label>
+        <button type="button" className="button" disabled={!data?.configured || saving} onClick={() => setSuggesting(true)}>Work out from my data</button>
         <div className="apps-save" role="group" aria-label="Pending changes">
           <span role="status">{saving ? 'Saving…' : changeCount ? plural(changeCount, 'unsaved change') : 'No unsaved changes'}</span>
           <button type="button" className="button" disabled={!changeCount || saving} onClick={() => setConfirming('discard')}>Discard</button>
@@ -226,6 +229,7 @@ export default function PredheatPage() {
         </div>
       )}
 
+      {suggesting && data && <PredheatSuggestions settings={data.settings} draft={draft} unsaved={changeCount > 0} onClose={() => setSuggesting(false)} onUse={(values) => Object.entries(values).forEach(([name, value]) => change(name, value))} />}
       {confirming === 'save' && <ConfirmDialog title="Save changes" confirmLabel="Save" onConfirm={save} onClose={() => setConfirming(null)}><p>Save {plural(changeCount, 'change')}? Predbat will restart.</p></ConfirmDialog>}
       {confirming === 'discard' && <ConfirmDialog title="Discard changes" confirmLabel="Discard" onConfirm={discard} onClose={() => setConfirming(null)}><p>Discard {plural(changeCount, 'unsaved change')}?</p></ConfirmDialog>}
     </section>

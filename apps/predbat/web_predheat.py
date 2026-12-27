@@ -1,5 +1,6 @@
 """The Predheat settings page of the modern interface: reading and saving its settings."""
 
+import asyncio
 import math
 import re
 from io import StringIO
@@ -111,6 +112,20 @@ class WebPredheat:
             {"configured": bool(config), "enabled": bool(self.interface.base.get_arg("predheat_enable", False)), "sections": [{"id": key, "title": title} for key, title in PREDHEAT_SECTIONS.items()], "settings": settings},
             headers={"Cache-Control": "no-store"},
         )
+
+    async def suggest(self, request):
+        """Return the settings that can be worked out from the history of the saved sensors. Changes nothing."""
+        # Imported here so that starting Predbat doesn't load it
+        from predheat_suggest import PredheatSuggester
+
+        if not self.current():
+            return web.json_response({"message": "Set up Predheat and save it first."}, status=400)
+        try:
+            results = await asyncio.to_thread(lambda: PredheatSuggester(self.interface.base).suggest())
+        except Exception as error:
+            self.interface.log(f"Warn: Unable to work out the Predheat settings: {error}")
+            return web.json_response({"message": f"Unable to work out the settings: {error}"}, status=500)
+        return web.json_response({"suggestions": results}, headers={"Cache-Control": "no-store"})
 
     async def post(self, request):
         """

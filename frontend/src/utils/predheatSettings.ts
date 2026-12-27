@@ -61,3 +61,12 @@ export function predheatChanges(settings: PredheatSetting[], saved: Draft, draft
     return JSON.stringify(value) === JSON.stringify(savedValue(type, saved[name])) ? [] : [[name, value]]
   }))
 }
+
+/** A setting worked out from history, or why it could not be. */
+export type PredheatSuggestion = { name: string, value?: string | [string, string][], basis?: string, problem?: string }
+
+/** A value on one line, a heating curve as "45° at -5°C, 28° at 15°C". */
+export function draftText(value: DraftValue | undefined, unit = '') {
+  if (Array.isArray(value)) return (value as [string, string][]).map(([outside, flow]) => `${flow}° at ${outside}°C`).join(', ')
+  return value ? `${value}${unit && ` ${unit}`}` : ''
+}

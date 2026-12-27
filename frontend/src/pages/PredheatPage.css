@@ -15,6 +15,11 @@
 .predheat-point { display: grid; grid-template-columns: 7rem 7rem auto; align-items: center; gap: 0.4rem; }
 .predheat-point.is-heading { color: var(--color-text-muted); font-size: 0.8rem; font-weight: 700; }
 
+.predheat-suggestions { display: grid; gap: 0.9rem; margin: 0; padding: 0; list-style: none; }
+.predheat-suggestions label { display: flex; align-items: start; gap: 0.6rem; cursor: pointer; }
+.predheat-suggestions :is(li, label > span) { display: grid; gap: 0.2rem; }
+.predheat-suggestions small { color: var(--color-text-muted); }
+
 @media (pointer: coarse) {
   .predheat-page .apps-setting .button { min-width: 44px; min-height: 44px; }
 }

@@ -61,6 +61,7 @@ from tests.test_predheat import (
     test_predheat_measured_cop,
 )
 from tests.test_predheat_climate_scheduler import test_predheat_climate_scheduler
+from tests.test_predheat_suggest import test_predheat_suggest
 from tests.test_debug_enable_auto_scope import test_debug_enable_auto_scope
 from tests.test_temperature_units import test_temperature_unit_conversion
 from tests.test_charge_hold import run_charge_hold_tests
@@ -812,6 +813,7 @@ def main():
         ("predheat_weather_compensation_ends", test_predheat_weather_compensation_ends, "Predheat weather compensation curve end tests (#6880)", False),
         ("predheat_weather_controlled", test_predheat_weather_controlled, "Predheat weather compensation control, setpoint and emitter formula tests (#6879)", False),
         ("predheat_measured_cop", test_predheat_measured_cop, "Predheat COP from heat delivered or a sensor tests (#6879)", False),
+        ("predheat_suggest", test_predheat_suggest, "Predheat settings worked out from history tests (#6879)", False),
         ("predheat_climate_scheduler", test_predheat_climate_scheduler, "Predheat Climate Scheduler regression tests", False),
         ("debug_enable_auto_scope", test_debug_enable_auto_scope, "debug_enable auto-disable-after-N-hours tests (#4438 review)", False),
         ("charge_hold", run_charge_hold_tests, "Charge freeze hold modelling tests", False),

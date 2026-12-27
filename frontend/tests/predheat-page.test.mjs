@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { fakeHooks, loadTs, nodes, settle, text } from './load-ts.mjs'
 
 const url = name => new URL(`../src/${name}`, import.meta.url)
-const { draftOf, predheatChanges } = loadTs(url('utils/predheatSettings.ts'))
+const { draftOf, draftText, predheatChanges } = loadTs(url('utils/predheatSettings.ts'))
 const same = (actual, expected) => assert.deepEqual(JSON.parse(JSON.stringify(actual)), expected)
 
 const settings = [
@@ -73,4 +73,27 @@ test('a number a sensor can supply offers to find one, and other numbers do not'
     const finds = inputs.map(node => { hooks.begin(); return nodes(node.type(node.props)).some(child => /^Find an entity/.test(child.props?.['aria-label'] ?? '')) })
     same(finds, [true, false])
   })
+})
+
+test('chosen suggestions fill in the page, and one that could not be worked out says why', async () => {
+  const curve = [['-5', '45'], ['15', '28']], used = [], hooks = fakeHooks()
+  const { default: PredheatSuggestions } = loadTs(url('components/PredheatSuggestions.tsx'), {
+    Error, Object,
+    fetch: async () => ({ ok: true, json: async () => ({ suggestions: [{ name: 'weather_compensation', value: curve, basis: '200 hours' }, { name: 'heat_volume', value: '90', basis: 'x' }, { name: 'heat_output', problem: 'Choose a sensor.' }] }) }),
+    mocks: { react: hooks.react }
+  })
+  let closed = 0
+  const render = () => { hooks.begin(); const tree = PredheatSuggestions({ settings, draft: draftOf(settings), unsaved: true, onUse: values => used.push(values), onClose: () => closed++ }); hooks.flush(); return tree }
+  render()
+  await settle()
+  const boxes = () => nodes(render()).filter(node => node.props?.type === 'checkbox')
+  const useButton = () => nodes(render().props.footer).find(node => node.type === 'button' && text(node) === 'Use selected').props
+  assert.equal(boxes().length, 2)
+  assert.match(text(render()), /45° at -5°C, 28° at 15°C.*not set.*now 75.*Choose a sensor\./s)
+  assert.equal(useButton().disabled, true)
+  boxes()[0].props.onChange({ target: { checked: true } })
+  useButton().onClick()
+  same(used, [{ weather_compensation: curve }])
+  assert.equal(closed, 1)
+  assert.equal(draftText('90', 'W'), '90 W')
 })

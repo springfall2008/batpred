@@ -87,6 +87,21 @@ If any value is not valid, nothing is saved and the page marks what to correct.
 - To set Predheat up for the first time, choose the weather forecast and the outdoor and indoor temperature sensors, fill in what you know about your heating, turn **Predheat** on at the top and press **Save**.
 - Anything else in the `predheat` section is left as it is, and so are your comments, except any inside a table such as **weather_compensation** when you change it. The previous file is kept as `apps.yaml.backup`.
 
+### Work out settings from your data
+
+Some of these settings are hard to know, but can be worked out from what your sensors have recorded. Save your sensors first, then press **Work out from my data** on the **Predheat** page.
+Tick the values you want and press **Use selected** to fill them in. Nothing is changed until you save.
+
+| Setting | How it is worked out | Sensors it needs |
+| ------- | -------------------- | ---------------- |
+| Heat loss (**heat_loss_watts**) | The average heat going into the house, plus **heat_gain_static**, divided by the average difference between indoors and outdoors | **heat_delivered**, or **heating_energy** with **heating_cop** set |
+| Heating curve (**weather_compensation**) | A straight line through the flow temperature at each outdoor temperature while the heating was on | **flow_temp** as a sensor, and **heating_active** or one of the energy sensors |
+| Radiator output (**heat_output**) | The rating that gives out that much heat at the water and room temperatures there were | **volume_temp**, and the same energy sensors as heat loss |
+
+- It reads up to 10 days of history, which is what Home Assistant keeps by default, and needs at least 3. If a setting can't be worked out, the page says why.
+- The heat loss includes the help you get from the sun, people and appliances, so it is lower than a survey would give. That is what the forecast needs. Work it out again as the seasons change.
+- The energy sensors should leave out hot water. If they can't, choose a **heating_active** sensor that is on only for central heating, and energy used at other times is ignored.
+
 ### Edit apps.yaml
 
 Copy the following [predheat.yaml](https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/predheat.yaml) template and append it to the end of Predbat's `apps.yaml`, after your existing inverter/battery configuration.
