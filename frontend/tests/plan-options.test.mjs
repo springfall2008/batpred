@@ -10,30 +10,38 @@ function mount(phone, stored = {}) {
     localStorage: { getItem: key => stored[key] ?? null, setItem: (key, value) => { stored[key] = value } },
     window: { matchMedia: query => ({ matches: phone && query === '(max-width: 700px)' }) },
   })
-  const layouts = () => {
+  const buttons = label => {
     hooks.begin()
-    const choice = nodes(PlanOptions()).find(node => node.props?.label === 'On phones and tablets')
+    const choice = nodes(PlanOptions()).find(node => node.props?.label === label)
     hooks.flush()
     return nodes(choice.type(choice.props)).filter(node => node.type === 'button')
   }
   return {
     stored,
-    selected: () => layouts().filter(button => button.props['aria-pressed']).map(text),
-    choose: name => layouts().find(button => text(button) === name).props.onClick(),
+    selected: (label = 'On phones and tablets') => buttons(label).filter(button => button.props['aria-pressed']).map(text),
+    choose: (name, label = 'On phones and tablets') => buttons(label).find(button => text(button) === name).props.onClick(),
   }
 }
 
 test('the plan layout shows the default for the screen, and is saved only when chosen (#7044)', () => {
-  const layoutKeys = stored => Object.keys(stored).filter(key => key.includes('layout'))
   const tablet = mount(false)
   assert.deepEqual(tablet.selected(), ['Fit to width'])
-  assert.deepEqual(layoutKeys(tablet.stored), [])
+  assert.deepEqual(tablet.stored, {})
 
   const phone = mount(true)
   assert.deepEqual(phone.selected(), ['Compact'])
-  assert.deepEqual(layoutKeys(phone.stored), [], 'opening the page does not save the default')
+  assert.deepEqual(phone.stored, {}, 'opening the page does not save the default')
   phone.choose('Fit to width')
   assert.deepEqual(phone.selected(), ['Fit to width'])
-  assert.equal(phone.stored['predbat-plan-small-screen-layout'], 'fit')
-  assert.deepEqual(layoutKeys(phone.stored), ['predbat-plan-small-screen-layout'])
+  assert.deepEqual(phone.stored, { 'predbat-plan-small-screen-layout': 'fit' })
+})
+
+test('the plan colours show Cells until Dots is chosen, and are saved only when chosen (#7047)', () => {
+  const options = mount(false)
+  assert.deepEqual(options.selected('Plan colours'), ['Cells'])
+  assert.deepEqual(options.stored, {}, 'opening the page does not save the default')
+  options.choose('Dots', 'Plan colours')
+  assert.deepEqual(options.selected('Plan colours'), ['Dots'])
+  assert.deepEqual(options.stored, { 'predbat-plan-colours': 'dots' })
+  assert.deepEqual(mount(false, options.stored).selected('Plan colours'), ['Dots'])
 })
