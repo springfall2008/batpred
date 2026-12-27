@@ -136,3 +136,35 @@ test('text on the filled plan cells is readable in every built-in theme, on plai
   }
   assert.deepEqual(faint, [])
 })
+
+test('text on the filled action cells is readable in every built-in theme, on plain and striped rows', () => {
+  const css = fs.readFileSync(new URL('../src/components/PlanTable.css', import.meta.url), 'utf8')
+  const block = selector => css.slice(css.indexOf(selector)).match(/\{([^}]*)\}/)[1]
+  const shares = text => ['action-strength', 'action-secondary-strength'].map(name => Number(text.match(new RegExp(`--plan-${name}: (\\d+)%`))[1]) / 100)
+  const lightShares = shares(block('\n.plan-table.is-cell-colours {'))
+  const darkShares = shares(block("\n:root[data-theme='dark'] .plan-table.is-cell-colours {"))
+  const hex = value => value.match(/[a-f0-9]{2}/gi).map(pair => parseInt(pair, 16) / 255)
+  const mix = (top, share, under) => top.map((value, index) => value * share + under[index] * (1 - share))
+  const [normalTokens, retroTokens] = theme.split(":root[data-preset='retro'] {")
+  const faint = []
+  for (const [preset, tokens] of [['', normalTokens], ['retro ', retroTokens]]) {
+    for (const mode of ['light', 'dark']) {
+      const colour = name => hex(tokens.match(new RegExp(`--default-${mode}-${name}: (#[a-f0-9]{6})`))[1])
+      const surface = preset
+        ? hex(theme.match(new RegExp(`\\[data-preset='retro'\\]\\[data-theme='${mode}'\\] \\{\\s*--color-surface: (#[a-f0-9]{6})`))[1])
+        : rgb(mode === 'light' ? light : dark, 'surface')
+      for (const action of ['charge', 'export']) {
+        const [strong, secondary] = mode === 'light' ? lightShares : darkShares
+        for (const [kind, share, text] of [['active', strong, [1, 1, 1]], ['hold or freeze', secondary, colour('text')]]) {
+          const plain = mix(colour(action), share, surface)
+          for (const background of [plain, mix(colour('text'), 0.05, plain)]) {
+            const levels = [luminance(text), luminance(background)].sort((a, b) => b - a)
+            const contrast = (levels[0] + 0.05) / (levels[1] + 0.05)
+            if (contrast < 4.5) faint.push(`${preset}${mode} ${kind} ${action}: ${contrast.toFixed(2)}:1`)
+          }
+        }
+      }
+    }
+  }
+  assert.deepEqual(faint, [])
+})

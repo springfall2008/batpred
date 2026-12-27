@@ -399,6 +399,62 @@
   color: var(--color-text-secondary);
 }
 
+/*
+ * Cells fills the action's cell too, except while its slot is picked in a batch. Light mode's charge and export are
+ * solid so white text shows up on them; hold and freeze stay pale, so they keep dark text.
+ */
+.plan-table.is-cell-colours {
+  --plan-action-strength: 100%;
+  --plan-action-secondary-strength: 30%;
+}
+
+:root[data-theme='dark'] .plan-table.is-cell-colours {
+  --plan-action-strength: 37%;
+  --plan-action-secondary-strength: 18%;
+}
+
+.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) td:has(> .plan-action-control > .plan-action-charge),
+.plan-table.is-cell-colours .plan-action-badge.plan-action-charge {
+  background-color: color-mix(in srgb, var(--color-charge) var(--plan-action-strength), var(--color-surface));
+}
+
+.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) td:has(> .plan-action-control > .plan-action-export),
+.plan-table.is-cell-colours .plan-action-badge.plan-action-export {
+  background-color: color-mix(in srgb, var(--color-export) var(--plan-action-strength), var(--color-surface));
+}
+
+.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) td:has(> .plan-action-control > .plan-action-charge-secondary),
+.plan-table.is-cell-colours .plan-action-badge.plan-action-charge-secondary {
+  background-color: color-mix(in srgb, var(--color-charge) var(--plan-action-secondary-strength), var(--color-surface));
+}
+
+.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) td:has(> .plan-action-control > .plan-action-export-secondary),
+.plan-table.is-cell-colours .plan-action-badge.plan-action-export-secondary {
+  background-color: color-mix(in srgb, var(--color-export) var(--plan-action-secondary-strength), var(--color-surface));
+}
+
+.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action {
+  background: transparent;
+  /* The usual blue ring would not show on the charge colour */
+  outline-color: currentColor;
+  /* Fading a past slot's text would make it too faint here */
+  opacity: 1;
+}
+
+.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action:is(.plan-action-charge, .plan-action-export),
+.plan-table.is-cell-colours .plan-action-badge:is(.plan-action-charge, .plan-action-export) {
+  color: #fff;
+}
+
+.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action:is(.plan-action-charge-secondary, .plan-action-export-secondary),
+.plan-table.is-cell-colours .plan-action-badge:is(.plan-action-charge-secondary, .plan-action-export-secondary) {
+  color: var(--color-text);
+}
+
+.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action:not(.plan-action-neutral) .plan-warning-flag {
+  color: inherit;
+}
+
 .plan-table-empty {
   padding: 2rem;
   color: var(--color-text-muted);
@@ -594,7 +650,8 @@
   padding: 0.12rem 0.32rem;
   border: 1px solid color-mix(in srgb, var(--event-colour) 45%, transparent);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--event-colour) 14%, transparent);
+  /* Solid, as a filled action cell can be the badge's own colour */
+  background: color-mix(in srgb, var(--event-colour) 14%, var(--color-surface));
   color: var(--event-colour);
   font-size: 0.75rem;
   font-weight: 700;
