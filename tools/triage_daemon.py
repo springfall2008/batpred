@@ -49,6 +49,10 @@ Setup (one-time, on whichever always-on machine will run this):
    directly still works, but then a merged daemon change needs a manual
    restart, and the daemon prints a reminder when one is waiting.
 
+   Its output says which version started, when the clone moves to a newer
+   main, when it restarts to update itself, and when it goes idle (once,
+   not on every quiet poll).
+
    Add --ollama <model> to run every 'claude' invocation against an Ollama
    model instead of the default Claude model, e.g.:
 
@@ -427,6 +431,14 @@ ALLOWED_TOOLS = ",".join(_ALLOWED_TOOLS_BASE)
 # branch has an upstream. PUSH_GUARD_HOOK is the layer that actually enforces this; these
 # rules stop the attempt earlier and say why.
 _PR_PUSH_ALLOWED = ["Bash(git push)"] + [f"Bash(git push{flag} origin {prefix}*)" for prefix in PR_BRANCH_PREFIXES for flag in ("", " -u")]
+# The Modern UI in frontend/ is a React app whose built files (apps/predbat/predbat_ui*) are committed, and
+# the Frontend build workflow fails any PR whose bundle does not match its source - so without these a PR or
+# cleanup run could not fix a Modern UI bug at all (#6679). They are the commands frontend/README.md asks of a
+# contributor, run from frontend/: install from the lockfile, test, lint (not a CI check), build. Not "npm *": no npm install
+# (it rewrites the lockfile), no publish, exec or npx, and no dev server. This narrows the subcommands, not the reach:
+# the trailing " *" also admits npm config flags, and package.json scripts run arbitrary code anyway, which is no
+# wider than the Bash(python3 *) grant every flow already has.
+_FRONTEND_BUILD_ALLOWED = [f"Bash(npm {command}{suffix})" for command in ("ci", "test", "run lint", "run build") for suffix in ("", " *")]
 _ALLOWED_TOOLS_PR_EXTRA = [
     "Bash(git add*)",
     "Bash(git commit*)",
@@ -434,6 +446,7 @@ _ALLOWED_TOOLS_PR_EXTRA = [
     "Bash(gh pr create*)",
     "Bash(./run_pre_commit*)",
     "Bash(./run_pre_commit)",
+    *_FRONTEND_BUILD_ALLOWED,
 ]
 ALLOWED_TOOLS_PR = ",".join(_ALLOWED_TOOLS_BASE + _ALLOWED_TOOLS_PR_EXTRA)
 # Deny wins over allow, so these carve the publishing commands back out of
@@ -569,6 +582,7 @@ _CLEANUP_EXTRA_WRITE = [
     "Bash(git push)",
     "Bash(./run_pre_commit*)",
     "Bash(./run_pre_commit)",
+    *_FRONTEND_BUILD_ALLOWED,
 ]
 ALLOWED_TOOLS_CLEANUP = ",".join(_ALLOWED_GH_PR_READ + _CLEANUP_EXTRA_GH + _ALLOWED_TOOLS_NON_GH + _CLEANUP_EXTRA_MERGE + _CLEANUP_EXTRA_WRITE + _REVIEW_EXTRA_ALLOWED)
 _CLEANUP_REMOVED_DENIALS = {"Bash(git push*)", "Bash(git commit*)"} | _REVIEW_REMOVED_DENIALS
@@ -1466,6 +1480,12 @@ def set_aside_leftovers():
         print(f"[triage] warning: the previous flow left uncommitted changes in the clone - stashed as '{label}' (see `git stash list` in {CLONE_DIR})", flush=True)
 
 
+def clone_head():
+    """Return the commit the clone has checked out, or "" when git cannot say."""
+    result = subprocess.run(["git", "-C", str(CLONE_DIR), "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
 def sync_repo():
     """Sync the clone to origin/main, always returning to main first.
 
@@ -1481,7 +1501,11 @@ def sync_repo():
     subprocess.run(["git", "-C", str(CLONE_DIR), "fetch", "origin", "main"], check=True)
     set_aside_leftovers()
     subprocess.run(["git", "-C", str(CLONE_DIR), "checkout", "main"], check=True)
+    before = clone_head()
     subprocess.run(["git", "-C", str(CLONE_DIR), "reset", "--hard", "origin/main"], check=True)
+    after = clone_head()
+    if before != after:
+        print(f"[triage] {log_time()} updated the clone to main {after[:9]} (was {before[:9]})", flush=True)
     # Drop untracked leftovers from the previous run's investigation. Not -x:
     # coverage/venv/ is gitignored and expensive to rebuild every issue.
     subprocess.run(["git", "-C", str(CLONE_DIR), "clean", "-fd"], check=True)
@@ -1492,7 +1516,36 @@ def sync_repo():
     refresh_gitnexus_index()
 
 
+# True until the bot has said it is idle, and again once a flow has run since.
+_WORKED_SINCE_IDLE = True
+
+
+def log_time():
+    """Local date and time for the daemon's own status lines."""
+    return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def note_work():
+    """Record that the bot is doing something, so it says when it is idle again afterwards.
+
+    reset_scratch() calls this for every flow that gets as far as running Claude. Anything that
+    prints a line and can finish without reset_scratch() has to call it as well.
+    """
+    global _WORKED_SINCE_IDLE
+    _WORKED_SINCE_IDLE = True
+
+
+def report_idle():
+    """Say the bot is idle, once each time it runs out of work rather than on every quiet poll."""
+    global _WORKED_SINCE_IDLE
+    if _WORKED_SINCE_IDLE:
+        _WORKED_SINCE_IDLE = False
+        print(f"[triage] {log_time()} idle - checking GitHub for work every {POLL_SECONDS // 60} minutes", flush=True)
+
+
 def reset_scratch():
+    """Empty the scratch directory for a flow that is about to start."""
+    note_work()
     shutil.rmtree(SCRATCH_DIR, ignore_errors=True)
     SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -2104,6 +2157,7 @@ def process_bot_pr_issue(issue):
     """
     issue_number = issue["number"]
     labels = issue.get("labels", [])
+    note_work()
     print(f'[pr] issue #{issue_number}: "{issue["title"]}" - {issue_url(issue_number)}', flush=True)
     if has_existing_pr(issue_number):
         print(f"[pr] issue #{issue_number}: a PR already references this issue, marking opened", flush=True)
@@ -2203,6 +2257,7 @@ def wake_waiting_issue(issue):
     reporter = (issue.get("author") or {}).get("login")
     if not reporter or not reporter_replied_since_bot(issue_number, reporter):
         return False
+    note_work()
     print(f'[waiting] issue #{issue_number}: "{issue["title"]}" - reporter replied, queueing follow-up - {issue_url(issue_number)}', flush=True)
     subprocess.run(
         ["gh", "issue", "edit", str(issue_number), "--repo", REPO, "--remove-label", WAITING_FOR_USER_LABEL, "--add-label", "BOT_REVIEW"],
@@ -2554,6 +2609,7 @@ def promote_quiet_pending_reviews(state, now=None):
         except subprocess.CalledProcessError as exc:
             print(f"[review-pr] PR #{key}: could not queue the review, retrying next poll: {exc}", flush=True)
             continue
+        note_work()
         print(f"[review-pr] PR #{key}: no push for {int(quiet_for // 60)} minutes, queued for review - {pr_url(pr['number'])}", flush=True)
         del tracked[key]
         changed = True
@@ -2684,6 +2740,7 @@ def process_bot_review_issue(issue):
     """
     issue_number = issue["number"]
     labels = issue.get("labels", [])
+    note_work()
     print(f'[review] issue #{issue_number}: "{issue["title"]}" - {issue_url(issue_number)}', flush=True)
 
     if is_already_triaged(labels):
@@ -3094,6 +3151,7 @@ def process_bot_cleanup_pr(pr):
     review's findings, so the review goes first and a later poll picks this PR up again.
     """
     pr_number = pr["number"]
+    note_work()
     print(f'[cleanup-pr] PR #{pr_number}: "{pr["title"]}" - {pr_url(pr_number)}', flush=True)
     if "BOT_REVIEW" in {label["name"] for label in pr.get("labels", [])}:
         print(f"[cleanup-pr] PR #{pr_number}: BOT_REVIEW still pending - waiting for the review before cleaning up", flush=True)
@@ -3135,7 +3193,7 @@ def process_bot_cleanup_pr(pr):
 def exit_for_restart(state, update):
     """Save the state and exit with RESTART_EXIT_CODE, for the supervisor to start the new code."""
     save_state(state)
-    print(f"[triage] {DAEMON_RELPATH} changed on main ({LOADED_DAEMON_BLOB[:8]} -> {str(update)[:8]}) - exiting for the supervisor to restart it", flush=True)
+    print(f"[triage] {log_time()} updating: {DAEMON_RELPATH} changed on main ({LOADED_DAEMON_BLOB[:8]} -> {str(update)[:8]}) - exiting for the supervisor to restart it", flush=True)
     raise SystemExit(RESTART_EXIT_CODE)
 
 
@@ -3175,6 +3233,7 @@ def main():
 
     if not CLONE_DIR.exists():
         raise SystemExit(f"Expected a git clone at {CLONE_DIR} - see setup steps before running this daemon.")
+    print(f"[triage] {log_time()} started, daemon version {daemon_version() or 'unknown'}", flush=True)
     if OLLAMA_MODEL:
         print(f"[triage] using Ollama model {OLLAMA_MODEL!r} via {OLLAMA_BASE_URL} for every claude invocation", flush=True)
     elif OLLAMA_REVIEW_MODEL:
@@ -3215,6 +3274,7 @@ def main():
                 # poll for the rest of the day. The queue survives a failure, so the findings
                 # just wait for tomorrow.
                 sync_repo()
+                note_work()
                 state["last_journal_flush"] = today
                 save_state(state)
                 flush_journal(today, prepare_journal_branch(today))
@@ -3226,6 +3286,7 @@ def main():
             check_for_update()
         except RestartRequested as update:
             exit_for_restart(state, update)
+        report_idle()
         time.sleep(POLL_SECONDS)
 
 

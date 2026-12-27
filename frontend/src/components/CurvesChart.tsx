@@ -44,7 +44,7 @@ function GridChart({ grid, maxRate }: { grid: CurvesChartData['grids'][number], 
     }).catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : 'Unable to display chart') })
     return () => { active = false; if (plotly) plotly.purge(element) }
   }, [grid, maxRate])
-  return <>{error && <p role="alert">{error}</p>}<div ref={ref} className="curves-plot" aria-label={`${grid.kind} battery rate grid`} /></>
+  return <>{error && <p role="alert">{error}</p>}<div ref={ref} className="curves-plot" role="group" aria-label={`${grid.kind} battery rate grid`} /></>
 }
 
 /** Display the active rate grids and the evidence used to learn them. */
@@ -52,12 +52,12 @@ export default function CurvesChart({ data }: { data: CurvesChartData }) {
   return <section className="curves-chart">
     <h2>Battery rate grids</h2>
     <p>Battery rates are shown as a fraction of the rated rate, by state of charge and battery temperature. Where there is not enough evidence, the configured curves are used.</p>
-    <div className="curves-table-wrap"><table><thead><tr><th>Grid</th><th>Learned grid</th><th>Source</th><th>Cells</th><th>Evidence days</th><th>Temperatures</th><th>Learned at</th><th>Last scan</th></tr></thead><tbody>
+    <div className="curves-table-wrap" tabIndex={0} role="region" aria-label="Rate grid status"><table><thead><tr><th>Grid</th><th>Learned grid</th><th>Source</th><th>Cells</th><th>Evidence days</th><th>Temperatures</th><th>Learned at</th><th>Last scan</th></tr></thead><tbody>
       {data.grids.map((grid) => <tr key={grid.kind}><th>{grid.kind}</th><td>{grid.state === 'on' ? 'Yes' : grid.state ? 'No' : 'Not yet run'}</td>{['source', 'cells', 'days', 'temperature_range', 'updated', 'last_scan'].map((key) => <td key={key}>{Array.isArray(grid.attributes[key]) ? (grid.attributes[key] as unknown[]).join(' to ') + ' °C' : String(grid.attributes[key] ?? '—')}</td>)}</tr>)}
     </tbody></table></div>
     {data.grids.map((grid) => <section key={grid.kind}><h3>{grid.kind === 'charge' ? 'Charge' : 'Discharge'} rate grid</h3><GridChart grid={grid} maxRate={data.max_rate} />
       {!grid.evidence.length && <p>No {grid.kind} evidence yet. The grid uses the configured curves or full rated rate.</p>}
-      <div className="curves-table-wrap"><table><thead><tr><th>°C / SoC %</th>{grid.table.soc.map((soc) => <th key={soc}>{soc}</th>)}</tr></thead><tbody>{grid.table.rows.map((row, index) => <tr key={index}><th>{grid.table.temperature?.[index] ?? 'All'}</th>{row.map((value, i) => <td key={i}>{value.toFixed(2)}</td>)}</tr>)}</tbody></table></div>
+      <div className="curves-table-wrap" tabIndex={0} role="region" aria-label={`${grid.kind === 'charge' ? 'Charge' : 'Discharge'} rate table`}><table><thead><tr><th>°C / SoC %</th>{grid.table.soc.map((soc) => <th key={soc}>{soc}</th>)}</tr></thead><tbody>{grid.table.rows.map((row, index) => <tr key={index}><th>{grid.table.temperature?.[index] ?? 'All'}</th>{row.map((value, i) => <td key={i}>{value.toFixed(2)}</td>)}</tr>)}</tbody></table></div>
     </section>)}
   </section>
 }

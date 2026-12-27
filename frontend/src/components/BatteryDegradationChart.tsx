@@ -16,6 +16,7 @@ import {
 
 import { useStoredState } from '../hooks/useStoredState'
 import type { BatteryDegradationChartData } from '../types/charts'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
 
@@ -93,6 +94,7 @@ export default function BatteryDegradationChart({ data }: { data: BatteryDegrada
         scales: {
           x: {
             type: 'linear',
+            afterBuildTicks: roundTimeTicks('UTC', true),
             min: window.start,
             max: window.end,
             grid: { color: gridColour },
@@ -152,7 +154,7 @@ export default function BatteryDegradationChart({ data }: { data: BatteryDegrada
           <h2 id="degradation-chart-heading">Battery degradation</h2>
           <p>Predbat's estimate of usable battery capacity over time.</p>
         </div>
-        <div className="battery-chart-range" aria-label="History range">
+        <div className="battery-chart-range" role="group" aria-label="History range">
           {[7, 14, 28].map((days) => (
             <button type="button" className={rangeDays === days ? 'is-active' : ''} aria-pressed={rangeDays === days} onClick={() => setRangeDays(days)} key={days}>{days}d</button>
           ))}
@@ -174,7 +176,7 @@ export default function BatteryDegradationChart({ data }: { data: BatteryDegrada
         </div>
       </div>
 
-      <div className="battery-chart-legend" aria-label="Chart series">
+      <div className="battery-chart-legend" role="group" aria-label="Chart series">
         {inverters.flatMap((inverter, index) => {
           const suffix = data.inverters.length > 1 ? ` ${inverter.id + 1}` : ''
           return (['nominal', 'calculated', 'degradation'] as const).map((key, colourIndex) => (

@@ -15,6 +15,7 @@ import {
 
 import { useStoredState } from '../hooks/useStoredState'
 import type { LoadMlChartData } from '../types/charts'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { latestValueAt as latest, pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
 import { chartNowMarker } from '../utils/chartNowMarker'
@@ -111,7 +112,7 @@ export default function LoadMlChart({ data, timezone }: { data: LoadMlChartData;
         animation: false, responsive: true, maintainAspectRatio: false, parsing: false, normalized: true,
         interaction: { intersect: false, mode: 'nearest' },
         scales: {
-          x: { type: 'linear', min: window.start, max: window.end, grid: { color: grid }, ticks: { color: text, maxTicksLimit: 9, callback: (value) => formatChartTimestamp(value, days === 1 ? { hour: '2-digit', minute: '2-digit' } : { weekday: 'short', day: 'numeric', hour: '2-digit' }, timezone) } },
+          x: { type: 'linear', afterBuildTicks: roundTimeTicks(timezone), min: window.start, max: window.end, grid: { color: grid }, ticks: { color: text, maxTicksLimit: 9, callback: (value) => formatChartTimestamp(value, days === 1 ? { hour: '2-digit', minute: '2-digit' } : { weekday: 'short', day: 'numeric', hour: '2-digit' }, timezone) } },
           y: { beginAtZero: true, grid: { color: grid }, ticks: { color: text, callback: (value) => `${value} ${view === 'energy' ? 'kWh' : 'kW'}` } },
           temperature: { display: view === 'power', position: 'right', grid: { drawOnChartArea: false }, ticks: { color: colours.temperature, callback: (value) => `${value} °C` } }
         },
@@ -140,11 +141,11 @@ export default function LoadMlChart({ data, timezone }: { data: LoadMlChartData;
       <div className="battery-chart-header">
         <div><h2 id="load-ml-chart-heading">Machine-learned load</h2><p>Compare Predbat’s learned household demand with measured load and its current forecast.</p></div>
         <div className="solar-chart-controls">
-          <div className="battery-chart-range" aria-label="Load ML measurement">
+          <div className="battery-chart-range" role="group" aria-label="Load ML measurement">
             <button type="button" className={view === 'energy' ? 'is-active' : ''} aria-pressed={view === 'energy'} onClick={() => setView('energy')}>Energy</button>
             <button type="button" className={view === 'power' ? 'is-active' : ''} aria-pressed={view === 'power'} onClick={() => setView('power')}>Power</button>
           </div>
-          <div className="battery-chart-range" aria-label="Load ML chart range">
+          <div className="battery-chart-range" role="group" aria-label="Load ML chart range">
             {[1, 3, 7].map((range) => <button type="button" className={days === range ? 'is-active' : ''} aria-pressed={days === range} onClick={() => setDays(range)} key={range}>{range}d</button>)}
           </div>
         </div>
@@ -152,7 +153,7 @@ export default function LoadMlChart({ data, timezone }: { data: LoadMlChartData;
       <div className="battery-chart-summary">
         {summary.map(([label, value, unit]) => <div key={String(label)}><span>{label}</span><strong>{value === null ? '—' : `${Number(value).toFixed(2)} ${unit}`}</strong></div>)}
       </div>
-      <div className="battery-chart-legend" aria-label="Chart series">
+      <div className="battery-chart-legend" role="group" aria-label="Chart series">
         {legendItems.map(([label, colour]) => <span className="battery-chart-legend-item is-line" tabIndex={0} key={label}><span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': colour } as React.CSSProperties} aria-hidden="true" /><span>{label}</span><Popup className="battery-chart-help-popup">{descriptions[label]}</Popup></span>)}
       </div>
       <div className="battery-chart-canvas"><canvas ref={canvasRef} role="img" aria-label="Machine-learned load history and forecast" /></div>
