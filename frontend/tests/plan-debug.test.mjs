@@ -635,6 +635,12 @@ test('the phone layout hides the weekday on each slot', () => {
   assert.match(css, /\.plan-table \.plan-weekday,\s*\.plan-table \.plan-now-label \{\s*display: none;/)
 })
 
+test('PV cells use the classic plan colours, and none when there is too little solar', () => {
+  const pvCell = colour => renderPlanTable(false, { ...plan, rows: [{ ...row, pv_forecast: 0.4, pv_color: colour }] }).match(/<td class="plan-number plan-pv-value[^>]*>/)[0]
+  assert.match(pvCell('#FFAAAA'), /has-plan-cell-colour" style="--plan-cell-colour:#FFAAAA"/)
+  assert.doesNotMatch(pvCell('#FFFFFF'), /has-plan-cell-colour/)
+})
+
 test('on a wide screen the plan is only as wide as its contents', () => {
   const read = path => fs.readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8')
   assert.match(read('../src/components/PlanTable.css'), /@media \(min-width: 1025px\) \{\s*\.plan-table-card:has\(\.plan-table\) \{\s*width: fit-content;/)

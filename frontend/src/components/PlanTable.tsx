@@ -1925,6 +1925,8 @@ export default function PlanTable({
                 .filter((warning): warning is string => typeof warning === 'string' && warning.length > 0)
                 .join('; ') ?? ''
 
+              const pvColour = row.pv_color === '#FFFFFF' ? undefined : row.pv_color
+
               const isCurrent = index === currentRowIndex
 
               const isPast = readOnly || (currentRowIndex >= 0 && index < currentRowIndex)
@@ -2244,8 +2246,10 @@ export default function PlanTable({
                       className={[
                         'plan-number',
                         'plan-pv-value',
-                        row.pv_forecast > 0 ? 'is-generating' : ''
+                        row.pv_forecast > 0 ? 'is-generating' : '',
+                        pvColour ? 'has-plan-cell-colour' : ''
                       ].filter(Boolean).join(' ')}
+                      style={cellColour(pvColour)}
                     >
                       <ScenarioValue tip={scenarioText(plan, row, 'pv_forecast', row.pv_forecast, formatEnergy)}>{row.pv_forecast.toFixed(2)}</ScenarioValue>
                       {debugEnabled && (row.pv_forecast10 ?? 0) > 0 && (

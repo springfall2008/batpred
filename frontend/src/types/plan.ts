@@ -40,6 +40,8 @@ export type PlanRow = {
   load_forecast: number
   load_forecast10?: number
   load_color?: string
+  // White when there is too little solar to mark
+  pv_color?: string
   clipped?: number
   // Grid export energy in this slot (kWh)
   export_kwh?: number

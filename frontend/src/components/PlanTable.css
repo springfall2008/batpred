@@ -217,7 +217,18 @@
 }
 
 .plan-table.is-cell-colours td.has-plan-cell-colour {
-  background: color-mix(in srgb, var(--plan-cell-colour) 24%, var(--color-surface));
+  background: color-mix(in srgb, var(--plan-cell-colour) var(--plan-cell-strength, 24%), var(--color-surface));
+}
+
+/* Near the classic plan's solid blocks. Dark mode stays at 24%: its light text is hard to read on anything stronger. */
+:root:not([data-theme='dark']) .plan-table.is-cell-colours td.has-plan-cell-colour {
+  --plan-cell-strength: 60%;
+  /* The softer text colours are too faint on these */
+  --color-text-muted: var(--color-text);
+  --color-current: var(--color-text);
+  --color-car: var(--color-text);
+  --color-solar-text: var(--color-text);
+  color: var(--color-text);
 }
 
 .plan-totals-row td {
