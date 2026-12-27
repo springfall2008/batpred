@@ -763,8 +763,11 @@ function mountPlanTable(globals = {}) {
     ...globals
   })
   const rows = [{ ...row, time: '2099-01-01T23:30:00Z' }, { ...row, time: '2099-01-02T00:00:00Z' }]
-  hooks.begin()
-  return { hooks, react, observers, tree: PlanTable({ plan: { ...plan, rows, timezone: 'UTC' }, overrides, debugEnabled: false, onOverrideSubmitted() {} }) }
+  const render = () => {
+    hooks.begin()
+    return PlanTable({ plan: { ...plan, rows, timezone: 'UTC' }, overrides, debugEnabled: false, onOverrideSubmitted() {} })
+  }
+  return { hooks, react, observers, render, tree: render() }
 }
 
 test('only a table wider than its box gets a scroll box, and loses it once it fits (#7047)', () => {
@@ -782,6 +785,31 @@ test('only a table wider than its box gets a scroll box, and loses it once it fi
   table.offsetWidth = 901
   observers.forEach(callback => callback())
   assert.deepEqual([...classes], ['is-wide'])
+})
+
+test('on a phone the edited row stays just below the editor, even when an error makes it taller (#7044)', () => {
+  const target = { addEventListener() {}, removeEventListener() {} }
+  const { hooks, observers, render, tree } = mountPlanTable({ window: { ...target, matchMedia: query => ({ ...target, matches: query === '(max-width: 700px)' }) } })
+  let bottom = 213, placed = 0
+  const editedRow = { style: {}, scrollIntoView() { placed++ } }
+  const editor = { getBoundingClientRect: () => ({ bottom }), closest: () => editedRow }
+  nodes(tree).find(node => node.type === 'table').props.ref.current = { style: { removeProperty() {} }, querySelector: () => editor }
+  hooks.flush()
+  assert.equal(placed, 0)
+  nodes(tree).find(node => node.type?.name === 'LoadCell').props.onToggle()
+  render()
+  hooks.flush()
+  assert.equal(placed, 1)
+  assert.match(editedRow.style.scrollMarginTop, /^calc\(213px/)
+  bottom = 254
+  observers.forEach(callback => callback())
+  assert.equal(placed, 2)
+  assert.match(editedRow.style.scrollMarginTop, /^calc\(254px/)
+})
+
+test('a slot reached by keyboard scrolls clear of the column names', () => {
+  const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
+  assert.match(css, /\.plan-action,\s*\.plan-rate-button,\s*\.plan-load-button,\s*\.plan-target-button \{[^}]*scroll-margin-top: calc\(\(100dvh - var\(--page-height\)\)/)
 })
 
 test('the phone heading follows the day in view, both ways', () => {

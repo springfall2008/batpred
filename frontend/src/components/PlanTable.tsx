@@ -1512,8 +1512,15 @@ export default function PlanTable({
     const editor = tableRef.current?.querySelector('.plan-cell-popover')
     const row = editor?.closest('tr')
     if (!editor || !row) return
-    row.style.scrollMarginTop = `calc(${editor.getBoundingClientRect().bottom}px / var(--plan-fit-zoom, 1))`
-    row.scrollIntoView()
+    const place = () => {
+      row.style.scrollMarginTop = `calc(${editor.getBoundingClientRect().bottom}px / var(--plan-fit-zoom, 1))`
+      row.scrollIntoView()
+    }
+    place()
+    // An error message makes the editor taller
+    const observer = new ResizeObserver(place)
+    observer.observe(editor)
+    return () => observer.disconnect()
   }, [openCellEditor, actionSheetLayout])
 
   const noRows = rows.length === 0

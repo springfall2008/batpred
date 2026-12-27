@@ -301,6 +301,8 @@
 .plan-target-button {
   min-height: 32px;
   min-width: 32px;
+  /* Clear of the app's top bar and the column names when reached by keyboard */
+  scroll-margin-top: calc((100dvh - var(--page-height)) / var(--plan-fit-zoom, 1) + 4rem);
 }
 
 @media (pointer: coarse) {
