@@ -7,6 +7,7 @@ from config import CURRENCY_UNITS
 from const import EXPORT_MODE_IDLE, PV_SCENARIO_NOMINAL
 from currency import round_currency
 from prediction import Prediction
+from tests.test_additional_load_forecast import configure_additional_load_test, set_additional_load_test_clock
 from tests.test_infra import TestHAInterface, reset_inverter, reset_rates, update_rates_import, update_rates_export
 from tests.test_iog_bird_in_hand import _scenario
 from tests.test_kernel_parity import dual_run, kernel_available
@@ -276,6 +277,40 @@ def test_currency_empty_rate_windows():
     print("PASS: currency empty rate windows")
 
 
+def test_currency_flexible_load_equivalence():
+    """Equivalent tariffs select the same flexible load and preserve its energy and metric."""
+    for scale in (1, 8.5, 29):
+        base = configured_predbat(scale)
+        reset_inverter(base)
+        configure_additional_load_test(base)
+        set_additional_load_test_clock(base, 0)
+        base.forecast_minutes = base.end_record = 120
+        base.soc_max = 4.0
+        base.soc_kw = base.cost_today_sofar = 0.0
+        base.rate_import = {}
+        base.rate_export = {}
+        reset_rates(base, 30 * scale, 2 * scale)
+        update_rates_import(base, [{"start": 30, "end": 60, "average": 5 * scale}])
+        base.rate_min_forward = base.rate_min_forward_calc(base.rate_import)
+        base.rate_export_max_forward = base.rate_export_max_forward_calc(base.rate_export)
+        base.pv_metric10_weight = base.pv_metric90_weight = 0.15
+        base.args["house_load_additional_forecast"] = [{"name": "dishwasher", "mode": "flexible", "start_time": "00:00", "end_time": "01:30", "duration": 0.5, "energy": 0.6}]
+        base.house_load_additional_forecast_adjust, base.house_load_additional_forecasts = base.fetch_additional_load_forecast()
+        pv = {minute: 0.0 for minute in range(0, 120, 5)}
+        load = dict(pv)
+        base.prediction = Prediction(base, pv, pv, load, load, pv_forecast_minute90_step=pv, load_minutes_step90=load)
+        changed, selected, selected10, _, proposals = base.select_flexible_additional_loads(load, load, pv, pv)
+        proposal = proposals["dishwasher"]
+        assert changed and proposal["_selected_start_minutes"] == 30
+        assert proposal["_candidate_count"] == 3
+        assert {minute for minute, value in selected.items() if value > 0} == set(range(30, 60, 5))
+        assert selected == selected10
+        assert abs(sum(selected.values()) - 0.6) < 1e-8
+        assert abs(proposal["_selected_metric"] / scale - 3.0) < 1e-8
+        assert proposal["_baseline_metric"] == 0.0
+    print("PASS: currency flexible load equivalence")
+
+
 def run_currency_calibration_tests(my_predbat):
     """Run the planner, native parity and monetary precision regressions."""
     test_currency_planner_equivalence()
@@ -285,4 +320,5 @@ def run_currency_calibration_tests(my_predbat):
     test_currency_iboost_missing_gas_rate()
     test_currency_tariff_thresholds()
     test_currency_empty_rate_windows()
+    test_currency_flexible_load_equivalence()
     return False

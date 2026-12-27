@@ -713,7 +713,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
             main={`${powerFlow.soc_percent.toFixed(0)}%`}
           >
             <div className={`overview-battery-soc ${batteryTone} ${powerFlow.battery_charging ? 'is-charging' : ''}`}>
-              <div className="overview-battery-track" aria-label={`Battery ${powerFlow.soc_percent.toFixed(0)}% full`}>
+              <div className="overview-battery-track" role="img" aria-label={`Battery ${powerFlow.soc_percent.toFixed(0)}% full`}>
                 <span style={{ width: `${Math.min(100, Math.max(0, powerFlow.soc_percent))}%` }} />
               </div>
             </div>

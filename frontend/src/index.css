@@ -1,4 +1,5 @@
 @import './styles/theme.css';
+@import './styles/controls.css';
 
 * {
   box-sizing: border-box;
@@ -168,21 +169,15 @@ main {
  * a switch's state or the selected button, so redraw them in the system's own colours.
  */
 @media (forced-colors: active) {
-  .toggle-slider,
-  .config-switch i,
-  .theme-switch input {
+  .switch {
     border: 1px solid ButtonText !important;
   }
 
-  .toggle-slider::before,
-  .config-switch i::after,
-  .theme-switch input::after {
+  .switch::after {
     background: ButtonText !important;
   }
 
-  .toggle-switch input:checked + .toggle-slider,
-  .config-switch input:checked + i,
-  .theme-switch input:checked,
+  .switch:checked,
   [aria-pressed='true'],
   [aria-current='page'] {
     forced-color-adjust: none;
@@ -197,9 +192,7 @@ main {
     color: inherit !important;
   }
 
-  .toggle-switch input:checked + .toggle-slider::before,
-  .config-switch input:checked + i::after,
-  .theme-switch input:checked::after {
+  .switch:checked::after {
     background: HighlightText !important;
   }
 }

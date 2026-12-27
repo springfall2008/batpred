@@ -49,8 +49,8 @@ for (const [name, css] of [['light', light], ['dark', dark]]) {
     assert.ok((levels[0] + 0.05) / (levels[1] + 0.05) >= 4.5)
   })
 
-  test(`${name} warning and success text meet normal-text contrast on plain and tinted surfaces`, () => {
-    for (const semantic of ['success', 'warning']) {
+  test(`${name} warning, success and danger text meet normal-text contrast on plain and tinted surfaces`, () => {
+    for (const semantic of ['success', 'warning', 'danger']) {
       for (const surface of ['bg', 'surface']) {
         // Includes the comparison badge tint layered over the best-result row.
         for (const tint of [0, 0.1, 0.12, 0.16, 0.2, 1 - (1 - 0.07) * (1 - 0.16)]) {
@@ -63,6 +63,24 @@ for (const [name, css] of [['light', light], ['dark', dark]]) {
     }
   })
 }
+
+test('log panel text is readable on the dark panel in every theme', () => {
+  for (const block of [light, theme.slice(theme.indexOf(":root[data-preset='retro'] {"))]) {
+    const console = token => luminance(block.match(new RegExp(`--color-console-${token}: #([a-f0-9]{6})`))[1].match(/../g).map(value => parseInt(value, 16) / 255))
+    for (const token of ['text', 'muted', 'accent', 'error', 'warning', 'success']) {
+      assert.ok((console(token) + 0.05) / (console('bg') + 0.05) >= 4.5, token)
+    }
+  }
+})
+
+test('pages position the shared button and switch but do not restyle them', () => {
+  const source = new URL('../src/', import.meta.url)
+  for (const file of fs.readdirSync(source, { recursive: true }).filter(name => name.endsWith('.css') && !name.endsWith('controls.css') && name !== 'index.css')) {
+    for (const [, selector, body] of fs.readFileSync(new URL(file, source), 'utf8').matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
+      if (/\.(button|switch)(?![\w-])/.test(selector)) assert.doesNotMatch(body, /(^|[;\s])(color|background|border|border-radius|font[\w-]*|padding):/, `${file}: ${selector.trim()}`)
+    }
+  }
+})
 
 test('accent buttons use the text colour made for the accent', () => {
   const source = new URL('../src/', import.meta.url)
