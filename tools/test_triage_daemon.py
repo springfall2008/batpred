@@ -582,9 +582,27 @@ class PermissionModelTests(unittest.TestCase):
                 "Bash(gh pr create*)",
                 "Bash(./run_pre_commit*)",
                 "Bash(./run_pre_commit)",
-            },
+            }
+            | set(triage_daemon._FRONTEND_BUILD_ALLOWED),
         )
         self.assertNotIn("Bash(git push*)", pr)
+
+    def test_only_the_flows_that_change_code_may_build_the_frontend(self):
+        """#6679: a Modern UI fix must ship its rebuilt bundle, so the PR and cleanup flows may run the
+        install, test, lint and build commands frontend/README.md names, and no other npm subcommand (npm install, publish,
+        exec, npx, the dev server). It narrows the subcommands only: these already run arbitrary code, as python3 does."""
+        allowed = ["npm ci", "npm test", "npm run lint", "npm run build", "npm ci --no-audit", "npm test -- tests/plan.test.mjs"]
+        never = ["npm install", "npm install left-pad", "npm publish", "npm exec foo", "npx foo", "npm run dev", "npm run builder", "npm cit", "npm testing"]
+        for name in ("ALLOWED_TOOLS_PR", "ALLOWED_TOOLS_CLEANUP"):
+            rules = [rule for rule in getattr(triage_daemon, name).split(",") if rule.startswith("Bash(")]
+            for command in allowed:
+                self.assertTrue(any(bash_rule_matches(rule, command) for rule in rules), f"{name}: {command}")
+            for command in never:
+                self.assertFalse(any(bash_rule_matches(rule, command) for rule in rules), f"{name}: {command}")
+        for name in ("ALLOWED_TOOLS", "ALLOWED_TOOLS_REVIEW", "ALLOWED_TOOLS_JOURNAL"):
+            rules = [rule for rule in getattr(triage_daemon, name).split(",") if rule.startswith("Bash(")]
+            for command in allowed + never:
+                self.assertFalse(any(bash_rule_matches(rule, command) for rule in rules), f"{name}: {command}")
 
     def test_pr_disallowed_tools_still_blocks_force_push_variants(self):
         """Even though the PR flow can push, force-push stays denied - defense in depth
@@ -981,6 +999,34 @@ class SyncRepoTests(unittest.TestCase):
         self.assertEqual(len(stash_calls), 1)
         self.assertIn("triage-daemon", stash_calls[0][stash_calls[0].index("-m") + 1])
         self.assertLess(calls.index(stash_calls[0]), calls.index(checkout_call))
+
+    def sync_from(self, before, after):
+        """Run sync_repo() with the clone's main at `before` and origin/main at `after`, and return the daemon's own lines."""
+        heads = iter([before, after])
+
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, next(heads) + "\n" if "rev-parse" in cmd else "", "")
+
+        with (
+            patch("triage_daemon.subprocess.run", side_effect=run),
+            patch.object(triage_daemon, "set_aside_leftovers"),
+            patch.object(triage_daemon, "install_push_guard"),
+            patch.object(triage_daemon, "raise_if_daemon_changed"),
+            patch.object(triage_daemon, "refresh_gitnexus_index"),
+            patch("builtins.print") as mock_print,
+        ):
+            triage_daemon.sync_repo()
+        return [call.args[0] for call in mock_print.call_args_list]
+
+    def test_says_when_the_clone_moves_to_a_newer_main(self):
+        """The log names the old and new commits, so it shows which code a flow ran on."""
+        lines = self.sync_from("a" * 40, "b" * 40)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("updated the clone to main bbbbbbbbb (was aaaaaaaaa)", lines[0])
+
+    def test_says_nothing_when_main_has_not_moved(self):
+        """A sync runs before every flow, so an unchanged main must not add a line each time."""
+        self.assertEqual(self.sync_from("a" * 40, "a" * 40), [])
 
 
 class SetAsideLeftoversTests(DaemonPathsTestCase):
@@ -5107,6 +5153,8 @@ def stub_main_cycle(case, **overrides):
         promote_quiet_pending_reviews=MagicMock(),
         should_flush_journal=MagicMock(return_value=False),
         check_for_update=MagicMock(),
+        daemon_version=MagicMock(return_value="abc1234"),
+        _WORKED_SINCE_IDLE=True,
     )
     mocks.update(overrides)
     patchers = [patch.object(triage_daemon, name, mock) for name, mock in mocks.items()]
@@ -5356,6 +5404,72 @@ class SelfUpdateHelperTests(DaemonPathsTestCase):
         self.assertEqual(code, triage_daemon.RESTART_EXIT_CODE)
         later.assert_not_called()
         check.assert_not_called()
+
+    def run_cycles(self, count, **overrides):
+        """Run main() for `count` stubbed poll cycles and return everything it printed."""
+        stub_main_cycle(self, **overrides)
+        with patch.object(triage_daemon.time, "sleep", side_effect=[None] * (count - 1) + [KeyboardInterrupt]), patch("builtins.print") as mock_print, self.assertRaises(KeyboardInterrupt):
+            triage_daemon.main()
+        return [call.args[0] for call in mock_print.call_args_list]
+
+    def test_start_names_the_version_running(self):
+        """After a restart the log shows which commit's daemon came up."""
+        self.assertIn("started, daemon version abc1234", self.run_cycles(1)[0])
+
+    def test_idle_is_said_once_not_every_poll(self):
+        """Quiet polls add nothing: one line when the bot goes idle, then silence."""
+        idle = [line for line in self.run_cycles(4) if " idle - " in line]
+        self.assertEqual(len(idle), 1)
+        self.assertIn("every 5 minutes", idle[0])
+
+    def test_idle_is_said_again_after_a_flow(self):
+        """A flow in the third cycle is followed by a new idle line, so the last line always says the bot is free."""
+        fetch = MagicMock(side_effect=[[], [], [{"number": 9, "title": "t"}], []])
+        lines = self.run_cycles(4, fetch_bot_review_prs=fetch, process_bot_review_pr=MagicMock(side_effect=lambda pr: triage_daemon.reset_scratch()))
+        self.assertEqual(len([line for line in lines if " idle - " in line]), 2)
+
+    def test_idle_is_said_again_after_a_flow_that_returns_early(self):
+        """A flow that prints its line and returns before reset_scratch() still gets an idle line after it."""
+        item = {"number": 9, "title": "t", "labels": [], "author": {"login": "r"}}
+        cases = {
+            "PR already open": ("fetch_bot_pr_issues", item, {"has_existing_pr": MagicMock(return_value=True), "mark_pr_opened": MagicMock()}),
+            "triage label backfilled": ("fetch_bot_review_issues", item, {"find_triage_comment": MagicMock(return_value="url"), "backfill_triaged_label": MagicMock(), "remove_review_label": MagicMock()}),
+            "review still pending": ("fetch_bot_cleanup_prs", {**item, "labels": [{"name": "BOT_REVIEW"}]}, {}),
+            "fork PR": ("fetch_bot_cleanup_prs", item, {"pr_head_is_fork": MagicMock(return_value=True), "mark_pr_cleanup_unsupported": MagicMock()}),
+        }
+        for name, (fetch, found, stubs) in cases.items():
+            with self.subTest(name), patch.object(triage_daemon, "reset_scratch", side_effect=AssertionError("not an early return")):
+                lines = self.run_cycles(4, **{fetch: MagicMock(side_effect=[[], [], [found], []])}, **stubs)
+                self.assertEqual(len([line for line in lines if " idle - " in line]), 2)
+                self.assertIn(" idle - ", lines[-1])
+
+    def test_idle_is_said_again_after_a_review_is_queued(self):
+        """Queueing a settled PR prints a line of its own, so the bot is noted as having worked."""
+        self._patch("_WORKED_SINCE_IDLE", False)
+        pr = {"number": 9, "headRefOid": "a", "labels": []}
+        state = {"review_pending": {"9": {"head": "a", "since": 0}}}
+        with patch.object(triage_daemon, "fetch_pending_review_prs", return_value=[pr]), patch("triage_daemon.subprocess.run"), patch("builtins.print"):
+            triage_daemon.promote_quiet_pending_reviews(state, now=triage_daemon.REVIEW_QUIET_SECONDS + 1)
+        self.assertTrue(triage_daemon._WORKED_SINCE_IDLE)
+
+    def test_idle_is_said_again_after_a_waiting_issue_is_woken(self):
+        """Queueing the follow-up prints a line of its own, so the bot is noted as having worked."""
+        self._patch("_WORKED_SINCE_IDLE", False)
+        item = {"number": 9, "title": "t", "labels": [], "author": {"login": "r"}}
+        with patch.object(triage_daemon, "reporter_replied_since_bot", return_value=True), patch("triage_daemon.subprocess.run"), patch("builtins.print"):
+            self.assertTrue(triage_daemon.wake_waiting_issue(item))
+        self.assertTrue(triage_daemon._WORKED_SINCE_IDLE)
+
+    def test_a_waiting_issue_with_no_reply_is_not_work(self):
+        """Issues waiting on their reporter are looked at every poll, so looking must not bring the idle line back."""
+        item = {"number": 9, "title": "t", "labels": [], "author": {"login": "r"}}
+        lines = self.run_cycles(4, fetch_waiting_for_user_issues=MagicMock(return_value=[item]), reporter_replied_since_bot=MagicMock(return_value=False))
+        self.assertEqual(len([line for line in lines if " idle - " in line]), 1)
+
+    def test_idle_is_said_again_after_a_journal_flush(self):
+        """The journal flush does not clear the scratch directory, so it has to be counted on its own."""
+        lines = self.run_cycles(3, should_flush_journal=MagicMock(side_effect=[False, True, False]), sync_repo=MagicMock(), prepare_journal_branch=MagicMock(), flush_journal=MagicMock())
+        self.assertEqual(len([line for line in lines if " idle - " in line]), 2)
 
 
 class RestartSafeOrderingTests(DaemonPathsTestCase):

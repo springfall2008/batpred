@@ -610,7 +610,25 @@ raw_tomorrow:
 ```
 
 The sensor itself must be available and have a `raw_today` attribute. A sensor with no `raw_today` data is reported in the Predbat log and its rates are not used.
+
 Template sensors that carry up to ~200 slots can [exceed Home Assistant's recorder attribute size limit (16 KB), in which case HA warns that the attributes are not stored](faq.md#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log). Predbat reads the live state, so you can exclude these sensors from the recorder.
+
+#### Forecast range (optional)
+
+A slot can also carry `low` and `high` keys next to its price, in the same unit as the price (so they are multiplied by 100 too when the price is).
+They are the provider's own low and high forecast for that slot, for example the range a supplier publishes around a price that is not yet final.
+Predbat shows this range on the [Rates chart](web-interface.md) and in the `results_range` attribute of `predbat.rates` / `predbat.rates_export`; it is not used for planning.
+Providers do not say how likely a price is to fall within their range, and Predbat cannot check, so treat it as the provider's own forecast rather than a percentile.
+Where Predbat replaces a slot's price (an Intelligent Octopus dispatch, a saving session or a rate override), that slot shows no range.
+
+```yaml
+raw_today:
+  - start: "2025-01-01T17:00:00+01:00"
+    end: "2025-01-01T17:30:00+01:00"
+    value: 0.31
+    low: 0.26
+    high: 0.47
+```
 
 ### Czech Republic example
 
@@ -713,7 +731,7 @@ Add the following entries to `apps.yaml` to define the pattern of rates over 24 
       rate: pence
 ```
 
-**start** and **end** are in the time format of "HH:MM:SS" e.g. "12:30:00" and should be aligned to 30 minute slots normally, i.e. end with ":30:00" or ":00:00".
+**start** and **end** are in the time format of "HH:MM:SS" e.g. "12:30:00", should be written in quotes, and should be aligned to 30 minute slots normally, i.e. end with ":30:00" or ":00:00".
 If you have set a different [plan interval duration](#plan-interval) for your energy provider, e.g. 15 minute intervals, then make sure the start and end times align with the interval periods.
 
 The start and end times for the different rates **must** cover the whole 24 hour period with no gaps!
@@ -774,7 +792,7 @@ continue to come from the Octopus integration, so you do not have to maintain th
       end: "22:00:00"
 ```
 
-Entries use the same start/end format as the rate bands above, and any number of off-peak blocks a
+Entries use the same start/end format as the rate bands above, including the quotes, and any number of off-peak blocks a
 day can be given - useful for an Economy 10 style meter with several off-peak periods. Every period
 not covered by an entry is charged at the day rate.
 
@@ -934,6 +952,8 @@ hours that neither Octopus nor Nord Pool has published yet - for example the sec
 ```
 
 Predbat fetches the next five days of the forecast and caches it for three hours. AgilePredict is a free community service, so please do not poll it more often.
+AgilePredict also gives a low and high price around each forecast price. Predbat shows that range on the [Rates chart](web-interface.md) for the minutes the forecast fills,
+and in the `results_range` attribute of `predbat.rates` / `predbat.rates_export`; it is not used for planning.
 The forecast is only applied to your Agile import/export rates, not to gas or to tariffs being compared.
 
 ## Axle VPP

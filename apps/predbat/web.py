@@ -38,6 +38,7 @@ import io
 from io import StringIO
 import hashlib
 import copy
+import yaml as pyyaml
 
 
 class LazyWebHelper:
@@ -77,6 +78,8 @@ from utils import (
     minute_data,
     prune_today,
     mask_secret_args,
+    MaskedArgs,
+    redact_log_line,
     mask_secret_yaml_text,
     read_predbat_log,
     classify_log_line,
@@ -102,11 +105,16 @@ from const import (
     BATTERY_RATE_GRID_TEMP_MAX,
     BATTERY_RATE_GRID_TEMP_MIN,
     BATTERY_RATE_GRID_UNKNOWN_TEMP,
+    EXPORT_STATUS_NONE,
+    EXPORT_STATUS_TARGET,
+    EXPORT_STATUS_FREEZE,
 )
 
 STARTUP_GRACE_MINUTES = 15  # /api/status: how long after a start Predbat may go without finishing a run before it counts as unhealthy
 CURVE_EVIDENCE_DAYS = 90  # Curves page: evidence segments up to this old are drawn on the grids
 CURVE_TEMPERATURE_MARGIN = 5  # Curves page: the grids are drawn this many degrees either side of the evidence
+RATES_CHART_IMPORT_COLOR = "#008FFB"  # Rates chart: the Import line and its forecast range (ApexCharts' first default colour)
+RATES_CHART_EXPORT_COLOR = "#00E396"  # Rates chart: the Export line and its forecast range (ApexCharts' second default colour)
 PLOTLY_GL3D_URL = "https://cdn.jsdelivr.net/npm/plotly.js-gl3d-dist-min@2.35.2/plotly-gl3d.min.js"  # loaded on the Curves page only
 PREDHEAT_CHARTS = ("PredHeat", "PredHeatCost", "PredHeatCalibration")  # Charts menu pages drawn from PredHeat's own entities, listed only while PredHeat is on
 from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
@@ -303,6 +311,24 @@ def _apps_schema_value(spec):
     if "max" in spec:
         schema["maximum"] = spec["max"]
     return schema
+
+
+def component_field_type(config_key):
+    """Return the input the component editors use for one apps.yaml setting, which is also how a save converts its value.
+
+    A setting that takes several types is edited as a list if it can be one, otherwise as the first type declared.
+    """
+    types = APPS_SCHEMA.get(config_key, {}).get("type", "").split("|")
+    for list_type in ("string_list", "integer_list"):
+        if list_type in types:
+            return list_type
+    if types[0] in ("boolean", "integer", "float"):
+        return types[0]
+    if types[0] in ("dict", "dict_list"):
+        return "dict"
+    # A setting that is also a Home Assistant entity, such as pv_scaling, is declared in CONFIG_ITEMS instead
+    item_type = next((item.get("type") for item in CONFIG_ITEMS if item.get("name") == config_key), None)
+    return {"switch": "boolean", "input_number": "float"}.get(item_type, "text")
 
 
 def build_apps_json_schema():
@@ -1035,8 +1061,11 @@ class WebInterface(ComponentBase):
         if error is not None:
             return error
 
+        # The shell's links are relative to Predbat's root, which is one or more levels above /plugin/<path>
+        root = "../" * (page["path"].count("/") - 1)
+        header = re.sub(r"""(["'])\./""", r"\1" + root, self.get_header(page["title"]))
         return web.Response(
-            text=self.get_header(page["title"]) + '<main class="plugin-page-content">' + fragment + "</main></body></html>",
+            text=header + '<main class="plugin-page-content">' + fragment + "</main></body></html>",
             content_type="text/html",
         )
 
@@ -1375,10 +1404,10 @@ class WebInterface(ComponentBase):
             if len(str(value)) > 128:
                 display_value = str(full_value)[:128] + " ... "
                 # Escape HTML entities for tooltip
-                text += '<tr><td>{}</td><td title="{}">{}</td></tr>'.format(key, full_value, display_value)
+                text += '<tr><td>{}</td><td title="{}">{}</td></tr>'.format(html_module.escape(str(key)), full_value, display_value)
             else:
                 # Also escape HTML entities for short values
-                text += "<tr><td>{}</td><td>{}</td></tr>".format(key, full_value)
+                text += "<tr><td>{}</td><td>{}</td></tr>".format(html_module.escape(str(key)), full_value)
         text += "</table>"
         return text
 
@@ -1521,7 +1550,7 @@ class WebInterface(ComponentBase):
             """.format(source=car_source, source_id=car_source.lower(), path=car_path)
             if car_charging:
                 # Calculate animation speed based on power flow - faster for higher power
-                car_speed = max(0.5, min(3.0, 2.0 - (abs(car_power) / 3000)))
+                car_speed = max(0.5, min(3.0, 2.0 - (max(0, car_power) / 3000)))
 
                 html += """
                 <!-- {source} to Car Arrow -->
@@ -1857,7 +1886,9 @@ class WebInterface(ComponentBase):
         return text
 
     def html_get_entity_text(self, entity):
-        text = ""
+        """
+        Return a table row showing an entity's name, state and attributes, escaped as the entity ID can come from the page address
+        """
         if entity in self.base.dashboard_values:
             state = self.base.dashboard_values.get(entity, {}).get("state", None)
             attributes = self.base.dashboard_values.get(entity, {}).get("attributes", {})
@@ -1868,13 +1899,16 @@ class WebInterface(ComponentBase):
             friendly_name = attributes.get("friendly_name", "")
             if state is None:
                 state = "None"
-            text += '<tr><td> {} </td><td> <a href="./entity?entity_id={}"> {} </a></td><td>{}</td><td>{} {}</td><td>{}</td></tr>\n'.format(icon, entity, friendly_name, entity, state, unit_of_measurement, self.get_attributes_html(entity))
+            attributes_html = self.get_attributes_html(entity)
         else:
             state = self.get_state_wrapper(entity_id=entity)
             unit_of_measurement = self.get_state_wrapper(entity_id=entity, attribute="unit_of_measurement")
             friendly_name = self.get_state_wrapper(entity_id=entity, attribute="friendly_name")
-            text += '<tr><td> {} </td><td> <a href="./entity?entity_id={}"> {} </a></td><td>{}</td><td>{} {}</td><td>{}</td></tr>\n'.format("", entity, friendly_name, entity, state, unit_of_measurement, self.get_attributes_html(entity, from_db=True))
-        return text
+            icon = ""
+            attributes_html = self.get_attributes_html(entity, from_db=True)
+        friendly_name, entity_text, state, unit_of_measurement = [html_module.escape(str(value)) for value in (friendly_name, entity, state, unit_of_measurement)]
+        entity_link = urllib.parse.quote(entity, safe="")
+        return '<tr><td> {} </td><td> <a href="./entity?entity_id={}"> {} </a></td><td>{}</td><td>{} {}</td><td>{}</td></tr>\n'.format(icon, entity_link, friendly_name, entity_text, state, unit_of_measurement, attributes_html)
 
     def get_entity_list_data(self):
         """
@@ -2197,8 +2231,8 @@ class WebInterface(ComponentBase):
 
         # Convert to array format for JavaScript
         selected_entities_data = [{"entity": entity_id, "attributes": attrs} for entity_id, attrs in entity_attr_groups.items()]
-        selected_entities_json = json.dumps(selected_entities_data)
-        entity_attributes_json = json.dumps(entity_attributes_map)
+        selected_entities_json = web_helper.json_for_script(selected_entities_data)
+        entity_attributes_json = web_helper.json_for_script(entity_attributes_map)
 
         # Add entity multi-select dropdown with checkboxes
         text += """<div style="margin-bottom: 20px;">
@@ -2241,8 +2275,8 @@ class WebInterface(ComponentBase):
 
         # Add hidden inputs for all selected entities with attributes
         for entity_id, attrs in entity_attr_groups.items():
-            attr_string = ",".join(attrs)
-            text += f'<input type="hidden" name="entity_id" value="{entity_id}" />'
+            attr_string = html_module.escape(",".join(attrs))
+            text += f'<input type="hidden" name="entity_id" value="{html_module.escape(entity_id)}" />'
             text += f'<input type="hidden" name="entity_attribute" value="{attr_string}" />'
 
         text += """
@@ -2341,7 +2375,7 @@ class WebInterface(ComponentBase):
                     unit = attributes.get("unit_of_measurement", "")
                     unit_display = f" ({unit})" if unit else ""
                     attr_display = f" - {attribute}" if attribute else ""
-                    text += f"<th>{friendly_name}{attr_display}{unit_display}</th>"
+                    text += "<th>{}</th>".format(html_module.escape(f"{friendly_name}{attr_display}{unit_display}"))
                 text += "</tr>\n"
 
                 # 30-minute rows with their 5-minute detail slots, laid out on the local clock
@@ -2365,7 +2399,7 @@ class WebInterface(ComponentBase):
                 for index, history_row in enumerate(history_rows):
                     if history_row_shown(history_rows, index):
                         csv_all_rows.append([history_row["time"].strftime(TIME_FORMAT)] + [str(value) for value, _ in history_row["cells"]])
-                csv_data_json = json.dumps({"headers": csv_col_headers, "rows": csv_all_rows})
+                csv_data_json = web_helper.json_for_script({"headers": csv_col_headers, "rows": csv_all_rows})
                 text += f"<script>var csvData = {csv_data_json};\n"
                 text += """function downloadEntityCSV() {
     var h = csvData.headers.map(function(v) { return '"' + String(v).replace(/"/g, '""') + '"'; });
@@ -2529,7 +2563,8 @@ class WebInterface(ComponentBase):
         html += web_helper.get_entity_control_css()
 
         html += f'<form method="post" action="./entity" style="display: flex; align-items: center; gap: 10px;">'
-        html += f'<input type="hidden" name="entity_id" value="{entity_id}">'
+        # The entity ID can come from the page address: any name in a writable domain gets a control, whether or not it exists
+        html += f'<input type="hidden" name="entity_id" value="{html_module.escape(entity_id)}">'
         html += f'<input type="hidden" name="days" value="{days}">'
 
         if control_type == "toggle":
@@ -2537,7 +2572,7 @@ class WebInterface(ComponentBase):
             toggle_class = "toggle-switch active" if is_active else "toggle-switch"
 
             html += f'<div style="display: flex; align-items: center; gap: 10px;">'
-            html += f'<button class="{toggle_class}" type="button" onclick="toggleEntitySwitch(this, \'{entity_id}\', {days})"></button>'
+            html += f'<button class="{toggle_class}" type="button" onclick="toggleEntitySwitch(this, \'{html_module.escape(web_helper.js_str(entity_id))}\', {days})"></button>'
             html += f"<span>Enable/Disable</span>"
             html += f"</div>"
 
@@ -2584,8 +2619,9 @@ class WebInterface(ComponentBase):
                     results[start] = sub
         return results
 
-    def get_entity_results(self, entity):
-        results = self.base.dashboard_values.get(entity, {}).get("attributes", {}).get("results", {})
+    def get_entity_results(self, entity, attribute="results"):
+        """The time series a published entity carries in attribute (results unless given), empty if none."""
+        results = self.base.dashboard_values.get(entity, {}).get("attributes", {}).get(attribute, {})
         return results
 
     def get_header(self, title, refresh=0, codemirror=False):
@@ -2756,7 +2792,9 @@ var options = {
         text += "        }\n"
         text += "        var units = [{}];\n".format(units_array)
         text += "        var unit = units[seriesIndex] !== undefined ? units[seriesIndex] : '{}';\n".format(yaxis_name)
-        text += "        var rounded = (Math.round((value + Number.EPSILON) * 100) / 100).toFixed(2);\n"
+        text += "        var round2 = function(v) { return (Math.round((v + Number.EPSILON) * 100) / 100).toFixed(2); };\n"
+        text += "        // A rangeArea point is [low, high]\n"
+        text += "        var rounded = Array.isArray(value) ? round2(value[0]) + ' - ' + round2(value[1]) : round2(value);\n"
         text += "        return unit ? rounded + ' ' + unit : rounded;\n"
         text += "      }\n"
         text += "    }\n"
@@ -2817,6 +2855,11 @@ var options = {
         text += "        var last = opts.w.globals.series[opts.seriesIndex].at(-1);\n"
         text += "        if (last === null || typeof last === 'undefined') {\n"
         text += "            return seriesName;\n"
+        text += "        }\n"
+        text += "        // globals.series holds only the high end of a rangeArea series\n"
+        text += "        var low = (opts.w.globals.seriesRangeStart || [])[opts.seriesIndex];\n"
+        text += "        if (Array.isArray(low) && low.length) {\n"
+        text += "            last = low.at(-1) + ' - ' + last;\n"
         text += "        }\n"
         text += "        return [last, ' ', unit, ' <br> ', seriesName]\n"
         text += "    }\n"
@@ -2949,9 +2992,7 @@ var options = {
         Shows horizontal bars with different states as colored segments
         """
 
-        # Escape a value for embedding inside a JS single-quoted string literal
-        def js_str(val):
-            return str(val).replace("\\", "\\\\").replace("'", "\\'")
+        js_str = web_helper.js_str
 
         # Build the initial template - use direct substitution, NOT .format(), to avoid
         # breakage when state values or entity names contain { or } characters
@@ -3917,13 +3958,13 @@ chart.render();
 
         # Embed initial data in script tags
         text += "<script>"
-        text += f"window.planData = {json.dumps(plan_json)};"
-        text += f"window.yesterdayData = {json.dumps(yesterday_json)};"
-        text += f"window.baselineData = {json.dumps(baseline_json)};"
-        text += f"window.overridesData = {json.dumps(overrides)};"
-        text += f"window.overridesHash = {json.dumps(overrides_hash)};"
-        text += f"window.historyDays = {json.dumps(self.history_day_names())};"
-        text += f"window.historyDayEvents = {json.dumps(self.history_day_events())};"
+        text += f"window.planData = {web_helper.json_for_script(plan_json)};"
+        text += f"window.yesterdayData = {web_helper.json_for_script(yesterday_json)};"
+        text += f"window.baselineData = {web_helper.json_for_script(baseline_json)};"
+        text += f"window.overridesData = {web_helper.json_for_script(overrides)};"
+        text += f"window.overridesHash = {web_helper.json_for_script(overrides_hash)};"
+        text += f"window.historyDays = {web_helper.json_for_script(self.history_day_names())};"
+        text += f"window.historyDayEvents = {web_helper.json_for_script(self.history_day_events())};"
         text += "</script>"
 
         # Include renderer JavaScript (which declares newestDataTimestamp variable)
@@ -4189,10 +4230,11 @@ chart.render();
         elif isinstance(value, str):
             details = self.apps_string_details(arg, value)
             resolved = details.get("resolved", value)
-            if not isinstance(resolved, str):
-                text = self.render_type(arg, resolved, parent_path, row_counter)
-            elif "state" in details:
-                text = '<a href="./entity?entity_id={}">{}</a> = {}{}'.format(urllib.parse.quote(details["entity_id"], safe=""), html_module.escape(resolved), html_module.escape(details["state"]), html_module.escape(details["unit"]))
+            if "state" in details:
+                name = html_module.escape(resolved)
+                if "hidden" not in details:
+                    name = '<a href="./entity?entity_id={}">{}</a>'.format(urllib.parse.quote(details["entity_id"], safe=""), name)
+                text = "{} = {}{}".format(name, html_module.escape(details["state"]), html_module.escape(details["unit"]))
             elif "missing" in details:
                 text = '<span style="background-color:#FFAAAA"> {}{} </span>'.format(html_module.escape(resolved), " = ?" if "entity_id" in details else "")
             else:
@@ -4388,13 +4430,18 @@ chart.render();
         """Serve the built React entry point for a modern UI page."""
         return await self.html_modern_ui_asset(request, "predbat_ui.html")
 
+    def modern_ui_file(self, filename):
+        """Return the path of one of the modern interface's files, or None if it isn't there or is a link, which is never served."""
+        asset_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
+        return None if os.path.islink(asset_path) or not os.path.isfile(asset_path) else asset_path
+
     async def html_modern_ui_asset(self, request, filename=None):
         """Serve only flat, prefixed UI assets from the installation directory."""
         filename = filename if filename is not None else request.match_info.get("filename", "")
         if not UI_ASSET_FILENAME_PATTERN.fullmatch(filename):
             raise web.HTTPNotFound()
-        asset_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
-        if os.path.islink(asset_path) or not os.path.isfile(asset_path):
+        asset_path = self.modern_ui_file(filename)
+        if asset_path is None:
             if filename == "predbat_ui.html":
                 return web.Response(status=503, text="Modern web interface files are unavailable")
             raise web.HTTPNotFound()
@@ -4680,6 +4727,9 @@ chart.render();
             "import": rates_with_current_value(self.prefix + ".rates"),
             "export": rates_with_current_value(self.prefix + ".rates_export"),
             "gas": self.get_entity_results(self.prefix + ".rates_gas"),
+            # time -> [low, high] where the rate source gave a range with its prices (empty when none did)
+            "import_range": self.get_entity_results(self.prefix + ".rates", "results_range"),
+            "export_range": self.get_entity_results(self.prefix + ".rates_export", "results_range"),
             "actual_hourly": prune_today(hourly_history, self.now_utc, self.midnight_utc, prune=False, prune_future=False),
             "actual_today": prune_today(today_history, self.now_utc, self.midnight_utc, prune=False, prune_future=False),
         }
@@ -5174,12 +5224,18 @@ chart.render();
             rates_data = self.get_rates_chart_data()
             rates_series = rates_data["series"]
             series_data = [
-                {"name": "Import", "data": rates_series["import"], "opacity": "1.0", "stroke_width": "3", "stroke_curve": "stepline"},
-                {"name": "Export", "data": rates_series["export"], "opacity": "0.2", "stroke_width": "2", "stroke_curve": "stepline", "chart_type": "area"},
+                {"name": "Import", "data": rates_series["import"], "opacity": "1.0", "stroke_width": "3", "stroke_curve": "stepline", "color": RATES_CHART_IMPORT_COLOR},
+                {"name": "Export", "data": rates_series["export"], "opacity": "0.2", "stroke_width": "2", "stroke_curve": "stepline", "chart_type": "area", "color": RATES_CHART_EXPORT_COLOR},
                 {"name": "Gas", "data": rates_series["gas"], "opacity": "0.2", "stroke_width": "2", "stroke_curve": "stepline", "chart_type": "area"},
                 {"name": "Hourly {}/kWh".format(self.currency_symbols[1]), "data": rates_series["actual_hourly"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "stepline"},
                 {"name": "Today {}/kWh".format(self.currency_symbols[1]), "data": rates_series["actual_today"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "stepline"},
             ]
+            # The low/high range a rate source forecast around its prices, shaded behind the rate it belongs to, in
+            # its line's colour. The lines set theirs explicitly: render_chart skips an empty series, so palette
+            # positions would shift when there are no import rates
+            for name, key, color in (("Import forecast range", "import_range", RATES_CHART_IMPORT_COLOR), ("Export forecast range", "export_range", RATES_CHART_EXPORT_COLOR)):
+                if rates_series[key]:
+                    series_data.append({"name": name, "data": rates_series[key], "opacity": "0.15", "stroke_width": "0", "stroke_curve": "stepline", "chart_type": "rangeArea", "color": color})
             text += self.render_chart(series_data, self.currency_symbols[1], "Energy Rates", now_str)
         elif chart == "InDay":
             inday_series = self.get_inday_chart_data()["series"]
@@ -5723,7 +5779,7 @@ chart.render();
             }
             text += "<h3>{} rate grid</h3>\n".format(title)
             text += "<div id='curve_grid_{}' style='width:100%;height:560px;'></div>\n".format(kind)
-            text += "<script>\nvar curve_grid_{}_data = {};\n".format(kind, json.dumps(data))
+            text += "<script>\nvar curve_grid_{}_data = {};\n".format(kind, web_helper.json_for_script(data))
             text += """(function() {{
   var d = curve_grid_{kind}_data;
   var fg = getComputedStyle(document.body).color || '#888';
@@ -5785,7 +5841,7 @@ chart.render();
         text += '<script src="{}"></script>\n'.format(PLOTLY_GL3D_URL)
         text += "<h3>Half-hour slots</h3>\n<div id='pv_calibration_slots' style='width:100%;height:420px;'></div>\n"
         text += "<h3>Days</h3>\n<div id='pv_calibration_days' style='width:100%;height:320px;'></div>\n"
-        text += "<script>\nvar pv_calibration_slot_data = {};\nvar pv_calibration_day_data = {};\n".format(json.dumps(data["slots"]), json.dumps(data["days"]))
+        text += "<script>\nvar pv_calibration_slot_data = {};\nvar pv_calibration_day_data = {};\n".format(web_helper.json_for_script(data["slots"]), web_helper.json_for_script(data["days"]))
         text += """(function() {
   var s = pv_calibration_slot_data, d = pv_calibration_day_data;
   if (typeof Plotly === 'undefined') { document.getElementById('pv_calibration_slots').innerText = 'The chart library could not be loaded.'; return; }
@@ -5868,8 +5924,7 @@ chart.render();
         unmasked /debug_apps download already exposes the same values behind the same access.
 
         The value is returned as stored, not passed through resolve_value_raw(): a credential is
-        literal text, and one holding a brace ("abc{def", "{0}") makes str.format() in
-        resolve_arg() raise ValueError/IndexError, which would surface as a 500 here.
+        literal text, and one holding a brace is not a template to fill in.
         """
         path = request.query.get("path", "")
         if not path:
@@ -5882,6 +5937,28 @@ chart.render();
         if not self.is_editable_value(value) or isinstance(value, list):
             return web.json_response({"success": False, "message": f"{path} is not a single value that can be edited here - edit apps.yaml directly"})
         return web.json_response({"success": True, "value": str(value)})
+
+    def resolve_template(self, value):
+        """
+        Fill in a {template} for display. Returns the text, and the same with any credential masked:
+        the template itself where that can't be filled in. Both are None when the text can't be.
+        """
+        # Filled in twice, as resolve_arg() does. It isn't used here as it also follows +[name], which can name a credential
+        text = masked = value
+        masked_args = MaskedArgs(self.base.args)
+        try:
+            for _repeat in range(2):
+                text = text.format_map(self.base.args) if "{" in text else text
+        except (ValueError, LookupError, AttributeError, TypeError):
+            # Free text can hold a brace that is not a template
+            return None, None
+        try:
+            for _repeat in range(2):
+                masked = masked.format_map(masked_args) if "{" in masked else masked
+        except (ValueError, LookupError, AttributeError, TypeError):
+            # The mask is not the same shape as the credential, such as a list the template takes an item of
+            masked = value
+        return text, masked
 
     async def html_apps_display(self, request):
         """
@@ -5898,29 +5975,17 @@ chart.render();
             return web.json_response({"success": False, "message": "No path given"})
         return web.json_response({"success": True, "html": self.render_type(names[-1], value)})
 
-    def resolve_template(self, arg, value):
-        """
-        Fill in the {template} in an apps.yaml string for the Apps pages, with any credential it names masked.
-
-        Returns the text, or None when it cannot be filled in, and whether a credential was masked in it.
-        """
-        masked_args = mask_secret_args(self.args)
-        try:
-            text = self.base.resolve_arg(arg, value, indirect=False, quiet=True)
-            masked = self.base.resolve_arg(arg, value, indirect=False, quiet=True, extra_args=masked_args)
-        except (ValueError, LookupError, AttributeError, TypeError):
-            # Free text can hold a brace that is not a template
-            return None, False
-        return masked, masked != text
-
     def resolve_value_raw(self, arg, value):
         """
         Return the value the classic Apps page's editor starts from: a {template} filled in, or as
         written when it names a credential, so that saving an edit cannot write the mask to apps.yaml.
         """
         if isinstance(value, str) and "{" in value:
-            text, masked = self.resolve_template(arg, value)
-            return value if text is None or masked else text
+            text, masked = self.resolve_template(value)
+            # Saving an edit of the masked text would lose the credential, so that template is kept as it is
+            if text is not None and text == masked:
+                value = text
+            return value
         elif isinstance(value, list):
             return [self.resolve_value_raw(arg, item) for item in value]
         elif isinstance(value, dict):
@@ -6009,7 +6074,7 @@ chart.render();
         for arg in args:
             value = args[arg]
             raw_value = self.resolve_value_raw(arg, value)
-            arg_errors = self.base.arg_errors.get(arg, "")
+            arg_errors = html_module.escape(str(self.base.arg_errors.get(arg, "")), quote=True)
             # The filter box and the editor both read the row back through data-arg-name, so an
             # apps.yaml key holding a quote must not be able to truncate the attribute
             arg_attr = html_module.escape(str(arg), quote=True)
@@ -6087,11 +6152,24 @@ chart.render();
                 if not isinstance(current, list) or index >= len(current):
                     raise KeyError(f"Index '{index}' out of range in path '{path}'")
                 current = current[index]
-            elif key in current:
-                current = current[key]
             else:
-                raise KeyError(f"Key '{key}' not found in path '{path}'")
+                current = current[self._yaml_dict_key(current, key, path)]
         return current
+
+    def _yaml_dict_key(self, container, key, path):
+        """
+        Return the key a path segment names, raising KeyError if there is none. YAML reads a key
+        such as 97 or -10 as a number, while a path is text
+        """
+        if key in container:
+            return key
+        try:
+            number = int(key)
+        except ValueError:
+            number = None
+        if number is None or not isinstance(container, dict) or number not in container:
+            raise KeyError(f"Key '{key}' not found in path '{path}'")
+        return number
 
     def _yaml_path_sort_key(self, path):
         """
@@ -6130,8 +6208,8 @@ chart.render();
             if not isinstance(current, list) or index >= len(current):
                 raise KeyError(f"Index '{index}' out of range in path '{path}'")
             del current[index]
-        elif isinstance(current, dict) and key in current:
-            del current[key]
+        elif isinstance(current, dict):
+            del current[self._yaml_dict_key(current, key, path)]
         else:
             raise KeyError(f"Final key '{key}' not found in path '{path}'")
 
@@ -6171,18 +6249,8 @@ chart.render();
             if not isinstance(current, list) or index >= len(current):
                 raise KeyError(f"Index '{index}' out of range in path '{path}'")
             current[index] = value
-        elif key in current:
-            current[key] = value
         else:
-            # If final key is numerical try it as an integer
-            if key.isdigit():
-                key = int(key)
-                if key not in current:
-                    raise KeyError(f"Final key '{key}' not found in path '{path}'")
-                else:
-                    current[key] = value
-            else:
-                raise KeyError(f"Final key '{key}' not found in path '{path}'")
+            current[self._yaml_dict_key(current, key, path)] = value
 
     def _validate_compare_list(self, compare_list):
         """
@@ -6194,6 +6262,38 @@ chart.render();
         _, problems = check_compare_list(compare_list)
         if problems:
             raise ValueError("; ".join(problems))
+
+    @staticmethod
+    def _setting_value_kind(arg):
+        """
+        Return "number" when a setting's plain values are read as numbers, "text" when only as text,
+        and None when either could be meant
+        """
+        spec = APPS_SCHEMA.get(arg, {})
+        types = set(spec.get("type", "").split("|"))
+        if types <= {"string", "string_list"} and "type" in spec:
+            return "text"
+        if types & {"string", "string_list"}:
+            return None
+        if types & {"integer", "integer_list", "float", "float_list", "int_float_dict"}:
+            return "number"
+        if types & {"sensor", "sensor_list"} and set((spec.get("sensor_type") or "").split("|")) & {"integer", "float"}:
+            return "number"
+        return None
+
+    @staticmethod
+    def _yaml_text(text):
+        """
+        Quote text that apps.yaml would be read back from as something else, such as yes or 12:30:
+        ruamel writes those bare, as they are text in YAML 1.2 but not in the YAML 1.1 Predbat reads
+        """
+        from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+
+        try:
+            loaded = pyyaml.safe_load(text)
+        except (pyyaml.YAMLError, ValueError):  # ValueError: a date that does not exist, such as 2026-02-30
+            return text
+        return text if isinstance(loaded, (str, dict, list)) else DoubleQuotedScalarString(text)
 
     async def html_apps_post(self, request):
         """
@@ -6273,6 +6373,14 @@ chart.render();
                     updated_args.append(f"added {path_or_arg}")
                     continue
 
+                # The browser takes the type from the old value, which is wrong when a rejected value is
+                # corrected: a number typed over a wrong entity name must not be saved as text
+                kind = self._setting_value_kind(self._split_yaml_path(path_or_arg)[0])
+                if change_type in ("string", "entity") and kind == "number" and re.fullmatch(r"-?([0-9]+\.?[0-9]*|\.[0-9]+)", new_value.strip()):
+                    change_type = "numerical"
+                elif change_type == "numerical" and kind == "text":
+                    change_type = "string"
+
                 # Convert the new value to appropriate type
                 try:
                     if change_type == "boolean":
@@ -6301,10 +6409,11 @@ chart.render();
                     return web.json_response({"success": False, "message": f"Refusing to overwrite the credential {path_or_arg} with the redaction placeholder '{SECRET_MASK}' - edit it in apps.yaml or secrets.yaml directly"})
 
                 # Update the value in the YAML data
+                yaml_value = self._yaml_text(converted_value) if isinstance(converted_value, str) else converted_value
                 if is_nested:
                     # Handle nested paths like "battery_charge_low.normal"
                     try:
-                        self._update_nested_yaml_value(data[ROOT_YAML_KEY], path_or_arg, converted_value)
+                        self._update_nested_yaml_value(data[ROOT_YAML_KEY], path_or_arg, yaml_value)
                         self._update_nested_yaml_value(live_args, path_or_arg, converted_value)
                         updated_args.append(f"{path_or_arg}={converted_value}")
                     except (KeyError, TypeError) as e:
@@ -6312,7 +6421,7 @@ chart.render();
                 else:
                     # Handle top-level arguments
                     if path_or_arg in data[ROOT_YAML_KEY]:
-                        data[ROOT_YAML_KEY][path_or_arg] = converted_value
+                        data[ROOT_YAML_KEY][path_or_arg] = yaml_value
                         live_args[path_or_arg] = converted_value
                         updated_args.append(f"{path_or_arg}={converted_value}")
                     else:
@@ -6346,6 +6455,9 @@ chart.render();
                 # self.base.args) never reflects a partially applied batch
                 self.args.clear()
                 self.args.update(live_args)
+                # What was wrong with these settings is checked again on the restart, so don't show it beside the new value
+                changed = {self._split_yaml_path(change.get("path") or key)[0] for key, change in changes.items()}
+                self.base.arg_errors = {arg: message for arg, message in self.base.arg_errors.items() if arg not in changed}
                 # A credential value or the redact_strings/redact_strings_labelled denylists
                 # themselves can change in this batch, so log()'s cached redaction pattern
                 # (log_secrets.py, held on self.base - the PredBat instance, not this web component)
@@ -6434,7 +6546,7 @@ chart.render();
                 unit = self.base.convert_currency_unit(item.get("unit", ""))
                 icon = self.icon2html(item.get("icon", ""))
 
-                if itemtype in ["input_number", "number"] and item.get("step", 1) == 1:
+                if itemtype in ["input_number", "number"] and item.get("step", 1) == 1 and isinstance(value, float) and value.is_integer():
                     value = int(value)
 
                 text += '<tr><td>{}</td><td><a href="./entity?entity_id={}">{}</a></td><td>{}</td><td>{}</td>'.format(icon, entity, friendly, entity, itemtype)
@@ -6518,12 +6630,15 @@ chart.render();
         # Same entries, with the same string ids, as the comparison itself ran on (#5472)
         compare_list, problems = check_compare_list(self.get_arg("compare_list", []))
         tariffs = []
+        failed_run = False
         for configured in compare_list:
             tariff_id = configured["id"]
             result = self.base.comparison.get_comparison(tariff_id) if self.base.comparison else {}
             metric_history = {}
             cost_at_1am = {}
             entity_id = result.get("entity_id")
+            # Published without figures: the comparison ran, but this tariff failed
+            failed_run = failed_run or bool(entity_id and "metric" not in result)
             if entity_id:
                 entity_history = self.get_history_wrapper(entity_id, 28, required=False)
                 metric_history = history_attribute(entity_history, state_key="metric", attributes=True, daily=True, pounds=True)
@@ -6543,9 +6658,9 @@ chart.render();
                     "id": tariff_id,
                     "name": configured["name"],
                     "date": date,
-                    "true_cost": dp2(result.get("metric", 0) / 100) if result else None,
-                    "cost": dp2(result.get("cost", 0) / 100) if result else None,
-                    "cost10": dp2(result.get("cost10", 0) / 100) if result else None,
+                    "true_cost": dp2(result["metric"] / 100) if "metric" in result else None,
+                    "cost": dp2(result["cost"] / 100) if "cost" in result else None,
+                    "cost10": dp2(result["cost10"] / 100) if "cost10" in result else None,
                     "average7": dp2(average / 100) if average is not None else None,
                     "average_days": average_days,
                     "export_kwh": result.get("export_kwh"),
@@ -6564,7 +6679,8 @@ chart.render();
         return {
             "active": self.get_arg("compare_active", False),
             "configured": bool(tariffs),
-            "ready": any(tariff["date"] for tariff in tariffs),
+            # A failed tariff has no date, but it and its history are still shown when every tariff failed
+            "ready": failed_run or any(tariff["date"] for tariff in tariffs),
             "generated_at": self.now_utc.strftime(TIME_FORMAT),
             "currency_symbol": self.currency_symbols[0],
             "currency_code": self.currency_code,
@@ -6865,21 +6981,22 @@ chart.render();
         state of the entity it names. Both the classic and the modern Apps page show this.
         """
         details = {}
+        masked = value
         if "{" in value:
-            value, masked = self.resolve_template(arg, value)
+            value, masked = self.resolve_template(value)
             if value is None:
                 return {"missing": True}
-            details["resolved"] = value
-            # A masked text no longer names the entity it stands for
-            if masked or not isinstance(value, str):
-                return details
+            details["resolved"] = masked
         # Only a setting that can be a sensor names an entity: gateway_mqtt_host = "mqtt.predbat.com" does not
         types = APPS_SCHEMA.get(arg, {}).get("type", "")
         if arg == "service" or not re.match(r"^[a-zA-Z_]+\.\S+", value) or (types and not any(item.startswith("sensor") for item in types.split("|"))):
             return details
         entity_id, _, attribute = value.partition("$")
         state = self.get_state_wrapper(entity_id=entity_id, attribute=attribute or None, default=None)
-        details["entity_id"] = entity_id
+        details["entity_id"] = masked.partition("$")[0]
+        if masked != value:
+            # The name holds a credential, so it is masked and there is nothing to link to
+            details["hidden"] = True
         if state is None:
             details["missing"] = True
         else:
@@ -6900,14 +7017,14 @@ chart.render();
             return {"path": path, "type": "boolean", "value": value}
         if isinstance(value, (int, float)) and math.isfinite(value):
             return {"path": path, "type": "number", "value": value}
+        if value is None and path.endswith("]"):
+            # A blank list item, or a re: pattern that matched nothing, can be filled in without losing its place
+            return {"path": path, "type": "string", "value": ""}
         if not isinstance(value, str):
             return {"path": path, "type": "other", "value": str(value)}
         if value == SECRET_MASK and is_secret_key(arg):
             return {"path": path, "type": "string", "value": value, "secret": True}
-        details = self.apps_string_details(arg, value)
-        if "resolved" in details:
-            details["resolved"] = str(details["resolved"])
-        return dict(details, path=path, type="string", value=value)
+        return dict(self.apps_string_details(arg, value), path=path, type="string", value=value)
 
     async def html_api_apps(self, request):
         """Return the live apps.yaml settings, credentials masked, for the modern Apps page."""
@@ -6915,7 +7032,7 @@ chart.render();
             {
                 "settings": [dict(self.apps_node(arg, value, str(arg)), key=str(arg)) for arg, value in mask_secret_args(self.args).items()],
                 "unmatched": [dict(self.apps_node(arg, value, str(arg)), key=str(arg)) for arg, value in mask_secret_args(self.base.unmatched_args).items()],
-                "errors": {str(arg): str(message) for arg, message in self.base.arg_errors.items()},
+                "errors": {str(arg): str(message) for arg, message in dict(self.base.arg_errors).items()},
                 "plain_text_secrets": sorted(str(arg) for arg in self.base.arg_warnings),
             }
         )
@@ -6988,20 +7105,24 @@ chart.render();
 
     async def html_default(self, request):
         """
-        Redirect to the default page
+        Open the modern interface, or the classic one if this browser chose it from the modern menu.
+
+        The page chooses, not the server, as the choice is kept in the browser. An installation without
+        the modern interface's files always opens the classic one.
         """
         destination = json.dumps(self.default_page).replace("<", "\\u003c")
+        modern_available = json.dumps(self.modern_ui_file("predbat_ui.html") is not None)
         text = """<!doctype html><html><head><title>Predbat</title></head><body>
 <script>
 const key = 'predbat-interface:' + location.pathname;
-let modern = false;
+let classic = new URLSearchParams(location.search).get('ui') === 'classic';
 try {
-    if (new URLSearchParams(location.search).get('ui') === 'classic') localStorage.removeItem(key);
-    modern = localStorage.getItem(key) === 'modern';
+    if (classic) localStorage.setItem(key, 'classic');
+    classic = localStorage.getItem(key) === 'classic';
 } catch {}
-location.replace(modern ? './ui/' : DESTINATION);
+location.replace(MODERN_AVAILABLE && !classic ? './ui/' : DESTINATION);
 </script>
-<a href="./dash">Open Predbat</a></body></html>""".replace("DESTINATION", destination)
+<a href="./dash">Open Predbat</a></body></html>""".replace("MODERN_AVAILABLE", modern_available).replace("DESTINATION", destination)
         return web.Response(text=text, content_type="text/html", headers={"Cache-Control": "no-store"})
 
     def get_grid_power_icon(self):
@@ -7095,7 +7216,20 @@ location.replace(modern ? './ui/' : DESTINATION);
         text += str(dp2(percent)) + "%"
 
         if is_exporting:
-            text += '<span class="mdi mdi-transmission-tower-export"></span>'
+            # Colour the export icon by which kind of export is running - both look identical otherwise, so
+            # freeze export (PV surplus only) reads as if stored capacity were being sold (#5125). An
+            # unrecognised/absent mode keeps the original uncoloured icon.
+            export_status = self.get_state_wrapper("binary_sensor." + self.prefix + "_exporting", attribute="export_status", default=EXPORT_STATUS_NONE)
+            if export_status == EXPORT_STATUS_TARGET:
+                export_class = " export-active"
+                export_title = "Active export - discharging stored battery capacity to the grid"
+            elif export_status == EXPORT_STATUS_FREEZE:
+                export_class = " export-freeze"
+                export_title = "Freeze export - exporting solar surplus only, stored battery capacity is held"
+            else:
+                export_class = ""
+                export_title = "Exporting"
+            text += '<span class="mdi mdi-transmission-tower-export{}" title="{}"></span>'.format(export_class, export_title)
         return text
 
     async def html_api_login(self, request):
@@ -7554,7 +7688,8 @@ location.replace(modern ? './ui/' : DESTINATION);
                 elif value is None or value == "":
                     value = "Not set"
                 else:
-                    value = str(value)
+                    # A setting can refer to a credential by name
+                    value = redact_log_line(str(value), self.base._log_secret_pattern())
                 settings.append({"name": config_key, "required": bool(arg_info.get("required")), "value": value})
 
             result.append(
@@ -7972,12 +8107,15 @@ location.replace(modern ? './ui/' : DESTINATION);
                         display_value = "Not set"
                     elif current_value == "":
                         display_value = "Empty"
+                    else:
+                        # A setting can refer to a credential by name
+                        display_value = redact_log_line(str(current_value), self.base._log_secret_pattern())
 
                     required_text = "Yes" if required else "No"
                     text += f'<tr class="{"required-arg" if required else "optional-arg"}">\n'
                     text += f"<td>{config_key}</td>\n"
                     text += f"<td>{required_text}</td>\n"
-                    text += f"<td>{display_value}</td>\n"
+                    text += f"<td>{html_module.escape(display_value)}</td>\n"
                     text += f"</tr>\n"
 
                 text += f"</table>\n"
@@ -8183,47 +8321,21 @@ document.addEventListener('DOMContentLoaded', function() {
                 # Get current value from self.args
                 current_value = self.args.get(config_key, None)
 
-                # Determine type from APPS_SCHEMA
-                field_type = "text"
-                if config_key in APPS_SCHEMA:
-                    schema_entry = APPS_SCHEMA[config_key]
-                    if isinstance(schema_entry, dict):
-                        schema_type_str = schema_entry.get("type", "text")
-                        if "boolean" in schema_type_str:
-                            field_type = "boolean"
-                        elif "integer" in schema_type_str or "int" in schema_type_str:
-                            field_type = "integer"
-                        elif "float" in schema_type_str:
-                            field_type = "float"
-                        elif "string_list" in schema_type_str:
-                            field_type = "string_list"
-                        elif "dict_list" in schema_type_str or "dict" == schema_type_str:
-                            field_type = "dict"
-                        else:
-                            field_type = "text"
-                else:
-                    # Infer from default value
-                    if isinstance(default, bool):
-                        field_type = "boolean"
-                    elif isinstance(default, int):
-                        field_type = "integer"
-                    elif isinstance(default, float):
-                        field_type = "float"
-                    elif isinstance(default, list):
-                        field_type = "string_list"
-                    elif isinstance(default, dict):
-                        field_type = "dict"
+                field_type = component_field_type(config_key)
 
                 # Check if in required_or list
                 is_required_or = config_key in required_or or arg_name in required_or
 
                 # A credential's registry default can itself be a credential (ha_key defaults to the
-                # add-on's SUPERVISOR_TOKEN), and both editors print the default, so withhold it
+                # add-on's SUPERVISOR_TOKEN), and both editors print the default, so withhold it.
+                # A dictionary (alerts) has no readable form in one line, so it is not sent either.
                 secret = bool(arg_info.get("secret"))
-                if secret:
+                if secret or isinstance(default, dict):
                     default = None
 
-                result_args.append({"config_key": config_key, "required": required, "required_or": is_required_or, "secret": secret, "current_value": current_value, "default": default, "type": field_type})
+                result_args.append(
+                    {"config_key": config_key, "required": required, "required_or": is_required_or, "secret": secret, "current_value": current_value, "default": default, "type": field_type, "options": APPS_SCHEMA.get(config_key, {}).get("allowed")}
+                )
 
             return web.json_response({"success": True, "component_name": component_name, "display_name": display_name, "args": result_args})
 
@@ -8268,22 +8380,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
             # Process changes
             for config_key, new_value in changes.items():
-                # Look up type in APPS_SCHEMA
-                field_type = "text"
-                if config_key in APPS_SCHEMA:
-                    schema_entry = APPS_SCHEMA[config_key]
-                    if isinstance(schema_entry, dict):
-                        schema_type_str = schema_entry.get("type", "text")
-                        if "boolean" in schema_type_str:
-                            field_type = "boolean"
-                        elif "integer" in schema_type_str or "int" in schema_type_str:
-                            field_type = "integer"
-                        elif "float" in schema_type_str:
-                            field_type = "float"
-                        elif "string_list" in schema_type_str:
-                            field_type = "string_list"
-                        elif "dict_list" in schema_type_str or "dict" == schema_type_str:
-                            field_type = "dict"
+                field_type = component_field_type(config_key)
 
                 # Convert value based on type
                 try:
@@ -8299,6 +8396,10 @@ document.addEventListener('DOMContentLoaded', function() {
                     elif field_type == "string_list":
                         # Already should be a list from JSON
                         converted_value = new_value if isinstance(new_value, list) else [new_value]
+                    elif field_type == "integer_list":
+                        # The classic editor sends its one text box: "1, 2, 7"
+                        items = new_value if isinstance(new_value, list) else str(new_value).split(",")
+                        converted_value = [int(item) for item in items]
                     elif field_type == "dict":
                         # Parse JSON/YAML string from frontend
                         if isinstance(new_value, dict):
@@ -8314,6 +8415,10 @@ document.addEventListener('DOMContentLoaded', function() {
                                 yaml_parser = YAML()
                                 stream = StringIO(str(new_value))
                                 converted_value = yaml_parser.load(stream)
+                        # Some, such as dummy_inverter, also take true for the defaults
+                        takes_boolean = "boolean" in APPS_SCHEMA[config_key]["type"].split("|")
+                        if not isinstance(converted_value, (dict, list)) and not (takes_boolean and isinstance(converted_value, bool)):
+                            raise ValueError("expected a dictionary or a list" + (", or true or false" if takes_boolean else ""))
                     else:
                         # String type - always quote strings for safety
                         from ruamel.yaml.scalarstring import DoubleQuotedScalarString
@@ -8322,11 +8427,8 @@ document.addEventListener('DOMContentLoaded', function() {
 
                     data[ROOT_YAML_KEY][config_key] = converted_value
 
-                    # Mask password values in log
-                    log_value = converted_value
-                    if any(sensitive in config_key.lower() for sensitive in ["password", "key", "secret", "token"]):
-                        log_value = "***"
-                    self.log(f"Setting {config_key} = {log_value}")
+                    # The log's own redaction only knows the values already in use, not this new one
+                    self.log(f"Setting {config_key} = {mask_secret_args({config_key: converted_value})[config_key]}")
 
                 except ValueError as e:
                     return web.json_response({"success": False, "message": f"Invalid {field_type} value for {config_key}: {str(e)}"}, status=400)
@@ -8716,9 +8818,7 @@ document.addEventListener('DOMContentLoaded', function() {
             text += "</body></html>\n"
             return web.Response(text=text, content_type="text/html")
 
-        import json as _json
-
-        data_json = _json.dumps(metrics().to_dict())
+        data_json = web_helper.json_for_script(metrics().to_dict())
 
         text = self.get_header("Predbat Metrics", refresh=0)
         text += "<body>\n"

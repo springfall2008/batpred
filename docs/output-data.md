@@ -477,6 +477,13 @@ It stays on for the whole slot, whether the battery is being charged (from solar
 To tell whether the battery is actually being charged right now, test the `run_state` attribute of `predbat.status` instead (see above), e.g. `(state_attr('predbat.status', 'run_state') or '').startswith('Charging')`
 - binary_sensor.predbat_exporting - Set to 'on' when Predbat is executing an export, including Freeze Export.
 It is 'off' in read-only mode and during `Hold exporting`.
+  The `export_status` attribute says which sort of export Predbat is executing: 'target' for an active export, where the inverter is told
+  to discharge stored capacity down to a target SoC, 'freeze' for a freeze export, where only solar surplus is exported and the stored
+  capacity is held during an export slot, or 'none' when not exporting. The export icon shown next to the SoC in the Predbat Web Interface
+  is coloured from this - green for an active export, amber for a freeze export. A freeze applied outside an export slot by
+  [set_freeze_export_during_demand](customisation.md#freeze-export-during-demand) shows '[Freeze exporting]' in the status but leaves this sensor 'off' and
+  the attribute 'none', as it is not an export slot. 'Hold exporting' (an export slot already at its target, or a target export slot while
+  **switch.predbat_set_export_freeze_only** is On) is Demand mode with the battery held, so it is also 'off' and 'none'.
 - binary_sensor.predbat_force_export_slot - With export control enabled, this is 'on' for the whole planned export slot, including Freeze Export.
 It follows the plan, so it can stay 'on' in read-only mode or during `Hold exporting`.
 

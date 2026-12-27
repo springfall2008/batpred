@@ -101,12 +101,12 @@ export default function AppsPage() {
         <span>{plural(shown, 'setting')}</span>
         <div className="apps-save" role="group" aria-label="Pending changes">
           <span role="status">{saving ? 'Saving…' : changeCount ? plural(changeCount, 'unsaved change') : 'No unsaved changes'}</span>
-          <button type="button" disabled={!changeCount || saving} onClick={() => setDialog({ kind: 'discard' })}>Discard</button>
-          <button type="button" className="is-primary" disabled={!changeCount || saving} onClick={() => setDialog({ kind: 'save' })}>Save</button>
+          <button type="button" className="button" disabled={!changeCount || saving} onClick={() => setDialog({ kind: 'discard' })}>Discard</button>
+          <button type="button" className="button is-primary" disabled={!changeCount || saving} onClick={() => setDialog({ kind: 'save' })}>Save</button>
         </div>
       </div>
 
-      {error && <div className="config-error" role="alert">{error} {!data && <button type="button" className="apps-button" onClick={load}>Retry</button>}</div>}
+      {error && <div className="config-error" role="alert">{error} {!data && <button type="button" className="button" onClick={load}>Retry</button>}</div>}
       {message && <div className="config-empty" role="status">{message}</div>}
       {errorNames.length > 0 && (
         <div className="config-validation-errors" role="alert">

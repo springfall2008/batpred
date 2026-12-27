@@ -31,8 +31,8 @@ from web_metrics_dashboard import get_metrics_dashboard_body
 
 
 def _cost_block(body):
-    """Return the JS source from the money helpers up to the end of mdRenderCost."""
-    start = body.index("function pbMinorUnits(")
+    """Return the JS source from the escaping and money helpers up to the end of mdRenderCost."""
+    start = body.index("function escapeHtml(")
     end = body.index("document.getElementById('mdCostCards')", start)
     return body[start:end]
 

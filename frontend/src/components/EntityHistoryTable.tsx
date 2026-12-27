@@ -30,7 +30,7 @@ export default function EntityHistoryTable({ data, onDownload }: { data: EntityH
 
   return (
     <section className="entity-history-card" aria-labelledby="entity-history-table-heading">
-      <header><h2 id="entity-history-table-heading">Values</h2><button type="button" onClick={onDownload}><FontAwesomeIcon icon={faDownload} /> Download CSV</button></header>
+      <header><h2 id="entity-history-table-heading">Values</h2><button type="button" className="button" onClick={onDownload}><FontAwesomeIcon icon={faDownload} /> Download CSV</button></header>
       <p>Each row shows the value at its time. <mark className="is-changed">Changed</mark> during the half hour up to it, or <mark className="is-reverted">changed and changed back</mark>. Open a row to see its 5-minute slots.</p>
       <div className="entity-history-table-wrap">
         <table>
@@ -53,7 +53,7 @@ export default function EntityHistoryTable({ data, onDownload }: { data: EntityH
           </tbody>
         </table>
       </div>
-      {data.rows.length > shown && <button type="button" className="entity-history-more" onClick={() => setShown(shown + PAGE_ROWS)}>Show more ({data.rows.length - shown} left)</button>}
+      {data.rows.length > shown && <button type="button" className="button entity-history-more" onClick={() => setShown(shown + PAGE_ROWS)}>Show more ({data.rows.length - shown} left)</button>}
     </section>
   )
 }
