@@ -431,7 +431,8 @@ _PR_PUSH_ALLOWED = ["Bash(git push)"] + [f"Bash(git push{flag} origin {prefix}*)
 # the Frontend build workflow fails any PR whose bundle does not match its source - so without these a PR or
 # cleanup run could not fix a Modern UI bug at all (#6679). They are the commands frontend/README.md asks of a
 # contributor, run from frontend/: install from the lockfile, test, lint (not a CI check), build. Not "npm *": no npm install
-# (it rewrites the lockfile), no publish, exec or npx, and no dev server. Running package.json scripts is no
+# (it rewrites the lockfile), no publish, exec or npx, and no dev server. This narrows the subcommands, not the reach:
+# the trailing " *" also admits npm config flags, and package.json scripts run arbitrary code anyway, which is no
 # wider than the Bash(python3 *) grant every flow already has.
 _FRONTEND_BUILD_ALLOWED = [f"Bash(npm {command}{suffix})" for command in ("ci", "test", "run lint", "run build") for suffix in ("", " *")]
 _ALLOWED_TOOLS_PR_EXTRA = [

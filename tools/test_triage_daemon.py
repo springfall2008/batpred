@@ -589,7 +589,8 @@ class PermissionModelTests(unittest.TestCase):
 
     def test_only_the_flows_that_change_code_may_build_the_frontend(self):
         """#6679: a Modern UI fix must ship its rebuilt bundle, so the PR and cleanup flows may run the
-        install, test, lint and build commands frontend/README.md names - and nothing wider from npm."""
+        install, test, lint and build commands frontend/README.md names, and no other npm subcommand (npm install, publish,
+        exec, npx, the dev server). It narrows the subcommands only: these already run arbitrary code, as python3 does."""
         allowed = ["npm ci", "npm test", "npm run lint", "npm run build", "npm ci --no-audit", "npm test -- tests/plan.test.mjs"]
         never = ["npm install", "npm install left-pad", "npm publish", "npm exec foo", "npx foo", "npm run dev", "npm run builder", "npm cit", "npm testing"]
         for name in ("ALLOWED_TOOLS_PR", "ALLOWED_TOOLS_CLEANUP"):
