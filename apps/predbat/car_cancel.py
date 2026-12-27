@@ -224,7 +224,7 @@ def build_car_cancel_table(base, car_slots_model, slots, threshold=None):
     if not base.dispatch_billing_window():
         io_adjusted = base.io_adjusted
         saving_minutes = base.rate_import_saving_minutes
-        edf_rates = getattr(base, "edf_dispatch_base_rates", None)
+        edf_rates = base.edf_dispatch_base_rates
         for k in range(n_steps):
             minute = minutes_now + k * PREDICT_STEP
             if not io_adjusted.get(minute, False) or minute in saving_minutes:
