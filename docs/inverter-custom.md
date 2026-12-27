@@ -412,6 +412,12 @@ Optional, defaults to False, and has no effect on an inverter with a timed pause
 To hold the battery (at the charge target, for a freeze charge, or while a car or iBoost charges), Predbat then keeps a charge window open around the current time with the charge rate at zero and leaves the reserve at its minimum, instead of clearing the window and raising the reserve.
 The inverter must not charge from the grid at a rate of zero, and must not discharge inside a charge window.
 
+### explicit_inverter_mode
+
+Optional, defaults to False. Set it True when **inverter_mode** in `apps.yaml` is a select that takes Predbat's own modes: `Demand`, `Charging`, `Hold`, `Exporting` and `Freeze Export`.
+Predbat then writes the mode it wants after the charge and discharge rates, each time it changes, so whatever drives the inverter does not have to work it out from the charge window and rates. A hold and a freeze export both set the charge rate to zero, for example. When both apply at once the mode is `Freeze Export`.
+The built-in `SolisCloud` type sets it. Leave **has_ge_inverter_mode** and **has_ge_eco_toggle** False with it, as those are for GivEnergy's own modes.
+
 ### min_export_minutes
 
 Optional, defaults to 5. The shortest export window, in minutes, that the inverter can act on. Predbat never plans an export window shorter than this, and with several inverters the largest value applies. The built-in Tesla Powerwall `TESLA` type uses 10, because a Powerwall takes a couple of minutes to start exporting (#6434).

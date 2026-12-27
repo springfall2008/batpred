@@ -95,8 +95,16 @@ RESERVE_HOLD_MARGIN_PERCENT = 1
 # Once held, how much further the SoC must rise before the hold is released, so solar that only just
 # covers the load doesn't switch the discharge rate on and off every cycle.
 RESERVE_HOLD_HYSTERESIS_PERCENT = 1
+# The modes Predbat tells an inverter to be in through its inverter_mode select, for a type that takes them
+# (explicit_inverter_mode, #6333), so it does not have to work the mode out from the window and rates it was given
+INVERTER_MODE_DEMAND = "Demand"
+INVERTER_MODE_CHARGING = "Charging"
+INVERTER_MODE_HOLD = "Hold"
+INVERTER_MODE_EXPORTING = "Exporting"
+INVERTER_MODE_FREEZE_EXPORT = "Freeze Export"
+INVERTER_MODES = [INVERTER_MODE_DEMAND, INVERTER_MODE_CHARGING, INVERTER_MODE_HOLD, INVERTER_MODE_EXPORTING, INVERTER_MODE_FREEZE_EXPORT]
 # A hold in a live charge window (hold_in_charge_window, #6333): once holding, how far below the charge target the SoC may
-# dip before it charges again. The Solis component applies the same dip to a slot it is holding in
+# dip before it charges again
 CHARGE_WINDOW_HOLD_HYSTERESIS_PERCENT = 1
 # With no planned charge window to hold in (a car or iBoost hold in Demand), the window ends on one of these boundaries, one
 # to two of them ahead, and is extended once it has less than the margin left - so its times are written about twice an hour,

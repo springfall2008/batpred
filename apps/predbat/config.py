@@ -2823,9 +2823,9 @@ INVERTER_DEF = {
         "write_and_poll_sleep": 2,
         "has_time_window": False,
         "support_charge_freeze": True,
-        # Freeze Export drops the charge current to 0A, which the SolisCloud component turns into
-        # "Feed-in priority" storage mode (solis.py, "Decide if Solar charges the battery or
-        # exports") - PV serves load, then exports, and only what the grid cannot take charges.
+        # Predbat tells the SolisCloud component it is in Freeze Export (explicit_inverter_mode below), and the component
+        # selects "Feed-in priority" storage mode for it, whatever slot is open (solis.py, storage_mode_for()) - PV
+        # serves load, then exports, and only what the grid cannot take charges.
         "support_feedin_first": True,
         "support_discharge_freeze": True,
         "has_idle_time": False,
@@ -2835,6 +2835,9 @@ INVERTER_DEF = {
         # The inverter imports at full rate with the Battery Reserve SOC at or above its SoC, even with no charge slot set, so
         # a hold on the reserve cycled the battery between charging and discharging. A charge slot left live at 0A held it (#6333)
         "hold_in_charge_window": True,
+        # inverter_mode is the component's own select, which takes Predbat's modes (const.py INVERTER_MODES): a hold and a freeze
+        # export both set the charge rate to 0, so the component cannot tell them apart from the slot alone (#6333)
+        "explicit_inverter_mode": True,
     },
     "SIGCLOUD": {
         "name": "SigEnergyCloud",

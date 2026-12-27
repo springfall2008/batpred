@@ -48,6 +48,11 @@ from const import (
     CHARGE_WINDOW_HOLD_HYSTERESIS_PERCENT,
     CHARGE_WINDOW_HOLD_MINUTES,
     CHARGE_WINDOW_HOLD_RENEW_MARGIN,
+    INVERTER_MODE_CHARGING,
+    INVERTER_MODE_DEMAND,
+    INVERTER_MODE_EXPORTING,
+    INVERTER_MODE_FREEZE_EXPORT,
+    INVERTER_MODE_HOLD,
 )
 from battery_rate_grid import COLUMNS, rate_grid_curve
 from utils import (
@@ -620,6 +625,14 @@ class Execute:
         else:
             inverter.adjust_discharge_rate(int(discharge_rate), notify=notify_discharge)
 
+        # After the rates, and before a hold's charge window is opened. Balancing stops a charge with a rate of 0, which an
+        # inverter told its mode does not act on by itself: in Demand that is a freeze export, and in a charge a hold
+        mode = intent.get("inverter_mode")
+        if mode is not None:
+            if charge_rate == 0:
+                mode = {INVERTER_MODE_DEMAND: INVERTER_MODE_FREEZE_EXPORT, INVERTER_MODE_CHARGING: INVERTER_MODE_HOLD}.get(mode, mode)
+            inverter.set_explicit_mode(mode)
+
         # The rate this inverter was actually asked for, after balancing - what the control-failure
         # monitor judges measured power against. None when nothing was written (Monitor mode).
         if charge_rate is not None:
@@ -886,6 +899,7 @@ class Execute:
                 inverter.adjust_discharge_rate(inverter.battery_rate_max_discharge * MINUTE_WATT)
                 inverter.adjust_battery_target(100.0, False)
                 inverter.adjust_reserve(0)
+                inverter.set_explicit_mode(INVERTER_MODE_DEMAND)
                 # Cancel a charge or export the other inverters were left with by the last cycle, as
                 # reset_inverter() does, or they go on grid charging or force exporting at the full rates
                 # above for as long as calibration lasts. A calibrating inverter's own charge and export
@@ -930,13 +944,15 @@ class Execute:
             resetReserve = self.set_charge_window or self.set_export_window
             hold_reserve = None
             # The SoC to hold at in a live charge window, for an inverter that holds that way, or None when nothing holds it.
-            # window_hold_dip keeps such a hold through a small dip below the target, as the Solis component does with the slot
+            # window_hold_dip keeps such a hold through a small dip below the target, rather than charging the dip back
             window_hold_percent = None
             window_hold_dip = CHARGE_WINDOW_HOLD_HYSTERESIS_PERCENT if inverter.inv_hold_in_charge_window and inverter.charge_window_hold_active else 0
             running_charge_window = (inverter.charge_start_time_minutes, inverter.charge_end_time_minutes)
             disabled_charge_window = False
             discharging_to_target = False
             disabled_export = False
+            # Whether this inverter is freeze exporting, planned or in Demand (set_freeze_export_during_demand)
+            freeze_exporting = False
 
             if self.set_charge_window or self.set_export_window:
                 inverter.ems_discharge_slot_reset()
@@ -1110,7 +1126,7 @@ class Execute:
                                     )
                                 )
 
-                                if (inv_target_soc_percent < 100.0) and (inverter.soc_percent >= inv_target_soc_percent - 1.0):
+                                if (inv_target_soc_percent < 100.0 or inverter.inv_hold_in_charge_window) and (inverter.soc_percent >= inv_target_soc_percent - 1.0):
                                     # If we are at or above the target, or within 1% below it, hold charge by disabling the charge window.
                                     # Only keep charging enabled if SOC is more than 1% below target.
                                     if inverter.inv_hold_in_charge_window and not (self.set_discharge_during_charge and inverter.soc_percent > inv_target_soc_percent + 1.0):
@@ -1363,6 +1379,7 @@ class Execute:
                             status_extra_parts.append((inverter.id, "current SoC", status, "{}%".format(inverter.soc_percent)))  # append multi-inverter target SoC's together
                             isExporting = True
                             exporting_freeze = True
+                            freeze_exporting = True
                             target = self.export_window_best[0].get("target")
                             if target is None:
                                 target = export_target_percent_or_zero(self.export_limits_best[0])
@@ -1395,6 +1412,7 @@ class Execute:
             # if Predbat is not currently Charging or Exporting, and set_freeze_export_during_demand is On, then disable charging (i.e. set Freeze Export) (to prevent cross charging)
             if (not isCharging) and (not soc_only_charging) and (not isExporting) and self.set_freeze_export_during_demand:
                 self.log("In Demand mode, turning on Freeze Export")
+                freeze_exporting = True
 
                 # In export freeze mode we disable charging
                 if inverter.inv_charge_discharge_with_rate:
@@ -1555,6 +1573,15 @@ class Execute:
                 "owner": rate_owner,
                 "reset_rates": reset_rates,
             }
+            if reset_rates and inverter.inv_explicit_inverter_mode:
+                # A freeze export comes before a hold for the car or iBoost: it must still export the solar, and the hold's
+                # charge window at a rate of 0 keeps the battery out of the car either way (#6333)
+                if freeze_exporting:
+                    intent[inverter.id]["inverter_mode"] = INVERTER_MODE_FREEZE_EXPORT
+                elif window_hold_percent is not None:
+                    intent[inverter.id]["inverter_mode"] = INVERTER_MODE_HOLD
+                else:
+                    intent[inverter.id]["inverter_mode"] = {RUN_STATE_CHARGING: INVERTER_MODE_CHARGING, RUN_STATE_EXPORTING: INVERTER_MODE_EXPORTING}.get(status_per_inverter.get(inverter.id), INVERTER_MODE_DEMAND)
             if export_cap is not None:
                 intent[inverter.id]["export_cap"] = export_cap
 
@@ -1959,6 +1986,7 @@ class Execute:
                     inverter.adjust_charge_immediate(0)
                     inverter.adjust_battery_target(100.0, False)
                     inverter.adjust_pause_mode()
+                    inverter.set_explicit_mode(INVERTER_MODE_DEMAND)
                     self.isCharging = False
                 if self.set_charge_window or self.set_export_window or (self.inverter_needs_reset_force in ["set_read_only", "mode"]):
                     inverter.adjust_reserve(0)
