@@ -65,8 +65,8 @@ def convert_setting(item, value):
         for point in value:
             if not isinstance(point, list) or len(point) != 2:
                 raise ValueError("Enter both numbers for each point.")
-            # shortcut: predheat.py fills its tables in whole degrees, allow fractions once it interpolates
-            key = int(_number(point[0], {"min": -100, "max": 200}, whole=True))
+            # predheat.py looks the other tables up in whole degrees
+            key = _number(point[0], {"min": -100, "max": 200}, whole=not item.get("fractions"))
             if key in table:
                 raise ValueError(f"{key} is entered twice.")
             table[key] = _number(point[1], {})

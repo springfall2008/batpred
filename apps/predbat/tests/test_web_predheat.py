@@ -74,7 +74,7 @@ def saved_section():
 def check_settings_match_model():
     """Every setting predheat.py reads is on the page, and the page has no others."""
     source = Path(__file__).parent.parent.joinpath("predheat.py").read_text()
-    read = set(re.findall(r'(?:get_arg|get_temperature_arg|minute_data_entity)\((?:now_utc, )?"(\w+)"', source))
+    read = set(re.findall(r'(?:get_arg|get_temperature_arg|get_optional_number|minute_data_entity)\((?:now_utc, )?"(\w+)"', source))
     # Read elsewhere: the first three are not predheat settings, prefix renames the entities, and heat_cop is the old heating_cop
     read -= {"timezone", "predheat_enable", "next_volume_temp", "prefix", "heat_cop"}
     assert read == set(PREDHEAT_SETTINGS), read ^ set(PREDHEAT_SETTINGS)
@@ -106,7 +106,7 @@ def check_group_save():
         "smart_thermostat": True,
         "days_previous": ["7", "14"],
         "internal_temperature": ["sensor.a", "sensor.b"],
-        "weather_compensation": [["15", "25"], ["-3", "45.5"]],
+        "weather_compensation": [["15", "25"], ["-3.5", "45.5"]],
         "hysteresis": None,
     }
     status, reply = save(make_page({}, switches), {"changes": changes, "enabled": True})
@@ -118,8 +118,8 @@ def check_group_save():
     assert section["heating_cop"] == 1 and "heat_cop" not in section, "the old name must not be left behind"
     assert section["my_own_setting"] == 7
     curve = section["weather_compensation"]
-    assert list(curve.items()) == [(-3, 45.5), (15, 25)] and all(isinstance(key, int) for key in curve)
-    assert PredHeat.fill_table_gaps(None, dict(curve))[-2] < 45.5
+    assert list(curve.items()) == [(-3.5, 45.5), (15, 25)]
+    assert PredHeat.interpolate(dict(curve), -2) < 45.5
     text = Path("apps.yaml").read_text()
     assert "# keep this comment" in text and "# and this one" in text and "!secret octopus_key" in text
     assert os.path.exists("apps.yaml.backup")

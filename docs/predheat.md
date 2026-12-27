@@ -247,7 +247,54 @@ If your heat source makes use of weather compensation then add the following to 
 
 Predheat will fill in the gaps between the points provided.
 
-When it is colder than the lowest point or warmer than the highest, Predheat uses the flow temperature at that end of the curve. The outdoor temperatures must be whole degrees.
+When it is colder than the lowest point or warmer than the highest, Predheat uses the flow temperature at that end of the curve.
+
+#### Curves that move with the setpoint
+
+Some controllers move the whole heating curve when their room setpoint changes, so a night setback lowers the flow temperature.
+To model this, set **weather_compensation_setpoint** to the setpoint your curve was read at, and point **target_temperature** (or **target_temperature_schedule**) at the controller's setpoint.
+Predheat then moves the curve by the difference, along the 45° line: `flow = curve(outdoor - difference) + difference`.
+
+```yaml
+  weather_compensation_setpoint: 20
+```
+
+#### Heating run by weather compensation only
+
+By default Predheat models a room thermostat. If your heat pump has none, and runs whenever it is cold enough outside, set:
+
+```yaml
+  heating_control: weather_compensation
+  heating_limit: 16
+```
+
+- The heating runs while the forecast outdoor temperature is below **heating_limit** (default 16°C, often called the summer limit), at the flow temperature from your curve. The room settles where the heating balances the heat loss.
+- You don't need **target_temperature**. Without it, Predheat publishes no target temperature.
+- If you set **target_temperature** but not **weather_compensation_setpoint**, it is treated as a room thermostat that can only stop the heating: off at **hysteresis_off** above the target, and allowed again at **hysteresis** below it.
+- An `off` period in Climate Scheduler still stops the heating.
+- **heating_active** and **smart_thermostat** are not used.
+
+Predictions depend on your calibration, and some conditions are less certain:
+
+- This mode has not been checked against measurements below about 5°C outside.
+- Working out heat loss and COP from an electricity meter alone is the least accurate way. A heat meter, or temperature probes on the pipes, helps a lot.
+- Predheat doesn't model hot water, so a meter that includes it gives worse results.
+
+### Underfloor heating
+
+Underfloor heating works with water only a few degrees warmer than the room, where the built-in radiator table is too coarse. Set **emitter_exponent** to use a formula instead:
+
+`output = heat_output x (water to room difference / emitter_rating_delta) ^ emitter_exponent`
+
+```yaml
+  # 6 kW from the floor with water 10 degrees warmer than the room
+  heat_output: 6000
+  emitter_rating_delta: 10
+  emitter_exponent: 1.1
+```
+
+An exponent of about 1.1 suits underfloor heating and 1.3 suits radiators. **emitter_rating_delta** is the difference your **heat_output** figure is quoted at, 50 by default.
+When **emitter_exponent** is set, **delta_correction** is not used.
 
 ### Link Predheat to Predbat
 
