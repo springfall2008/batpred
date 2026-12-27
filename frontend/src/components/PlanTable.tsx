@@ -1511,6 +1511,11 @@ export default function PlanTable({
     // Refit on every plan or override refresh: new values and override badges can widen the table without changing the row count. So can the batch select ticks.
   }, [fitToWidth, columnCount, plan.rows, overrides, batching])
 
+  // On a phone the editor and the keyboard cover the lower half of the screen, so move the edited row to the top
+  useEffect(() => {
+    if (openCellEditor && actionSheetLayout) tableRef.current?.querySelector('.plan-cell-popover')?.closest('tr')?.scrollIntoView()
+  }, [openCellEditor, actionSheetLayout])
+
   const noRows = rows.length === 0
   // Only a table too wide for the screen needs a scroll box; otherwise the page scrolls it
   useLayoutEffect(() => {
@@ -1620,7 +1625,7 @@ export default function PlanTable({
     <section className="plan-table-card">
       <header className="plan-table-header">
         <div>
-          <h2>Detailed Plan</h2>
+          <h2 tabIndex={-1}>Detailed Plan</h2>
 
           <p>Forecast actions and energy use for each plan slot.</p>
         </div>

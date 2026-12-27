@@ -729,6 +729,12 @@ test('the plan column headers stay in view while the page scrolls, or the box wh
   assert.match(block('.plan-table-scroll.is-wide thead th'), /top: 0;/)
 })
 
+test('Fit to width does not widen the table for its touch targets, which would shrink the text (#7044)', () => {
+  const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
+  const width = css.match(/\.plan-table\.is-fit :is\(\.plan-action, [^{]*\) \{[^}]*min-width: (\d+)px/)?.[1]
+  assert.ok(width && Number(width) <= 44)
+})
+
 test('the Compact phone layout hides every column but Time, Action, Import, Export, SOC, Cost and Total', () => {
   const window = { matchMedia: query => ({ matches: query === '(max-width: 700px)' || query === '(max-width: 1024px)', addEventListener() {}, removeEventListener() {} }) }
   const localStorage = { getItem: key => (key === 'predbat-plan-phone-layout' ? 'compact' : null), setItem() {} }

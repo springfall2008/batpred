@@ -508,6 +508,7 @@ On the modern interface's **Theme & UI** page, choose a **Default page** under *
 ### Keyboard, screen reader and high-contrast use
 
 - On a phone or narrow window, the menu keeps the keyboard inside it while it is open. Press Escape, or choose the close button, to return to the button that opened it.
+- On the Plan page, **Detailed Plan** at the top goes straight to the table, past the summary and chart.
 - On the Plan page, Tab moves through the choices in a slot's action, rate, load or target box. Escape closes the box and returns to the button that opened it.
 - The browser tab names the page that is open, such as **Plan | Predbat**.
 - Switches and selected buttons follow your system's colours when a high-contrast mode is on, such as Contrast themes in Windows.

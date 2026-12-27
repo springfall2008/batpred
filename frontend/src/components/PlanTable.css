@@ -115,6 +115,11 @@
   vertical-align: middle;
 }
 
+.plan-row {
+  /* Clear of the app's top bar and the column names when an editor scrolls its row up */
+  scroll-margin-top: calc((100dvh - var(--page-height)) / var(--plan-fit-zoom, 1) + 3rem);
+}
+
 .plan-row:hover {
   background: color-mix(in srgb, var(--color-text) 4%, transparent);
 }
@@ -299,7 +304,8 @@
   }
 
   .plan-table.is-fit :is(.plan-action, .plan-rate-button, .plan-load-button, .plan-target-button) {
-    min-width: 68px;
+    /* Any wider only widens the table, which makes Fit to width shrink all its text (#7044) */
+    min-width: 40px;
   }
 
   .plan-table.is-fit :is(.plan-action, .plan-rate-button, .plan-load-button, .plan-target-button)::after {
