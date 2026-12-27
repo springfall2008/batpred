@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../img/favicon.ico" />
+    <title>Video guides - Predbat Documentation</title>
+    <link rel="stylesheet" href="../css/theme.css" />
+    <link rel="stylesheet" href="../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "Video guides";
+        var mkdocs_page_input_path = "video-guides.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href=".." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="..">Introduction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Getting started</span></p>
+              <ul class="current">
+                  <li class="toctree-l1"><a class="reference internal" href="../start-here/">Start here</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../what-does-predbat-do/">What does Predbat do?</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../caution/">Words of caution</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../glossary/">Glossary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1 current"><a class="reference internal current" href="#">Video guides</a>
+    <ul class="current">
+    <li class="toctree-l2"><a class="reference internal" href="#whats-new">What's new</a>
+    </li>
+    <li class="toctree-l2"><a class="reference internal" href="#basic-installation">Basic installation</a>
+    </li>
+    <li class="toctree-l2"><a class="reference internal" href="#other-configuration-videos">Other configuration videos</a>
+    </li>
+    <li class="toctree-l2"><a class="reference internal" href="#features">Features</a>
+        <ul>
+    <li class="toctree-l3"><a class="reference internal" href="#controlling-predbat">Controlling Predbat</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#prediction-and-battery">Prediction and battery</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#cars-hot-water-and-heating">Cars, hot water and heating</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#costs-and-carbon">Costs and carbon</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l2"><a class="reference internal" href="#energy-tariffs">Energy Tariffs</a>
+    </li>
+    <li class="toctree-l2"><a class="reference internal" href="#predbat-internals-and-development">Predbat internals and development</a>
+    </li>
+    <li class="toctree-l2"><a class="reference internal" href="#older-videos">Older videos</a>
+    </li>
+    </ul>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Setting up</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" >Inverters</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-setup/">Inverter setup overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-fronius/">Fronius GEN24</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-kostal/">Kostal Plenticore</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-luxpower/">LuxPower</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sigenergy/">Sigenergy</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-solax/">SolaX</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sunsynk/">Sunsynk inverters</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-tesla/">Tesla Powerwall</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-victron/">Victron</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-custom/">Custom inverter definitions</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >apps.yaml</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml/">apps.yaml settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-inverter/">apps.yaml: inverter settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-forecasts/">apps.yaml: forecasts and rates</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-advanced/">apps.yaml: advanced settings</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Car charging</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging/">Car charging settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../ev-chargers/">EV chargers</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-solar/">Charging from solar surplus</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-examples/">Car charging examples</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../devices/">Other devices and integrations</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Components</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../components/">Components overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-ai/">AI components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-inverters/">Inverter cloud components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-chargers/">EV charger components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-energy/">Energy supplier and data components</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-catalogue/">Discovery catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../load-ml/">ML load prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Using Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../web-interface/">Web interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../creating-charts/">Creating charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../compare/">Comparing tariffs</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../annual-prediction/">What If annual prediction</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../faq/">FAQ</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../random-scenarios/">Random scenario benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../rest_api/">REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../plugins/">Plugins</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../hub-live-display/">Hub live display feed</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-reporters/">Writing a discovery reporter</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../predheat/">Predheat</a>
+                </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href=".." class="icon icon-home" aria-label="Docs"></a></li>
+          <li class="breadcrumb-item">Getting started</li>
+      <li class="breadcrumb-item active">Video guides</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="video-guides">Video Guides</h1>
+<p>This page lists the videos on my YouTube channel, <a href="https://www.youtube.com/@springfall2008">Springfall2008</a>, with the date each was published and its length.</p>
+<p>Predbat changes often, so older videos may show screens and settings that have since moved. Where a video and the written documentation differ, follow the documentation.</p>
+<h2 id="whats-new">What's new</h2>
+<p>Round-ups of recent releases, newest first.</p>
+<ul>
+<li><a href="https://youtu.be/HpGMbj7k8mk">Christmas 2026: modern web interface, discovery, heat pump load prediction, site import limit and GivEnergy Cloud</a> (Dec 2026, 18 min)</li>
+<li><a href="https://youtu.be/EM2GMMwNGoA">August 2026: AI chat, What If, exporting more solar and Predbat.com</a> (Aug 2026, 25 min)</li>
+<li><a href="https://youtu.be/F4Sv37Yh0BY">October 2025: web interface and new features</a> (Oct 2025, 15 min)</li>
+</ul>
+<h2 id="basic-installation">Basic installation</h2>
+<p><a href="https://www.youtube.com/playlist?list=PLTjtFJ0drtomKJzT7oZ3pCa0kzvFzUA_u">Playlist of Predbat installation videos</a></p>
+<ul>
+<li><a href="https://youtu.be/ZY-GSDPgMCk">Predbat overview, how does it work</a> (Dec 2023, 15 min)</li>
+<li><a href="https://youtu.be/cvfqORGsZ0g">Predbat - Powerful Automated Home Battery Management, an interview on the Gary Does Solar channel</a> (Jul 2024, 23 min)</li>
+<li><a href="https://youtu.be/iDhYi00holk">Home Assistant integrations compared with Apps (add-ons), and the Predbat App</a> (Jun 2024, 12 min)</li>
+<li><a href="https://youtu.be/zMDLxynHExs">Setting Up Home Assistant Basics, File Editor, SSH, HACS, Octopus, eWelink</a> (Jan 2024, 21 min)</li>
+<li><a href="https://youtu.be/kdqXo2TQWNk">Installing MQTT and GivTCP on Home Assistant</a> (Jan 2024, 11 min)</li>
+<li><a href="https://youtu.be/PvGyENVJup8">How to install Predbat with the App</a> (Jun 2024, 3 min)</li>
+<li><a href="https://youtu.be/QMvRIbAcpk8">Predbat installation - Predbat, Solcast, Dashboard, Charts and Plans - App Method</a> (Jun 2024, 22 min)</li>
+<li><a href="https://youtu.be/VE15l3maDOk">Configuration of apps.yaml</a> (Dec 2023, 10 min)</li>
+<li><a href="https://youtu.be/qsLWDd5SLkY">Configuration of Predbat inside Home Assistant</a> (Dec 2023, 5 min)</li>
+<li><a href="https://youtu.be/LrhDRUhziC4">Understanding historical data</a> (Dec 2023, 1 min)</li>
+<li><a href="https://youtu.be/KXiRzMyRZyM">Understanding the charts</a> (Dec 2023, 9 min)</li>
+<li><a href="https://youtu.be/rAZ9s7n4kuY">How to understand Predbat plans</a> (Dec 2023, 10 min)</li>
+<li><a href="https://youtu.be/wG78oJn_FC8">Documentation overview</a> (Feb 2024, 10 min)</li>
+</ul>
+<h2 id="other-configuration-videos">Other configuration videos</h2>
+<p><a href="https://www.youtube.com/playlist?list=PLTjtFJ0drtonvXiCQ5OGu1RISLLo4HnDQ">Playlist of other Predbat configuration videos</a></p>
+<ul>
+<li><a href="https://youtu.be/fW8nG-7mJic">How to tune your system for better performance</a> (Dec 2023, 17 min)</li>
+<li><a href="https://youtu.be/Z6-Nds_dlyc">How to update Predbat</a> (Dec 2023, 6 min)</li>
+<li><a href="https://youtu.be/F7L5tpgyqOs">Multiple cars</a> (Dec 2023, 7 min)</li>
+<li><a href="https://youtu.be/K0KOMqoN-WI">Issues with Solcast free accounts and Home Assistant</a> (Jun 2024, 5 min)</li>
+<li><a href="https://youtu.be/S5gFcOtXjLA">GivEnergy Cloud integration for Home Assistant</a> (Apr 2024, 4 min)</li>
+<li><a href="https://youtu.be/1Dicciq_r74">Inverter register writes, and why balancing automations could wear out your inverter</a> (Dec 2024, 10 min)</li>
+</ul>
+<h2 id="features">Features</h2>
+<p><a href="https://www.youtube.com/playlist?list=PLTjtFJ0drtokvs-H0nb1WBO49DNjbyuDb">Playlist of Predbat feature videos</a></p>
+<h3 id="controlling-predbat">Controlling Predbat</h3>
+<ul>
+<li><a href="https://youtu.be/JDgeJpUcTUk">Predbat web interface</a> (Sep 2024, 7 min)</li>
+<li><a href="https://youtu.be/YNixY2cF8kE">Predbat mode and read-only mode</a> (Dec 2023, 5 min)</li>
+<li><a href="https://youtu.be/yDwO_-eXbvI">Manual plan overrides for force charge/discharge/idle</a> (Jan 2024, 7 min)</li>
+<li><a href="https://youtu.be/4cJhKmB5vkY">GivEnergy Inverter Pause, Manual Freeze Charge/Discharge</a> (Apr 2024, 5 min)</li>
+<li><a href="https://youtu.be/tGF1LEKiiEY">Creating a dashboard</a> (Dec 2023, 5 min)</li>
+<li><a href="https://youtu.be/zhfJzKNkq4Q">Saving and restoring settings</a> (Jan 2024, 3 min)</li>
+<li><a href="https://youtu.be/Pku_aLa3wY4">Watch list, to update the plan when an entity changes</a> (Mar 2024, 2 min)</li>
+<li><a href="https://youtu.be/z4V_wa74jbo">GivTCP auto restart feature</a> (Feb 2024, 4 min)</li>
+</ul>
+<h3 id="prediction-and-battery">Prediction and battery</h3>
+<ul>
+<li><a href="https://youtu.be/ddPX3z79TDk">Predicting slower charging when the battery is cold</a> (Nov 2026, 6 min)</li>
+<li><a href="https://youtu.be/xT3i4Eaw0j0">ML load prediction</a> (Feb 2026, 10 min)</li>
+<li><a href="https://youtu.be/2DAU-ih4xOA">PV calibration</a> (Jun 2025, 12 min)</li>
+<li><a href="https://youtu.be/L2vY_Vj6pQg">Charging curve and low power charging</a> (Jan 2024, 4 min)</li>
+</ul>
+<h3 id="cars-hot-water-and-heating">Cars, hot water and heating</h3>
+<ul>
+<li><a href="https://youtu.be/805Blbfc9Os">Controlling my car based on Predbat slot</a> (Dec 2023, 7 min)</li>
+<li><a href="https://youtu.be/XGs_Rph5li0">Intelligent Octopus car charging</a> (Dec 2023, 3 min)</li>
+<li><a href="https://youtu.be/Py0ESDCc63w">Energy diversion modelling (iBoost)</a> (Jul 2024, 19 min)</li>
+<li><a href="https://youtu.be/_-KIQen67zI">Introduction to Predheat</a> (Dec 2024, 16 min)</li>
+</ul>
+<h3 id="costs-and-carbon">Costs and carbon</h3>
+<ul>
+<li><a href="https://youtu.be/NQ9YD9fBLxM">Calculating your cost savings</a> (May 2024, 6 min)</li>
+<li><a href="https://youtu.be/qOG7nxHJKaE">Comparing energy tariffs</a> (Feb 2025, 18 min)</li>
+<li><a href="https://youtu.be/uVUnrESRZXs">Optimising for carbon footprint</a> (May 2024, 11 min)</li>
+</ul>
+<h2 id="energy-tariffs">Energy Tariffs</h2>
+<p><a href="https://www.youtube.com/playlist?list=PLTjtFJ0drton-Yp_ZUGmzTfUo5xeaEoBS">Playlist of tariff configuration videos</a></p>
+<ul>
+<li><a href="https://youtu.be/eW1Nnk1TPAg">Octopus Agile</a> (Dec 2023, 4 min)</li>
+<li><a href="https://youtu.be/o1CZrM3S2w0">Intelligent Octopus import + Agile export</a> (Dec 2023, 5 min)</li>
+<li><a href="https://youtu.be/USyzJfIa0iQ">Intelligent Octopus import + Fixed export</a> (Dec 2023, 6 min)</li>
+<li><a href="https://youtu.be/NkoJtvS5Lok">Octopus Flux</a> (Dec 2023, 4 min)</li>
+<li><a href="https://youtu.be/58QVoVhqvmI">Saving sessions and power-ups</a> (Jan 2024, 4 min)</li>
+<li><a href="https://youtu.be/I58X-tjnGkI">Axle Energy virtual power plant</a> (Dec 2025, 8 min)</li>
+</ul>
+<h2 id="predbat-internals-and-development">Predbat internals and development</h2>
+<p><a href="https://www.youtube.com/playlist?list=PLTjtFJ0drtonAVn-VzZapjioi2eGgVa2O">Playlist of Predbat internals and Python development videos</a></p>
+<ul>
+<li><a href="https://youtu.be/ocBkbVwOuVA">Predbat internals 1 - Structure overview</a> (Oct 2024, 35 min)</li>
+<li><a href="https://youtu.be/Gb5dG2mqTCc">Predbat internals 2 - Prediction code</a> (Nov 2024, 20 min)</li>
+<li><a href="https://youtu.be/QcJFdFqGgjE">Predbat internals 3 - Planning</a> (Dec 2024, 25 min)</li>
+<li><a href="https://youtu.be/wD0DhfoEkqQ">Python development environment with VSCode and GitHub Copilot</a> (Feb 2024, 10 min)</li>
+<li><a href="https://youtu.be/QkHKCRcimKA">Introduction to PredAI, a Home Assistant App for Neural Prophet</a> (Apr 2024, 10 min)</li>
+</ul>
+<h2 id="older-videos">Older videos</h2>
+<p>These cover the older AppDaemon installation method, or have been overtaken by later videos and releases. They are kept here for reference.</p>
+<ul>
+<li><a href="https://youtu.be/AcDdpaIPm7I">Preparing Home Assistant (1) - GivTCP, MQTT and HACS</a> (Dec 2023, 18 min)</li>
+<li><a href="https://youtu.be/0ML4L-GYjKI">Preparing Home Assistant (2) - Octopus, ApexCharts, AppDaemon and Predbat</a> (Dec 2023, 25 min)</li>
+<li><a href="https://youtu.be/44NyYbyd8PY">Predbat installation - Predbat, Solcast, Dashboard, Charts and Plans</a> (Jan 2024, 27 min)</li>
+<li><a href="https://youtu.be/kfFmp_firGY">AppDaemon configuration process</a> (Dec 2023, 5 min)</li>
+<li><a href="https://youtu.be/2dEMjnWUttI">Fixing HACS updates after an AppDaemon upgrade</a> (Dec 2023, 4 min)</li>
+<li><a href="https://youtu.be/2pVlGSuMVtA">AppDaemon log files</a> (Dec 2023, 7 min)</li>
+<li><a href="https://youtu.be/sL0AXFhGHvU">Octopus Energy integration update to v9.0.0 and above</a> (Dec 2023, 4 min)</li>
+<li><a href="https://youtu.be/7fpCwKlRVJk">Octopus saving sessions</a> (Dec 2023, 5 min)</li>
+<li><a href="https://youtu.be/OAcBTOvhKIk">GivEnergy Cloud integration</a> (Mar 2024, 4 min)</li>
+<li><a href="https://youtu.be/IOxnOYXQYkk">What's new, April 2024</a> (Apr 2024, 5 min)</li>
+</ul>
+              
+            </div>
+          </div><footer>
+    <div class="rst-footer-buttons" role="navigation" aria-label="Footer Navigation">
+        <a href="../install/" class="btn btn-neutral float-left" title="Install details"><span class="icon icon-circle-arrow-left"></span> Previous</a>
+        <a href="../inverter-setup/" class="btn btn-neutral float-right" title="Inverter setup overview">Next <span class="icon icon-circle-arrow-right"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+      <span><a href="../install/" style="color: #fcfcfc">&laquo; Previous</a></span>
+    
+    
+      <span><a href="../inverter-setup/" style="color: #fcfcfc">Next &raquo;</a></span>
+    
+  </span>
+</div>
+    <script src="../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "..";</script>
+    <script src="../js/theme_extra.js"></script>
+    <script src="../js/theme.js"></script>
+      <script src="../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>

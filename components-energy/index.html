@@ -1,0 +1,905 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../img/favicon.ico" />
+    <title>Energy supplier and data components - Predbat Documentation</title>
+    <link rel="stylesheet" href="../css/theme.css" />
+    <link rel="stylesheet" href="../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "Energy supplier and data components";
+        var mkdocs_page_input_path = "components-energy.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href=".." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="..">Introduction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Getting started</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../start-here/">Start here</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../what-does-predbat-do/">What does Predbat do?</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../caution/">Words of caution</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../glossary/">Glossary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../video-guides/">Video guides</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Setting up</span></p>
+              <ul class="current">
+                  <li class="toctree-l1"><a class="reference internal" >Inverters</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-setup/">Inverter setup overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-fronius/">Fronius GEN24</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-kostal/">Kostal Plenticore</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-luxpower/">LuxPower</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sigenergy/">Sigenergy</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-solax/">SolaX</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sunsynk/">Sunsynk inverters</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-tesla/">Tesla Powerwall</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-victron/">Victron</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-custom/">Custom inverter definitions</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >apps.yaml</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml/">apps.yaml settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-inverter/">apps.yaml: inverter settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-forecasts/">apps.yaml: forecasts and rates</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-advanced/">apps.yaml: advanced settings</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Car charging</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging/">Car charging settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../ev-chargers/">EV chargers</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-solar/">Charging from solar surplus</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-examples/">Car charging examples</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../devices/">Other devices and integrations</a>
+                  </li>
+                  <li class="toctree-l1 current"><a class="reference internal current" >Components</a>
+    <ul class="current">
+                <li class="toctree-l2"><a class="reference internal" href="../components/">Components overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-ai/">AI components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-inverters/">Inverter cloud components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-chargers/">EV charger components</a>
+                </li>
+                <li class="toctree-l2 current"><a class="reference internal current" href="#">Energy supplier and data components</a>
+    <ul class="current">
+    <li class="toctree-l3"><a class="reference internal" href="#octopus-energy-direct-octopus">Octopus Energy Direct (octopus)</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#what-it-does-octopus">What it does (octopus)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#when-to-enable-octopus">When to enable (octopus)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#important-notes-octopus">Important notes (octopus)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#configuration-options-octopus">Configuration Options (octopus)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#how-to-get-your-api-credentials-octopus">How to get your API credentials (octopus)</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#kraken-energy-kraken">Kraken Energy (kraken)</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#what-it-does-kraken">What it does (kraken)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#when-to-enable-kraken">When to enable (kraken)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#important-notes-kraken">Important notes (kraken)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#configuration-options-kraken">Configuration Options (kraken)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#appsyaml-configuration-example-kraken">apps.yaml configuration example (kraken)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#how-to-find-your-account-number-kraken">How to find your account number (kraken)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#published-entities-kraken">Published entities (kraken)</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#axle-energy-vpp-axle">Axle Energy VPP (axle)</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#what-it-does-axle">What it does (axle)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#when-to-enable-axle">When to enable (axle)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#important-notes-axle">Important notes (axle)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#configuration-options-axle">Configuration Options (axle)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#how-to-get-your-api-credentials-axle">How to get your API credentials (axle)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#sensor-attributes-axle">Sensor Attributes (axle)</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#carbon-intensity-api-carbon">Carbon Intensity API (carbon)</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#what-it-does-carbon">What it does (carbon)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#when-to-enable-carbon">When to enable (carbon)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#how-it-works-carbon">How it works (carbon)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#configuration-options-carbon">Configuration Options (carbon)</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#alert-feed-alert_feed">Alert Feed (alert_feed)</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#what-it-does-alert_feed">What it does (alert_feed)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#when-to-enable-alert_feed">When to enable (alert_feed)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#how-it-works-alert_feed">How it works (alert_feed)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#configuration-options-alert_feed">Configuration Options (alert_feed)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#configuration-example">Configuration example</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#temperature-api-temperature">Temperature API (temperature)</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#what-it-does-temperature">What it does (temperature)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#when-to-enable-temperature">When to enable (temperature)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#how-it-works-temperature">How it works (temperature)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#configuration-options-temperature">Configuration Options (temperature)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#configuration-example-temperature">Configuration example (temperature)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#accessing-temperature-data-temperature">Accessing temperature data (temperature)</a>
+    </li>
+        </ul>
+    </li>
+    </ul>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-catalogue/">Discovery catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../load-ml/">ML load prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Using Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../web-interface/">Web interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../creating-charts/">Creating charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../compare/">Comparing tariffs</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../annual-prediction/">What If annual prediction</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../faq/">FAQ</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../random-scenarios/">Random scenario benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../rest_api/">REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../plugins/">Plugins</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../hub-live-display/">Hub live display feed</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-reporters/">Writing a discovery reporter</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../predheat/">Predheat</a>
+                </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href=".." class="icon icon-home" aria-label="Docs"></a></li>
+          <li class="breadcrumb-item">Setting up</li>
+          <li class="breadcrumb-item">Components</li>
+      <li class="breadcrumb-item active">Energy supplier and data components</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="energy-supplier-and-data-components">Energy supplier and data components</h1>
+<p>The components that connect Predbat to energy suppliers, demand-response services and other data feeds. For what components are and how to manage them, see <a href="../components/">Predbat Components</a>.</p>
+<h2 id="octopus-energy-direct-octopus">Octopus Energy Direct (octopus)</h2>
+<p><strong>Can be restarted:</strong> Yes</p>
+<h3 id="what-it-does-octopus">What it does (octopus)</h3>
+<p>Connects to your Octopus Energy account to automatically download your tariff rates, including support for dynamic tariffs like Agile and Intelligent Octopus. This ensures Predbat always has the most accurate and up-to-date energy pricing.</p>
+<h3 id="when-to-enable-octopus">When to enable (octopus)</h3>
+<ul>
+<li>You're an Octopus Energy customer</li>
+<li>You want automatic tariff updates</li>
+<li>You're on a variable tariff (Agile, Intelligent Octopus, etc.)</li>
+<li>You want to see your actual consumption data</li>
+</ul>
+<h3 id="important-notes-octopus">Important notes (octopus)</h3>
+<ul>
+<li>Works with all Octopus tariffs including Agile and Intelligent Octopus</li>
+<li>Automatically manages Intelligent Octopus smart charging slots</li>
+<li>Updates rates automatically, no manual intervention needed</li>
+<li>With <code>octopus_automatic</code> on (the default), the component sets <code>metric_octopus_import</code> and <code>metric_standing_charge</code> in Predbat, and also <code>metric_octopus_export</code> and <code>metric_octopus_gas</code> when it finds an export or gas tariff on your account. If an export or gas agreement later ends, it clears that setting again, so the plan stops using the old rates. It replaces any <code>apps.yaml</code> lines for those settings (such as the Octopus Energy integration's <code>re:</code> patterns from a template), so you can delete them. The exception is a direction where you have set your own <code>metric_spot_*</code>, <code>metric_energidataservice_*</code> or <code>metric_stromligning_*</code> source: your source is kept and the <code>metric_octopus_*</code> line for that direction is left alone, so delete it yourself, because it out-ranks your source. See <a href="../energy-rates/#which-rate-source-is-used">Which rate source is used</a>. Remove any <code>rates_import_octopus_url</code> / <code>rates_export_octopus_url</code> lines too, as they take precedence. With <code>octopus_automatic</code> off, set them yourself</li>
+</ul>
+<h3 id="configuration-options-octopus">Configuration Options (octopus)</h3>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type</th>
+<th>Required</th>
+<th>Default</th>
+<th>Config Key</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>key</code></td>
+<td>String</td>
+<td>Yes</td>
+<td>-</td>
+<td><code>octopus_api_key</code></td>
+<td>Your Octopus Energy API key</td>
+</tr>
+<tr>
+<td><code>account_id</code></td>
+<td>String</td>
+<td>Yes</td>
+<td>-</td>
+<td><code>octopus_api_account</code></td>
+<td>Your Octopus Energy account number (starts with A-)</td>
+</tr>
+<tr>
+<td><code>automatic</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td>true</td>
+<td><code>octopus_automatic</code></td>
+<td>Set to <code>true</code> to automatically configure Predbat to use this Component (no need to update <code>apps.yaml</code>)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="how-to-get-your-api-credentials-octopus">How to get your API credentials (octopus)</h3>
+<ol>
+<li>Log in to your Octopus Energy account at <a href="https://octopus.energy">https://octopus.energy</a></li>
+<li>Go to your account dashboard</li>
+<li>Find your API key (usually in Developer settings)</li>
+<li>Your account number is shown on your dashboard (format: A-XXXXXXXX)</li>
+</ol>
+<hr />
+<h2 id="kraken-energy-kraken">Kraken Energy (kraken)</h2>
+<p><strong>Can be restarted:</strong> Yes</p>
+<h3 id="what-it-does-kraken">What it does (kraken)</h3>
+<p>Connects to the Kraken GraphQL API used by <strong>EDF</strong> and <strong>E.ON Next</strong> to automatically discover your electricity tariff and download import (and optionally export) rates. Once the tariff is discovered, rates are fetched from the provider's public REST API and wired directly into Predbat — no manual rate configuration needed.</p>
+<p>On first run the component queries your account for active meter point agreements, identifies the correct tariff code and product code, then polls for fresh rates every 10 minutes and re-checks the tariff every 30 minutes so any mid-contract tariff changes are picked up automatically.</p>
+<h3 id="when-to-enable-kraken">When to enable (kraken)</h3>
+<ul>
+<li>You are an EDF or E.ON Next customer in the UK</li>
+<li>You want Predbat to automatically track your tariff rates (including time-of-use and half-hourly tariffs)</li>
+<li>You want export rates fetched automatically if you have a solar/battery export arrangement</li>
+</ul>
+<h3 id="important-notes-kraken">Important notes (kraken)</h3>
+<ul>
+<li><strong>EDF and E.ON Next only</strong> — this component uses the Kraken GraphQL schema specific to those providers and will not work with Octopus Energy (use the <code>octopus</code> component instead)</li>
+<li>The component automatically sets <code>metric_octopus_import</code> and <code>metric_standing_charge</code> in Predbat, and will also set <code>metric_octopus_export</code> <strong>when an export tariff is discovered</strong> — no manual <code>apps.yaml</code> edits are needed for those settings once the relevant tariffs have been detected and the component is running.<BR>
+If you have set your own rate source in <code>apps.yaml</code>, your entry is kept in preference to the Kraken rates for that direction, but the standing charge is still set. See <a href="../energy-rates/#which-rate-source-is-used">Which rate source is used</a>.</li>
+<li>E.ON Next customers who have solar export may have their import and export on <strong>separate account numbers</strong> — in this case the component will attempt to discover the export account automatically via an address-matching strategy, or you can provide <code>export_account_id</code> explicitly</li>
+<li>For OSS (self-hosted) installations you need to supply credentials — either an API key (<code>api_key</code> auth method) or email/password (<code>email</code> auth method). SaaS/cloud-managed installations use OAuth and have credentials managed automatically. If you can't find a way to generate a separate API key for your provider, use the <code>email</code> auth method with the same email/password you use to sign into your normal EDF or E.ON Next online account — no separate key is required for that method</li>
+<li><strong>E.ON Next customers currently need an API key.</strong> E.ON Next stopped accepting email/password sign-in for the Kraken API in October 2026 (see <a href="https://github.com/springfall2008/batpred/issues/5580">#5580</a>) and its website does not offer an API key. Generate one with the <a href="../web-interface/#kraken-api-key">Kraken API key generator</a> in the Predbat web interface (<strong>Advanced → Kraken API Key</strong>), then set <code>kraken_auth_method: api_key</code> and <code>kraken_key</code></li>
+<li>If the login is rejected, <code>sensor.predbat_kraken_&lt;account&gt;_account_status</code> turns to <code>error</code>, <code>binary_sensor.predbat_components_healthy</code> turns off and <code>predbat.status</code> reports the Kraken component error with the reason. Cached rates and dispatches carry on being published meanwhile; the <code>dispatches_fetched_at</code> attribute on the <code>intelligent_dispatch</code> sensor shows how old the dispatches are. Fix the credentials, then restart Predbat or the Kraken component</li>
+<li>For accounts with a SmartFlex-managed EV device, an <code>intelligent_dispatch</code> binary sensor is published per device (see <a href="#published-entities-kraken">Published entities</a>) and automatically wired into <code>octopus_intelligent_slot</code>, exactly like Octopus Intelligent Go — no manual <code>apps.yaml</code> configuration is needed for this. Make sure <strong>switch.predbat_octopus_intelligent_charging</strong> (see <a href="../car-charging/">car charging docs</a>) is turned On so Predbat actually uses the dispatch slots for planning</li>
+</ul>
+<h3 id="configuration-options-kraken">Configuration Options (kraken)</h3>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type</th>
+<th>Required</th>
+<th>Default</th>
+<th>Config Key</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>provider</code></td>
+<td>String</td>
+<td>Yes</td>
+<td>-</td>
+<td><code>kraken_provider</code></td>
+<td>Energy provider: <code>edf</code> or <code>eon</code></td>
+</tr>
+<tr>
+<td><code>account_id</code></td>
+<td>String</td>
+<td>Yes</td>
+<td>-</td>
+<td><code>kraken_account_id</code></td>
+<td>Your account number (shown on your bill or online account dashboard)</td>
+</tr>
+<tr>
+<td><code>auth_method</code></td>
+<td>String</td>
+<td>No</td>
+<td><code>oauth</code></td>
+<td><code>kraken_auth_method</code></td>
+<td>Authentication method: <code>oauth</code> (SaaS/managed), <code>api_key</code>, or <code>email</code></td>
+</tr>
+<tr>
+<td><code>key</code></td>
+<td>String</td>
+<td>No</td>
+<td>-</td>
+<td><code>kraken_key</code></td>
+<td>API key — required when <code>auth_method</code> is <code>api_key</code></td>
+</tr>
+<tr>
+<td><code>email</code></td>
+<td>String</td>
+<td>No</td>
+<td>-</td>
+<td><code>kraken_email</code></td>
+<td>Account email — required when <code>auth_method</code> is <code>email</code></td>
+</tr>
+<tr>
+<td><code>password</code></td>
+<td>String</td>
+<td>No</td>
+<td>-</td>
+<td><code>kraken_password</code></td>
+<td>Account password — required when <code>auth_method</code> is <code>email</code></td>
+</tr>
+<tr>
+<td><code>mpan</code></td>
+<td>String</td>
+<td>No</td>
+<td>Auto</td>
+<td><code>kraken_mpan</code></td>
+<td>Preferred import MPAN — only needed if you have multiple meter points and the wrong one is selected</td>
+</tr>
+<tr>
+<td><code>export_account_id</code></td>
+<td>String</td>
+<td>No</td>
+<td>Auto</td>
+<td><code>kraken_export_account_id</code></td>
+<td>Export account number — only needed for E.ON Next customers where import and export are on separate accounts and auto-discovery fails</td>
+</tr>
+<tr>
+<td><code>export_mpan</code></td>
+<td>String</td>
+<td>No</td>
+<td>Auto</td>
+<td><code>kraken_export_mpan</code></td>
+<td>Preferred export MPAN — only needed if auto-discovery selects the wrong export meter point</td>
+</tr>
+<tr>
+<td><code>base_url</code></td>
+<td>String</td>
+<td>No</td>
+<td>Auto</td>
+<td><code>kraken_base_url</code></td>
+<td>Override the API base URL — advanced use only (e.g. proxying GraphQL calls)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Security note:</strong> Store credentials in <code>secrets.yaml</code>:</p>
+<pre><code class="language-yaml"># secrets.yaml
+kraken_key: YOUR_REAL_API_KEY
+kraken_password: YOUR_REAL_PASSWORD
+</code></pre>
+<h3 id="appsyaml-configuration-example-kraken">apps.yaml configuration example (kraken)</h3>
+<p><strong>EDF — API key authentication:</strong></p>
+<pre><code class="language-yaml">  kraken_provider: edf
+  kraken_account_id: A-12345678
+  kraken_auth_method: api_key
+  kraken_key: !secret kraken_key
+</code></pre>
+<p><strong>E.ON Next — API key authentication (recommended):</strong></p>
+<pre><code class="language-yaml">  kraken_provider: eon
+  kraken_account_id: A-12345678
+  kraken_auth_method: api_key
+  kraken_key: !secret kraken_key
+</code></pre>
+<p><strong>E.ON Next — email/password authentication (being phased out by E.ON Next):</strong></p>
+<pre><code class="language-yaml">  kraken_provider: eon
+  kraken_account_id: A-12345678
+  kraken_auth_method: email
+  kraken_email: myemail@example.com
+  kraken_password: !secret kraken_password
+</code></pre>
+<p><strong>E.ON Next — with explicit export account (split accounts):</strong></p>
+<pre><code class="language-yaml">  kraken_provider: eon
+  kraken_account_id: A-12345678        # import account
+  kraken_export_account_id: A-87654321 # export account (different number)
+  kraken_auth_method: api_key
+  kraken_key: !secret kraken_key
+</code></pre>
+<h3 id="how-to-find-your-account-number-kraken">How to find your account number (kraken)</h3>
+<p>Your account number is displayed on your bill and in your online account dashboard. It typically starts with <code>A-</code> followed by 8 digits.</p>
+<h3 id="published-entities-kraken">Published entities (kraken)</h3>
+<p>All entities use the pattern <code>sensor.predbat_kraken_{account_id}_{suffix}</code> (account number with hyphens replaced by underscores). For example, account <code>A-12345678</code> produces:</p>
+<table>
+<thead>
+<tr>
+<th>Entity</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sensor.predbat_kraken_a_12345678_account_status</code></td>
+<td>Connection status: <code>discovering</code>, <code>connected</code>, or <code>error</code> (login rejected); <code>requests_total</code> / <code>failures_total</code> attributes count API calls since start</td>
+</tr>
+<tr>
+<td><code>sensor.predbat_kraken_a_12345678_tariff_code</code></td>
+<td>Active import tariff code (e.g. <code>E-1R-FLEX-22-11-25-A</code>)</td>
+</tr>
+<tr>
+<td><code>sensor.predbat_kraken_a_12345678_import_rates</code></td>
+<td>Import rate periods — consumed by Predbat automatically</td>
+</tr>
+<tr>
+<td><code>sensor.predbat_kraken_a_12345678_import_standing</code></td>
+<td>Daily standing charge in £/day</td>
+</tr>
+<tr>
+<td><code>sensor.predbat_kraken_a_12345678_export_rates</code></td>
+<td>Export rate periods — only present when an export tariff is found</td>
+</tr>
+<tr>
+<td><code>binary_sensor.predbat_kraken_a_12345678_intelligent_dispatch[_N]</code></td>
+<td>On when a SmartFlex dispatch slot is active for device <code>N</code> — only present for accounts with a SmartFlex-managed EV device. The <code>dispatches_fetched_at</code> attribute is when the dispatches were last fetched successfully</td>
+</tr>
+<tr>
+<td><code>sensor.predbat_kraken_a_12345678_free_electricity</code></td>
+<td>EDF Flextras free hours you have booked: <code>on</code> during a booked hour, <code>off</code> otherwise, with the booked hours in the <code>events</code> attribute - consumed by Predbat automatically and priced at 0p (see <a href="../energy-rates/#kraken-integration-for-edf-or-eonnext">EDF Flextras</a>). EDF accounts only</td>
+</tr>
+</tbody>
+</table>
+<p>Predbat is automatically configured to use these energy rates once Kraken is enabled.</p>
+<p>The <code>rates</code> attribute of the import and export rates sensors holds only the rate periods Predbat can use: those within N + 1 days either side of today's midnight, plus one spare day ahead, where N is <code>forecast_hours</code> (at least 24) rounded up to whole days - so at most 3 days back and 4 days ahead with the default 48 hours (fewer when the provider has not returned that many).
+Older periods are left out, so a long fixed contract does not grow the attribute past Home Assistant's 16 KB recorder limit. The sensor's state is the number of periods in that attribute.</p>
+<hr />
+<h2 id="axle-energy-vpp-axle">Axle Energy VPP (axle)</h2>
+<p><strong>Can be restarted:</strong> Yes</p>
+<h3 id="what-it-does-axle">What it does (axle)</h3>
+<p>Connects to Axle Energy's Virtual Power Plant (VPP) [UK] service to receive and track demand response events.
+When Axle schedules export events, this component will track them and store the history for up to 9 days.
+The component publishes a binary sensor that turns on when an event is currently active.</p>
+<p>If configured in Predbat's <code>apps.yaml</code> Predbat will control your inverter to export in response to the Axle event and adjusts the export energy rate to account for the extra payment from Axle.</p>
+<p>Sign up with my referral code here: <a href="https://vpp.axle.energy/landing/grid?ref=R-VWIICRSA">https://vpp.axle.energy/landing/grid?ref=R-VWIICRSA</a></p>
+<p><em>Please note you are not allowed to be on Octoplus at the same time, so contact Octopus if you need to be removed from this scheme.</em></p>
+<p>Select control my battery for 'Events Only'.</p>
+<h3 id="when-to-enable-axle">When to enable (axle)</h3>
+<ul>
+<li>You're enrolled in Axle Energy's VPP program and want Predbat to be aware of the scheduled events and plan for them.</li>
+</ul>
+<h3 id="important-notes-axle">Important notes (axle)</h3>
+<ul>
+<li>Polls the Axle API every 10 minutes for updates</li>
+<li>Stores event history for up to 9 days</li>
+<li>Events are added to history as soon as they start (become active)</li>
+<li>Binary sensor (default name <code>binary_sensor.predbat_axle_event</code>) is <code>on</code> when an event is currently active, <code>off</code> otherwise</li>
+<li>Current event details and event history are available as sensor attributes ('event_current' and 'event_history')</li>
+<li>Alert notification sent when Predbat adds a new Axle VPP event to the Predbat plan</li>
+<li>When <strong>axle_control</strong> is enabled (set to <code>true</code> in <code>apps.yaml</code>), Predbat will enter read-only mode during active VPP events (default is <code>false</code>)<ul>
+<li>Read-only mode prevents Predbat from controlling the inverter while VPP events are running</li>
+<li>Predbat judges whether an event is running from its start and end times in <code>event_current</code>, rather than waiting for the binary sensor's state to change. With an API key (BYOK), read-only starts on the plan cycle at the event's start time and ends on the cycle at its end time</li>
+<li>In managed mode, <code>event_current</code> only holds the half-hour price slot that was active at the last price-curve fetch (every 10 minutes). Read-only still ends on the cycle at that slot's end time, but it starts for a new slot only once a fetch has published that slot, which can be up to 10 minutes into it</li>
+<li>Status will show as "Read-Only (Axle)" when this feature is active</li>
+</ul>
+</li>
+</ul>
+<h3 id="configuration-options-axle">Configuration Options (axle)</h3>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type</th>
+<th>Required</th>
+<th>Default</th>
+<th>Config Key</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>api_key</code></td>
+<td>String</td>
+<td>Yes, unless in managed mode</td>
+<td>-</td>
+<td><code>axle_api_key</code></td>
+<td>Your Axle Energy API key from the VPP portal</td>
+</tr>
+<tr>
+<td><code>pence_per_kwh</code></td>
+<td>Integer</td>
+<td>No</td>
+<td>100</td>
+<td><code>axle_pence_per_kwh</code></td>
+<td>Payment rate in pence per kWh for VPP events</td>
+</tr>
+<tr>
+<td><code>automatic</code></td>
+<td>Bool</td>
+<td>No</td>
+<td>true</td>
+<td><code>axle_automatic</code></td>
+<td>When enabled use the default Axle event entity name (<strong>binary_sensor.predbat_axle_event</strong>)</td>
+</tr>
+<tr>
+<td><code>control</code></td>
+<td>Bool</td>
+<td>No</td>
+<td>false</td>
+<td><code>axle_control</code></td>
+<td>When enabled puts Predbat into Read-Only mode during Axle events</td>
+</tr>
+<tr>
+<td><code>managed_mode</code></td>
+<td>Bool</td>
+<td>No</td>
+<td>false</td>
+<td><code>axle_managed_mode</code></td>
+<td>Managed mode, for sites that Axle manages through a partner such as Predbat.com: events are read from the site's price curve using partner credentials instead of your own API key. Self-hosted users with an API key should leave this off</td>
+</tr>
+<tr>
+<td><code>site_id</code>, <code>partner_username</code>, <code>partner_password</code></td>
+<td>String</td>
+<td>Managed mode only</td>
+<td>-</td>
+<td><code>axle_site_id</code>, <code>axle_partner_username</code>, <code>axle_partner_password</code></td>
+<td>The Axle site and partner login used in managed mode. These are supplied by the partner, not something you get from the Axle VPP portal. Sensitive: keep them in <code>secrets.yaml</code></td>
+</tr>
+<tr>
+<td><code>api_base_url</code></td>
+<td>String</td>
+<td>No</td>
+<td><code>https://api.axle.energy</code></td>
+<td><code>axle_api_base_url</code></td>
+<td>Address of the Axle API. Leave at the default</td>
+</tr>
+</tbody>
+</table>
+<h3 id="how-to-get-your-api-credentials-axle">How to get your API credentials (axle)</h3>
+<ol>
+<li>Log in to your Axle Energy VPP portal at <a href="https://vpp.axle.energy">https://vpp.axle.energy</a></li>
+<li>Navigate to the Home Assistant integration section</li>
+<li>Copy your API key</li>
+<li>Paste it into <strong>axle_api_key</strong> in <code>apps.yaml</code></li>
+</ol>
+<h3 id="sensor-attributes-axle">Sensor Attributes (axle)</h3>
+<p>The binary sensor <code>binary_sensor.predbat_axle_event</code> provides the following attributes:</p>
+<ul>
+<li><code>event_current</code>: List containing the current event (if any), with fields:<ul>
+<li><code>start_time</code>: Event start time (timezone-aware datetime)</li>
+<li><code>end_time</code>: Event end time (timezone-aware datetime)</li>
+<li><code>import_export</code>: Event type ("import" or "export")</li>
+<li><code>updated_at</code>: Last update timestamp</li>
+<li><code>pence_per_kwh</code>: Payment rate for this event</li>
+</ul>
+</li>
+<li><code>event_history</code>: List of past events (up to 9 days) with the same fields as above</li>
+</ul>
+<hr />
+<h2 id="carbon-intensity-api-carbon">Carbon Intensity API (carbon)</h2>
+<p><strong>Can be restarted:</strong> Yes</p>
+<h3 id="what-it-does-carbon">What it does (carbon)</h3>
+<p>Retrieves current and forecast carbon intensity data for the UK electricity grid. This allows Predbat to make environmentally-conscious decisions, charging your battery when grid electricity is greener and discharging when it's more carbon-intensive.</p>
+<h3 id="when-to-enable-carbon">When to enable (carbon)</h3>
+<ul>
+<li>You want to minimize your carbon footprint</li>
+<li>You're interested in carbon-aware energy management</li>
+<li>You're in the UK (uses UK National Grid data)</li>
+<li>You want to see carbon intensity alongside cost optimisation</li>
+</ul>
+<h3 id="how-it-works-carbon">How it works (carbon)</h3>
+<ul>
+<li>Uses your postcode to get regional carbon intensity data</li>
+<li>Provides both current intensity and forecasts</li>
+<li>Updates automatically throughout the day</li>
+</ul>
+<p>Note: To use the carbon data in Predbat you also have to turn on <strong>switch.predbat_carbon_enable</strong>. If you want to optimise your plan for carbon then you also need to adjust the carbon weighting.</p>
+<h3 id="configuration-options-carbon">Configuration Options (carbon)</h3>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type</th>
+<th>Required</th>
+<th>Default</th>
+<th>Config Key</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>postcode</code></td>
+<td>String</td>
+<td>Yes</td>
+<td>-</td>
+<td><code>carbon_postcode</code></td>
+<td>Your UK postcode for regional carbon intensity data</td>
+</tr>
+<tr>
+<td><code>automatic</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td>false</td>
+<td><code>carbon_automatic</code></td>
+<td>Set to <code>true</code> to automatically point Predbat to the carbon data</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="alert-feed-alert_feed">Alert Feed (alert_feed)</h2>
+<p><strong>Can be restarted:</strong> Yes</p>
+<h3 id="what-it-does-alert_feed">What it does (alert_feed)</h3>
+<p>Monitors weather alert feeds (MeteoAlarm) for severe weather warnings that might impact your energy usage or solar generation. Predbat can use this information to adjust its planning accordingly.</p>
+<h3 id="when-to-enable-alert_feed">When to enable (alert_feed)</h3>
+<ul>
+<li>You want Predbat to be aware of weather alerts</li>
+<li>You want to adjust battery strategy based on weather warnings</li>
+<li>You're in an area with frequent severe weather</li>
+</ul>
+<h3 id="how-it-works-alert_feed">How it works (alert_feed)</h3>
+<ul>
+<li>Checks for alerts every 30 minutes</li>
+<li>Processes weather warnings for your area</li>
+<li>Can be configured with custom alert URLs and filters in <code>apps.yaml</code></li>
+</ul>
+<h3 id="configuration-options-alert_feed">Configuration Options (alert_feed)</h3>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type</th>
+<th>Required</th>
+<th>Default</th>
+<th>Config Key</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>alert_config</code></td>
+<td>Dictionary</td>
+<td>Yes</td>
+<td>{}</td>
+<td><code>alerts</code></td>
+<td>Alert configuration including URL and filters</td>
+</tr>
+</tbody>
+</table>
+<h3 id="configuration-example">Configuration example</h3>
+<p>See the <a href="../apps-yaml-advanced/#weather-alert-system">Weather Alert</a> for more details</p>
+<hr />
+<h2 id="temperature-api-temperature">Temperature API (temperature)</h2>
+<p><strong>Can be restarted:</strong> Yes</p>
+<h3 id="what-it-does-temperature">What it does (temperature)</h3>
+<p>Fetches temperature forecasts from the Open-Meteo API to provide accurate temperature predictions for the next 48+ hours.
+This temperature data is used by the ML Load Prediction component to improve load forecasting accuracy, especially for homes with electric heating or air conditioning systems.
+Without ML Load Prediction it is used to move the load forecast with the temperature in homes heated by electricity, see <a href="../customisation/#electric-heating">electric heating</a>.</p>
+<h3 id="when-to-enable-temperature">When to enable (temperature)</h3>
+<ul>
+<li>You are using ML Load Prediction and want improved accuracy</li>
+<li>Your home is heated by electricity, such as with a heat pump. Setting <strong>select.predbat_heat_pump</strong> to <strong>yes</strong> switches it on for you, unless you set <code>temperature_enable: false</code></li>
+<li>Your energy consumption is significantly affected by temperature (heating/cooling)</li>
+<li>You want temperature forecasts available for other automations</li>
+</ul>
+<h3 id="how-it-works-temperature">How it works (temperature)</h3>
+<ul>
+<li>Fetches temperature data from Open-Meteo API every hour</li>
+<li>Uses your location coordinates (from <code>temperature_latitude</code>/<code>temperature_longitude</code> or defaults to <code>zone.home</code>)</li>
+<li>Provides current temperature and hourly forecasts</li>
+<li>Publishes data to <code>sensor.predbat_temperature</code> with forecasts in the <code>results</code> attribute</li>
+<li>Automatically retries on API failures with exponential backoff</li>
+</ul>
+<p><strong>Important</strong>: This component is <strong>recommended</strong> when using ML Load Prediction, as temperature data can improve prediction accuracy for households with electric/heat-pump heating.</p>
+<h3 id="configuration-options-temperature">Configuration Options (temperature)</h3>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type</th>
+<th>Required</th>
+<th>Default</th>
+<th>Config Key</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>temperature_enable</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td>Follows the heat pump setting</td>
+<td><code>temperature_enable</code></td>
+<td>Set to <code>true</code> to enable temperature forecasts, or <code>false</code> to never fetch them. When not set they are fetched only while <strong>select.predbat_heat_pump</strong> is <strong>yes</strong></td>
+</tr>
+<tr>
+<td><code>temperature_url</code></td>
+<td>String</td>
+<td>No</td>
+<td>Open-Meteo API URL</td>
+<td><code>temperature_url</code></td>
+<td>API URL with LATITUDE/LONGITUDE placeholders</td>
+</tr>
+<tr>
+<td><code>temperature_latitude</code></td>
+<td>Float</td>
+<td>No</td>
+<td>Uses zone.home</td>
+<td><code>temperature_latitude</code></td>
+<td>Latitude for temperature forecast location</td>
+</tr>
+<tr>
+<td><code>temperature_longitude</code></td>
+<td>Float</td>
+<td>No</td>
+<td>Uses zone.home</td>
+<td><code>temperature_longitude</code></td>
+<td>Longitude for temperature forecast location</td>
+</tr>
+</tbody>
+</table>
+<h3 id="configuration-example-temperature">Configuration example (temperature)</h3>
+<pre><code class="language-yaml">predbat:
+  # Enable temperature forecasts (recommended for ML load prediction)
+  temperature_enable: true
+
+  # Optional: specify location (defaults to zone.home)
+  # temperature_latitude: 51.5074
+  # temperature_longitude: -0.1278
+</code></pre>
+<h3 id="accessing-temperature-data-temperature">Accessing temperature data (temperature)</h3>
+<p>Temperature data is published to:</p>
+<ul>
+<li><code>sensor.predbat_temperature</code> - Current temperature with forecast in <code>results</code> attribute</li>
+</ul>
+<p>The <code>results</code> attribute contains a dictionary of timestamp strings (ISO format with timezone) to temperature values in °C.</p>
+<hr />
+              
+            </div>
+          </div><footer>
+    <div class="rst-footer-buttons" role="navigation" aria-label="Footer Navigation">
+        <a href="../components-chargers/" class="btn btn-neutral float-left" title="EV charger components"><span class="icon icon-circle-arrow-left"></span> Previous</a>
+        <a href="../discovery-catalogue/" class="btn btn-neutral float-right" title="Discovery catalogue">Next <span class="icon icon-circle-arrow-right"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+      <span><a href="../components-chargers/" style="color: #fcfcfc">&laquo; Previous</a></span>
+    
+    
+      <span><a href="../discovery-catalogue/" style="color: #fcfcfc">Next &raquo;</a></span>
+    
+  </span>
+</div>
+    <script src="../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "..";</script>
+    <script src="../js/theme_extra.js"></script>
+    <script src="../js/theme.js"></script>
+      <script src="../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>

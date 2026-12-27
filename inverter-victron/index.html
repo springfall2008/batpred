@@ -1,0 +1,699 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../img/favicon.ico" />
+    <title>Victron - Predbat Documentation</title>
+    <link rel="stylesheet" href="../css/theme.css" />
+    <link rel="stylesheet" href="../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "Victron";
+        var mkdocs_page_input_path = "inverter-victron.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href=".." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="..">Introduction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Getting started</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../start-here/">Start here</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../what-does-predbat-do/">What does Predbat do?</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../caution/">Words of caution</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../glossary/">Glossary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../video-guides/">Video guides</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Setting up</span></p>
+              <ul class="current">
+                  <li class="toctree-l1 current"><a class="reference internal current" >Inverters</a>
+    <ul class="current">
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-setup/">Inverter setup overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-fronius/">Fronius GEN24</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-kostal/">Kostal Plenticore</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-luxpower/">LuxPower</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sigenergy/">Sigenergy</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-solax/">SolaX</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sunsynk/">Sunsynk inverters</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-tesla/">Tesla Powerwall</a>
+                </li>
+                <li class="toctree-l2 current"><a class="reference internal current" href="#">Victron</a>
+    <ul class="current">
+    <li class="toctree-l3"><a class="reference internal" href="#victron-before-you-start-all-routes">Victron: before you start (all routes)</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#victron-route-a-target-soc">Victron route A: target SoC</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#victron-route-a-appsyaml">Victron route A: apps.yaml</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#victron-route-a-is-predbat-running">Victron route A: is Predbat running?</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#victron-route-a-target-soc-to-ess-minimum-soc">Victron route A: target SoC to ESS minimum SoC</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#victron-route-a-freeze-export-through-the-charge-current">Victron route A: freeze export through the charge current</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#victron-route-a-predbat-settings">Victron route A: Predbat settings</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#victron-route-a-known-limitations">Victron route A: known limitations</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#victron-route-b-grid-setpoint-and-ess-limits">Victron route B: grid setpoint and ESS limits</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#victron-route-c-follow-predbatstatus">Victron route C: follow predbat.status</a>
+    </li>
+    </ul>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-custom/">Custom inverter definitions</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >apps.yaml</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml/">apps.yaml settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-inverter/">apps.yaml: inverter settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-forecasts/">apps.yaml: forecasts and rates</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-advanced/">apps.yaml: advanced settings</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Car charging</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging/">Car charging settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../ev-chargers/">EV chargers</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-solar/">Charging from solar surplus</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-examples/">Car charging examples</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../devices/">Other devices and integrations</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Components</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../components/">Components overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-ai/">AI components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-inverters/">Inverter cloud components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-chargers/">EV charger components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-energy/">Energy supplier and data components</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-catalogue/">Discovery catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../load-ml/">ML load prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Using Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../web-interface/">Web interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../creating-charts/">Creating charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../compare/">Comparing tariffs</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../annual-prediction/">What If annual prediction</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../faq/">FAQ</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../random-scenarios/">Random scenario benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../rest_api/">REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../plugins/">Plugins</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../hub-live-display/">Hub live display feed</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-reporters/">Writing a discovery reporter</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../predheat/">Predheat</a>
+                </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href=".." class="icon icon-home" aria-label="Docs"></a></li>
+          <li class="breadcrumb-item">Setting up</li>
+          <li class="breadcrumb-item">Inverters</li>
+      <li class="breadcrumb-item active">Victron</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="victron">Victron</h1>
+<p>For the inverters Predbat supports and the steps every set-up shares, see <a href="../inverter-setup/">Inverter setup</a>.</p>
+<p>There is no Victron inverter type in Predbat yet. A Victron MultiPlus-II or Quattro with a Cerbo GX (Venus OS) running the ESS assistant can still be controlled, using Home Assistant to translate what Predbat wants into Cerbo settings.
+Background and the discussion behind this section: <a href="https://github.com/springfall2008/batpred/discussions/798">#798</a> and <a href="https://github.com/springfall2008/batpred/issues/2846">#2846</a>.</p>
+<p>Three working routes have been described by users. Pick one:</p>
+<table>
+<thead>
+<tr>
+<th>Route</th>
+<th>What Predbat drives</th>
+<th>Predbat sees</th>
+<th>Suits</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="#victron-route-a-target-soc">A. Target SoC</a> (template <a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/victron.yaml">victron.yaml</a>)</td>
+<td>ESS minimum SoC and max charge current, via two helpers</td>
+<td>SK base type, target SoC in %, charge rate in A</td>
+<td>the simplest set-up; no forced battery export</td>
+</tr>
+<tr>
+<td><a href="#victron-route-b-grid-setpoint-and-ess-limits">B. Grid setpoint and ESS limits</a></td>
+<td>AC power setpoint, ESS max charge and inverter power</td>
+<td>a custom type with charge/discharge services</td>
+<td>full charge, discharge and freeze modes</td>
+</tr>
+<tr>
+<td><a href="#victron-route-c-follow-predbatstatus">C. Follow predbat.status</a></td>
+<td>AC setpoint, max charge current, max inverter power</td>
+<td>its own status, mirrored by Node-RED</td>
+<td>those who prefer Node-RED flows</td>
+</tr>
+</tbody>
+</table>
+<p>The idea behind freeze export is the same in all three: <strong>block battery charging and leave everything else open.</strong> The battery then covers the house load, while solar surplus goes to the grid instead of into the battery. Routes A and C do this with the ESS max charge current, route B with the ESS max charge power limit (see the note under route A on why the current may be the safer choice).</p>
+<p>Route A is the one the template implements, and is described in full below. Routes B and C were contributed in <a href="https://github.com/springfall2008/batpred/issues/2846">#2846</a> by their users and are summarised from there.</p>
+<h2 id="victron-before-you-start-all-routes">Victron: before you start (all routes)</h2>
+<ul>
+<li><strong>ESS mode: Optimised (without BatteryLife)</strong> - <code>select.gx_device_ess_mode</code> = <code>optimized_no_battery_life</code>. In <em>Optimised with BatteryLife</em> the minimum SoC you write is only a lower bound: the Cerbo keeps its own, moving <strong>Active SoC limit</strong> next to it and that is what applies. Your written value reads back unchanged, so nothing looks wrong, but the battery may stop discharging at 75-80% in the evening. Put the Active SoC limit sensor next to the ESS minimum SoC on a dashboard: as long as the two move together, Predbat is in control.</li>
+<li><strong>Dynamic ESS off</strong> (<code>select.gx_device_dess_mode</code>), otherwise two optimisers fight over the same settings.</li>
+<li><strong>Predbat mode: <em>Control charge</em> or <em>Control charge &amp; discharge</em></strong> - not <em>Control SOC only</em>. With no charge window to open, <em>Control SOC only</em> never sets a charge target and nothing charges (<a href="https://github.com/springfall2008/batpred/issues/4337">#4337</a>). <em>Control charge &amp; discharge</em> is needed for freeze export.</li>
+<li><strong>Load sensor</strong>: Venus OS assumes the MultiPlus is on L1. On a multi-phase supply with the MultiPlus on another phase, the Victron per-phase consumption figures are wrong (totals are right). Give Predbat a <code>load_power</code> you calculate yourself, e.g. grid + PV + battery AC power.</li>
+<li><strong>Settings stay written.</strong> Whatever Home Assistant writes to the Cerbo stays there when Predbat or Home Assistant stops: a minimum SoC left at 80% means no discharging, a charge current left at 0 means no charging from solar, a setpoint left at 24,000 W means charging from the grid all day. Whichever route you choose, build in a fallback to a safe state when Predbat stops calculating (route A below shows one).</li>
+</ul>
+<h2 id="victron-route-a-target-soc">Victron route A: target SoC</h2>
+<p>On a Victron ESS the <strong>minimum SoC is also the charge target</strong>. Raise it above the current SoC and the MultiPlus charges from the grid up to that level and holds it; lower it and the battery may discharge again. No charge schedule needs to be enabled on the Cerbo for this. Predbat only has to write one percentage, plus a charge current of 0 for freeze export.</p>
+<h3 id="victron-route-a-appsyaml">Victron route A: apps.yaml</h3>
+<p>Copy <a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/victron.yaml">victron.yaml</a> over your <code>apps.yaml</code> and edit it for your system. The key points:</p>
+<ul>
+<li><code>inverter_type: SK</code> - borrowed because the Sunsynk capability profile matches a Victron ESS (no charge or discharge window, target SoC only, charge control in amps). It does not mean Predbat thinks you have a Sunsynk.</li>
+<li>An <code>inverter:</code> block that turns <strong><code>support_charge_freeze</code> and <code>support_discharge_freeze</code></strong> back on. The SK profile has both disabled, and Predbat then switches freeze charge and freeze export off every cycle, whatever you set in Home Assistant. The only trace is in the log: <em>Inverter does not support discharge freeze - disabled</em>. Check the log for that line after every Predbat update.</li>
+<li><code>charge_limit</code>, <code>timed_charge_current</code> and <code>timed_discharge_current</code> point at <strong>helpers, not at the Cerbo</strong>. Predbat's <code>reset_inverter()</code> writes a target of 100% on every start and every change of <code>select.predbat_mode</code> or <code>switch.predbat_set_read_only</code>. On most inverters that means "may charge to 100%"; on a Victron it means "never go below 100%". Predbat overwrites it within the same cycle, so with a short delay in between it never reaches the Cerbo.</li>
+<li><code>battery_min_soc</code> set to the same floor as your ESS settings. Predbat clamps every target to it; the default is 4%.</li>
+<li>Power limits (<code>battery_rate_max</code>, <code>inverter_limit</code>) as literal watts.</li>
+</ul>
+<p>Create these helpers (Settings, Devices &amp; services, Helpers, Number):</p>
+<table>
+<thead>
+<tr>
+<th>Helper</th>
+<th>Range</th>
+<th>Step</th>
+<th>Written by</th>
+<th>Read by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>input_number.predbat_target_soc</code></td>
+<td>0-100</td>
+<td>1</td>
+<td>Predbat (<code>charge_limit</code>)</td>
+<td>the target SoC automation below</td>
+</tr>
+<tr>
+<td><code>input_number.predbat_charge_current_request</code></td>
+<td>0-200</td>
+<td>1</td>
+<td>Predbat (<code>timed_charge_current</code>)</td>
+<td>the charge current automation below</td>
+</tr>
+<tr>
+<td><code>input_number.predbat_discharge_current_request</code></td>
+<td>0-200</td>
+<td>1</td>
+<td>Predbat (<code>timed_discharge_current</code>)</td>
+<td>nothing, it only has to exist</td>
+</tr>
+</tbody>
+</table>
+<h3 id="victron-route-a-is-predbat-running">Victron route A: is Predbat running?</h3>
+<p>The automations below only pass Predbat's values to the Cerbo while Predbat is actually calculating, and fall back to a safe state otherwise. Create a template sensor helper (Settings, Devices &amp; services, Helpers, Template, Sensor) called <strong>Predbat state</strong>, giving <code>sensor.predbat_state</code>:</p>
+<pre><code class="language-jinja">{%- set s = states.predbat.status -%}
+{%- set ls = as_datetime(states('predbat.last_started')) -%}
+{%- if s is none or ls is none -%}unknown
+{%- elif s.last_updated &lt; ls -%}{{ 'stalled' if (now() - ls).total_seconds() &gt; 900 else 'restarting' }}
+{%- elif (now() - s.last_updated).total_seconds() &gt; 900 -%}stalled
+{%- else -%}ready
+{%- endif -%}
+</code></pre>
+<ul>
+<li><strong>ready</strong> - <code>predbat.status</code> was updated after the last start (the first cycle has finished) and is less than 15 minutes old. It is updated every cycle (5 minutes), so 15 minutes is three missed cycles.</li>
+<li><strong>restarting</strong> - Predbat has started but not finished a cycle.</li>
+<li><strong>stalled</strong> - no update for 15 minutes, or a restart that has not finished a cycle within 15 minutes.</li>
+<li><strong>unknown</strong> - the <code>predbat.*</code> entities do not exist. Predbat creates them over the API, so they are missing for a short while after a Home Assistant restart.</li>
+</ul>
+<h3 id="victron-route-a-target-soc-to-ess-minimum-soc">Victron route A: target SoC to ESS minimum SoC</h3>
+<p>Copies the target to the Cerbo once it has been stable for a minute, which keeps the transient 100% from <code>reset_inverter()</code> away. It rewrites the value every 5 minutes (writing the same value is harmless), so a missed trigger or a restart cannot leave a wrong value behind. Clamped between 10 and 100: change both numbers to your own floor.</p>
+<pre><code class="language-yaml">alias: Predbat target SoC to Victron ESS minimum SoC
+description: Translates Predbat's target SoC into the Cerbo ESS minimum SoC, with a safe state when Predbat is not running
+mode: queued
+max: 10
+triggers:
+  - trigger: state
+    entity_id: input_number.predbat_target_soc
+    for:
+      minutes: 1
+  - trigger: time_pattern
+    minutes: /5
+  - trigger: state
+    entity_id: sensor.predbat_state
+    to:
+      - restarting
+      - stalled
+      - unavailable
+      - unknown
+  - trigger: state
+    entity_id: sensor.predbat_state
+    to: ready
+    for:
+      minutes: 1
+  - trigger: state
+    entity_id: sensor.predbat_state
+    to: unknown
+    for:
+      minutes: 15
+actions:
+  - choose:
+      - alias: Predbat entities missing for 15 minutes - release the battery
+        conditions:
+          - condition: state
+            entity_id: sensor.predbat_state
+            state: unknown
+            for:
+              minutes: 15
+        sequence:
+          - action: number.set_value
+            target:
+              entity_id: number.gx_device_ess_min_soc_limit
+            data:
+              value: 10
+      - alias: Predbat entities not back yet (e.g. after an HA restart) - keep the last value
+        conditions:
+          - condition: state
+            entity_id: sensor.predbat_state
+            state: unknown
+        sequence:
+          - stop: Waiting for Predbat
+      - alias: Predbat restarting or stalled - release the battery
+        conditions:
+          - condition: not
+            conditions:
+              - condition: state
+                entity_id: sensor.predbat_state
+                state: ready
+        sequence:
+          - action: number.set_value
+            target:
+              entity_id: number.gx_device_ess_min_soc_limit
+            data:
+              value: 10
+      - alias: Ready for less than a minute, or target not yet stable - wait
+        conditions:
+          - condition: or
+            conditions:
+              - condition: not
+                conditions:
+                  - condition: state
+                    entity_id: sensor.predbat_state
+                    state: ready
+                    for:
+                      minutes: 1
+              - condition: template
+                value_template: &quot;{{ (now() - states.input_number.predbat_target_soc.last_changed).total_seconds() &lt; 60 }}&quot;
+        sequence:
+          - stop: Not stable yet
+    default:
+      - action: number.set_value
+        target:
+          entity_id: number.gx_device_ess_min_soc_limit
+        data:
+          value: &quot;{{ [[states('input_number.predbat_target_soc') | float(10) | round(0) | int, 10] | max, 100] | min }}&quot;
+</code></pre>
+<p>If your ESS is not in <em>Optimised (without BatteryLife)</em>, the Cerbo may silently ignore values that are not a multiple of 5. Fix the ESS mode rather than rounding (see above).</p>
+<h3 id="victron-route-a-freeze-export-through-the-charge-current">Victron route A: freeze export through the charge current</h3>
+<p>During a freeze slot Predbat writes 0 to <code>timed_charge_current</code>. This automation sets <code>number.gx_device_ess_max_charge_current</code> to 0 for that, and to -1 (unlimited) for any other value. The amp value itself is deliberately not passed on: Predbat derives it from <code>battery_rate_max</code> and the battery voltage, which would throttle normal charging slightly below what the charger can do.</p>
+<p>Why the charge <strong>current</strong> and not <code>number.gx_device_ess_max_charge_power_limit</code>: on the system this was tested on (AC-coupled PV), the charge power limit at 0 still let the battery take 285 W of solar surplus; the charge current limit at 0 brought it down to 26 W within a minute. Check with a meter on your own system.</p>
+<pre><code class="language-yaml">alias: Predbat charge current to Victron max charge current
+description: Translates Predbat's freeze (charge current 0) into the Cerbo max charge current, with a safe state when Predbat is not running
+mode: queued
+max: 10
+triggers:
+  - trigger: state
+    entity_id: input_number.predbat_charge_current_request
+    for:
+      seconds: 30
+  - trigger: time_pattern
+    minutes: /5
+  - trigger: state
+    entity_id: sun.sun
+    to: below_horizon
+    id: sunset
+  - trigger: state
+    entity_id: sensor.predbat_state
+    to:
+      - restarting
+      - stalled
+      - unavailable
+      - unknown
+  - trigger: state
+    entity_id: sensor.predbat_state
+    to: ready
+    for:
+      seconds: 30
+  - trigger: state
+    entity_id: sensor.predbat_state
+    to: unknown
+    for:
+      minutes: 15
+actions:
+  - choose:
+      - alias: Sunset - always release (daily safety net)
+        conditions:
+          - condition: trigger
+            id: sunset
+        sequence:
+          - action: number.set_value
+            target:
+              entity_id: number.gx_device_ess_max_charge_current
+            data:
+              value: -1
+      - alias: Predbat entities missing for 15 minutes - release
+        conditions:
+          - condition: state
+            entity_id: sensor.predbat_state
+            state: unknown
+            for:
+              minutes: 15
+        sequence:
+          - action: number.set_value
+            target:
+              entity_id: number.gx_device_ess_max_charge_current
+            data:
+              value: -1
+      - alias: Predbat entities not back yet - keep the last value
+        conditions:
+          - condition: state
+            entity_id: sensor.predbat_state
+            state: unknown
+        sequence:
+          - stop: Waiting for Predbat
+      - alias: Predbat restarting or stalled - release
+        conditions:
+          - condition: not
+            conditions:
+              - condition: state
+                entity_id: sensor.predbat_state
+                state: ready
+        sequence:
+          - action: number.set_value
+            target:
+              entity_id: number.gx_device_ess_max_charge_current
+            data:
+              value: -1
+      - alias: Ready for less than 30 seconds, or value not yet stable - wait
+        conditions:
+          - condition: or
+            conditions:
+              - condition: not
+                conditions:
+                  - condition: state
+                    entity_id: sensor.predbat_state
+                    state: ready
+                    for:
+                      seconds: 30
+              - condition: template
+                value_template: &quot;{{ (now() - states.input_number.predbat_charge_current_request.last_changed).total_seconds() &lt; 30 }}&quot;
+        sequence:
+          - stop: Not stable yet
+      - alias: Freeze - block charging
+        conditions:
+          - condition: numeric_state
+            entity_id: input_number.predbat_charge_current_request
+            below: 1
+        sequence:
+          - action: number.set_value
+            target:
+              entity_id: number.gx_device_ess_max_charge_current
+            data:
+              value: 0
+      - alias: No freeze - unlimited
+        conditions:
+          - condition: numeric_state
+            entity_id: input_number.predbat_charge_current_request
+            above: 0
+        sequence:
+          - action: number.set_value
+            target:
+              entity_id: number.gx_device_ess_max_charge_current
+            data:
+              value: -1
+</code></pre>
+<p>Measured end to end (Predbat v9.3.3, 1 October 2026): Predbat entered <em>Freeze exporting</em> at 10:05:14, the max charge current went to 0 at 10:06:00; Predbat returned to <em>Demand</em> at 10:25:13 and the current went back to -1 at 10:25:43.</p>
+<h3 id="victron-route-a-predbat-settings">Victron route A: Predbat settings</h3>
+<ul>
+<li>To plan freeze export: <em>Control charge &amp; discharge</em>, <strong>switch.predbat_set_export_freeze</strong> on, and optionally <strong>switch.predbat_export_more_solar</strong> on.</li>
+<li>To prevent forced battery export (for example when your export tariff only pays a bonus on solar): set <strong>input_number.predbat_metric_min_improvement_export</strong> high (e.g. 50) and keep <strong>input_number.predbat_metric_min_improvement_export_freeze</strong> low (e.g. 0.1). Forced export then has to gain more than that per slot before it is planned. This is an economic threshold, not a lock.</li>
+<li><strong>Do not use switch.predbat_set_read_only</strong> on this route: entering read-only runs <code>reset_inverter()</code>, which writes a 100% target (<a href="https://github.com/springfall2008/batpred/issues/5303">#5303</a>). To stop Predbat steering, turn the two automations off instead.</li>
+</ul>
+<h3 id="victron-route-a-known-limitations">Victron route A: known limitations</h3>
+<ul>
+<li><a href="https://github.com/springfall2008/batpred/issues/5303">#5303</a> - <code>reset_inverter()</code> writes a 100% target, which on a Victron is a minimum. The one-minute delay in the automation above keeps it from the Cerbo.</li>
+<li><a href="https://github.com/springfall2008/batpred/issues/5302">#5302</a> - freeze export with the battery at exactly 100% calls <code>discharge_stop_service</code> instead of <code>discharge_freeze_service</code>. This route does not use the services, so it is not affected (the charge current of 0 is written as normal); it matters if you build a route on the freeze services.</li>
+<li>Predbat cannot write the ESS minimum SoC as a reserve; <code>reserve</code> in <code>apps.yaml</code> only tells Predbat where the floor is.</li>
+<li><code>sensor.gx_device_dc_battery_state</code> flips between charging and idle every few seconds around zero power; do not use it as a "battery is charging" indicator.</li>
+</ul>
+<h2 id="victron-route-b-grid-setpoint-and-ess-limits">Victron route B: grid setpoint and ESS limits</h2>
+<p>Described by @Lanmate in <a href="https://github.com/springfall2008/batpred/issues/2846">#2846</a> (Cerbo GX, MultiPlus-II 48/15000, AC-coupled PV, Victron GX entity names) and reported working in all modes. Predbat uses a custom inverter type with <code>charge_start_service</code>, <code>charge_stop_service</code>, <code>charge_freeze_service</code>, <code>discharge_start_service</code>, <code>discharge_stop_service</code> and <code>discharge_freeze_service</code>, each calling a script or automation that sets three values. Inverter mode stays <em>On</em> and the ESS mode <em>Optimised (without BatteryLife)</em> throughout.</p>
+<table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>Service</th>
+<th><code>number.gx_device_ac_power_setpoint</code></th>
+<th><code>..._ess_max_charge_power_limit</code></th>
+<th><code>..._ess_max_inverter_power_limit</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Demand</td>
+<td>charge / discharge stop</td>
+<td>0 (or a small positive value)</td>
+<td>-1</td>
+<td>-1</td>
+</tr>
+<tr>
+<td>Charging</td>
+<td>charge start</td>
+<td>your supply limit, e.g. 24000</td>
+<td>-1</td>
+<td>-1</td>
+</tr>
+<tr>
+<td>Exporting</td>
+<td>discharge start</td>
+<td>minus your export limit, e.g. -8500</td>
+<td>-1</td>
+<td>-1</td>
+</tr>
+<tr>
+<td>Freeze charging</td>
+<td>charge freeze</td>
+<td>0</td>
+<td>-1</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Freeze exporting</td>
+<td>discharge freeze</td>
+<td>0</td>
+<td>0</td>
+<td>-1</td>
+</tr>
+</tbody>
+</table>
+<p>Avoid switching the inverter mode to <em>Charger only</em> or <em>Inverter only</em> for these modes: <em>Charger only</em> leaves the house without power if the grid fails, and each mode change switches relays in the inverter. For freeze exporting, see the note under route A about charge current versus charge power: on some systems a max charge <strong>power</strong> of 0 does not stop charging from AC-coupled solar.</p>
+<h2 id="victron-route-c-follow-predbatstatus">Victron route C: follow predbat.status</h2>
+<p>Described by @WesSec in <a href="https://github.com/springfall2008/batpred/issues/2846">#2846</a>: Predbat writes nothing to the inverter, and a Node-RED flow reads <code>predbat.status</code> and sets three values. This route does not touch the ESS minimum SoC.</p>
+<table>
+<thead>
+<tr>
+<th>predbat.status</th>
+<th>AC setpoint</th>
+<th>Max charge current</th>
+<th>Max inverter power</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Charging</td>
+<td>e.g. 24000 W</td>
+<td>charge limit</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Hold battery</td>
+<td>e.g. 50 W</td>
+<td>charge limit</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Exporting</td>
+<td>minus export limit</td>
+<td>0</td>
+<td>discharge limit</td>
+</tr>
+<tr>
+<td>Freeze exporting</td>
+<td>e.g. 50 W</td>
+<td>0</td>
+<td>discharge limit</td>
+</tr>
+<tr>
+<td>Demand / anything else</td>
+<td>e.g. 50 W</td>
+<td>charge limit</td>
+<td>discharge limit</td>
+</tr>
+</tbody>
+</table>
+<p>Charging is not stopped at a target SoC; Predbat's next calculation changes the status instead. This route allows for more extensive integration, for instance lowering the charge and discharge limits on battery temperature and passing them to Predbat through the <a href="../manual-api/">manual API</a>, so the plan matches the real limits.</p>
+              
+            </div>
+          </div><footer>
+    <div class="rst-footer-buttons" role="navigation" aria-label="Footer Navigation">
+        <a href="../inverter-tesla/" class="btn btn-neutral float-left" title="Tesla Powerwall"><span class="icon icon-circle-arrow-left"></span> Previous</a>
+        <a href="../inverter-custom/" class="btn btn-neutral float-right" title="Custom inverter definitions">Next <span class="icon icon-circle-arrow-right"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+      <span><a href="../inverter-tesla/" style="color: #fcfcfc">&laquo; Previous</a></span>
+    
+    
+      <span><a href="../inverter-custom/" style="color: #fcfcfc">Next &raquo;</a></span>
+    
+  </span>
+</div>
+    <script src="../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "..";</script>
+    <script src="../js/theme_extra.js"></script>
+    <script src="../js/theme.js"></script>
+      <script src="../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>

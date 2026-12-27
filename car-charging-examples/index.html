@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../img/favicon.ico" />
+    <title>Car charging examples - Predbat Documentation</title>
+    <link rel="stylesheet" href="../css/theme.css" />
+    <link rel="stylesheet" href="../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "Car charging examples";
+        var mkdocs_page_input_path = "car-charging-examples.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href=".." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="..">Introduction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Getting started</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../start-here/">Start here</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../what-does-predbat-do/">What does Predbat do?</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../caution/">Words of caution</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../glossary/">Glossary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../video-guides/">Video guides</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Setting up</span></p>
+              <ul class="current">
+                  <li class="toctree-l1"><a class="reference internal" >Inverters</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-setup/">Inverter setup overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-fronius/">Fronius GEN24</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-kostal/">Kostal Plenticore</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-luxpower/">LuxPower</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sigenergy/">Sigenergy</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-solax/">SolaX</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sunsynk/">Sunsynk inverters</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-tesla/">Tesla Powerwall</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-victron/">Victron</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-custom/">Custom inverter definitions</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >apps.yaml</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml/">apps.yaml settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-inverter/">apps.yaml: inverter settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-forecasts/">apps.yaml: forecasts and rates</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-advanced/">apps.yaml: advanced settings</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1 current"><a class="reference internal current" >Car charging</a>
+    <ul class="current">
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging/">Car charging settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../ev-chargers/">EV chargers</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-solar/">Charging from solar surplus</a>
+                </li>
+                <li class="toctree-l2 current"><a class="reference internal current" href="#">Car charging examples</a>
+    <ul class="current">
+    <li class="toctree-l3"><a class="reference internal" href="#example-ev-and-charger-setup">Example EV and charger setup</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#example-separating-car-charging-costs-for-multiple-cars">Example: Separating car charging costs for multiple cars</a>
+    </li>
+    </ul>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../devices/">Other devices and integrations</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Components</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../components/">Components overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-ai/">AI components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-inverters/">Inverter cloud components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-chargers/">EV charger components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-energy/">Energy supplier and data components</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-catalogue/">Discovery catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../load-ml/">ML load prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Using Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../web-interface/">Web interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../creating-charts/">Creating charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../compare/">Comparing tariffs</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../annual-prediction/">What If annual prediction</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../faq/">FAQ</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../random-scenarios/">Random scenario benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../rest_api/">REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../plugins/">Plugins</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../hub-live-display/">Hub live display feed</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-reporters/">Writing a discovery reporter</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../predheat/">Predheat</a>
+                </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href=".." class="icon icon-home" aria-label="Docs"></a></li>
+          <li class="breadcrumb-item">Setting up</li>
+          <li class="breadcrumb-item">Car charging</li>
+      <li class="breadcrumb-item active">Car charging examples</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="car-charging-examples">Car charging examples</h1>
+<p>Worked examples of car charging set-ups. The settings they use are described in <a href="../car-charging/">Car charging</a>.</p>
+<h2 id="example-ev-and-charger-setup">Example EV and charger setup</h2>
+<p>Sample setup and Predbat automation to use the cheapest charging slots with no/limited Home Assistant Integration.</p>
+<p>MG4 EV Vehicle with a Hypervolt Car Charger. There is no 3rd party integration with the MG (so no idea of the car's current SoC), and the Hypervolt car charger doesn't understand when an EV is plugged in.</p>
+<p>Yet it can be stopped and started with a 3rd party integration.</p>
+<p>In Home Assistant, create a helper entity (Settings / Devices &amp; Services / Helpers) of type 'Number', check minimum value is set to 0, maximum value to 100, and under Advanced Settings, set 'Unit of Measurement' to '%':</p>
+<ul>
+<li>Car Max Charge - input_number.car_max_charge</li>
+</ul>
+<p>Create a 'Dropdown' helper entity that has two options 'true' and 'false' (in lowercase):</p>
+<ul>
+<li>Car Charger Plugged in - input_select.car_charger_plugged_in</li>
+</ul>
+<p>Within the <code>apps.yaml</code> configuration file specify the following configuration settings:</p>
+<p>Find the line for <strong>car_charger_battery_size</strong> and enter the Car Battery Size in kWh:</p>
+<p><strong>Example</strong></p>
+<pre><code class="language-yaml">  car_charging_battery_size:
+    - 61.7
+</code></pre>
+<p>Specify the Car Charging Limit to use the Car Max Charge helper entity created earlier:</p>
+<pre><code class="language-yaml">  car_charging_limit:
+    - 'input_number.car_max_charge'
+</code></pre>
+<p>Find <strong>car_charging_planned</strong> and replace the template Wallbox and Zappi regular expression with your new dropdown helper entity:</p>
+<pre><code class="language-yaml">  car_charging_planned:
+    - 'input_select.car_charger_plugged_in'
+</code></pre>
+<p>Find <strong>car_charging_planned_response</strong> and add <strong>'true'</strong> to the list:</p>
+<pre><code class="language-yaml">  car_charging_planned_response:
+    - 'yes'
+    - 'on'
+    - 'true'
+</code></pre>
+<p>If possible, add an entity keeping track of the kWh used for car charging to <strong>car_charging_energy</strong>.</p>
+<p>If your charging device doesn't keep track of kWh you can measure the power sent to the car charger
+(e.g. from the EV charger integration or an energy monitor/smart plug for the EV charger) then you can create another helper entity to convert kW power into kWh:</p>
+<p>Create a helper entity (Settings / Devices &amp; Services / Helpers) of type 'Integration - Riemann Sum integral':</p>
+<ul>
+<li>Name : car_energy_used</li>
+<li>Input sensor : <em>sensor that measures power consumed by the car charger</em></li>
+<li>Integration method : Right Riemann sum</li>
+<li>Metric prefix : k (kilo)</li>
+</ul>
+<p>Please look into <a href="https://www.home-assistant.io/integrations/integration/">Integration - Riemann sum integral</a> to convert kW into kWh.</p>
+<p>And add your custom car charging energy sensor in <code>apps.yaml</code> in place of the template Wallbox and Zappi regular expression:</p>
+<p><strong>Example</strong></p>
+<pre><code class="language-yaml">  car_charging_energy: 'sensor.car_energy_used'
+</code></pre>
+<p><strong>car_charging_now</strong> is optional: point it at a sensor that reports the car charging for Predbat to hold the house battery while it does, or leave it commented out (hashed out) in <code>apps.yaml</code>:</p>
+<pre><code class="language-yaml">  #car_charging_now:
+  #  - off
+</code></pre>
+<p>Save the <code>apps.yaml</code> file and exit.</p>
+<p>In Home Assistant, turn <strong>on</strong> the following Predbat control switches:</p>
+<ul>
+<li><strong>switch.predbat_car_charging_hold</strong></li>
+<li><strong>switch.predbat_car_charging_manual_soc</strong> (for car 0, or <strong>switch.predbat_car_charging_manual_soc_1/2/3</strong> for additional cars)</li>
+<li><strong>switch.predbat_car_charging_plan_smart</strong></li>
+</ul>
+<p>And turn <strong>off</strong> the Predbat control switch:</p>
+<ul>
+<li><strong>switch.predbat_octopus_intelligent_charging</strong></li>
+</ul>
+<p><strong>HA Charging Slot Automation</strong></p>
+<p>In Home Assistant (Settings / Automation &amp; Scenes), create an automation to monitor the Predbat car charging slot sensor and turn the charger on and off according to the Predbat plan
+(replace <strong>switch.your_car_charger</strong> below with the switch that turns your car charger on and off):</p>
+<pre><code class="language-yaml">alias: Car Charging Slot
+description: &quot;&quot;
+triggers:
+  - trigger: state
+    entity_id:
+      - binary_sensor.predbat_car_charging_slot
+actions:
+  - if:
+      - condition: state
+        entity_id: binary_sensor.predbat_car_charging_slot
+        state: &quot;off&quot;
+    then:
+      - action: switch.turn_off
+        target:
+          entity_id: switch.your_car_charger
+  - if:
+      - condition: state
+        entity_id: binary_sensor.predbat_car_charging_slot
+        state: &quot;on&quot;
+    then:
+      - action: switch.turn_on
+        target:
+          entity_id: switch.your_car_charger
+mode: single
+</code></pre>
+<p>Finally, for simplicity, add the below entities to your HA Dashboard so you can set them when needed:</p>
+<ul>
+<li>Car Max Charge - input_number.car_max_charge</li>
+<li>Car Manual SoC - input_number.predbat_car_charging_manual_soc_kwh (for car 0)</li>
+<li>For multiple cars, add input_number.predbat_car_charging_manual_soc_kwh_1/2/3 for cars 1/2/3</li>
+<li>Car Charger Plugged in - input_select.car_charger_plugged_in</li>
+</ul>
+<p>Annoyingly, you have to calculate the kWh your vehicle has in total by taking the Percentage left in the car / 100 * Total Car Battery capacity.<BR>
+For example:</p>
+<pre><code class="language-text">65/100*61.7=40.1
+</code></pre>
+<p>Enter '40.1' into 'Car Manual SoC' and '80%' into 'Car Max charge'.</p>
+<p>Once the charger is switched to <strong>true</strong> and your Car Max charge (target SoC) % is higher than the kWh currently in the car,
+Predbat will plan and charge the car with the kW that are needed to reach the target SoC.</p>
+<h2 id="example-separating-car-charging-costs-for-multiple-cars">Example: Separating car charging costs for multiple cars</h2>
+<p>Predbat provides <strong>predbat.cost_today_car</strong> and <strong>predbat.cost_total_car</strong> which give the cost today and total accumulated cost for all car charging.</p>
+<p>If you have multiple cars with a single EV charger then it's not possible to segregate the cost per car.</p>
+<p>The following solution will accumulate individual charging costs for each car.</p>
+<ul>
+<li>Create two helper entities of type number to collect the cost per car:</li>
+</ul>
+<pre><code class="language-yaml">input_number.car_car1_cost_today
+input_number.car_car2_cost_today
+Min = 0
+Max = 10000
+Step = 0.01
+</code></pre>
+<p>Predbat accumulates cost in pence/cents, etc so the Max value should be big enough to hold the maximum car charging cost per day (e.g. £10/$10/€10).</p>
+<ul>
+<li>Create an automation that triggers when <strong>predbat.cost_today_car</strong> changes value. Then, based upon which car is connected (sensor.car1_connected or sensor.car2_connected in this case), delta of predbat_cost to the appropriate car cost today sensor:</li>
+</ul>
+<pre><code class="language-yaml">alias: Allocate EV Charging Cost
+description: &quot;&quot;
+triggers:
+  - trigger: state
+    entity_id:
+      - predbat.cost_today_car
+actions:
+  - variables:
+      new_cost: &quot;{{ trigger.to_state.state | float(0) }}&quot;
+      old_cost: &quot;{{ trigger.from_state.state | float(0) }}&quot;
+      delta: &quot;{{ new_cost - old_cost }}&quot;
+  - condition: template
+    value_template: &quot;{{ delta &gt; 0 }}&quot;
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: &quot;{{ is_state('sensor.car1_connected', 'on') }}&quot;
+        sequence:
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.car_car1_cost_today
+            data:
+              value: &quot;{{ (states('input_number.car_car1_cost_today') | float(0)) + delta }}&quot;
+      - conditions:
+          - condition: template
+            value_template: &quot;{{ is_state('sensor.car2_connected', 'on') }}&quot;
+        sequence:
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.car_car2_cost_today
+            data:
+              value: &quot;{{ (states('input_number.car_car2_cost_today') | float(0)) + delta }}&quot;
+mode: single
+</code></pre>
+<ul>
+<li>Finally, create an automation that will reset the cost to 0 at midnight every day:</li>
+</ul>
+<pre><code class="language-yaml">alias: Reset Daily EV Car Costs
+description: &quot;&quot;
+triggers:
+  - trigger: time
+    at: &quot;00:00:00&quot;
+actions:
+  - action: input_number.set_value
+    target:
+      entity_id:
+        - input_number.car_car1_cost_today
+        - input_number.car_car2_cost_today
+    data:
+      value: 0
+mode: single
+</code></pre>
+              
+            </div>
+          </div><footer>
+    <div class="rst-footer-buttons" role="navigation" aria-label="Footer Navigation">
+        <a href="../car-charging-solar/" class="btn btn-neutral float-left" title="Charging from solar surplus"><span class="icon icon-circle-arrow-left"></span> Previous</a>
+        <a href="../devices/" class="btn btn-neutral float-right" title="Other devices and integrations">Next <span class="icon icon-circle-arrow-right"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+      <span><a href="../car-charging-solar/" style="color: #fcfcfc">&laquo; Previous</a></span>
+    
+    
+      <span><a href="../devices/" style="color: #fcfcfc">Next &raquo;</a></span>
+    
+  </span>
+</div>
+    <script src="../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "..";</script>
+    <script src="../js/theme_extra.js"></script>
+    <script src="../js/theme.js"></script>
+      <script src="../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>
