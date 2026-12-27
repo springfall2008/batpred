@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { loadTs } from './load-ts.mjs'
+import { fakeHooks, loadTs } from './load-ts.mjs'
 
 const loadSolarChartUtilities = () => loadTs(new URL('../src/utils/solarChart.ts', import.meta.url))
 
@@ -67,4 +67,36 @@ test('solar days start at midnight in the plan zone, across clock changes', () =
   const readings = [{ x: Date.parse('2026-09-18T13:00:00Z'), y: 8 }, { x: Date.parse('2026-09-18T15:00:00Z'), y: 3 }]
   assert.equal(sumDailyCumulative(readings, 'Australia/Sydney'), 11)
   assert.equal(sumDailyCumulative(readings, 'Europe/London'), 8)
+})
+
+test('one-day labels name the day on the power view, which spans two days, but not on the single accuracy day', () => {
+  const label = view => {
+    const hooks = fakeHooks()
+    let config
+    class Chart {
+      static register() {}
+      constructor(_canvas, options) { config = options }
+      destroy() {}
+    }
+    const { default: SolarChart } = loadTs(new URL('../src/components/SolarChart.tsx', import.meta.url), {
+      mocks: {
+        react: { ...hooks.react, useRef: () => ({ current: {} }) },
+        'chart.js': { Chart },
+        '/useThemeRevision': { useThemeRevision: () => 0 },
+        '/useStoredState': { useStoredState: key => [key.endsWith('range') ? 1 : view, () => {}] },
+        '/chartZoom': { formatChartTimestamp: (value, options, timezone) => new Intl.DateTimeFormat('en-GB', { ...options, timeZone: timezone }).format(value) },
+        '/chartNowMarker': { chartNowMarker: () => ({}) }
+      },
+      document: {},
+      getComputedStyle: () => ({ getPropertyValue: () => '' }),
+      Intl
+    })
+    const keys = ['actual', 'forecast_history', 'forecast_history_calibrated', 'forecast', 'forecast_low', 'forecast_high', 'forecast_calibrated', 'energy_actual', 'energy_forecast']
+    hooks.begin()
+    SolarChart({ data: { generated_at: '2026-12-27T15:00:00Z', series: Object.fromEntries(keys.map(key => [key, {}])) }, timezone: 'Europe/London' })
+    hooks.flush()
+    return config.options.scales.x.ticks.callback(Date.parse('2026-12-28T12:00:00Z'))
+  }
+  assert.match(label('power'), /Mon.*12:00/)
+  assert.doesNotMatch(label('accuracy'), /Mon/)
 })

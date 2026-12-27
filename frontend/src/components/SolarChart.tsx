@@ -300,7 +300,7 @@ export default function SolarChart({ data, timezone }: SolarChartProps) {
               maxTicksLimit: days === 1 ? 9 : 8,
               callback(value) {
                 return formatChartTimestamp(value, days === 1
-                  ? { hour: '2-digit', minute: '2-digit' }
+                  ? { weekday: view === 'power' ? 'short' : undefined, hour: '2-digit', minute: '2-digit' }
                   : { weekday: 'short', day: 'numeric', hour: '2-digit' }, timezone)
               }
             }
