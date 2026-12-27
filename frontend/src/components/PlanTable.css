@@ -51,6 +51,7 @@
   width: max-content;
   min-width: 100%;
   table-layout: auto;
+  font-weight: 500;
   border-collapse: collapse;
   font-size: 0.85rem;
 }
@@ -126,7 +127,7 @@
 
 /* Every other slot, over whatever colour its cells have; the current and picked slots keep their own */
 .plan-row:nth-child(even of .plan-row):not(.is-current, .is-batch-selected) td {
-  background-image: linear-gradient(color-mix(in srgb, var(--color-text) 5%, transparent) 0 0);
+  background-image: linear-gradient(color-mix(in srgb, var(--plan-stripe, var(--color-text)) 5%, transparent) 0 0);
 }
 
 /*
@@ -216,19 +217,26 @@
   display: none;
 }
 
+/* Near the classic plan's solid blocks, as far as the text stays readable */
 .plan-table.is-cell-colours td.has-plan-cell-colour {
-  background: color-mix(in srgb, var(--plan-cell-colour) var(--plan-cell-strength, 24%), var(--color-surface));
+  --plan-cell-text: var(--color-text);
+  /* The softer text colours are too faint on these */
+  --color-text-muted: var(--plan-cell-text);
+  --color-current: var(--plan-cell-text);
+  --color-car: var(--plan-cell-text);
+  --color-solar-text: var(--plan-cell-text);
+  background: color-mix(in srgb, var(--plan-cell-colour) var(--plan-cell-strength, 60%), var(--color-surface));
 }
 
-/* Near the classic plan's solid blocks. Dark mode stays at 24%: its light text is hard to read on anything stronger. */
-:root:not([data-theme='dark']) .plan-table.is-cell-colours td.has-plan-cell-colour {
-  --plan-cell-strength: 60%;
-  /* The softer text colours are too faint on these */
-  --color-text-muted: var(--color-text);
-  --color-current: var(--color-text);
-  --color-car: var(--color-text);
-  --color-solar-text: var(--color-text);
-  color: var(--color-text);
+.plan-table.is-cell-colours .plan-row td.has-plan-cell-colour {
+  color: var(--plan-cell-text);
+}
+
+/* The most that keeps white text at 4.5:1 on the palest yellow. The stripe darkens, as a lighter one would lose that. */
+:root[data-theme='dark'] .plan-table.is-cell-colours td.has-plan-cell-colour {
+  --plan-cell-strength: 37%;
+  --plan-cell-text: #fff;
+  --plan-stripe: #000;
 }
 
 .plan-totals-row td {
@@ -522,6 +530,7 @@
 .plan-table .popup,
 .plan-action-menu,
 .plan-cell-popover {
+  font-weight: 400;
   zoom: calc(1 / var(--plan-fit-zoom, 1));
 }
 
