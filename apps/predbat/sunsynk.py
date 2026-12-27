@@ -2018,10 +2018,19 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         hold it - the user's own value - where an unbound summed setting would otherwise be cleared and leave Predbat with
         no load data. keep_user_settings keeps an apps.yaml battery_size_power, as the previous configuration bound it
         with overwrite=False (soc_max_fallback was too, but is reported tuning, kept already).
+
+        A total also stays skipped until every record of the report the coordinator holds binds it: a pass runs on that
+        report, so one that failed to build must not have the total's skip lifted. _discovery_report is that report; with
+        none filed yet by this instance the coordinator may hold the previous one's (a restart), so no skip is lifted.
         """
         skip = {"pv_today", "pv_power"} if self.automatic_ignore_pv else set()
         complete = self._counters_every_device_reports()
         skip |= {leaf for leaf in SUNSYNK_ENERGY if leaf not in complete}
+        if self._discovery_report is None:
+            skip |= set((self.automatic_options_sent or {}).get("skip_settings", ()))
+        else:
+            records = self._discovery_report.get("inverters") or []
+            skip |= {leaf for leaf in SUNSYNK_ENERGY if not all(leaf in (record.get("entities") or {}) for record in records)}
         return {"skip_settings": self._skip_order(skip), "keep_user_settings": SUNSYNK_KEEP_USER_SETTINGS}
 
     @staticmethod
@@ -2038,9 +2047,16 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         report it sends the options as they are, so a skip is removed only once the report that binds the total is
         filed: removed first, Coordinator.allow_automatic() would run a pass on the previous report, which binds the
         total for no inverter, and delete the user's total in between.
+
+        Before opting in there is nothing to do, except after this component is restarted: the coordinator keeps the
+        previous instance's opt-in, so its skips are taken over first, or the first report, which binds no total yet,
+        would clear them all (#6899).
         """
         if self.automatic_options_sent is None:
-            return
+            held = self.held_skip_settings()
+            if held is None:
+                return
+            self.automatic_options_sent = {"skip_settings": self._skip_order(held), "keep_user_settings": SUNSYNK_KEEP_USER_SETTINGS}
         options = self._automatic_options()
         if before_report:
             options = dict(options, skip_settings=self._skip_order(set(options["skip_settings"]) | set(self.automatic_options_sent["skip_settings"])))

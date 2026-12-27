@@ -1,4 +1,5 @@
 import type { ChartPoint } from './batteryChart'
+import { planDateKey, planMidnight } from './planTime'
 
 export type SolarChartWindow = {
   start: number
@@ -10,43 +11,24 @@ export type SolarPowerWindow = SolarChartWindow & {
 }
 
 /** Show today alone, or a calendar range that includes history, today and tomorrow. */
-export function getSolarChartWindow(generatedAt: string, days: number): SolarChartWindow {
-  const start = new Date(generatedAt)
-  start.setHours(0, 0, 0, 0)
-  start.setDate(start.getDate() - Math.max(0, days - 1))
-
-  const end = new Date(generatedAt)
-  end.setHours(0, 0, 0, 0)
-  end.setDate(end.getDate() + 1)
-
-  return { start: start.getTime(), end: end.getTime() }
+export function getSolarChartWindow(generatedAt: string, days: number, timezone?: string): SolarChartWindow {
+  return { start: planMidnight(generatedAt, timezone, -Math.max(0, days - 1)), end: planMidnight(generatedAt, timezone, 1) }
 }
 
 /** Show available forecast days and fill the selected range with history. */
-export function getSolarPowerWindow(generatedAt: string, days: number, forecastEnd: number): SolarPowerWindow {
-  const now = new Date(generatedAt)
-  const today = new Date(now)
-  today.setHours(0, 0, 0, 0)
-  const lastForecast = new Date(forecastEnd)
-  const forecastDays = Number.isFinite(forecastEnd) && forecastEnd >= now.getTime()
-    ? Math.min(days, Math.round(
-      (Date.UTC(lastForecast.getFullYear(), lastForecast.getMonth(), lastForecast.getDate())
-        - Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) / 86400000
-    ) + 1)
+export function getSolarPowerWindow(generatedAt: string, days: number, forecastEnd: number, timezone?: string): SolarPowerWindow {
+  const now = Date.parse(generatedAt)
+  const forecastDays = Number.isFinite(forecastEnd) && forecastEnd >= now
+    ? Math.min(days, Math.round((Date.parse(planDateKey(forecastEnd, timezone)) - Date.parse(planDateKey(now, timezone))) / 86400000) + 1)
     : 0
 
   if (days === 1) {
-    return { start: now.getTime(), end: now.getTime() + 24 * 60 * 60 * 1000, forecastDays }
+    return { start: now, end: now + 24 * 60 * 60 * 1000, forecastDays }
   }
 
   const futureDays = Math.max(1, forecastDays)
 
-  const start = new Date(today)
-  start.setDate(start.getDate() - (days - futureDays))
-  const end = new Date(today)
-  end.setDate(end.getDate() + futureDays)
-
-  return { start: start.getTime(), end: end.getTime(), forecastDays }
+  return { start: planMidnight(now, timezone, futureDays - days), end: planMidnight(now, timezone, futureDays), forecastDays }
 }
 
 /** Join the forecast recorded in the past to the current forecast from now onwards. */
@@ -62,14 +44,13 @@ export function peakSolarPower(points: ChartPoint[]): number | null {
   return points.length ? Math.max(...points.map((point) => point.y)) : null
 }
 
-/** Sum the final cumulative energy reached on each local calendar day. */
-export function sumDailyCumulative(points: ChartPoint[]): number | null {
+/** Sum the final cumulative energy reached on each calendar day in the plan's zone. */
+export function sumDailyCumulative(points: ChartPoint[], timezone?: string): number | null {
   if (!points.length) return null
 
   const dailyTotals = new Map<string, number>()
   points.forEach((point) => {
-    const date = new Date(point.x)
-    const day = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
+    const day = planDateKey(point.x, timezone)
     dailyTotals.set(day, Math.max(dailyTotals.get(day) ?? 0, point.y))
   })
 

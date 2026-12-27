@@ -120,6 +120,11 @@ DISPATCH_SOURCE_CHARGER_SCHEDULE = "charger-schedule"
 DISPATCH_SOURCE_CHARGING_UNLISTED = "charging-unlisted"
 TIMEOUT = 60 * 5
 CONFIG_REFRESH_PERIOD = 60 * 8
+# Once the quick apps.yaml validation retries are used up and errors remain, re-check every 15 minutes
+# for the first hour and then hourly, so a sensor that recovers later clears its own warning (#6881)
+VALIDATE_CONFIG_SLOW_RETRY_MINUTES = 15
+VALIDATE_CONFIG_SLOW_RETRY_COUNT = 4
+VALIDATE_CONFIG_HOURLY_RETRY_MINUTES = 60
 INVERTER_MAX_RETRY = 10  # Maximum number of retries for inverter commands
 # How Inverter spends one write_and_poll_sleep interval while waiting for a written value to appear
 # on an entity Predbat publishes itself. The interval is a timeout, not a known duration, so it is
@@ -224,6 +229,9 @@ CAR_ENERGY_LOAD_CHECK_MIN_KWH = 1.0
 CAR_ENERGY_LOAD_CHECK_RATIO = 2.0
 CAR_ENERGY_LOAD_CHECK_LAG = 15
 CAR_ENERGY_LOAD_CHECK_WINDOWS = 2
+# A car_charging_power reading at or below minus this many W is taken as a sensor using the wrong sign
+# (negative while charging) and warned about; the 10 W is the same noise floor the power flow diagrams use (#6587)
+CAR_CHARGING_POWER_NEGATIVE_W = 10
 # Default state words that mean a car is planned to charge / is charging (car_charging_planned_response / car_charging_now_response)
 CAR_CHARGING_PLANNED_RESPONSE = ["yes", "on", "enable", "true"]
 CAR_CHARGING_NOW_RESPONSE = ["yes", "on", "enable", "true", "charging"]
@@ -281,6 +289,14 @@ EXPORT_LIMIT_IDLE = 100.0  # Export window disabled entirely
 EXPORT_MODE_TARGET = 0  # Force export down to a target SoC percentage, optionally at reduced power
 EXPORT_MODE_FREEZE = 1  # Hold SoC, export only genuine PV surplus
 EXPORT_MODE_IDLE = 2  # Window disabled entirely
+
+# Export status - which kind of export is actually running right now, published as the export_status
+# attribute of the exporting binary sensor. These describe what the inverters were told to do this
+# cycle (which the planner's window mode above does not, as an export window can be held or
+# disabled), and are what the UI reads to tell the two apart at a glance (#5125).
+EXPORT_STATUS_NONE = "none"  # Not exporting
+EXPORT_STATUS_TARGET = "target"  # Active export - discharging stored capacity to the grid
+EXPORT_STATUS_FREEZE = "freeze"  # Freeze export - exporting PV surplus only, stored capacity held
 
 # Full export power - the power level a target window exports at unless the planner has chosen a
 # reduced rate. 1.0 = the inverter's configured maximum export rate.
@@ -357,6 +373,27 @@ MCP_DEFAULT_SECRET = "predbat_mcp_secret"
 # Names of the temperature scales, after temperature_scale() has stripped degree marks and case
 TEMPERATURE_SCALES = {"c": "C", "celsius": "C", "f": "F", "fahrenheit": "F", "k": "K", "kelvin": "K"}
 
+# The rate sources fetch_sensor_data() and Compare try, highest priority first: the first group that has a key set in
+# apps.yaml (or in a Compare tariff) is used, and the first key of the group names the source. The basic rates_import /
+# rates_export lists are not here, they are the fallback when no source gives any rates.
+# The Octopus and Kraken components auto-configure metric_octopus_import / metric_octopus_export, so they must leave alone
+# any source ranked below that which the user set, see rate_sources_below_octopus() in utils.py
+RATE_SOURCES = {
+    "import": [
+        ("rates_import_octopus_url",),
+        ("metric_octopus_import",),
+        ("metric_spot_import",),
+        ("metric_energidataservice_import",),
+        ("metric_stromligning_import_today", "metric_stromligning_import_tomorrow"),
+    ],
+    "export": [
+        ("rates_export_octopus_url",),
+        ("metric_octopus_export",),
+        ("metric_spot_export",),
+        ("metric_energidataservice_export",),
+        ("metric_stromligning_export_today", "metric_stromligning_export_tomorrow"),
+    ],
+}
 # A force hold starts this long before a car slot the plan has cancelled for an export, so the charger is stopped before
 # whoever drives it (Octopus, say) starts the charge; binary_sensor.predbat_car_charging_cancelled turns on as early
 FORCE_HOLD_LEAD_MINUTES = 5
