@@ -347,6 +347,11 @@
     box-shadow: 1px 0 var(--color-border);
   }
 
+  /* Above the times that scroll under it */
+  .plan-table thead th:first-child {
+    z-index: 22;
+  }
+
   .plan-page-header h1 {
     font-size: 1.25rem;
   }

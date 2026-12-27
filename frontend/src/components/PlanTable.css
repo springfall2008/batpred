@@ -1,5 +1,6 @@
 .plan-table-card {
-  overflow: hidden;
+  /* Keeps the last row's background off the rounded corners */
+  padding-bottom: 10px;
   border: 1px solid var(--color-border);
   border-radius: 10px;
   background: var(--color-surface);
@@ -27,17 +28,22 @@
 }
 
 /*
- * Preserve readable columns on narrow screens by scrolling the table horizontally.
- * The box scrolls vertically too, inside a viewport-high window, because sticky
- * headers stick to their nearest scroll container: without a height limit this box
- * never scrolls and the column names scroll away with the page (#6862).
+ * The page scrolls the plan, with the column names sticking below the app's top bar. No box around the table may
+ * hide its overflow: the names would stick to that box instead, and the last rows' menus would be cut off.
  */
 .plan-table-scroll {
   width: 100%;
   /* iOS automatic text sizing enlarges the zoomed text past its table cells */
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
-  max-height: calc(100dvh - 5rem);
+}
+
+/*
+ * A table too wide for its box scrolls sideways in it. That makes the box the names' scroll container, so there it
+ * scrolls vertically too, inside a viewport-high window, or the names would scroll away with the page (#6862).
+ */
+.plan-table-scroll.is-wide {
+  max-height: calc(var(--page-height) - 5rem);
   overflow: auto;
 }
 
@@ -62,11 +68,6 @@
   .plan-table {
     min-width: 0;
   }
-
-  .plan-table-scroll {
-    /* Counts the scrollbar in the card's width, or it would take room from the columns and add a sideways scrollbar */
-    scrollbar-gutter: stable;
-  }
 }
 
 .plan-debug-notice {
@@ -87,7 +88,8 @@
 
 .plan-table thead th {
   position: sticky;
-  top: 0;
+  /* The height of the app's top bar, undoing the zoom of Fit to width */
+  top: calc((100dvh - var(--page-height)) / var(--plan-fit-zoom, 1));
   z-index: 20;
   padding: 0.65rem 0.7rem;
   background: var(--color-surface);
@@ -100,6 +102,10 @@
   letter-spacing: normal;
   white-space: nowrap;
   overflow: visible;
+}
+
+.plan-table-scroll.is-wide thead th {
+  top: 0;
 }
 
 .plan-table td {

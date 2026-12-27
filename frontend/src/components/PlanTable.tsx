@@ -1511,6 +1511,20 @@ export default function PlanTable({
     // Refit on every plan or override refresh: new values and override badges can widen the table without changing the row count. So can the batch select ticks.
   }, [fitToWidth, columnCount, plan.rows, overrides, batching])
 
+  const noRows = rows.length === 0
+  // Only a table too wide for the screen needs a scroll box; otherwise the page scrolls it
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current
+    const table = tableRef.current
+    if (!scroll || !table) return
+    const check = () => scroll.classList.toggle('is-wide', !fitToWidth && table.offsetWidth > scroll.offsetWidth)
+    check()
+    const observer = new ResizeObserver(check)
+    observer.observe(scroll)
+    observer.observe(table)
+    return () => observer.disconnect()
+  }, [fitToWidth, noRows])
+
   useEffect(() => {
     function closeMenu() {
       setOpenOverrideTime(null)

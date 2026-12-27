@@ -716,12 +716,17 @@ test('SOC cells use the theme battery colours and the UI Settings boundaries', (
   assert.match(custom, /class="plan-value-indicator" style="background-color:var\(--color-battery-medium\)"/)
 })
 
-test('the plan scroll box is height-bounded so its sticky column headers stay in view (#6862)', () => {
-  const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
-  const block = css.match(/\.plan-table-scroll \{([^}]*)\}/)?.[1] ?? ''
-  assert.match(block, /max-height:/)
-  assert.match(block, /overflow: auto;/)
-  assert.match(css, /\.plan-table thead th \{[^}]*position: sticky;[^}]*top: 0;/)
+test('the plan column headers stay in view while the page scrolls, or the box when the table is too wide (#6862)', () => {
+  const read = path => fs.readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8')
+  const css = read('../src/components/PlanTable.css')
+  const block = selector => css.match(new RegExp(`^${selector.replaceAll('.', '\\.')} \\{([^}]*)\\}`, 'm'))?.[1] ?? assert.fail(selector)
+  // Any overflow but visible on these would make the headers stick to a box that never scrolls
+  assert.doesNotMatch(block('.plan-table-card'), /overflow/)
+  assert.doesNotMatch(block('.plan-table-scroll'), /overflow|max-height/)
+  assert.doesNotMatch(read('../src/pages/ComparePage.css').match(/\.compare-plans details \{ min-width[^}]*\}/)[0], /overflow/)
+  assert.match(block('.plan-table thead th'), /position: sticky;[^}]*top: calc\(\(100dvh - var\(--page-height\)\)/)
+  assert.match(block('.plan-table-scroll.is-wide'), /max-height:[^}]*overflow: auto;/)
+  assert.match(block('.plan-table-scroll.is-wide thead th'), /top: 0;/)
 })
 
 test('the Compact phone layout hides every column but Time, Action, Import, Export, SOC, Cost and Total', () => {
