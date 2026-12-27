@@ -562,7 +562,7 @@ function RateCell({
             {' '}
             {showAdjusted && (
               <small title="Rate adjusted for conversion losses and battery cycling">
-                {formatTwoDecimals(adjustedRate)}{currencyMinor} with loss
+                {formatTwoDecimals(adjustedRate)}{currencyMinor}<span className="plan-with-loss"> with loss</span>
               </small>
             )}
 

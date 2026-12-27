@@ -633,9 +633,9 @@ test('plan cells are filled with colour unless dots were chosen', () => {
   assert.doesNotMatch(renderPlanTable(false, plan, stored('dots')), /is-cell-colours/)
 })
 
-test('the phone layout hides the weekday on each slot', () => {
+test('the phone layout hides the weekday on each slot, and the words after a debug rate', () => {
   const css = fs.readFileSync(fileURLToPath(new URL('../src/pages/PlanPage.css', import.meta.url)), 'utf8')
-  assert.match(css, /\.plan-table \.plan-weekday,\s*\.plan-table \.plan-now-label \{\s*display: none;/)
+  assert.match(css, /\.plan-table \.plan-weekday,\s*\.plan-table \.plan-with-loss,\s*\.plan-table \.plan-now-label \{\s*display: none;/)
 })
 
 test('PV cells use the classic plan colours, and none when there is too little solar', () => {

@@ -446,6 +446,7 @@
   .plan-table .plan-action-chevron,
   .plan-table .plan-batch-check,
   .plan-table .plan-weekday,
+  .plan-table .plan-with-loss,
   .plan-table .plan-now-label {
     display: none;
   }
