@@ -1946,6 +1946,61 @@ def test_empty_inverter_def_names_cause(test_name, my_predbat, ha):
     return failed
 
 
+def test_inverter_def_cycle_log_matches_validation(test_name, my_predbat, ha):
+    """
+    The per-cycle log follows the same rule as validate_config() (#6113): an Error: for an empty or missing 'inverter:' that
+    drops a custom type's settings, and nothing for an empty one that has no effect on a built-in type.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    saved_args = copy.deepcopy(my_predbat.args)
+    saved_items = copy.deepcopy(ha.dummy_items)
+    orig_log = my_predbat.log
+    stranded = {"has_rest_api": False, "charge_time_format": "S"}
+    # name, args to set, text the Error: line must hold (None for no line), whether the type is left undefined
+    cases = [
+        ("custom type, inverter: {}", {"inverter_type": ["CUSTOM6114"], "inverter": {}}, "'inverter:' is empty", False),
+        ("built-in type, inverter: null", {"inverter_type": ["GE"], "inverter": None}, None, False),
+        ("built-in type, inverter: {}", {"inverter_type": ["GE"], "inverter": {}}, None, False),
+        ("built-in type, inverter: null, stranded settings", dict(stranded, inverter_type=["GE"], inverter=None), "charge_time_format, has_rest_api", False),
+        ("custom type, no inverter:, stranded settings", dict(stranded, inverter_type=["CUSTOM6114"]), "no 'inverter:' block", True),
+    ]
+    try:
+        for name, extra_args, expected, undefined in cases:
+            log_messages = []
+            INVERTER_DEF.pop("CUSTOM6114", None)
+            my_predbat.args.clear()
+            my_predbat.args.update(copy.deepcopy(saved_args))
+            my_predbat.args.pop("inverter", None)
+            my_predbat.args.update(extra_args)
+            my_predbat.log = lambda msg, *args, **kwargs: log_messages.append(str(msg))
+            raised = False
+            try:
+                Inverter(my_predbat, 0, quiet=True)
+            except ValueError as error:
+                raised = "Inverter type CUSTOM6114 not defined" in str(error)
+            my_predbat.log = orig_log
+            if raised != undefined:
+                print("ERROR: {} {} expected undefined type {}, got {}".format(test_name, name, undefined, raised))
+                failed = True
+            problem = [msg for msg in log_messages if "inverter definition is not a dictionary" in msg]
+            if expected is None:
+                if problem:
+                    print("ERROR: {} {} logged a problem that has no effect: {}".format(test_name, name, problem))
+                    failed = True
+            elif len(problem) != 1 or not problem[0].startswith("Error:") or expected not in problem[0]:
+                print("ERROR: {} {} expected one Error: line holding {!r}, got {}".format(test_name, name, expected, problem))
+                failed = True
+    finally:
+        my_predbat.log = orig_log
+        INVERTER_DEF.pop("CUSTOM6114", None)
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        ha.dummy_items.clear()
+        ha.dummy_items.update(saved_items)
+    return failed
+
+
 def test_discharge_window_service_write_delay(test_name, my_predbat, ha):
     """
     The settle sleep after an export window rewrite comes from discharge_window_service_write_delay, default 30 (#4180).
@@ -7572,6 +7627,7 @@ def run_inverter_tests(my_predbat_dummy):
     failed |= test_rate_tolerances("rate_tolerances", inv)
     failed |= test_custom_inverter_def_drops_rate_step("custom_inverter_def_drops_rate_step", my_predbat, ha)
     failed |= test_empty_inverter_def_names_cause("empty_inverter_def_names_cause", my_predbat, ha)
+    failed |= test_inverter_def_cycle_log_matches_validation("inverter_def_cycle_log_matches_validation", my_predbat, ha)
     failed |= test_discharge_window_service_write_delay("discharge_window_service_write_delay", my_predbat, ha)
     failed |= test_hub_midnight_capability_from_entity("hub_midnight_capability_from_entity", my_predbat, ha)
     failed |= test_rate_step_from_charge_rate_entity("rate_step_from_charge_rate_entity", my_predbat, ha)

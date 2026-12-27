@@ -2544,13 +2544,14 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         merged one indent level too shallow is only a per-cycle log line while the inverter runs on GivEnergy
         defaults (#6113). Returns the number of errors found.
 
-        A stranded setting next to a usable (or absent) 'inverter:' is only logged: it is inert there, and a shipped
-        template already carries one (tesla_powerwall.yaml's charge_control_immediate), so making it an error would
-        turn the red banner on for installs that run correctly.
+        Only settings that are really being dropped are an error (see describe_inverter_definition_problem()). An empty
+        'inverter:' with a built-in inverter_type, and a stranded setting next to a usable 'inverter:' or a built-in type,
+        change nothing, so they are only logged: an error would turn the red banner on for installs that run correctly.
         """
-        problem = describe_inverter_definition_problem(self.args)
+        problem, is_error = describe_inverter_definition_problem(self.args)
         if problem:
             self.log("Warn: Validation of apps.yaml found {}".format(problem))
+        if is_error:
             self.arg_errors["inverter"] = problem
             return 1
         misplaced = find_misplaced_inverter_keys(self.args)
