@@ -132,6 +132,7 @@ process.stdout.write(JSON.stringify({
   inserted: inserted === wrapper && heading.appended === heading,
   names: options.series.map(s => s.name),
   tooltip: options.tooltip.y.formatter(12.34, {seriesIndex: 0}),
+  legend: options.legend.formatter(options.series[0].name, {seriesIndex: 0, w: {globals: {series: [[5]], seriesRangeStart: []}}}),
   yaxis: options.yaxis.title.text,
   calls: calls
 }));
@@ -145,7 +146,11 @@ process.stdout.write(JSON.stringify({
         check("chart heading", result.get("heading"), title)
         check("chart heading inserted", result.get("inserted"), True)
         check("chart series names", result.get("names"), [HOSTILE_NAME, "Second"])
-        check("chart tooltip unit", result.get("tooltip"), "12.34 " + HOSTILE_UNIT)
+        check("chart tooltip unit", result.get("tooltip"), "12.34 " + html_module.escape(HOSTILE_UNIT))
+        legend_html = "".join(str(part) for part in result.get("legend", []))
+        check("chart legend injects no img", "<img" in legend_html, False)
+        check("chart legend escapes unit", html_module.escape(HOSTILE_UNIT) in legend_html, True)
+        check("chart legend escapes name", html_module.escape(HOSTILE_NAME).replace("&#x27;", "&#39;") in legend_html, True)
         check("chart y-axis title", result.get("yaxis"), HOSTILE_UNIT)
         check("chart tagname", result.get("calls"), [HOSTILE_TAGNAME, HOSTILE_TAGNAME])
 
@@ -315,5 +320,41 @@ global.document = {
     expected_chart_id = HOSTILE_UNIT.replace("/", "_").replace(" ", "_").replace("(", "").replace(")", "")
     check("numeric chart container id", '<div id="{}"></div>'.format(html_module.escape("chart_" + expected_chart_id)) in rendered, True)
     check("timeline chart container id", '<div id="{}"></div>'.format(html_module.escape("chart_state")) in rendered, True)
+
+    print("Test: components event_filter onclick escapes hostile quotes and tags")
+    hostile_filter = "sensor.'\"<x>"
+    saved_components = getattr(my_predbat, "components", None)
+    try:
+        comp_web = WebInterface.__new__(WebInterface)
+        comp_web.registered_pages = {}
+        comp_web.base = my_predbat
+        comp_web.log = my_predbat.log
+        comp_web.prefix = my_predbat.prefix
+        comp_web.get_arg = lambda *args, **kwargs: None
+        comp_web.count_entities_matching_filter = lambda event_filter: 1
+
+        class _FilterStub:
+            coordinator = None
+            def get_all(self): return ["demo"]
+            def get_active(self): return ["demo"]
+            def is_alive(self, name): return True
+            def load_error(self, name): return None
+            def can_restart(self, name): return True
+            def last_updated_time(self, name): return None
+            def get_error_count(self, name): return 0
+            def get_component(self, name): return None
+            def get_component_info(self, name): return {"event_filter": hostile_filter}
+
+        my_predbat.components = _FilterStub()
+        comp_html = asyncio.run(comp_web.html_components(SimpleNamespace(query={}))).text
+        comp_parsed = FragmentParser(comp_html)
+        spans = [attrs for tag, attrs in comp_parsed.elements if tag == "span" and "entity-count-positive" in attrs.get("class", "")]
+        expected_onclick = f"showEntityModal('{web_helper.js_str(hostile_filter)}')"
+        check("components onclick escaped", spans[0].get("onclick") if spans else None, expected_onclick)
+    finally:
+        if saved_components is not None:
+            my_predbat.components = saved_components
+        elif hasattr(my_predbat, "components"):
+            delattr(my_predbat, "components")
 
     return failed

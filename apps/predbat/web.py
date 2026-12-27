@@ -2672,7 +2672,7 @@ class WebInterface(ComponentBase):
         # "value unit / name" entries reach the right-hand edge the toolbar paints over them (#6529). The toolbar is
         # lifted by one row's height and the container is padded by the same amount below, so the toolbar gets a row
         # of its own above the legend at every width, and the zoom controls stay available.
-        text += "\n<script>\nvar chart_toolbar_row_px = {};\n".format(CHART_TOOLBAR_ROW_PX)
+        text += "\n<script>\n" + web_helper.ESCAPE_HTML_JS + "\nvar chart_toolbar_row_px = {};\n".format(CHART_TOOLBAR_ROW_PX)
         if daily_chart:
             text += """window.onresize = function(){ location.reload(); };
 var width = window.innerWidth;
@@ -2795,7 +2795,7 @@ var options = {
         text += "        var round2 = function(v) { return (Math.round((v + Number.EPSILON) * 100) / 100).toFixed(2); };\n"
         text += "        // A rangeArea point is [low, high]\n"
         text += "        var rounded = Array.isArray(value) ? round2(value[0]) + ' - ' + round2(value[1]) : round2(value);\n"
-        text += "        return unit ? rounded + ' ' + unit : rounded;\n"
+        text += "        return unit ? rounded + ' ' + escapeHtml(unit) : rounded;\n"
         text += "      }\n"
         text += "    }\n"
         text += "  },"
@@ -2854,14 +2854,14 @@ var options = {
         text += "        var unit = units[opts.seriesIndex] !== undefined ? units[opts.seriesIndex] : '{}';\n".format(web_helper.js_str(yaxis_name))
         text += "        var last = opts.w.globals.series[opts.seriesIndex].at(-1);\n"
         text += "        if (last === null || typeof last === 'undefined') {\n"
-        text += "            return seriesName;\n"
+        text += "            return escapeHtml(seriesName);\n"
         text += "        }\n"
         text += "        // globals.series holds only the high end of a rangeArea series\n"
         text += "        var low = (opts.w.globals.seriesRangeStart || [])[opts.seriesIndex];\n"
         text += "        if (Array.isArray(low) && low.length) {\n"
         text += "            last = low.at(-1) + ' - ' + last;\n"
         text += "        }\n"
-        text += "        return [last, ' ', unit, ' <br> ', seriesName]\n"
+        text += "        return [last, ' ', escapeHtml(unit), ' <br> ', escapeHtml(seriesName)]\n"
         text += "    }\n"
         text += "  },\n"
         text += "  annotations: {\n"

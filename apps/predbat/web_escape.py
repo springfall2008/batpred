@@ -8,7 +8,8 @@
 
 """HTML escaping shared by the scripts of the classic web pages.
 
-ESCAPE_HTML_JS defines escapeHtml() and is included once in each page script that needs it. It lives in its own module because web_helper is loaded lazily and not every page needs it.
+ESCAPE_HTML_JS defines escapeHtml() and is included once in each page script that needs it, directly or through
+web_money.MONEY_JS. It lives in its own module because web_helper is loaded lazily and not every page needs it.
 """
 
 ESCAPE_HTML_JS = r"""
