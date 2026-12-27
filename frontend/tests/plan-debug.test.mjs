@@ -644,6 +644,18 @@ test('PV cells use the classic plan colours, and none when there is too little s
   assert.doesNotMatch(pvCell('#FFFFFF'), /has-plan-cell-colour/)
 })
 
+test('a slot with no load has no cell colour', () => {
+  const loadCell = (load_forecast, load_color) => renderPlanTable(false, { ...plan, rows: [{ ...row, load_forecast, load_color }] }).match(/<td class="plan-number plan-load[^>]*>/)[0]
+  assert.match(loadCell(0.4, '#F18261'), /has-plan-cell-colour" style="--plan-cell-colour:#F18261"/)
+  assert.equal(loadCell(0, '#FFFFFF'), '<td class="plan-number plan-load">')
+})
+
+test('very high carbon is filled more lightly, so its text stays readable', () => {
+  const html = carbon_intensity_color => renderPlanTable(false, { ...plan, carbon_enable: true, rows: [{ ...row, carbon_intensity: 460, carbon_intensity_color }] })
+  assert.match(html('#8B0000'), /style="--plan-cell-colour:#8B0000;--plan-cell-strength:40%"/)
+  assert.match(html('#FF0000'), /style="--plan-cell-colour:#FF0000"/)
+})
+
 test('on a wide screen the plan is only as wide as its contents', () => {
   const read = path => fs.readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8')
   assert.match(read('../src/components/PlanTable.css'), /@media \(min-width: 1025px\) \{\s*\.plan-table-card:has\(\.plan-table\) \{\s*width: fit-content;/)

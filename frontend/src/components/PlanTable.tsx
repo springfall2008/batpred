@@ -145,7 +145,10 @@ const RATE_EVENT_DETAILS: Record<string, { label: string; description: string; c
 }
 
 function cellColour(colour?: string): CSSProperties | undefined {
-  return colour ? { '--plan-cell-colour': colour } as CSSProperties : undefined
+  // Predbat sends white when there is nothing to mark
+  if (!colour || colour === '#FFFFFF') return undefined
+  // Very high carbon's dark red is too dark for the text at full strength
+  return { '--plan-cell-colour': colour, ...(colour === '#8B0000' && { '--plan-cell-strength': '40%' }) } as CSSProperties
 }
 
 
@@ -682,10 +685,12 @@ function LoadCell({
     await sendOverride('Set Load', adjustment)
   }
 
+  const loadColour = cellColour(row.load_color)
+
   return (
     <td
-      className={['plan-number', 'plan-load', row.load_color ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
-      style={cellColour(row.load_color)}
+      className={['plan-number', 'plan-load', loadColour ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
+      style={loadColour}
     >
       <div ref={controlRef} className="plan-load-control">
         <button
@@ -1921,7 +1926,7 @@ export default function PlanTable({
                 .filter((warning): warning is string => typeof warning === 'string' && warning.length > 0)
                 .join('; ') ?? ''
 
-              const pvColour = row.pv_color === '#FFFFFF' ? undefined : row.pv_color
+              const pvColour = cellColour(row.pv_color)
 
               const isCurrent = index === currentRowIndex
 
@@ -2245,7 +2250,7 @@ export default function PlanTable({
                         row.pv_forecast > 0 ? 'is-generating' : '',
                         pvColour ? 'has-plan-cell-colour' : ''
                       ].filter(Boolean).join(' ')}
-                      style={cellColour(pvColour)}
+                      style={pvColour}
                     >
                       <ScenarioValue tip={scenarioText(plan, row, 'pv_forecast', row.pv_forecast, formatEnergy)}>{row.pv_forecast.toFixed(2)}</ScenarioValue>
                       {debugEnabled && (row.pv_forecast10 ?? 0) > 0 && (
