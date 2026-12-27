@@ -89,6 +89,7 @@ from rate_band import RateBand
 from axle import fetch_axle_sessions, load_axle_slot, fetch_axle_active
 
 import ast
+import hashlib
 import math
 import re
 
@@ -4743,6 +4744,11 @@ class Fetch:
 
         kind = "discharge" if discharge else "charge"
         key = "battery_rate_grid_" + kind
+        available_sensors = None if discharge else self.get_arg("battery_charge_power_available", indirect=False)
+        if available_sensors:
+            # Evidence from an available power sensor is stored apart for each sensor, so one that turns out to be unsuitable
+            # leaves nothing behind when the setting is changed or removed (#7055)
+            key += "_available_" + hashlib.sha256(str(available_sensors).encode()).hexdigest()[:8]
         storage = self.components.get_component("storage") if self.components else None
         manual, manual_key, configured = self.rate_grid_manual(discharge)
         today = charge_day(self.now_utc, 0, self.local_tz)

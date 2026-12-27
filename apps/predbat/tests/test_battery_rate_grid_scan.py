@@ -181,7 +181,7 @@ AVAILABLE_SENSOR = "sensor.available_charge_power"
 def _available(block, readings, sensors=(AVAILABLE_SENSOR,), unit="W", args=None):
     """
     A PredBat and inverter 0 with battery_charge_power_available set to `sensors`, whose histories are the per-minute
-    readings (None for no history) over the block, 0 outside it. Returns (my_predbat, inverter, list the log goes to).
+    readings (None for no history, or no record for a minute) over the block, 0 outside it. Returns (my_predbat, inverter, list the log goes to).
     """
     my_predbat, inv = _make() if len(sensors) == 1 else _make_two(["sensor.battery_power", 0])
     my_predbat.args["battery_charge_power_available"] = list(sensors)
@@ -199,9 +199,11 @@ def _available(block, readings, sensors=(AVAILABLE_SENSOR,), unit="W", args=None
         if readings is None:
             return None
         values = [0] * offset + list(readings) + [0] * (48 * 60 - offset - len(readings))
-        return [[{"state": str(value), "last_updated": (start + timedelta(minutes=minute)).strftime("%Y-%m-%dT%H:%M:%S%z"), "attributes": {"unit_of_measurement": unit}} for minute, value in enumerate(values)]]
+        return [[{"state": str(value), "last_updated": (start + timedelta(minutes=minute)).strftime("%Y-%m-%dT%H:%M:%S%z"), "attributes": {"unit_of_measurement": unit}} for minute, value in enumerate(values) if value is not None]]
 
     my_predbat.ha_interface.get_history = mock_get_history
+    for entity_id in [*sensors, "sensor.soc_percent", "sensor.soc_percent_1"]:
+        my_predbat.ha_interface.dummy_items[entity_id] = "0"
     logs = []
     inv.log = logs.append
     return my_predbat, inv, logs
@@ -272,7 +274,27 @@ def _run_available_power_tests():
     my_predbat.args["battery_charge_power_available"] = [AVAILABLE_SENSOR]
     failed |= _check("t17f one sensor for two inverters is not used", inv.find_rate_grid_samples(False) is None and any(line.startswith("Warn: Inverter 1") for line in logs), logs)
 
-    print("Test 17g: three low power charges to full make a grid that follows the sensor's taper (#7031)")
+    print("Test 17g: with one of two batteries full, what the other accepts is the fleet's limit")
+    # Both at 100%, as inverter 1 mirrors inverter 0's SoC: one still accepts 1300 W of the fleet's 5200 W
+    block = [("Demand", 0, 0, 100, 15.3, 0)] * 20
+    my_predbat, inv, _ = _available(block, [1300] * 20, sensors=(AVAILABLE_SENSOR, "sensor.full_battery"))
+    both = my_predbat.ha_interface.get_history
+    # The full battery reads 0, after one real reading long ago (a sensor that never reads anything is a failed scan)
+    full = [[{**item, "state": "0" if index else "2600"} for index, item in enumerate(both("sensor.full_battery")[0])]]
+    my_predbat.ha_interface.get_history = lambda entity_id, now=None, days=30: full if entity_id == "sensor.full_battery" else both(entity_id, now=now, days=days)
+    segments = _segments(inv.find_rate_grid_samples(False))
+    failed |= _check("t17g", len(segments) == 1 and segments[0][0] == 100.0 and abs(segments[0][2] - 0.25) < 0.001, segments)
+
+    print("Test 17h: the last reading before the sensor went unavailable is not evidence for the minutes after it")
+    block = [("Demand", 0, 0, 60, 15.3, 0)] * 10 + [("Demand", 0, 0, 80, 15.3, 0)] * 10 + [("Demand", 0, 0, 90, 15.3, 0)] * 10
+    _, inv, _ = _available(block, [2600] * 10 + ["unavailable"] + [None] * 9 + [1300] * 10)
+    segments = sorted(_segments(inv.find_rate_grid_samples(False)))
+    failed |= _check("t17h", segments == [[60.0, 15.3, 1.0], [90.0, 15.3, 0.5]], segments)
+    my_predbat, inv, logs = _available(block, [2600] * 30)
+    del my_predbat.ha_interface.dummy_items[AVAILABLE_SENSOR]
+    failed |= _check("t17h a removed sensor is a failed scan", inv.find_rate_grid_samples(False) is None and any("no longer in Home Assistant" in line for line in logs), logs)
+
+    print("Test 17i: three low power charges to full make a grid that follows the sensor's taper (#7031)")
 
     def taper(soc):
         """The fraction of the rated rate the battery accepts at a SoC."""
@@ -284,7 +306,7 @@ def _run_available_power_tests():
     days = {"2026-12-0{}".format(day): evidence for day in (1, 2, 3)}
     grid = fit_rate_grid(days, "2026-12-04", False, None)
     errors = [abs(grid["rows"][0][soc] - taper(soc)) for soc in range(30, 100)] if grid else [1.0]
-    failed |= _check("t17g", max(errors) < 0.01, max(errors))
+    failed |= _check("t17i", max(errors) < 0.01, max(errors))
     return failed
 
 

@@ -321,10 +321,11 @@ This suits you if you mostly charge at low power (**switch.predbat_set_charge_lo
 - The sensor must report the battery's own limit. **Do not use one that follows the charge rate Predbat sets** (or any other limit you set), or Predbat will learn that rate as the battery's limit.
   To check, look at its history over a low power charge: it should not move when the charge rate changes, should fall as the battery nears 100%, and should be close to **battery_power** when the battery is charging as fast as it can.
 - It must be in W or kW, and Home Assistant must record its history. If yours is in amps, make a template sensor that multiplies it by the battery voltage.
-- Readings of about 0 (under 2% of the rated rate) are left out, as a full battery reads 0.
+- Readings of about 0 (under 2% of the rated rate) are left out, as a full battery reads 0 and so do some integrations with no reading. That includes a battery too cold to charge at all: set a [temperature curve](#battery-temperature-curves) if yours stops charging in the cold.
+- Times when the sensor was unavailable are left out too.
 - Each day of readings is averaged into one point per 1% SoC and degree of battery temperature.
 - If the sensor or the SoC has no usable history, the log says so, the points already learned are kept, and Predbat tries again an hour later. It does not go back to full-rate charges while the setting is there, so remove the setting if the sensor turns out not to work.
-- Points already learned from full-rate charges are kept on the days before the sensor's history starts, and fade as they age.
+- The points learned from each sensor are stored separately from those learned from full-rate charges. If you remove or change the setting, nothing the old sensor taught is used, and the points from full-rate charges are used again. It also means a new sensor starts with only the history Home Assistant has for it.
 - The discharge grid is still learned from forced exports.
 
 ## Battery charge/discharge curves

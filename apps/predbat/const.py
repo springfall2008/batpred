@@ -175,6 +175,7 @@ BATTERY_RATE_GRID_EDGE_MINUTES = 5  # Minutes dropped at each end of a run (ramp
 BATTERY_RATE_GRID_SEGMENT_MINUTES = 5  # The rest of a run is cut into segments of this many minutes, each averaged into one sample
 BATTERY_RATE_GRID_FULL_RATE = 0.95  # A minute is at the full written rate when the rate written is at least this fraction of the maximum
 BATTERY_RATE_GRID_MIN_POWER = 0.02  # Below this fraction of the maximum the battery did not charge/discharge (or the export did not reach the grid): a failure, not a limit
+BATTERY_RATE_GRID_FULL_SOC = 99  # At or above this SoC % an available charging power of 0 is a full battery, not a missing reading
 BATTERY_RATE_GRID_EMPTY_WEIGHT = 1e-3  # Weight of an empty cell's prior in the fit, small enough not to pull on measured cells
 BATTERY_RATE_GRID_MAX_ITER = 300  # Fit iteration cap (the same holdout error as running to convergence on the fleet data)
 BATTERY_RATE_GRID_TOLERANCE = 1e-4  # Fit stops once no cell moves by more than this
