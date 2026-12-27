@@ -1170,11 +1170,38 @@ class FakeGrowattDevice:
         return [(set_type, value) for endpoint, set_type, value in self.requests if endpoint == "dispatch"]
 
 
+def _cli_clock(start):
+    """
+    Return a datetime class for growatt.datetime whose now() runs from start at the real clock's pace.
+
+    growatt_write_test() skips any slot with under five minutes left before UTC midnight, so on the
+    real clock the write tests fail whenever they run between 23:55 and 00:00 UTC.
+    """
+    real_start = datetime.now(pytz.utc)
+
+    class CliClock(datetime):
+        """A datetime whose now() is start plus the real time elapsed since the clock was made."""
+
+        @classmethod
+        def now(cls, tz=None):
+            """Return the shifted time, naive when no timezone is given, as datetime.now() does."""
+            moment = start + (datetime.now(pytz.utc) - real_start)
+            return moment.astimezone(tz) if tz else moment.replace(tzinfo=None)
+
+    return CliClock
+
+
+# The write tests run at UTC noon, well clear of the midnight cut-off in build_cli_test_slots()
+CLI_TEST_NOON = datetime(2026, 11, 11, 12, 0, tzinfo=pytz.utc)
+
+
 def _write_test(device, scenarios, tmp_dir, confirm=None, minutes=2):
-    """Run growatt_write_test() against a fake device with sleeps skipped, returning (result, client)."""
+    """Run growatt_write_test() against a fake device with sleeps skipped and a noon UTC clock, returning (result, client)."""
     client, sn = _ready_client()
     client._post = device.post
-    with patch("growatt.asyncio.sleep", new=AsyncMock()), contextlib.redirect_stdout(io.StringIO()) as output:
+    # Move the device's readings by the same amount, so a test that dated them in the past keeps that gap
+    device.clock += CLI_TEST_NOON - datetime.now(pytz.utc)
+    with patch("growatt.datetime", new=_cli_clock(CLI_TEST_NOON)), patch("growatt.asyncio.sleep", new=AsyncMock()), contextlib.redirect_stdout(io.StringIO()) as output:
         result = run_async_local(growatt_write_test(client, sn, scenarios, 1000, minutes, confirm or (lambda prompt: True), tmp_dir, settle_seconds=0))
     client.cli_output = output.getvalue()
     return result, client
