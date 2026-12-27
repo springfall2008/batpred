@@ -49,10 +49,10 @@ is_native() {
         *.so | *.so.[0-9]* | *.dylib | *.pyd | *.dll) return 0 ;;
     esac
     magic=$(git cat-file -p "$PR_COMMIT:$path" 2>/dev/null | head -c 4 | od -An -tx1 | tr -d ' \n')
-    # ELF; Mach-O 64 and 32 bit, either byte order; fat Mach-O; Windows MZ
+    # ELF; Mach-O 64 and 32 bit, either byte order; fat (universal) Mach-O 32 and 64 bit, either byte order; Windows MZ
     case "$magic" in
         # cspell:disable-next-line
-        7f454c46 | cffaedfe | cefaedfe | feedfacf | feedface | cafebabe | 4d5a*) return 0 ;;
+        7f454c46 | cffaedfe | cefaedfe | feedfacf | feedface | cafebabe | cafebabf | bebafeca | bfbafeca | 4d5a*) return 0 ;;
     esac
     return 1
 }
@@ -128,6 +128,7 @@ if [ "$failed" -ne 0 ]; then
     echo "The committed kernel binaries do not match a rebuild of this PR's prediction_kernel.cpp."
     echo "This check always builds with main's copy of apps/predbat/build_kernel_cross.sh. Merge the latest main from"
     echo "springfall2008/batpred (not your fork's main) into your branch first, so your copy is the same, then rebuild with"
-    echo "it unchanged and zig $(${ZIG:-zig} version), and commit all six."
+    echo "it unchanged and zig $(${ZIG:-zig} version) on Linux x86-64, as CI does (on a Mac, in a Linux Docker container),"
+    echo "and commit all six. A build on another host has not been shown to give the same bytes."
 fi
 exit "$failed"

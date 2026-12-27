@@ -213,6 +213,8 @@ class KernelBinariesMatchTests(unittest.TestCase):
         # A fork contributor's origin is their fork, so the message names upstream main
         self.assertIn("springfall2008/batpred", result.stdout)
         self.assertNotIn("origin/main", result.stdout)
+        # Byte-identity is only established for the Linux x86-64 build CI does, so the message says where to build
+        self.assertIn("on Linux x86-64", result.stdout)
 
     def test_other_native_library_fails_without_building(self):
         """
@@ -298,8 +300,8 @@ class KernelBinariesMatchTests(unittest.TestCase):
                 self.assertEqual(self.builds_run(), [])
 
     def test_library_with_an_innocent_name_is_caught_by_its_header(self):
-        """A compiled library is caught by its first bytes whatever it is called: ELF, both Mach-O orders, a fat Mach-O and a Windows MZ."""
-        for header in [b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"MZ\x90\x00"]:
+        """A compiled library is caught by its first bytes whatever it is called: ELF, both Mach-O orders, fat Mach-O (32 and 64 bit, either byte order) and a Windows MZ."""
+        for header in [b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf", b"\xbe\xba\xfe\xca", b"\xbf\xba\xfe\xca", b"MZ\x90\x00"]:
             with self.subTest(header=header):
                 result = self.add_and_check("apps/predbat/data.bin", header + b"rest of the file")
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
