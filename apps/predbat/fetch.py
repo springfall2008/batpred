@@ -2227,7 +2227,10 @@ class Fetch:
         # Find discharging windows
         if self.rate_export:
             lowest, highest = self.scan_export_windows(alt_rates=self.rate_import)
-            self.log("High export rate found rates in range {}{} to {}{}, {} export candidate window(s) for the optimiser".format(lowest, curr, highest, curr, len(self.high_export_rates)))
+            if self.high_export_rates_tariff:
+                self.log("High export rate found rates in range {}{} to {}{}, {} export candidate window(s) for the optimiser".format(lowest, curr, highest, curr, len(self.high_export_rates)))
+            else:
+                self.log("High export rate: no qualifying tariff windows found, {} export candidate window(s) for the optimiser".format(len(self.high_export_rates)))
             # Not for the tariff comparison, which fetches with save off
             if save:
                 self.log_export_blocked()
@@ -4269,7 +4272,10 @@ class Fetch:
         curr = self.currency_symbols[1]
         self.low_rates_tariff, lowest, highest = self.rate_scan_window(self.rate_import, 5, self.rate_import_cost_threshold, False, alt_rates=alt_rates, pv_light_dark=pv_light_dark)
         self.low_rates = self.low_rates_tariff
-        self.log("Low Import rate found rates in range {}{} to {}{}".format(lowest, curr, highest, curr))
+        if self.low_rates_tariff:
+            self.log("Low Import rate found rates in range {}{} to {}{}".format(lowest, curr, highest, curr))
+        else:
+            self.log("Low Import rate: no qualifying tariff windows found")
 
         event_start = self.rate_import_pre_event_end
         if event_start is not None and self.rate_import_pre_event_threshold > self.rate_import_cost_threshold:

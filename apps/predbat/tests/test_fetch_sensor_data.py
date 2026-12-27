@@ -172,6 +172,7 @@ def test_fetch_sensor_data(my_predbat):
     failed += _test_import_free_slot_plans(my_predbat)
     failed += _test_dispatch_withdrawn_replans(my_predbat)
     failed += _test_export_rate_sources(my_predbat)
+    failed += _test_tariff_window_logs(my_predbat)
     failed += _test_export_rates_lost(my_predbat)
     failed += _test_gas_and_carbon(my_predbat)
     failed += _test_load_bands(my_predbat)
@@ -805,6 +806,34 @@ def _test_export_rate_sources(my_predbat):
     ha.dummy_items.pop("sensor.stromligning_export", None)
     ha.dummy_items.pop("sensor.stromligning_export_broken", None)
 
+    return failed
+
+
+def _test_tariff_window_logs(my_predbat):
+    """Empty tariff windows have no price range, even when the optimiser still has export candidates."""
+    failed = 0
+    for scale in (1, 29):
+        args = {
+            "load_today": "sensor.load_today_test",
+            "rates_import": [{"rate": 15.0 * scale}],
+            "rates_export": [{"start": "00:00", "end": "12:00", "rate": 5.0 * scale}, {"start": "12:00", "end": "00:00", "rate": 5.2 * scale}],
+        }
+        patches = {"currency_scale": scale, "rate_low_threshold": 0.5, "rate_high_threshold": 0.0, "set_export_block_cheap_import": False, "num_cars": 0}
+        logs = []
+        _replans, watched = _run_fetch(my_predbat, args=args, logs=logs, patches=patches, watch=("low_rates_tariff", "high_export_rates_tariff", "high_export_rates"))
+        failed = _check(failed, not watched["low_rates_tariff"] and not watched["high_export_rates_tariff"], "expected empty import and export tariff windows")
+        count = len(watched["high_export_rates"])
+        failed = _check(failed, count > 0, "expected export candidates despite no high-rate tariff window")
+        failed = _check(failed, "Low Import rate: no qualifying tariff windows found" in logs, "empty import scan should not log a price range")
+        failed = _check(failed, "High export rate: no qualifying tariff windows found, {} export candidate window(s) for the optimiser".format(count) in logs, "empty export scan should still log the candidate count")
+        failed = _check(failed, not any("found rates in range" in line for line in logs), "empty tariff windows should not log infinite ranges")
+
+        patches.update(rate_low_threshold=1.1, rate_high_threshold=0.9)
+        logs = []
+        _replans, watched = _run_fetch(my_predbat, args=args, logs=logs, patches=patches, watch=("low_rates_tariff", "high_export_rates_tariff"))
+        failed = _check(failed, bool(watched["low_rates_tariff"]) and bool(watched["high_export_rates_tariff"]), "expected qualifying import and export tariff windows")
+        for prefix in ("Low Import rate found rates in range", "High export rate found rates in range"):
+            failed = _check(failed, any(line.startswith(prefix) and "inf" not in line for line in logs), "qualifying windows should still log their finite range: {}".format(prefix))
     return failed
 
 

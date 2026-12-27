@@ -8,7 +8,8 @@ from const import EXPORT_MODE_IDLE, PV_SCENARIO_NOMINAL
 from currency import round_currency
 from prediction import Prediction
 from tests.test_infra import TestHAInterface, reset_inverter, reset_rates, update_rates_import, update_rates_export
-from tests.test_kernel_parity import dual_run
+from tests.test_iog_bird_in_hand import _scenario
+from tests.test_kernel_parity import dual_run, kernel_available
 from utils import pack_export_limit
 
 
@@ -85,8 +86,31 @@ def test_currency_planner_equivalence():
                 assert abs(result[index] / scale - reference[index]) <= 0.0002, (pair, scale, index, result[index], reference[index])
 
 
+def test_currency_iog_planner_equivalence():
+    """A confirmed dispatch and the equivalent firm tariff retain their planning decisions at each scale."""
+    reference = None
+    for scale in (1, 8.5, 29):
+        base = configured_predbat(scale)
+        reset_inverter(base)
+        base.forecast_minutes = 24 * 60
+        base.battery_rate_max_discharge = 3.0 / 60.0
+        base.discharge_rate_now = 3.0 / 60.0
+        base.pv_metric10_weight = 0.15
+        base.pv_metric90_weight = 0.15
+        decisions = []
+        for boosted in (False, True):
+            decisions.append(_scenario(base, "currency IOG scale {} boosted {}".format(scale, boosted), 5.0, boosted=boosted))
+        assert decisions[0][0] <= 5.0 and decisions[1][0] > 5.0, (scale, decisions)
+        if reference is None:
+            reference = decisions
+        else:
+            assert decisions == reference, (scale, decisions, reference)
+
+
 def test_currency_manual_soc_target_floor():
     """Backport #6140 with its 1 minor-unit keep floor calibrated for manual SoC boundaries."""
+    available, required_failure = kernel_available()
+    assert not required_failure, "Prediction kernel required for currency calibration"
     for ceiling in (False, True):
         reference = None
         for scale in (1, 8.5, 29):
@@ -112,7 +136,8 @@ def test_currency_manual_soc_target_floor():
                 prediction = Prediction(base, pv, pv, load, load)
                 actual = prediction.run_prediction([], [], [], [], PV_SCENARIO_NOMINAL, 60, cache=False)[8]
                 penalty.append(actual / scale)
-                assert not dual_run("currency_manual_soc_{}_{}_{}".format("max" if ceiling else "min", scale, rate), base, pv, pv, load, load, [], [], [], [], PV_SCENARIO_NOMINAL, 60)
+                if available:
+                    assert not dual_run("currency_manual_soc_{}_{}_{}".format("max" if ceiling else "min", scale, rate), base, pv, pv, load, load, [], [], [], [], PV_SCENARIO_NOMINAL, 60)
             assert penalty[0] > 0, (scale, ceiling, penalty)
             assert abs(penalty[0] - penalty[1]) < 0.00025, (scale, ceiling, penalty)
             assert abs(penalty[2] - penalty[0] * 10) < 0.00025, (scale, ceiling, penalty)
@@ -254,6 +279,7 @@ def test_currency_empty_rate_windows():
 def run_currency_calibration_tests(my_predbat):
     """Run the planner, native parity and monetary precision regressions."""
     test_currency_planner_equivalence()
+    test_currency_iog_planner_equivalence()
     test_currency_manual_soc_target_floor()
     test_currency_kernel_rounding()
     test_currency_iboost_missing_gas_rate()
