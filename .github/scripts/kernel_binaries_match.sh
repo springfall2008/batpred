@@ -56,6 +56,14 @@ is_native() {
     esac
     return 1
 }
+# Read the diff into a file first: in a process substitution a failed git diff would go unseen and the guard
+# would check nothing, so a diff that cannot be read fails the check instead
+diff_list="$(mktemp)"
+trap 'rm -f "$diff_list"' EXIT
+if ! git diff -z --no-renames --diff-filter=d --name-only "$BASE_COMMIT" "$PR_COMMIT" > "$diff_list"; then
+    echo "::error::Could not list the files the PR changes between $BASE_COMMIT and $PR_COMMIT"
+    exit 1
+fi
 others=()
 while IFS= read -r -d '' path; do
     case " $KERNEL_FILES " in
@@ -64,7 +72,7 @@ while IFS= read -r -d '' path; do
     if is_native "$path"; then
         others+=("$path")
     fi
-done < <(git diff -z --no-renames --diff-filter=d --name-only "$BASE_COMMIT" "$PR_COMMIT")
+done < "$diff_list"
 if [ "${#others[@]}" -gt 0 ]; then
     for path in "${others[@]}"; do
         printf '::error::%q is a native library this check cannot verify\n' "$path"
@@ -94,7 +102,7 @@ case " $changed " in
 esac
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+trap 'rm -rf "$WORK" "$diff_list"' EXIT
 mkdir -p "$WORK/apps/predbat"
 git show "$PR_COMMIT:apps/predbat/prediction_kernel.cpp" > "$WORK/apps/predbat/prediction_kernel.cpp"
 cp "$BUILD_SCRIPT" "$WORK/apps/predbat/build_kernel_cross.sh"

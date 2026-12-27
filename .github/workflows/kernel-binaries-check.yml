@@ -18,6 +18,11 @@ name: kernel binaries check
 # match" commit status on the commit it pushes, and the check can be a required status without leaving that head
 # at "Expected".
 #
+# The result is that commit status, not this job's check run. A fork PR's own pull_request workflows run from its
+# own files, so it can create a check run of any name on its head commit, but their token is read-only and cannot
+# post a commit status. So reviewers read the "kernel binaries match" status (posted by github-actions[bot] from
+# here or from kernel-binaries), and this job is named "kernel binaries check" so its run is never taken for it.
+#
 # pull_request_target, so the job runs this file and the check script as they are on main, which a PR cannot
 # change. It never runs code from the PR: it checks out main, reads the PR's prediction_kernel.cpp and
 # binaries as data, and compiles that one source file with main's build script. The token is read-only and
@@ -44,9 +49,14 @@ concurrency:
   cancel-in-progress: true
 jobs:
   kernel-binaries-match:
-    name: kernel binaries match
+    # Named differently from the "kernel binaries match" commit status it posts, so this job's own check run
+    # can never be taken for that result (see the header)
+    name: kernel binaries check
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      statuses: write
     steps:
     - name: Decide whether there is anything to check
       id: files
@@ -95,3 +105,21 @@ jobs:
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         MERGE_BASE: ${{ steps.commits.outputs.merge_base }}
       run: bash .github/scripts/kernel_binaries_match.sh "$HEAD_SHA" "$MERGE_BASE" apps/predbat/build_kernel_cross.sh
+    # The result reviewers and the ruleset rely on. A run cancelled by a newer push posts nothing: the newer run does
+    - name: Record the result as the kernel binaries match commit status
+      if: ${{ !cancelled() }}
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        JOB_STATUS: ${{ job.status }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        if [ "$JOB_STATUS" = "success" ]; then
+          state=success
+          description="The kernel binaries match a rebuild from source, or the PR changes none"
+        else
+          state=failure
+          description="The kernel binaries do not match a rebuild from source, see the run"
+        fi
+        gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" -f state="$state" -f context="kernel binaries match" -f description="$description" -f target_url="$RUN_URL" > /dev/null

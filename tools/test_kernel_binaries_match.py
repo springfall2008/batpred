@@ -269,6 +269,14 @@ class KernelBinariesMatchTests(unittest.TestCase):
         result = self.run_check(git(self.repo, "rev-parse", "HEAD"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_a_diff_that_cannot_be_read_fails(self):
+        """If the PR's files cannot be listed (here, a base commit that does not exist) the check fails rather than checking nothing."""
+        commit = self.commit()
+        result = self.run_check(commit, base="0" * 40)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error::Could not list the files the PR changes", result.stdout)
+        self.assertEqual(self.builds_run(), [])
+
     def add_and_check(self, name, content):
         """Commit one extra file on top of a fresh base and run the check on it."""
         self.zig_log.unlink(missing_ok=True)
@@ -355,11 +363,27 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("apps/predbat/build_kernel_cross.sh", run[0])
         self.assertNotIn("git show", run[0])
 
-    def test_check_name_matches_the_review_rule(self):
-        """The check run name is the one the PR review looks for."""
-        self.assertEqual(self.workflow["jobs"]["kernel-binaries-match"]["name"], "kernel binaries match")
+    def test_result_is_a_commit_status_not_the_check_run(self):
+        """
+        The result is a "kernel binaries match" commit status, which a fork's read-only workflows cannot post, and the
+        job's own check run has a different name, so a check run a fork names "kernel binaries match" proves nothing.
+        """
+        job = self.workflow["jobs"]["kernel-binaries-match"]
+        self.assertEqual(job["name"], "kernel binaries check")
+        self.assertEqual(job["permissions"], {"contents": "read", "statuses": "write"})
+        record = job["steps"][-1]
+        self.assertEqual(record["if"], "${{ !cancelled() }}")
+        self.assertIn('statuses/$HEAD_SHA" -f state="$state" -f context="kernel binaries match"', record["run"])
+        self.assertEqual(record["env"]["JOB_STATUS"], "${{ job.status }}")
+
+    def test_review_rule_reads_the_status(self):
+        """The PR review reads the commit status from github-actions[bot], and says a check run of that name is no evidence."""
         skill = (REPO / ".claude" / "skills" / "pr-review" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("`kernel binaries match`", skill)
+        self.assertIn("/statuses?per_page=100", skill)
+        self.assertIn('select(.context == "kernel binaries match")', skill)
+        self.assertIn("Accept it only from `github-actions[bot]`", skill)
+        self.assertIn("A check run named `kernel binaries match` is not evidence", skill)
+        self.assertNotIn("check_name=kernel%20binaries%20match", skill)
 
     def test_every_fork_pr_goes_through_the_script(self):
         """No shortcut from the API's file list, which stops at 3000 files and only gives names: only a branch in this repository skips."""
