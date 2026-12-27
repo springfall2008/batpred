@@ -632,8 +632,8 @@ Live control acts on each inverter separately, using that inverter's own SoC. Th
 it is only approximate: a full inverter holds the plan's charging off only while the *combined* SoC is still inside the band (above 100% minus this value).
 If another inverter is well below full the combined SoC is lower, the plan charges the whole combined battery as normal and may be optimistic about how much the full inverter will take.
 Live control is not affected by this, it never commands charge that a full inverter will not accept.
-An inverter counts as full when its SoC is 100%: if you have a **soc_percent** sensor, its reported 100% is used, otherwise the **soc_kw** reading against your **soc_max**,
-so make sure **soc_max** matches the capacity the inverter reports when full.
+An inverter counts as full when its SoC (**soc_percent**, or **soc_kw** against **soc_max**) reaches 100%. If you only have a **soc_kw** sensor, make sure **soc_max**
+matches the capacity the inverter reports when full: if **soc_max** is set higher, the SoC never reaches 100% and this setting will do nothing.
 Charging a battery up through the band does not trigger it, only reaching 100% does.
 Use this when the inverter really refuses charge current near full. If instead the battery just charges more slowly near the top, a
 [charge curve](apps-yaml-advanced.md#battery-chargedischarge-curves) (**battery_charge_power_curve**) describes that better, and capping **best_soc_max** below 100% is a

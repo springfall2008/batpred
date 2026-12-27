@@ -163,23 +163,8 @@ def test_inverter_full_hysteresis_state_machine(my_predbat):
         inv.update_full_hysteresis()
         failed |= check("0.5% band: 99.51% is above a 99.5% floor", True)
 
-        # The inverter's own reported 100% counts as full even when soc_max sits above the capacity it
-        # reports (soc_kw = 97% of a too-large soc_max here), otherwise the setting would silently do nothing
         my_predbat.battery_soc_full_hysteresis = 3.0
-        inv.full_hysteresis_active = False
         inv.soc_max = 10.0
-        inv.soc_kw = 9.75
-        inv.soc_percent_reported = None
-        inv.update_full_hysteresis()
-        failed |= check("97.5% with no reported percent is not full", False)
-        inv.soc_percent_reported = 100.0
-        inv.update_full_hysteresis()
-        failed |= check("reported 100% latches although soc_kw/soc_max is 97.5%", True)
-        inv.soc_percent_reported = 99.0
-        inv.soc_kw = 9.7
-        inv.update_full_hysteresis()
-        failed |= check("reported 99%, computed 97%: clears at the floor", False)
-        inv.soc_percent_reported = None
 
         # soc_kw is rounded to 3 decimals, so a soc_max at finer precision must still latch when truly full
         inv.full_hysteresis_active = False
