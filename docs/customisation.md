@@ -638,7 +638,12 @@ and battery limits still apply. With `site_import_limit`, the request uses the r
 Use your inverter or charger controls for a whole-site limit that must be enforced on the equipment.
 
 The option needs a readable supplier dispatch plan and an actual price reduction. For EDF, use the native Kraken
-tariff and dispatch sensors together. For Intelligent Go, the import sensor must identify the tariff. A rate feed
+tariff and dispatch sensors together. After a restart, Predbat restores cached schedules for ordinary charging
+but waits for the next complete, successful Kraken dispatch refresh before allowing extra battery power.
+A failed refresh, a change of devices or a dispatch sensor shared by multiple devices also prevents this
+exception. The normal polling interval stays the same.
+
+For Intelligent Go, the import sensor must identify the tariff. A rate feed
 alone, a manual override or a saving session does not enable the bypass. The option never changes EV power.
 
 ```yaml

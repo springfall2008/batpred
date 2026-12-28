@@ -1757,16 +1757,27 @@ class Fetch:
             updated = self.override_session_rates(rates, tariff, minutes, overrides, "rates_import_override", self.manual_import_rates, True)
             self.edf_dispatch_base_rates = PackedRates.pack({**tariff, **updated})
 
+    def edf_dispatch_current(self, *, executing=False):
+        """The same complete Kraken publication must cover the car reads, pricing and rate decision."""
+        if not self.edf_dispatch_observation:
+            return False
+        observed, selected = self.edf_dispatch_observation
+        kraken = self.components.get_component("kraken") if self.components else None
+        if not kraken or observed is not kraken.dispatch_observation:
+            return False
+        entities = self.get_arg("octopus_intelligent_slot", None, indirect=False)
+        entities = entities if isinstance(entities, list) else [entities]
+        if tuple(entities[: self.num_cars]) != selected:
+            return False
+        return kraken.dispatch_schedules_fresh({entity for entity in selected if entity}, self.now_utc_real, executing=executing) and observed is kraken.dispatch_observation
+
     def build_dispatch_full_rate_minutes(self, import_entity):
         """Select effective, additional discounts after dispatch, session and override processing."""
         if not self.set_charge_low_power or self.get_arg("charge_low_power_dispatch_full_rate", False, indirect=False) is not True or not self.io_adjusted:
             return {}
         edf_rates = self.edf_dispatch_base_rates
         if edf_rates is not None:
-            kraken = self.components.get_component("kraken") if self.components else None
-            entities = self.get_arg("octopus_intelligent_slot", None, indirect=False)
-            entities = entities if isinstance(entities, list) else [entities]
-            if not kraken or not kraken.dispatch_schedules_fresh({entity for entity in entities[: self.num_cars] if entity}, self.now_utc_real):
+            if not self.edf_dispatch_current():
                 return {}
         elif not self.is_iog_import_sensor(import_entity):
             return {}
@@ -2942,6 +2953,14 @@ class Fetch:
         else:
             entity_id_list = []
 
+        # Capture before consuming any plan. A subsequent poll must not validate earlier reads.
+        self.edf_dispatch_observation = None
+        if self.edf_dispatch_base_rates is not None and self.set_charge_low_power and self.get_arg("charge_low_power_dispatch_full_rate", False, indirect=False) is True:
+            kraken = self.components.get_component("kraken") if self.components else None
+            observed = kraken.dispatch_observation if kraken else None
+            if observed:
+                self.edf_dispatch_observation = (observed, tuple(entity_id_list[: self.num_cars]))
+
         # A second sensor per car for the planned dispatches, where the one above only has a reliable
         # record of the completed ones - see car_planned_slot_entity()
         planned_entity_id_config = self.get_arg("octopus_intelligent_planned_slot", default=None, indirect=False)
@@ -3037,6 +3056,15 @@ class Fetch:
                     except (AttributeError, KeyError, TypeError, ValueError):
                         self.log("Warn: Invalid planned dispatches for car {}".format(car_n))
                         planned = None
+
+                if self.edf_dispatch_observation:
+                    # Check the decoded plan. A delayed entity can still show a previous publication or owner.
+                    observed, _ = self.edf_dispatch_observation
+                    device_id = self.get_state_wrapper(entity_id, attribute="device_id")
+                    stamp = self.get_state_wrapper(entity_id, attribute="dispatches_fetched_at")
+                    device = kraken.intelligent_devices.get(device_id) if isinstance(device_id, str) else None
+                    if planned is None or not device or kraken.dispatch_sensor_id(device_id) != entity_id or not stamp or observed.get(device_id) != stamp or planned != device.get("planned_dispatches") or planned_entity_id:
+                        self.edf_dispatch_observation = None
 
                 # None means the plan could not be read. An empty list (including a deliberate exclusion)
                 # can withdraw a hold. Pass the same evidence to this cycle's rates and the later poll.

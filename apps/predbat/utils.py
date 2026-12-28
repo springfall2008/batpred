@@ -540,6 +540,7 @@ DEBUG_EXCLUDE_LIST = [
     "battery_rate_grid_manual",
     "battery_charge_rate_grid",
     "battery_discharge_rate_grid",
+    "edf_dispatch_observation",
     "control_ledger",
     "control_monitor",
 ]

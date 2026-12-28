@@ -154,6 +154,7 @@ COMPARE_RESTORED_STATE = (
         "io_confirmed_credit",
         "edf_dispatch_base_rates",
         "dispatch_import_entity",
+        "edf_dispatch_observation",
         "dispatch_full_rate_minutes",
     )
 )

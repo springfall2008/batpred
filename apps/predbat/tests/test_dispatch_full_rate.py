@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -12,7 +13,7 @@ from prediction import Prediction
 from tests.test_car_cancel import _car, _plan_scenario
 from tests.test_execute import ActiveTestInverter, run_execute_test
 from tests.test_fetch_sensor_data import _cycle_stubs, _run_fetch
-from tests.test_infra import reset_inverter
+from tests.test_infra import MockStorageComponents, reset_inverter
 from tests.test_kraken import make_kraken_api
 from tests.test_octopus_feed_withdrawn import _dispatch
 from tests.test_plan_why_reason import _flat_soc, _get_row, _render, _setup_baseline
@@ -22,9 +23,11 @@ from tests.test_random_scenarios import RANDOM_TEMPLATE, apply_scenario_to_predb
 def test_eligible_dispatch_minutes(bat):
     """Allow effective discounts only for identified tariffs and current rate data."""
     now = datetime(2026, 12, 13, 22, 30, tzinfo=timezone.utc)
-    kraken = make_kraken_api()
     device = "device-1"
-    kraken.intelligent_devices = {device: {"dispatches_fetched_at": (now - timedelta(minutes=2)).isoformat()}}
+    kraken = _edf_api(device, now=now)
+    with patch("kraken.datetime", wraps=datetime) as clock:
+        clock.now.side_effect = lambda tz=None: (now - timedelta(minutes=2)).replace(tzinfo=tz)
+        _edf_poll(kraken, {"flexPlannedDispatches": [{"start": "2026-12-13T23:00:00Z", "end": "2026-12-14T06:00:00Z"}]})
     with (
         patch.multiple(
             bat,
@@ -38,6 +41,7 @@ def test_eligible_dispatch_minutes(bat):
             io_adjusted={minute: True for minute in (1380, 1385, 1390, 1410, 1440, 1770)},
             rate_import=dict.fromkeys((1380, 1385, 1390, 1410, 1440, 1770), 7.0),
             edf_dispatch_base_rates=None,
+            edf_dispatch_observation=(kraken.dispatch_observation, (kraken.dispatch_sensor_id(device),)),
             rate_import_saving_minutes={1385},
             rate_import_replicated={1390: "manual"},
             components=SimpleNamespace(get_component=lambda name: kraken if name == "kraken" else None),
@@ -84,6 +88,13 @@ def test_eligible_dispatch_minutes(bat):
             # A fresh withdrawal or completed vehicle charge removes the later effective discounts.
             with patch.object(bat, "io_adjusted", {1380: True, 1440: True}):
                 assert set(bat.build_dispatch_full_rate_minutes(entity)) == {1380}
+            # A new publication after the car read must not give its time to the old plan.
+            with patch("kraken.datetime", wraps=datetime) as clock:
+                clock.now.side_effect = lambda tz=None: now.replace(tzinfo=tz)
+                _edf_poll(kraken, {"flexPlannedDispatches": []})
+            assert kraken.dispatch_schedules_fresh({kraken.dispatch_sensor_id(device)}, now)
+            assert not bat.build_dispatch_full_rate_minutes(entity)
+            bat.edf_dispatch_observation = (kraken.dispatch_observation, (kraken.dispatch_sensor_id(device),))
             kraken.intelligent_devices[device]["dispatches_fetched_at"] = (now - timedelta(hours=1)).isoformat()
             assert not bat.build_dispatch_full_rate_minutes(entity)
 
@@ -177,8 +188,20 @@ def test_execute_dispatch_rate(bat):
     """Use the configured inverter maximum for only the dispatch part of a window."""
     start = 12 * 60
     end = start + 90
-    with patch.multiple(bat, prediction=None, site_import_limit=0, num_inverters=1, inverters=[ActiveTestInverter(0, 0, 10.0, bat.now_utc)], dispatch_full_rate_minutes=frozenset({start})), patch.dict(bat.args, {"num_inverters": 1}):
-        for minute, expected_rate, limit, allowed in ((start, 800, 0, None), (start, 2000, 0, 2000), (start + 30, 1200, 0, 2000), (start, 800, 12000, 800), (start, 0, 12000, 0)):
+    with (
+        patch.multiple(bat, prediction=None, edf_dispatch_base_rates=None, site_import_limit=0, num_inverters=1, inverters=[ActiveTestInverter(0, 0, 10.0, bat.now_utc)], dispatch_full_rate_minutes=frozenset({start})),
+        patch.dict(bat.args, {"num_inverters": 1}),
+    ):
+        for minute, expected_rate, limit, allowed, edf_rates in (
+            (start, 800, 0, None, None),
+            (start, 2000, 0, 2000, None),
+            (start + 30, 1200, 0, 2000, None),
+            (start, 800, 12000, 800, None),
+            (start, 0, 12000, 0, None),
+            # A reused prediction is still at maximum, but the EDF observation is gone.
+            (start, 800, 0, 2000, {start: 30}),
+        ):
+            bat.edf_dispatch_base_rates = edf_rates
             bat.site_import_limit = limit / 60000
             bat.prediction = SimpleNamespace(midnight_utc=bat.midnight_utc, predicted_dispatch_full_rate={start: allowed / 60000} if allowed is not None else {})
             assert not run_execute_test(
@@ -200,6 +223,194 @@ def test_execute_dispatch_rate(bat):
             )
 
 
+def _edf_api(*devices, now=None):
+    """Run the normal dispatch branch with local tariff data and no other account calls."""
+    api = make_kraken_api()
+    api.current_tariff = {"tariff_code": "EDF", "product_code": "EDF"}
+    api.tariff_fetched_at = api.rates_fetched_at = api.flextras_fetched_at = now.replace(tzinfo=None) if now else datetime.now()
+    api.intelligent_devices = {device: {"device_id": device} for device in devices}
+    api.async_update_billing = AsyncMock()
+    api.billing.load = AsyncMock()
+    return api
+
+
+def _edf_poll(api, *responses):
+    """Make a poll due and let run publish and wire the actual results."""
+    api.dispatch_fetched_at = None
+    api.async_graphql_query = AsyncMock(side_effect=responses)
+    assert asyncio.run(api.run(60, False))
+
+
+def test_edf_restart():
+    """Both a clean cache and one saved after a partial failure need a new complete poll."""
+    from storage import StorageLocalFiles
+
+    empty = {"flexPlannedDispatches": []}
+    for failed in (False, True):
+        with TemporaryDirectory() as root:
+            components = MockStorageComponents(StorageLocalFiles(root, lambda *args: None))
+            api = _edf_api("car-B-200", "car-A-100")
+            api.base.components = components
+            sensors = {api.dispatch_sensor_id(device) for device in api.intelligent_devices}
+            _edf_poll(api, empty, empty)
+            assert api.dispatch_schedules_fresh(sensors, datetime.now(timezone.utc))
+            if failed:
+                _edf_poll(api, None, empty)
+                assert not api.dispatch_schedules_fresh(sensors, datetime.now(timezone.utc))
+            restored = _edf_api()
+            restored.base.components = components
+            restored.async_graphql_query = AsyncMock()
+            assert asyncio.run(restored.run(0, True))
+            restored.async_graphql_query.assert_not_awaited()
+            assert list(restored.intelligent_devices) == ["car-A-100", "car-B-200"]
+            assert restored.intelligent_devices == api.intelligent_devices
+            assert not restored.dispatch_schedules_fresh(sensors, datetime.now(timezone.utc))
+            _edf_poll(restored, empty, empty)
+            assert restored.dispatch_schedules_fresh(sensors, datetime.now(timezone.utc))
+
+
+def test_edf_device_changes():
+    """Only unambiguous published devices from the same complete observation may qualify."""
+    empty = {"flexPlannedDispatches": []}
+    api = _edf_api()
+    sensor = {api.dispatch_sensor_id("car-A-100")}
+
+    def discover(*devices):
+        """Repeat real discovery between polls, when the old entity may still be visible."""
+        api.async_graphql_query = AsyncMock(return_value={"devices": [{"id": device, "deviceType": "ELECTRIC_VEHICLES", "status": {"current": "LIVE"}} for device in devices]})
+        asyncio.run(api.async_discover_smart_devices())
+
+    for order in (("car-A-100", "car-B-100"), ("car-B-100", "car-A-100")):
+        discover(*order)
+        _edf_poll(api, empty, empty)
+        assert not api.dispatch_schedules_fresh(sensor, datetime.now(timezone.utc))
+        discover("car-A-100")
+        assert not api.dispatch_schedules_fresh(sensor, datetime.now(timezone.utc))
+    for replacement in ((), ("car-C-100",), ("car-C-300",), ("car-A-100", "car-C-300")):
+        _edf_poll(api, empty)
+        discover("car-A-100")
+        assert api.dispatch_schedules_fresh(sensor, datetime.now(timezone.utc))
+        discover(*replacement)
+        assert not api.dispatch_schedules_fresh(sensor, datetime.now(timezone.utc))
+        discover("car-A-100")
+        assert not api.dispatch_schedules_fresh(sensor, datetime.now(timezone.utc))
+
+
+def test_edf_incomplete_round():
+    """Interrupt dispatch queries and publication. Fail closed from the very first await."""
+    empty = {"flexPlannedDispatches": []}
+    api = _edf_api("car-1", "car-2")
+    sensors = {api.dispatch_sensor_id(device) for device in api.intelligent_devices}
+
+    async def interrupt(query, action):
+        """Inspect the actual gate as the second response is awaited."""
+        if "car-1" in query:
+            return empty
+        assert not api.dispatch_schedules_fresh(sensors, datetime.now(timezone.utc))
+        raise asyncio.CancelledError()
+
+    for response in (None, {}, {"flexPlannedDispatches": [{}]}, {"flexPlannedDispatches": [{"start": "invalid", "end": "2026-12-13T22:00:00Z"}]}):
+        _edf_poll(api, empty, response)
+        assert not api.dispatch_schedules_fresh(sensors, datetime.now(timezone.utc))
+    for outcome in (interrupt, [empty, ValueError()], [None, None], [None, empty]):
+        _edf_poll(api, empty, empty)
+        api.async_graphql_query = AsyncMock(side_effect=outcome)
+        try:
+            asyncio.run(api.async_fetch_dispatches())
+        except (ValueError, asyncio.CancelledError):
+            pass
+        assert not api.dispatch_schedules_fresh(sensors, datetime.now(timezone.utc))
+    for method in ("dashboard_item", "set_arg"):
+        _edf_poll(api, empty, empty)
+        assert api.dispatch_schedules_fresh(sensors, datetime.now(timezone.utc))
+        with patch.object(api, method, side_effect=RuntimeError("publication failed")):
+            try:
+                _edf_poll(api, empty, empty)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("expected publication failure")
+        assert not api.dispatch_schedules_fresh(sensors, datetime.now(timezone.utc))
+
+
+def test_edf_observation_age():
+    """The timestamp must be aware, valid and no more than seven minutes old."""
+    api = _edf_api("car-1")
+    _edf_poll(api, {"flexPlannedDispatches": []})
+    sensors = {api.dispatch_sensor_id("car-1")}
+    device = api.intelligent_devices["car-1"]
+    stamp = datetime.fromisoformat(device["dispatches_fetched_at"])
+    assert api.dispatch_schedules_fresh(sensors, stamp + timedelta(seconds=420))
+    assert not api.dispatch_schedules_fresh(sensors, stamp + timedelta(seconds=421))
+    assert not api.dispatch_schedules_fresh(sensors, stamp - timedelta(seconds=1))
+    for invalid in (None, "invalid", stamp.replace(tzinfo=None).isoformat()):
+        device["dispatches_fetched_at"] = invalid
+        assert not api.dispatch_schedules_fresh(sensors, stamp)
+
+
+def test_edf_publication():
+    """Fetch must read the confirmed publication. A later withdrawal also revokes a calculated allowance."""
+    from unit_test import create_predbat
+    from utils import is_debug_excluded_key
+
+    assert is_debug_excluded_key("edf_dispatch_observation")
+    bat = create_predbat()
+    start = datetime(2026, 12, 13, 20, 30, tzinfo=timezone.utc)
+    bat.update_time(now=start)
+    api = _edf_api("car-1", "car-2", now=start)
+    entity = api.dispatch_sensor_id("car-1")
+    source = api.get_entity_name("sensor", "import_rates")
+    args = {
+        "load_today": "sensor.load",
+        "metric_octopus_import": source,
+        "rates_export": [{"rate": 0.0}],
+        "num_cars": 2,
+        "octopus_intelligent_slot": [entity, api.dispatch_sensor_id("car-2")],
+        "octopus_slot_low_rate": True,
+        "charge_low_power_dispatch_full_rate": True,
+    }
+    empty = {"flexPlannedDispatches": []}
+    plan = {"flexPlannedDispatches": [{"start": start.isoformat(), "end": (start + timedelta(hours=3)).isoformat(), "type": "SMART", "energyAddedKwh": 6.9}]}
+
+    def check(app):
+        """Keep the real car reads, tariff capture, discount and rate decision."""
+        app.fetch_config_options()
+        app.set_charge_low_power = True
+        app.octopus_intelligent_ignore_unplugged = False
+        rates = [{"valid_from": (app.midnight_utc + timedelta(minutes=m)).isoformat(), "valid_to": (app.midnight_utc + timedelta(minutes=m + 30)).isoformat(), "value_inc_vat": 7 if m % 1440 < 330 or m % 1440 >= 1410 else 30} for m in range(0, 2880, 30)]
+        app.ha_interface.dummy_items[source] = {"state": "on", "rates": rates}
+        api.base.dashboard_item.side_effect = lambda key, state, attributes, app=None: bat.ha_interface.set_state(key, state, attributes)
+        _edf_poll(api, plan, empty)
+        app.fetch_sensor_data(save=False)
+        assert 1230 in app.dispatch_full_rate_minutes
+        assert app.edf_dispatch_current(executing=True)
+
+        # The old plan and calculated minutes are still present when the supplier withdraws it.
+        _edf_poll(api, empty, empty)
+        assert not app.build_dispatch_full_rate_minutes(source)
+        assert not app.edf_dispatch_current(executing=True)
+        _edf_poll(api, plan, empty)
+        assert not app.build_dispatch_full_rate_minutes(source)
+        app.fetch_sensor_data(save=False)
+        assert 1230 in app.dispatch_full_rate_minutes
+
+        # A delayed entity can still contain a former owner, timestamp or plan.
+        for field, value in (("device_id", "old-1"), ("dispatches_fetched_at", "old"), ("planned_dispatches", [dict(_dispatch(app, 1230, 1290))])):
+            with patch.dict(app.ha_interface.dummy_items[entity], {field: value}):
+                app.fetch_sensor_data(save=False)
+                assert not app.dispatch_full_rate_minutes
+
+        # Kraken can parse this timestamp, but the car slot decoder cannot read it.
+        unreadable = {"flexPlannedDispatches": [{"start": "2026-12-13T21:00:00Z", "end": "2026-12-13T22:00:00.000Z"}]}
+        _edf_poll(api, plan, unreadable)
+        app.fetch_sensor_data(save=False)
+        assert not app.dispatch_full_rate_minutes
+
+    with patch("kraken.datetime", wraps=datetime) as clock:
+        clock.now.side_effect = lambda tz=None: start.replace(tzinfo=tz)
+        _run_fetch(bat, args=args, patches={"components": SimpleNamespace(get_component=lambda name: api if name == "kraken" else None)}, call=check)
+
+
 def test_dispatch_poll_state():
     """Startup and a failed refresh cannot authorise an extra dispatch. A later poll can."""
     from unit_test import create_predbat
@@ -208,9 +419,8 @@ def test_dispatch_poll_state():
     assert bat.prediction is None
     assert not Prediction().dispatch_full_rate_minutes
     direct = OctopusAPI(bat, key="key", account_id="account", automatic=False)
-    kraken = make_kraken_api()
     device = "car-1"
-    kraken.intelligent_devices = {device: {}}
+    kraken = _edf_api(device)
     sensors = {kraken.dispatch_sensor_id(device)}
     assert direct.dispatch_poll_time is None
     assert not kraken.dispatch_schedules_fresh(sensors, datetime.now(timezone.utc))
@@ -222,8 +432,7 @@ def test_dispatch_poll_state():
         direct.async_graphql_query = AsyncMock(side_effect=[devices, dispatches, settings])
         asyncio.run(direct.async_get_intelligent_devices("account", "meter"))
         assert (direct.dispatch_poll_time is not None) == success
-        kraken.async_graphql_query = AsyncMock(return_value=dispatches)
-        asyncio.run(kraken.async_fetch_dispatches())
+        _edf_poll(kraken, dispatches)
         assert kraken.dispatch_schedules_fresh(sensors, datetime.now(timezone.utc)) == success
 
 
@@ -366,6 +575,11 @@ def test_dispatch_cells():
 def run_dispatch_full_rate_tests(bat):
     """Exercise source qualification and each consumer of the charge-rate policy."""
     test_dispatch_poll_state()
+    test_edf_restart()
+    test_edf_publication()
+    test_edf_device_changes()
+    test_edf_incomplete_round()
+    test_edf_observation_age()
     test_eligible_dispatch_minutes(bat)
     test_prediction_and_plan(bat)
     test_execute_dispatch_rate(bat)
