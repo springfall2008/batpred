@@ -48,7 +48,7 @@ function positionPopup(popup: HTMLElement, trigger: HTMLElement, show: (visible:
 /** Ref for an open menu or editor: places it by its parent in the top layer, above or below, so a scrolling card can't cut it off. */
 export function anchorToParent(element: HTMLElement | null) {
   const trigger = element?.parentElement
-  // On a phone the CSS makes it a sheet at the bottom of the screen
+  // On a phone the CSS fixes it to the top or bottom of the screen
   if (!trigger || getComputedStyle(element!).position === 'fixed') return
   const menu = element!
   menu.popover = 'manual'

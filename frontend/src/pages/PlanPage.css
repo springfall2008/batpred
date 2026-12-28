@@ -90,6 +90,11 @@
   justify-content: space-between;
 }
 
+.plan-page-header .button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .plan-page-header h1 {
   margin: 0;
   font-size: 1.5rem;
@@ -229,18 +234,6 @@
 }
 
 /* Page-level table overrides load after PlanTable.css; preserve this cascade order. */
-.plan-table {
-  width: 100%;
-  min-width: 1050px;
-  border-collapse: collapse;
-  font-size: 0.85rem;
-}
-
-/* Compact drops most columns, so its few columns share the width instead of keeping the full table's minimum */
-.plan-table.is-compact {
-  min-width: 100%;
-}
-
 .plan-table th {
   position: sticky;
   top: 0;
@@ -346,6 +339,11 @@
 }
 
 @media (max-width: 700px), (max-width: 950px) and (max-height: 500px) and (orientation: landscape) {
+  /* Narrow sides, as every bit of width makes the Fit to width text bigger */
+  .app-content > main:has(> .plan-page) {
+    padding-inline: 0.375rem;
+  }
+
   .plan-view-tabs {
     align-self: center;
   }
@@ -357,6 +355,11 @@
     z-index: 21;
     background: var(--color-surface);
     box-shadow: 1px 0 var(--color-border);
+  }
+
+  /* Above the times that scroll under it */
+  .plan-table thead th:first-child {
+    z-index: 22;
   }
 
   .plan-page-header h1 {
@@ -376,7 +379,7 @@
     font-size: 0.75rem;
   }
 
-  .plan-table th {
+  .plan-table thead th {
     width: auto;
     padding: 0.35rem 0.09rem;
     font-size: 0.75rem;
@@ -388,7 +391,7 @@
 
   .plan-table td {
     width: auto;
-    padding: 0.35rem 0.09rem;
+    padding: 0.35rem 0.16rem;
     text-align: center;
   }
 
@@ -400,7 +403,6 @@
   .plan-table td.plan-rate-cell,
   .plan-table td.plan-load,
   .plan-table td.plan-target,
-  .plan-table td.plan-soc,
   .plan-table td.plan-time,
   .plan-table td:nth-child(2) {
     padding-inline: 0.05rem;
@@ -424,9 +426,24 @@
     min-width: 0;
   }
 
+  /* The whole cell is the button here, so a taller one only spreads the rows out */
+  .plan-table.is-fit :is(.plan-action, .plan-rate-button, .plan-load-button, .plan-target-button) {
+    min-height: 32px;
+  }
+
   .plan-table .plan-action {
     padding: 0.15rem;
     justify-content: center;
+  }
+
+  /* Two actions, and any marker beside them, go one above the other: side by side they widen the column, which makes Fit to width shrink all the text */
+  .plan-table :is(.plan-action, .plan-action-badges) {
+    flex-direction: column;
+    gap: 0.2rem;
+  }
+
+  .plan-table .plan-action > :is(.plan-saving-session-badge, .plan-action-manual-dot) {
+    margin-left: 0;
   }
 
   /*
@@ -447,6 +464,8 @@
 
   .plan-table .plan-action-chevron,
   .plan-table .plan-batch-check,
+  .plan-table .plan-weekday,
+  .plan-table .plan-with-loss,
   .plan-table .plan-now-label {
     display: none;
   }
@@ -458,6 +477,18 @@
 
   .plan-table .plan-value-with-indicator {
     gap: 0.12rem;
+  }
+
+  /* The icon or mark of an estimated rate goes under it: beside it, a few of them widen the whole column */
+  .plan-table .plan-rate-values .plan-value-with-indicator:has(> .plan-tooltip-trigger) {
+    display: inline-grid;
+    grid-template-columns: auto auto;
+    justify-content: center;
+    justify-items: center;
+  }
+
+  .plan-table .plan-rate-values .plan-value-with-indicator > .plan-tooltip-trigger {
+    grid-column: 1 / -1;
   }
 
   .plan-table .plan-value-indicator {
@@ -491,6 +522,16 @@
     height: 1em;
     min-width: 0.8rem;
     line-height: 1;
+  }
+
+  /* The day in view replaces the clock */
+  .plan-table .plan-day-in-view {
+    display: inline;
+    color: var(--color-text);
+  }
+
+  .plan-table th:first-child .plan-column-icon {
+    display: none;
   }
 
   .plan-table .plan-column-label-mobile.is-blue {

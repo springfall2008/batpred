@@ -8,13 +8,13 @@ import { runTs } from './load-ts.mjs'
 const require = createRequire(import.meta.url)
 const source = fs.readFileSync(new URL('../src/pages/PlanPage.tsx', import.meta.url), 'utf8')
 
-function render(states, fetch, props = {}) {
+function render(states, fetch, props = {}, globals = {}) {
   let index = 0
   const updates = []
   let effect
   let deps
   const react = { useState(initial) { const slot = index++; return [states[slot] ?? initial, (value) => { updates[slot] = value }] }, useEffect(callback, effectDeps) { effect = callback; deps = effectDeps } }
-  const tree = runTs(source, { fetch, AbortController, encodeURIComponent, require(name) {
+  const tree = runTs(source, { ...globals, fetch, AbortController, encodeURIComponent, require(name) {
     if (name === 'react') return react
     if (name === 'react/jsx-runtime') return require(name)
     if (name.endsWith('.css')) return {}
@@ -37,6 +37,19 @@ function find(node, predicate) {
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+test('the Detailed Plan button scrolls to the table heading and focuses it, and needs a plan', () => {
+  const calls = []
+  const heading = { scrollIntoView: () => calls.push('scroll'), focus: (options) => calls.push(options.preventScroll ? 'focus' : 'focus and scroll') }
+  const document = { querySelector: (selector) => selector === '.plan-table-header h2' ? heading : null }
+  const jump = (view) => find(render([view], null, {}, { document }).tree, (node) => node.type === 'button' && node.props.children === 'Detailed Plan')
+
+  jump('plan').props.onClick()
+  assert.deepEqual(calls, ['scroll', 'focus'])
+  assert.equal(jump('baseline'), null)
+  // The heading it looks for, which only takes focus with a tabIndex
+  assert.match(fs.readFileSync(new URL('../src/components/PlanTable.tsx', import.meta.url), 'utf8'), /className="plan-table-header">\s*<div>\s*<h2 tabIndex=\{-1\}>/)
+})
 
 test('history picker shows dated buttons and events, with yesterday selected', () => {
   const { tree } = render(['yesterday'], () => { throw new Error('unexpected fetch') })
