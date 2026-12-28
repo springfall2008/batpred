@@ -555,7 +555,7 @@ The caption under **Battery** shows whether it is **Charging**, **Discharging** 
 
 **Home** excludes EV charging in both [charger wiring configurations](car-charging.md). With `switch.predbat_car_energy_reported_load` on, the diagram connects **Car** to **Home** and deducts charging power from the measured house load. With the switch off, it connects **Car** to **Grid** and uses the measured house load unchanged.
 
-**Losses**, under the diagram, is the power going in (solar, battery discharge and import) less the power going out. It is mostly inverter and battery conversion losses, but the readings aren't all taken at the same moment, so it can jump about. It is hidden when there is nothing left over.
+**Losses**, under the diagram, is the power going in (solar, battery discharge and import) less the power going out. It is mostly inverter and battery conversion losses, but the readings aren't all taken at the same moment, so it can jump about. Hover over it or tap it for a reminder of this. It is hidden when there is nothing left over, or when there is no **load_power** reading.
 
 If you have a heat pump, turn on **Subtract heat pump** to exclude its power from **Home** as well.
 

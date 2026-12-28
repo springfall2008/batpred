@@ -4808,7 +4808,12 @@ class Output:
         """The weather alerts recorded over the last days as [(start_utc, end_utc, 1)], from the alert feed's status sensor, whose state is the active alert's text (#3345)."""
         if not (self.components and self.components.get_component("alert_feed")):
             return []
-        history = self.get_history_wrapper(entity_id="sensor." + self.prefix + "_alertfeed_status", days=days, required=False, tracked=False)
+        entity_id = "sensor." + self.prefix + "_alertfeed_status"
+        ha_history = self.components.get_component("ha_history")
+        if ha_history:
+            # As in history_recorded_events: an empty read lasts until the next rebuild rather than being repeated on it
+            ha_history.allow_empty_cache(entity_id, recheck_seconds=(self.history_refresh_minutes() + RUN_EVERY) * 60)
+        history = self.get_history_wrapper(entity_id=entity_id, days=days, required=False, tracked=False)
         if not history or not history[0]:
             return []
         # Home Assistant restarting says nothing about the alert, so what was recorded before it still holds

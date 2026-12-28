@@ -174,6 +174,8 @@ test('losses are what the readings leave over, and stay hidden when they balance
   assert.doesNotMatch(renderDiagram({ ...exporting, grid_power: 3767 }), /Losses/)
   // Sensors read at different moments can add up to more power out than in
   assert.doesNotMatch(renderDiagram({ ...exporting, grid_power: 4000 }), /Losses/)
+  // Without a load_power sensor the load reads 0, which is not 900 W of losses
+  assert.doesNotMatch(renderDiagram({ ...exporting, load_power: 0, house_power: 0 }), /Losses/)
   // Charging from the grid, with a charger outside the clamp taking its share of the import
   const charging = { ...exporting, pv_power: 0, battery_power: -1000, battery_charging: true, battery_discharging: false, grid_importing: true, grid_power: -2100, load_power: 500, car: { ...data.car, configured: true, power: 500, inside_clamp: false } }
   assert.equal(resolvePowerFlow(charging, false).losses, 100)

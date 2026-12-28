@@ -17,9 +17,9 @@ const planTimeUtilityPath = fileURLToPath(new URL('../src/utils/planTime.ts', im
 const rateSourcePath = fileURLToPath(new URL('../src/components/rateSource.ts', import.meta.url))
 const splitActionsFixturePath = fileURLToPath(new URL('./fixtures/plan-data-split-actions.json', import.meta.url))
 
-function loadTypeScriptModule(path) {
+function loadTypeScriptModule(path, globals) {
   const source = fs.readFileSync(path, 'utf8')
-  return runTs(source)
+  return runTs(source, globals)
 }
 
 function loadPopup() {
@@ -43,7 +43,7 @@ function loadPlanTable(globals = {}) {
       }
 
       if (specifier.endsWith('/utils/plan')) {
-        return loadTypeScriptModule(planUtilityPath)
+        return loadTypeScriptModule(planUtilityPath, globals)
       }
 
       if (specifier.endsWith('/utils/numberInput')) {

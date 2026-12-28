@@ -972,11 +972,19 @@ def _alert_history(points):
 
 
 class _AlertComponents:
-    """Components stub with only the alert feed enabled."""
+    """Components stub with only the alert feed and the history cache, which notes the entities allowed to be cached as empty."""
+
+    def __init__(self):
+        """Nothing is allowed yet."""
+        self.empty_cacheable = {}
 
     def get_component(self, name):
-        """The alert feed is present, nothing else is."""
-        return object() if name == "alert_feed" else None
+        """The alert feed and history cache are present, nothing else is."""
+        return self if name in ("alert_feed", "ha_history") else None
+
+    def allow_empty_cache(self, entity_id, recheck_seconds=None):
+        """Note the entity and its recheck."""
+        self.empty_cacheable[entity_id] = recheck_seconds
 
 
 def _test_history_marks_recorded_alerts(my_predbat, failed):
@@ -1043,6 +1051,11 @@ def _test_history_marks_recorded_alerts(my_predbat, failed):
             failed = True
         if my_predbat.alert_active_keep is not live_keep:
             print("ERROR: calculate_yesterday did not put the live alerts back")
+            failed = True
+
+        # An empty read must still be cached at the next rebuild
+        if my_predbat.components.empty_cacheable.get(entity_id, 0) <= my_predbat.history_refresh_minutes() * 60:
+            print("ERROR: an empty alert history should be cached past the next rebuild, got {}".format(my_predbat.components.empty_cacheable))
             failed = True
 
         # No alert feed: nothing is read

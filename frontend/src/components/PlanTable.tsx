@@ -51,7 +51,6 @@ import {
   fitTableToWidth,
   pickBatchSlot,
   scenarioText,
-  PLAN_COLUMNS_KEY,
   planColumnChoices,
   slotStarts,
   OVERRIDE_LIMIT_MS,
@@ -1020,7 +1019,7 @@ function getActionTypeFromDisplayState(state?: string | null): ActionType | null
 
 /** Predbat marks a slot running at less than full power with a snail in its display state. */
 function isSlowSlot(row: PlanRow) {
-  return /🐌|&#x1F40C;/i.test(`${row.state_text ?? ''}${row.state2_text ?? ''}`)
+  return `${row.state_text ?? ''}${row.state2_text ?? ''}`.includes('&#x1F40C;')
 }
 
 function getPlannedActions(row: PlanRow): ActionType[] {
@@ -1490,13 +1489,7 @@ export default function PlanTable({
   const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), ...(showPower ? ['battery-power', 'grid-power'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : []), ...(showSnapshots ? ['snapshot'] : [])]
   const compactColumns = new Set(['time', 'action', 'import', 'export', 'soc', 'cost', 'billed', 'total'])
   // Visible columns, also set on the Theme & UI page
-  const [columnChoices] = useState(() => {
-    try {
-      return planColumnChoices(localStorage.getItem(PLAN_COLUMNS_KEY))
-    } catch {
-      return planColumnChoices(null)
-    }
-  })
+  const [columnChoices] = useState(planColumnChoices)
   const isHidden = (key: string) => columnChoices[key] === false || (compact && !compactColumns.has(key))
   const visibleCount = columnKeys.filter((key) => !isHidden(key)).length
   // Compare can show several plans at once, and their columns can differ

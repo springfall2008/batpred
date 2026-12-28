@@ -203,12 +203,12 @@ export const PLAN_COLUMNS = [
 export const PLAN_COLUMNS_KEY = 'predbat-plan-columns'
 
 /** Whether each optional column shows: the stored choice, or its default. */
-export function planColumnChoices(stored: string | null): Record<string, boolean> {
+export function planColumnChoices(): Record<string, boolean> {
   let saved: Record<string, unknown> | null = null
   try {
-    saved = JSON.parse(stored ?? 'null')
+    saved = JSON.parse(localStorage.getItem(PLAN_COLUMNS_KEY) ?? 'null')
   } catch {
-    // Not ours or damaged: use the defaults
+    // Storage is disabled, or the choices are damaged: use the defaults
   }
   return Object.fromEntries(PLAN_COLUMNS.map(({ key, shown }) => {
     const choice = saved?.[key]

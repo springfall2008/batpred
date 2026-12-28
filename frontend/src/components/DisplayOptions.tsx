@@ -44,13 +44,7 @@ export function AppearanceOptions({ theme, setTheme, layout, setLayout, textSize
 /** Tick the Detailed Plan columns to show. */
 function VisibleColumns() {
   const helpId = useId()
-  const [choices, setChoices] = useState(() => {
-    try {
-      return planColumnChoices(localStorage.getItem(PLAN_COLUMNS_KEY))
-    } catch {
-      return planColumnChoices(null)
-    }
-  })
+  const [choices, setChoices] = useState(planColumnChoices)
 
   function show(key: string, shown: boolean) {
     const next = { ...choices, [key]: shown }
