@@ -179,7 +179,8 @@ test('phones leave the units out of the cells and list them under the table', ()
   assert.equal(units(phone), 'Import, Export: c/kWh; PV, Load, Car: kWh; Target, SOC: %; Cost: c; Total: €; CO₂ intensity: g/kWh; CO₂ total: kg; ')
   // Compact only lists the columns it shows
   assert.equal(units(renderPlanTable(false, selected, { window })), 'Import, Export: c/kWh; SOC: %; Cost: c; Total: €; ')
-  // The buttons still say their units
+  // Screen readers still hear them, in the cells and on the buttons
+  assert.deepEqual([...phone.matchAll(/<span aria-hidden="true">([^<]*)<\/span><span class="visually-hidden">([^<]*)<\/span>/g)].map(match => match.slice(1)).slice(0, 3), [['60', '60%'], ['12', '12c'], ['1.23', '€1.23']])
   assert.match(phone, /import rate \d+\.\d\dc/i)
   assert.match(phone, /aria-label="Target SOC 60%/)
 })

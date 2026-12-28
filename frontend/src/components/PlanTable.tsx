@@ -1205,7 +1205,7 @@ function BillingMark({ mark, text }: { mark: string; text: string }) {
 }
 
 // What the supplier billed for a slot, with the classic page's markers for slots the bill can't match Predbat's own cost
-function BilledCell({ row, money, minor }: { row: PlanRow; money: (value: number) => string; minor: string }) {
+function BilledCell({ row, money, minor }: { row: PlanRow; money: (value: number) => ReactNode; minor: string }) {
   const billed = typeof row.billed === 'number' ? row.billed : null
   const buckets = billed === null ? '' : Object.entries(row.billed_buckets ?? {}).map(([label, bucket]) => `${label}: ${bucket.kwh} kWh ${Math.round(bucket.cost * 100)}${minor}`).join('\n')
   const minorAmount = (value: number) => `${Math.round(value * 100)}${minor}`
@@ -1232,7 +1232,7 @@ function BilledCell({ row, money, minor }: { row: PlanRow; money: (value: number
 }
 
 // Billed less Predbat's cost: more is red, less green, judged on the whole minor unit shown
-function BillingDiffCell({ diff, money }: { diff: number | null | undefined; money: (value: number) => string }) {
+function BillingDiffCell({ diff, money }: { diff: number | null | undefined; money: (value: number) => ReactNode }) {
   if (typeof diff !== 'number') return <td className="plan-number plan-billed-diff">—</td>
   const minorUnits = Math.round(diff * 100)
   const tone = minorUnits > 0 ? 'is-more' : minorUnits < 0 ? 'is-less' : ''
@@ -1472,8 +1472,11 @@ export default function PlanTable({
   const touchScreen = useMediaQuery('(pointer: coarse)')
   const compact = smallScreen && phoneLayout === 'compact'
   // Phones leave currency symbols and % out of the cells, as narrower columns mean bigger text, and give every unit under the table
-  const cellTotal = (value: number) => actionSheetLayout ? formatMajorNumber(value, currencyMajor, plan.currency_code) : formatCost(value)
-  const cellCost = (value: number) => actionSheetLayout ? String(Math.round(value * 100)) : minorAmount(value)
+  // Screen readers get the unit in the cell on phones too
+  const withUnit = (full: string, short: string) => actionSheetLayout ? <><span aria-hidden="true">{short}</span><span className="visually-hidden">{full}</span></> : full
+  const cellTotal = (value: number) => withUnit(formatCost(value), formatMajorNumber(value, currencyMajor, plan.currency_code))
+  const cellCost = (value: number) => withUnit(minorAmount(value), String(Math.round(value * 100)))
+  const cellPercent = (value: number) => withUnit(`${value}%`, String(value))
   const units = ([
     [['Import', 'Export'], `${currencyMinor}/kWh`],
     [compact ? [] : ['PV', 'Load', debugEnabled && 'Clip', showExtraLoad && 'XLoad', showCar && 'Car', showIBoost && 'iBoost'], 'kWh'],
@@ -2427,7 +2430,7 @@ export default function PlanTable({
                           style={{ backgroundColor: getSocColour(row.soc_percent, socBoundaries) }}
                           aria-hidden="true"
                         />
-                        <ScenarioValue tip={scenarioText(plan, row, 'soc_percent', row.soc_percent, (value) => `${value}%`)}><span>{row.soc_percent}{!actionSheetLayout && '%'}</span></ScenarioValue>
+                        <ScenarioValue tip={scenarioText(plan, row, 'soc_percent', row.soc_percent, (value) => `${value}%`)}><span>{cellPercent(row.soc_percent)}</span></ScenarioValue>
                         {row.alert && <FontAwesomeIcon icon={faCloudBolt} title="Weather alert" aria-label="Weather alert" />}
                       </span>
                     </td>
@@ -2523,7 +2526,7 @@ export default function PlanTable({
                 {showCar && <td>{(plan.totals.car_charging ?? 0).toFixed(2)}</td>}
                 {showIBoost && <td>{(plan.totals.iboost ?? 0) > 0 ? (plan.totals.iboost ?? 0).toFixed(2) : '—'}</td>}
                 <td>—</td>
-                <td>{plan.totals.soc_percent}{!actionSheetLayout && '%'}</td>
+                <td>{cellPercent(plan.totals.soc_percent)}</td>
                 <td>—</td>
                 {showBilling && (
                   <>
