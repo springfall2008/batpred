@@ -292,3 +292,34 @@ test('a crossing upwards still counts just inside a fractional popup edge', () =
   flush()
   assert.equal(popup.hidden, false)
 })
+
+test('an open menu goes below its button, or above it near the bottom, lined up with its left edge', () => {
+  const { window, context } = setup('below', 100, 200)
+  class ResizeObserver { observe() {} disconnect() {} }
+  const open = (left, top, position = 'absolute') => {
+    Object.assign(context, { ResizeObserver, getComputedStyle: () => ({ position }) })
+    const trigger = { getBoundingClientRect: () => ({ left, top, bottom: top + 20, right: left + 20, width: 20 }) }
+    const menu = {
+      parentElement: trigger, style: {}, dataset: {}, shown: false,
+      togglePopover(visible) { this.shown = visible },
+      getBoundingClientRect: () => ({ width: 200, height: 100 })
+    }
+    return { trigger, menu, cleanup: context.exports.anchorToParent(menu) }
+  }
+  // The visual viewport runs from 20 to 420 across and 10 to 310 down
+  const { menu, trigger, cleanup } = open(100, 100)
+  assert.deepEqual([menu.shown, menu.style.left, menu.style.top], [true, '100px', '128px'])
+  assert.equal(open(100, 280).menu.style.top, '172px')
+  assert.equal(open(400, 100).menu.style.left, '212px')
+  // It hides while its button is scrolled out of sight, and stops following once closed
+  trigger.getBoundingClientRect = () => ({ left: 100, top: -60, bottom: -40, right: 120, width: 20 })
+  window.dispatchEvent(new Event('scroll'))
+  assert.equal(menu.shown, false)
+  cleanup()
+  trigger.getBoundingClientRect = () => ({ left: 100, top: 100, bottom: 120, right: 120, width: 20 })
+  window.dispatchEvent(new Event('scroll'))
+  assert.equal(menu.shown, false)
+  // A phone's bottom sheet keeps its CSS position
+  const sheet = open(100, 100, 'fixed').menu
+  assert.deepEqual([sheet.popover, sheet.style], [undefined, {}])
+})

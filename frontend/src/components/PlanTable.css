@@ -594,7 +594,19 @@
   border-radius: 8px;
   background: var(--color-surface);
   box-shadow: 0 10px 30px color-mix(in srgb, var(--color-text) 22%, transparent);
-  transform: translateX(var(--plan-action-menu-shift, 0));
+}
+
+/* Placed by anchorToParent() in Popup.tsx */
+:is(.plan-action-menu, .plan-cell-popover)[popover] {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  color: inherit;
+  overflow-y: auto;
+}
+
+:is(.plan-action-menu, .plan-cell-popover)[popover]:not(:popover-open) {
+  display: none;
 }
 
 .plan-action-menu-reason {

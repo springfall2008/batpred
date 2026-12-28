@@ -1,4 +1,4 @@
-import Popup from './Popup'
+import Popup, { anchorToParent } from './Popup'
 import { Fragment, useEffect, useId, useLayoutEffect, useState, useRef, type CSSProperties, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 
@@ -582,7 +582,7 @@ function RateCell({
         </button>
 
         {open && !isPast && (
-          <form className="plan-cell-popover" onSubmit={setRate}>
+          <form ref={anchorToParent} className="plan-cell-popover" onSubmit={setRate}>
             <div className="plan-cell-popover-title">
               {formatTime(row.time, timezone)} {type} rate override
             </div>
@@ -711,7 +711,7 @@ function LoadCell({
         )}
 
         {open && !isPast && (
-          <form className="plan-cell-popover" onSubmit={setLoad}>
+          <form ref={anchorToParent} className="plan-cell-popover" onSubmit={setLoad}>
             <div className="plan-cell-popover-title">{formatTime(row.time, timezone)} load override</div>
 
             <label>
@@ -891,7 +891,7 @@ function TargetCell({
         </button>
 
         {open && !isPast && (
-          <div className="plan-cell-popover">
+          <div ref={anchorToParent} className="plan-cell-popover">
             <div className="plan-cell-popover-title">
               {formatTime(row.time, timezone)} SOC override
             </div>
@@ -1419,43 +1419,6 @@ export default function PlanTable({
     setOpenOverrideTime(null)
     setOverrideError(null)
     setOpenCellEditor((current) => (current === key ? null : key))
-  }
-
-  function constrainFloatingElement(element: HTMLElement | null, shiftProperty: string) {
-    if (!element) {
-      return
-    }
-
-    requestAnimationFrame(() => {
-      if (!element.isConnected) {
-        return
-      }
-
-      // Measure from the unshifted position. Otherwise, a later measurement
-      // treats the previous correction as the starting point and can move the
-      // menu back outside the viewport.
-      element.style.removeProperty(shiftProperty)
-
-      const viewport = window.visualViewport
-      const viewportLeft = viewport?.offsetLeft ?? 0
-      const viewportWidth = viewport?.width ?? window.innerWidth
-      const containerBounds = element.closest('.plan-table-scroll')?.getBoundingClientRect()
-      const safeInset = 8
-      const minimumLeft = Math.max(viewportLeft, containerBounds?.left ?? viewportLeft) + safeInset
-      const maximumRight = Math.min(viewportLeft + viewportWidth, containerBounds?.right ?? viewportLeft + viewportWidth) - safeInset
-      element.style.maxWidth = `${Math.max(0, maximumRight - minimumLeft)}px`
-      const bounds = element.getBoundingClientRect()
-      const maximumLeft = Math.max(minimumLeft, maximumRight - bounds.width)
-      const constrainedLeft = Math.min(maximumLeft, Math.max(minimumLeft, bounds.left))
-
-      element.style.setProperty(shiftProperty, `${constrainedLeft - bounds.left}px`)
-    })
-  }
-
-  function constrainActionMenu(menu: HTMLDivElement | null) {
-    if (menu && getComputedStyle(menu).position !== 'fixed') {
-      constrainFloatingElement(menu, '--plan-action-menu-shift')
-    }
   }
 
   // Set on the Theme & UI page (Plan section)
@@ -2107,7 +2070,7 @@ export default function PlanTable({
 
                         {menuOpen && (
                           <div
-                            ref={constrainActionMenu}
+                            ref={anchorToParent}
                             className="plan-action-menu"
                             role={isPast ? 'dialog' : 'group'}
                             aria-label={`${formatDateHeading(row.time, plan.timezone)}, ${formatTime(row.time, plan.timezone)} ${isPast ? 'explanation' : 'override'}`}
