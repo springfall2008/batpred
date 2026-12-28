@@ -259,6 +259,11 @@
   .metrics-conflict-summary {
     grid-template-columns: 1fr;
   }
+
+  /* Two narrow columns, so the longer labels wrap instead of being cut off. */
+  .metrics-grid-health .metrics-card > span {
+    white-space: normal;
+  }
 }
 
 .metrics-chart-grid {
