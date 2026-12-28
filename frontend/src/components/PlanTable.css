@@ -157,7 +157,7 @@
 }
 
 .plan-pv-value.is-generating {
-  color: var(--color-solar-text);
+  color: var(--color-solar-text-tinted);
   font-weight: 700;
 }
 
@@ -447,7 +447,7 @@
 }
 
 .plan-row.is-past .plan-pv-value.is-generating {
-  color: var(--color-solar-text);
+  color: var(--color-solar-text-tinted);
 }
 
 /*

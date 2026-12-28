@@ -32,7 +32,7 @@ for (const [name, css] of [['light', light], ['dark', dark]]) {
   })
 
   test(`${name} muted and energy text remain readable on plain and highlighted rows`, () => {
-    for (const token of ['text-muted', 'text-secondary', 'solar-text', 'charge-text', 'export-text']) {
+    for (const token of ['text-muted', 'text-secondary', 'solar-text-tinted', 'charge-text', 'export-text']) {
       for (const surface of ['bg', 'surface']) {
         for (const tint of [0, 0.1, 0.24]) {
           const background = rgb(css, surface).map((value, index) => value * (1 - tint) + rgb(css, 'current')[index] * tint)
@@ -41,6 +41,13 @@ for (const [name, css] of [['light', light], ['dark', dark]]) {
           assert.ok(contrast >= 4.5, `${name} ${token} on ${surface} with ${tint} tint: ${contrast.toFixed(2)}:1`)
         }
       }
+    }
+  })
+
+  test(`${name} solar figures are readable on both surfaces`, () => {
+    for (const surface of ['bg', 'surface']) {
+      const levels = [luminance(rgb(css, 'solar-text')), luminance(rgb(css, surface))].sort((a, b) => b - a)
+      assert.ok((levels[0] + 0.05) / (levels[1] + 0.05) >= 4.5, `${name} solar-text on ${surface}`)
     }
   })
 
