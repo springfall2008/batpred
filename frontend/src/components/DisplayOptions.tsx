@@ -84,7 +84,7 @@ export function PlanOptions() {
       <p>Options for the Plan page. They apply straight away and are saved on this device only.</p>
       <Choice label="Plan colours" help="Show each slot's colours in the Detailed Plan as dots beside the values, or fill the whole cell." value={colourStyle} options={[['dots', 'Dots'], ['cells', 'Cells']]} onChange={setColourStyle} />
       <VisibleColumns />
-      <Choice label="On phones and tablets" help={<>How the Detailed Plan fits screens up to 1024 px wide. <strong>Fit to width</strong> shrinks the whole table to fit, <strong>Compact</strong> shows only Time, Action, Import, SOC and Total, plus Export and Cost if they are ticked above, and <strong>Scroll</strong> keeps full size and scrolls sideways.</>} value={phoneLayout} options={[['fit', 'Fit to width'], ['compact', 'Compact'], ['scroll', 'Scroll']]} onChange={setPhoneLayout} />
+      <Choice label="Layout on phones and tablets" help={<>How the Detailed Plan fits screens up to 1024 px wide. <strong>Fit to width</strong> shrinks the whole table to fit, <strong>Compact</strong> shows only Time, Action, Import, SOC and Total, plus Export and Cost if they are ticked above, and <strong>Scroll</strong> keeps full size and scrolls sideways.</>} value={phoneLayout} options={[['fit', 'Fit to width'], ['compact', 'Compact'], ['scroll', 'Scroll']]} onChange={setPhoneLayout} />
     </section>
   )
 }
