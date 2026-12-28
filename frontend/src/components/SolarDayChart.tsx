@@ -138,14 +138,20 @@ export default function SolarDayChart({ hours, measured, weather, timezone }: { 
           <table>
             <thead><tr><th scope="col">Time</th>{labels.map((label, index) => <th scope="col" aria-current={index === current ? 'time' : undefined} key={hours[index].start}>{label}</th>)}</tr></thead>
             <tbody>
-              {measured && (
-                <tr>
-                  <th scope="row"><span aria-hidden="true">Gen. kW</span><span className="visually-hidden">Generated (kW)</span></th>
-                  {hours.map((hour) => <td key={hour.start}>{hour.generated !== null && solarNumber(hour.generated, 2)}</td>)}
-                </tr>
-              )}
-              {/* The graph's other line, for screen readers */}
-              <tr className="is-spoken"><th scope="row"><span className="visually-hidden">Forecast (kW)</span></th>{hours.map((hour) => <td key={hour.start}><span className="visually-hidden">{solarNumber(hour.forecast, 2)}</span></td>)}</tr>
+              <tr aria-hidden="true">
+                <th>Solar kW</th>
+                {hours.map(({ start, forecast, generated }, index) => (
+                  <td key={start}>
+                    {generated !== null && <span className="is-generated">{solarNumber(generated, 2)}</span>}
+                    {generated !== null && index === current && ' / '}
+                    {(generated === null || index === current) && <span className="is-forecast">{solarNumber(forecast, 2)}</span>}
+                  </td>
+                ))}
+              </tr>
+              {/* The graph's figures in full, for screen readers */}
+              {([['Forecast (kW)', 'forecast'], ...(measured ? [['Generated (kW)', 'generated']] : [])] as [string, 'forecast' | 'generated'][]).map(([label, key]) => (
+                <tr className="is-spoken" key={key}><th scope="row"><span className="visually-hidden">{label}</span></th>{hours.map((hour) => <td key={hour.start}><span className="visually-hidden">{solarNumber(hour[key], 2)}</span></td>)}</tr>
+              ))}
               {items.some(Boolean) && rows.filter((row) => row.shown).map((row) => (
                 <tr key={row.label}><th scope="row">{row.label}</th>{items.map((item, index) => <td key={hours[index].start}>{item && row.cell(item)}</td>)}</tr>
               ))}

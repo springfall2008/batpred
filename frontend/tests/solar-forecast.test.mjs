@@ -118,7 +118,7 @@ test("today has a graph by the hour with the weather below it, and every day's s
   assert.match(text, /Forecast\|Generated\|View solar chart/)
   assert.match(text, /Generated so far: \|6\.20 kWh\|Figure/)
   assert.match(text, /Power through the day, 12:00–00:00, peak 12:00/)
-  assert.match(text, /Time\|11:00\|12:00\|Gen\. kW\|Generated \(kW\)\|1\.30\|Forecast \(kW\)\|1\.20\|1\.50\|Sky\|Rainy\|Temp\|9°\|Cloud\|85%\|Rain\|60%/)
+  assert.match(text, /Time\|11:00\|12:00\|Solar kW\|1\.30\|1\.50\|Forecast \(kW\)\|1\.20\|1\.50\|Generated \(kW\)\|1\.30\|—\|Sky\|Rainy\|Temp\|9°\|Cloud\|85%\|Rain\|60%/)
   assert.doesNotMatch(html, /<details open/)
 
   const { text: plain } = await renderPage()
@@ -134,6 +134,10 @@ test('the graph marks the present hour, and only while the sun is up', async () 
   assert.equal(html.match(/aria-current="time"/g).length, 1)
   assert.match(html, /--solar-hour:1;/)
   assert.match(html, />Now</)
+  const generating = withHours(-1, 0, 1)
+  generating.days[0].hours[0].generated = 0.8
+  generating.days[0].hours[1].generated = 0.9
+  assert.match((await renderPage({ data: generating })).text, /Solar kW\|0\.80\|0\.90\| \/ \|1\.00\|1\.00\|/)
   assert.doesNotMatch((await renderPage({ data: withHours(-3, -2) })).html, /aria-current|>Now</)
 })
 
