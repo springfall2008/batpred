@@ -2052,6 +2052,7 @@ class Execute:
         battery_export_permitted = True
         min_export_minutes = 5
         inverter_reserve_full_only_above_80 = False
+        inverter_hold_blocks_solar = False
 
         # Create the inverters only when we don't already have the right number of them. The objects
         # persist across cycles: rebuilding them every cycle wiped any state they accumulated, which
@@ -2129,6 +2130,10 @@ class Execute:
             # prediction cost the top-ups for the fleet (#6423) - the penalty only discourages such holds
             if inverter.inv_reserve_full_only_above_80:
                 inverter_reserve_full_only_above_80 = True
+            # Fleet-wide as well: an inverter that holds in a charge window with no charge rate is taken to store no solar
+            # while it does, so one of them means the plan cannot count on a hold or freeze charge to store any (#6333)
+            if inverter.inv_hold_in_charge_window:
+                inverter_hold_blocks_solar = True
             # Fleet-wide for the same reason, applied after the loop
             if not inverter.inv_battery_export_permitted:
                 self.log("Note: Inverter {} is not permitted to export battery energy - export windows disabled".format(inverter.id))
@@ -2178,6 +2183,7 @@ class Execute:
         # Rounded up to the 5 minute step the export search moves in
         self.min_export_minutes = int((min_export_minutes + 4) // 5 * 5)
         self.inverter_reserve_full_only_above_80 = inverter_reserve_full_only_above_80
+        self.inverter_hold_blocks_solar = inverter_hold_blocks_solar
         # A site barred from exporting battery energy gets no export windows. Only those are skipped, not the
         # battery: it still covers the house load and spare solar is still exported, so the rest of the model
         # stays true (GH#5710). set_export_window stays on so a window already on the inverter is switched off.

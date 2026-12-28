@@ -411,6 +411,7 @@ When True, Predbat holds the battery at the reserve by setting the discharge rat
 Optional, defaults to False, and has no effect on an inverter with a timed pause (**has_timed_pause** True). Set it True when an open charge window with a charge rate of zero holds the battery still, and the inverter cannot hold on its reserve. The built-in `SolisCloud` type sets it, because that inverter charges from the grid when its reserve is at or above the SoC.
 To hold the battery (at the charge target, for a freeze charge, or while a car or iBoost charges), Predbat then keeps a charge window open around the current time with the charge rate at zero and leaves the reserve at its minimum, instead of clearing the window and raising the reserve.
 The inverter must not charge from the grid at a rate of zero, and must not discharge inside a charge window.
+Predbat also expects the zero rate to stop solar charging the battery, so it plans for no solar to be stored during a hold or freeze charge. With several inverters, one with this set is enough to plan that way.
 
 ### explicit_inverter_mode
 

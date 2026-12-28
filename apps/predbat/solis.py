@@ -560,8 +560,9 @@ def compute_solis_mode_value(mode_enum, old_value, drop_tou_bit=False, battery_r
         value &= ~(1 << SOLIS_BIT_TOU_MODE)  # Clear TOU mode bit
 
     elif mode_enum == ENUM_SELF_USE_HOLD:
-        # Self-Use with timed charge/discharge still on but no grid charging: a charge slot that is only
-        # holding the battery. The TOU bit stays for V1 firmware, where it is the slot enable.
+        # Self-Use with timed charge/discharge still on and the grid charging bit off: a charge slot that is only
+        # holding the battery. The slot has to be at 0A, as at any other current it still charges from the grid
+        # (#6333). The TOU bit stays for V1 firmware, where it is the slot enable.
         value |= (1 << SOLIS_BIT_SELF_USE)  # Set self-use bit
         value &= ~(1 << SOLIS_BIT_GRID_CHARGING)  # Clear grid charging bit
         value &= ~(1 << SOLIS_BIT_FEED_IN_PRIORITY)  # Clear feed-in priority bit
@@ -1676,8 +1677,10 @@ class SolisAPI(ComponentBase, OAuthMixin):
     def apply_mode_to_slot(self, slot_data, mode):
         """Change the copy of slot 1 about to be written to what the mode needs, whatever is left in it.
 
-        Hold and Freeze Export never charge from the grid, so a charge slot is written at 0A. When exporting, a charge
-        window still open is left out: a TOU V2 slot keeps only one direction enabled, and the export needs it.
+        Hold and Freeze Export must not charge from the grid, so a charge slot is written at 0A whatever current is planned,
+        for a freeze charge too: that current is all that stops it, as the storage mode does not (see storage_mode_for()).
+        When exporting, a charge window still open is left out: a TOU V2 slot keeps only one direction enabled, and the
+        export needs it.
 
         Args:
             slot_data: Slot 1 of the copy of the schedule, or None
@@ -1699,9 +1702,11 @@ class SolisAPI(ComponentBase, OAuthMixin):
     def storage_mode_for(self, mode, slot_active):
         """The storage mode that delivers one of Predbat's modes.
 
-        Hold is Self-Use with no grid charging: the open charge slot at 0A keeps the battery from discharging, and it
-        cannot import to top up. Freeze Export is Feed-in priority whatever slot is open, as that is all that makes solar
-        export rather than charge. The rest are Self-Use, with timed charging and discharging on only when there is a slot.
+        Hold is Self-Use with the grid charging bit off, and an open charge slot at 0A. The slot keeps the battery from
+        discharging, and its 0A keeps it from charging. The bit does not: with timed charging on and the bit off, a slot at
+        10A charged from the grid on a real inverter with V1 firmware (#6333). Freeze Export is Feed-in priority whatever
+        slot is open, as that is all that makes solar export rather than charge. The rest are Self-Use, with timed charging
+        and discharging on only when there is a slot.
 
         Args:
             mode: One of INVERTER_MODES

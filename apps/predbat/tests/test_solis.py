@@ -5603,9 +5603,10 @@ def _wire_slot1(api, inverter_sn, v2):
 async def test_write_time_windows_follows_predbat_mode():
     """The storage mode and slot 1 follow the mode Predbat asked for, never the charge current or the target SOC (#6333).
 
-    Hold is the open charge slot at 0A with grid charging off: the slot keeps the battery from discharging and it
-    cannot import to top up. Freeze Export is Feed-in priority whatever slot is open, so a car or iBoost hold during
-    a freeze export still exports the solar. Everything else is Self-Use.
+    Hold is the open charge slot at 0A: the slot keeps the battery from discharging, and the 0A keeps it from importing to
+    top up. The storage mode does not, as a slot at 10A charged from the grid with grid charging off. Freeze Export is
+    Feed-in priority whatever slot is open, so a car or iBoost hold during a freeze export still exports the solar.
+    Everything else is Self-Use.
     """
     print("\n=== Test: write_time_windows_if_changed follows Predbat's mode ===")
     hold = "Self-Use - No Grid Charging"
@@ -5643,6 +5644,19 @@ async def test_write_time_windows_follows_predbat_mode():
         await api.write_time_windows_if_changed(inverter_sn)
         values = [call["value"] for call in api.read_and_write_cid_calls if call["cid"] == SOLIS_CID_STORAGE_MODE]
         assert values == [expected_value], "{} v2={}: expected CID 636 write [{}], got {}".format(mode, v2, expected_value, values)
+
+    # A freeze charge (its target is the SoC it is at) and a hold reach the inverter the same way: storage mode 19, or 17 on V2
+    # which has no TOU bit, and never a slot current other than 0A, even with the planned current still in the schedule
+    for v2, expected_value in ((False, "19"), (True, "17")):
+        for what, battery_soc in (("freeze charge", 60), ("hold 1% below the target", 59)):
+            api, inverter_sn = _hold_slot_api(v2, battery_soc, 60, 50, real_mode=True)
+            api.predbat_mode[inverter_sn] = INVERTER_MODE_HOLD
+            await api.write_time_windows_if_changed(inverter_sn)
+            calls = api.read_and_write_cid_calls
+            assert [call["value"] for call in calls if call["cid"] == SOLIS_CID_STORAGE_MODE] == [expected_value], "{} v2={}: {}".format(what, v2, calls)
+            currents = [call["value"].split(",")[0] for call in calls if call["cid"] == (SOLIS_CID_CHARGE_CURRENT[0] if v2 else SOLIS_CID_CHARGE_DISCHARGE_SETTINGS)]
+            assert currents and not any(float(current) for current in currents), "{} v2={}: slot 1 should only be written at 0A, got {}".format(what, v2, currents)
+            assert _wire_slot1(api, inverter_sn, v2) == {"charge": (True, 0), "discharge": False}, "{} v2={}: {}".format(what, v2, _wire_slot1(api, inverter_sn, v2))
 
     # With no slot at all, as for a freeze export with no car to hold for, the timed modes are off
     for v2 in (True, False):

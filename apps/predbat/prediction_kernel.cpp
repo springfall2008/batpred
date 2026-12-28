@@ -70,7 +70,8 @@
 // ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
 // ABI 17: calculate_export_on_pv is removed from PkContext, so set_export_low_power is followed by inverter_can_charge_during_export (GH#6841).
 // ABI 18: export_charge_slot_minutes follows has_iboost_plan in PkContext (#6553).
-#define PK_ABI_VERSION 18
+// ABI 19: inverter_hold_blocks_solar follows inverter_reserve_full_only_above_80 in PkContext (#6333).
+#define PK_ABI_VERSION 19
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
 // loop (see the ABI 6 note); the floor a target exports to now reads the target field, matching
@@ -102,7 +103,8 @@
 // Parity 29: the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
 // Parity 30: with export-on-charge off, each active export clips charge windows out to whole plan slots, so no
 // slot both charges and exports (#6553).
-#define PK_PARITY_REVISION 30
+// Parity 31: with inverter_hold_blocks_solar, a hold or freeze charge stores no solar (#6333).
+#define PK_PARITY_REVISION 31
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -397,6 +399,7 @@ struct PkContext {
     int32_t inverter_can_charge_during_export;
     int32_t inverter_support_feedin_first;
     int32_t inverter_reserve_full_only_above_80;
+    int32_t inverter_hold_blocks_solar;
     int32_t num_cars;
     int32_t car_energy_reported_load;
     int32_t car_charging_from_battery;
@@ -1112,6 +1115,8 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
     const bool band_hold_enable = c->inverter_reserve_full_only_above_80 != 0;
     const double band_hold_round_trip = inverter_loss * inverter_loss * battery_loss * battery_loss_discharge;
     const double band_hold_loss_factor = band_hold_round_trip > 0 ? (1.0 / band_hold_round_trip - 1.0) : 0.0;
+    // A hold in a charge slot at 0A stores no solar - prediction.py hold_blocks_solar (#6333)
+    const bool hold_blocks_solar = c->inverter_hold_blocks_solar != 0 && c->set_charge_window != 0;
     const double battery_rate_max_export = c->battery_rate_max_export;
     const double battery_rate_min = c->battery_rate_min;
     const double inverter_freeze_export_discharge_rate = c->inverter_freeze_export_discharge_rate;
@@ -1129,6 +1134,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
         const int32_t minute_absolute = minute + c->minutes_now;
         double reserve_expected = reserve;
         bool band_hold = false;
+        bool discharge_held = false; // Predbat holds the battery in this step - prediction.py
         bool force_charging = false;
 
         // Rates - prediction.py:577-580
@@ -1315,6 +1321,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
                     // car_energy_reported_load, which only controls CT-clamp house-load inclusion
                     if ((car_load_scale > 0) && (!c->car_charging_from_battery) && c->set_charge_window) {
                         discharge_rate_now = battery_rate_min; // 0
+                        discharge_held = true;
                     }
                 }
             }
@@ -1360,6 +1367,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             // Freeze discharge on iboost - prediction.py:740-743
             if (iboost_amount > 0 && c->iboost_prevent_discharge && c->set_charge_window) {
                 discharge_rate_now = battery_rate_min; // 0
+                discharge_held = true;
             }
 
             // iBoost running - prediction.py:745-747
@@ -1387,8 +1395,10 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
         if (charge_window_active) {
             if (!c->set_discharge_during_charge) {
                 discharge_rate_now = battery_rate_min;
+                discharge_held = true;
             } else if (c->set_charge_window && soc >= charge_limit_n && (std::fabs(static_cast<double>(calc_percent_limit(soc, soc_max) - calc_percent_limit(charge_limit_n, soc_max))) <= 1.0)) {
                 discharge_rate_now = battery_rate_min;
+                discharge_held = true;
             }
         }
 
@@ -1564,6 +1574,11 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             // Demand/ECO mode, never touching the discharge rate. So it shares this flow with the
             // charge rate zeroed rather than being modelled by a parallel branch - see #4676.
             const bool freeze_export = c->set_export_freeze && export_window_active && !pk_export_is_idle(export_mode_now) && (pk_export_is_freeze(export_mode_now) || c->set_export_freeze_only);
+            // A hold that stops solar charging too: none of the paths below may store the surplus
+            const bool solar_held = hold_blocks_solar && discharge_held;
+            if (solar_held) {
+                charge_rate_now_curve_step = 0.0;
+            }
 
             pv_ac = pv_now * inverter_loss_ac;
             pv_dc = 0;
@@ -1588,7 +1603,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
                 // Freeze Export disables charging, so the battery holds rather than absorbing the
                 // surplus - the #4207 recapture below is the only way it charges, and only for the
                 // part of the surplus the export limit cannot take.
-                const double charge_rate_scale = freeze_export ? 0.0 : 1.0;
+                const double charge_rate_scale = (freeze_export || solar_held) ? 0.0 : 1.0;
 
                 if (inverter_hybrid) {
                     const double charge_rate_now_dc = battery_rate_max_charge_dc;
@@ -1616,7 +1631,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
                 // the recapture logic in the force export branch above. Inverters that merely
                 // disable charging for Freeze Export really do clip the surplus, hence the
                 // inverter_support_feedin_first gate.
-                if (diff < 0 && std::fabs(diff) > export_limit && c->inverter_can_charge_during_export && c->inverter_support_feedin_first) {
+                if (diff < 0 && std::fabs(diff) > export_limit && c->inverter_can_charge_during_export && c->inverter_support_feedin_first && !solar_held) {
                     const double over_limit = std::fabs(diff) - export_limit;
                     if (inverter_hybrid) {
                         const double charge_rate_now_curve_dc = rate_curve(soc, battery_rate_max_charge_dc, battery_rate_max_charge_dc, charge_row, soc_max, battery_rate_min) * battery_rate_max_scaling;
