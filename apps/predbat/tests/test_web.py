@@ -255,6 +255,9 @@ def test_yaml_path_editing_helpers(my_predbat):
         ("foo[0][1]", ["foo", "[0]", "[1]"]),
         ("a.b.c", ["a", "b", "c"]),
         ("plain[]", ["plain", "[]"]),
+        ("predheat.curve.14.5", ["predheat", "curve", "14.5"]),
+        ("predheat.curve.-0.5", ["predheat", "curve", "-0.5"]),
+        ("list[0].1.name", ["list", "[0]", "1", "name"]),
     ]
     for path, want in cases:
         got = w._split_yaml_path(path)
@@ -357,6 +360,15 @@ def test_yaml_path_editing_helpers(my_predbat):
     w._add_nested_yaml_value(data, "names.0123", 2)
     if sorted(data["predheat"]["curve"]) != [-20, -3, 20] or list(data["names"]) != ["a", "0123"]:
         print("ERROR: add should give the key of a table as a number: {}".format(data))
+        failed = True
+    # The heating curve takes points between whole numbers, which can then be changed and deleted
+    data = {"predheat": {"curve": {-20: 45.0, 14: 30.0}}}
+    w._add_nested_yaml_value(data, "predheat.curve.14.5", 29.0)
+    w._add_nested_yaml_value(data, "predheat.curve.-0.5", 38.0)
+    w._update_nested_yaml_value(data, "predheat.curve.14.5", 28.0)
+    w._delete_nested_yaml_value(data, "predheat.curve.-0.5")
+    if data != {"predheat": {"curve": {-20: 45.0, 14: 30.0, 14.5: 28.0}}}:
+        print("ERROR: a point such as 14.5 should be added, changed and deleted: {}".format(data))
         failed = True
     for bad_path in ("battery.charge_low[0]", "flag", "battery.charge_low.0", "curve.20"):
         data2 = {"battery": {"charge_low": [10]}, "flag": True, "curve": {20: 25.0}}

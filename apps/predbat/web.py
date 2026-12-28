@@ -6146,15 +6146,7 @@ chart.render();
         """
         Split a dot-notation path into keys, with each list index as its own '[n]' key
         """
-        keys = []
-        # Split out every set of square brackets into its own key, e.g. "battery_charge_low[0]"
-        # into "battery_charge_low", "[0]", and a directly nested list's "foo[0][1]" into
-        # "foo", "[0]", "[1]"
-        for component in path.split("."):
-            for token in re.split(r"(\[[^\[\]]*\])", component):
-                if token:
-                    keys.append(token)
-        return keys
+        return parse_yaml_path(path)
 
     def _yaml_path_index(self, key, path):
         """
@@ -6184,17 +6176,18 @@ chart.render();
     def _yaml_dict_key(self, container, key, path):
         """
         Return the key a path segment names, raising KeyError if there is none. YAML reads a key
-        such as 97 or -10 as a number, while a path is text
+        such as 97, -10 or 14.5 as a number, while a path is text
         """
         if key in container:
             return key
-        try:
-            number = int(key)
-        except ValueError:
-            number = None
-        if number is None or not isinstance(container, dict) or number not in container:
-            raise KeyError(f"Key '{key}' not found in path '{path}'")
-        return number
+        if isinstance(container, dict):
+            for number_type in (int, float):
+                try:
+                    if number_type(key) in container:
+                        return number_type(key)
+                except ValueError:
+                    pass
+        raise KeyError(f"Key '{key}' not found in path '{path}'")
 
     def _yaml_path_sort_key(self, path):
         """
@@ -6260,6 +6253,9 @@ chart.render();
             is_table = keys[0] == "predheat" or "int_float_dict" in APPS_SCHEMA.get(keys[0], {}).get("type", "") or any(isinstance(name, int) for name in current)
             if is_table and re.fullmatch(r"-?[0-9]+", key):
                 key = int(key)
+            elif keys[0] == "predheat" and re.fullmatch(r"-?[0-9]+\.[0-9]+", key):
+                # Only the heating curve takes points between whole numbers
+                key = float(key)
             if key in current or str(key) in current:
                 raise KeyError(f"Key '{key}' already exists in path '{path}'")
             current[key] = value
