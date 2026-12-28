@@ -85,6 +85,10 @@
   flex: none;
 }
 
+.log-exclude-clear {
+  margin-right: auto;
+}
+
 .log-exclude {
   display: grid;
   gap: 0.5rem;

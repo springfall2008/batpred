@@ -363,7 +363,7 @@ The Errors tab shows a filtered list of logfile Errors, the Info tab shows a fil
 
 In the modern interface, select **Info**, **Warnings** and **Errors** in any combination to show only those levels. The page opens with **Warnings** and **Errors** selected. Select **All** to show every entry, including those with no level.
 
-Select **Exclude** to hide entries containing certain text, such as a message that repeats often. Enter one phrase per line. The button then shows how many phrases are hiding entries. Phrases are saved in this browser only, and downloaded logs still contain every entry.
+Select **Exclude** to hide entries containing certain text, such as a message that repeats often. Enter one phrase per line. The button then shows how many phrases are hiding entries. **Clear** removes them all. Phrases are saved in this browser only, and downloaded logs still contain every entry.
 
 Normal and info log messages are coloured Green, Warnings are Orange, and Errors in Red.  The Logfile view shows newest entries at the top and auto-refreshes so as Predbat is executing the most recent logs will appear at the top and the log will scroll downwards.
 

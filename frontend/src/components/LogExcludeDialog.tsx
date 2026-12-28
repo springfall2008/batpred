@@ -1,5 +1,6 @@
 import { useState } from 'react'
 
+import ConfirmDialog from './ConfirmDialog'
 import Modal from './Modal'
 
 type LogExcludeDialogProps = {
@@ -11,13 +12,17 @@ type LogExcludeDialogProps = {
 /** Edit the phrases that hide log entries. */
 export default function LogExcludeDialog({ value, onSave, onClose }: LogExcludeDialogProps) {
   const [text, setText] = useState(value)
+  const [clearing, setClearing] = useState(false)
 
-  return (
+  return (<>
+    {/* Before the editor, so on closing both the question goes first and focus returns to the Exclude button */}
+    {clearing && <ConfirmDialog title="Clear excluded phrases" confirmLabel="Clear" onConfirm={() => { onSave(''); onClose() }} onClose={() => setClearing(false)}><p>Remove every phrase, so no log entries are hidden?</p></ConfirmDialog>}
     <Modal
       title="Exclude from the log"
       onClose={onClose}
       footer={
         <>
+          <button type="button" className="log-exclude-clear" disabled={!value && !text} onClick={() => setClearing(true)}>Clear</button>
           <button type="button" onClick={onClose}>Cancel</button>
           <button type="button" className="is-primary" onClick={() => { onSave(text); onClose() }}>Save</button>
         </>
@@ -42,5 +47,5 @@ export default function LogExcludeDialog({ value, onSave, onClose }: LogExcludeD
         </p>
       </div>
     </Modal>
-  )
+  </>)
 }

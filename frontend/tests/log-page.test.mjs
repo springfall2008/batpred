@@ -72,3 +72,19 @@ test('saved phrases are excluded, and changing them loads the log again and save
   assert.deepEqual(asked, ['charge rate grid\nSkipped', null])
   assert.equal(stored.get('predbat-log-exclude'), '')
 })
+
+test('Clear asks first, then saves no phrases and closes the dialog', () => {
+  const hooks = fakeHooks()
+  const done = []
+  const { default: LogExcludeDialog } = loadTs(new URL('../src/components/LogExcludeDialog.tsx', import.meta.url), {
+    mocks: { react: hooks.react, './Modal': { default: 'modal' }, './ConfirmDialog': { __esModule: true, default: 'confirm' } }
+  })
+  const render = value => { hooks.begin(); return LogExcludeDialog({ value, onSave: saved => done.push(['save', saved]), onClose: () => done.push(['close']) }).props.children }
+  const clear = parts => parts.at(-1).props.footer.props.children[0].props
+  assert.equal(clear(render('')).disabled, true)
+  assert.equal(clear(render('charge rate grid')).disabled, false)
+  clear(render('charge rate grid')).onClick()
+  assert.deepEqual(done, [])
+  render('charge rate grid').find(part => part?.type === 'confirm').props.onConfirm()
+  assert.deepEqual(done, [['save', ''], ['close']])
+})
