@@ -82,8 +82,7 @@ function SimplePowerFlow({ data, socBoundaries }: { data: PowerFlowData; socBoun
       {data.ashp && <FlowNode x={490} y={54} label="Heat pump" value={data.ashp.power === null ? '—' : flow.heatPump < 100 ? 'Idle' : formatPower(flow.heatPump)} tone="flow-heat-pump" icon={faFan} />}
       {data.car.configured && <FlowNode x={carX} y={326} label="Car" value={flow.car < 100 ? 'Idle' : formatPower(flow.car)} tone="flow-car" icon={faCar} />}
     </svg>
-    {/* load_power is optional and reads 0 without a sensor, which would count the whole house as losses */}
-    {data.load_power > 0 && flow.losses >= 10 && <p className="simple-flow-losses">
+    {data.losses_available && flow.losses >= 10 && <p className="simple-flow-losses">
       <span tabIndex={0} role="note">
         Losses: about {formatPower(flow.losses)}
         <Popup>Power in less power out: mostly inverter and battery conversion losses. The readings aren't all taken at the same moment, so it can jump about.</Popup>
