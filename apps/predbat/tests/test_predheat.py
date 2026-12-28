@@ -1030,6 +1030,9 @@ def test_predheat_measured_cop(my_predbat):
         assert (published["today"], published["days"], published["highest_cop"]) == (3.0, 2, round(best, 2)), published
         assert abs(measure(4.0, outside=20.0) - 4.0) < 0.001 and not warnings
 
+        # A reading that is not a number doesn't stop the forecast
+        assert abs(measure(4.0, outside=float("nan")) - 4.0) < 0.001 and predheat.get_cop_factor(float("nan")) == 1.0
+
         # Too little heat or history is normal, but an impossible COP is reported
         assert measure(3.0, rate=0.0001) is None and measure(3.0, days=0) is None and not warnings
         assert measure(3000) is None and len(warnings) == 1
@@ -1045,7 +1048,13 @@ def test_predheat_measured_cop(my_predbat):
         predheat.heat_cop = predheat.get_heating_cop()
         assert predheat.heat_cop == 3.9
         states["sensor.cop"] = "unavailable"
-        assert predheat.get_heating_cop() == 3.9 and warnings
+        assert predheat.get_heating_cop() == 3.9
+
+        # An idle heat pump reads 0, which is not worth a warning in the status, and the best on the table is a better guess than a boiler's 0.9
+        states["sensor.cop"] = "0"
+        assert predheat.get_heating_cop() == 3.9
+        predheat.heat_cop = None
+        assert predheat.get_heating_cop() == predheat.heat_pump_efficiency_max and not warnings
     finally:
         my_predbat.record_status, my_predbat.get_state_wrapper = record_status, get_state
         if saved is None:

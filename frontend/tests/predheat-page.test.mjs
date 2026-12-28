@@ -30,7 +30,7 @@ test('several edits are saved in one request, and a refused save keeps them', as
   const hooks = fakeHooks(), posts = [], replies = [{ success: false, message: 'Nothing was saved.', errors: { heat_volume: 'Enter a number.' } }, { success: true, restarting: true }]
   const { default: PredheatPage } = loadTs(url('pages/PredheatPage.tsx'), {
     Error, Promise, Object,
-    window: { addEventListener() {}, removeEventListener() {}, scrollTo() {} },
+    window: { addEventListener() {}, removeEventListener() {}, scrollTo() {}, setInterval: () => 1, clearInterval() {} },
     fetch: async (_address, options) => {
       if (!options.method) return { ok: true, json: async () => ({ configured: true, enabled: false, sections: [{ id: 'system', title: 'System' }], settings }) }
       posts.push(JSON.parse(options.body))
@@ -64,14 +64,15 @@ test('several edits are saved in one request, and a refused save keeps them', as
 })
 
 test('a number a sensor can supply offers to find one, and other numbers do not', () => {
-  const hooks = fakeHooks()
-  const { default: PredheatPage } = loadTs(url('pages/PredheatPage.tsx'), { Error, Promise, Object, window: {}, fetch: async () => ({ ok: true, json: async () => ({ cards: [{ label: 'COP', value: '3.4', detail: 'Over 8 days' }], configured: true, enabled: false, sections: [{ id: 'system', title: 'System' }], settings: [{ name: 'heating_cop', section: 'system', type: 'number', sensor: true, label: 'Efficiency (COP)', description: '', value: '4' }, settings.find(({ name }) => name === 'heat_volume')] }) }), mocks: { react: hooks.react } })
+  const hooks = fakeHooks(), waits = []
+  const { default: PredheatPage } = loadTs(url('pages/PredheatPage.tsx'), { Error, Promise, Object, window: { setInterval: (_refresh, wait) => { waits.push(wait) }, clearInterval() {} }, fetch: async () => ({ ok: true, json: async () => ({ cards: [{ label: 'COP', value: '3.4', detail: 'Over 8 days' }], configured: true, enabled: false, sections: [{ id: 'system', title: 'System' }], settings: [{ name: 'heating_cop', section: 'system', type: 'number', sensor: true, label: 'Efficiency (COP)', description: '', value: '4' }, settings.find(({ name }) => name === 'heat_volume')] }) }), mocks: { react: hooks.react } })
   const render = () => { hooks.begin(); const tree = PredheatPage(); hooks.flush(); return tree }
   render()
   return settle().then(() => {
     const inputs = nodes(render()).filter(node => node.props?.setting?.name)
     const finds = inputs.map(node => { hooks.begin(); return nodes(node.type(node.props)).some(child => /^Find an entity/.test(child.props?.['aria-label'] ?? '')) })
     same(finds, [true, false])
+    same(waits, [300000])
     assert.match(text(render()), /COP.*3\.4.*Over 8 days/s)
   })
 })
@@ -97,4 +98,21 @@ test('chosen suggestions fill in the page, and one that could not be worked out 
   same(used, [{ weather_compensation: curve }])
   assert.equal(closed, 1)
   assert.equal(draftText('90', 'W'), '90 W')
+})
+
+test('choosing an entity offers only the right kind, from all of Home Assistant', async () => {
+  const hooks = fakeHooks(), asked = [], chosen = []
+  const { default: EntityPicker } = loadTs(url('components/EntityPicker.tsx'), {
+    Error, Map,
+    fetch: async address => { asked.push(address); return { ok: true, json: async () => [{ id: 'weather.home', name: 'Home' }, { id: 'weather.old', name: 'Old' }, { id: 'sensor.weather', name: 'Outdoors' }] } },
+    mocks: { react: hooks.react }
+  })
+  const render = () => { hooks.begin(); const tree = EntityPicker({ chosen: ['weather.old'], homeAssistant: true, domain: 'weather', onChoose: id => chosen.push(id), onClose() {} }); hooks.flush(); return tree }
+  render()
+  await settle()
+  const offered = nodes(render()).filter(node => node.type === 'button')
+  same(asked, ['../api/entities?all=1'])
+  assert.equal(offered.length, 1)
+  offered[0].props.onClick()
+  same(chosen, ['weather.home'])
 })

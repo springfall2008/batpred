@@ -130,7 +130,11 @@ export default function PredheatPage() {
 
   // An extra on this page, so it is left out rather than reported when it can't be read
   useEffect(() => {
-    fetch('../api/predheat/summary', { cache: 'no-store' }).then((response) => response.json()).then((result) => setCards(result.cards ?? [])).catch(() => {})
+    const refresh = () => fetch('../api/predheat/summary', { cache: 'no-store' }).then((response) => response.json()).then((result) => setCards(result.cards ?? [])).catch(() => {})
+    refresh()
+    // Predbat works them out again every 5 minutes
+    const timer = window.setInterval(refresh, 5 * 60 * 1000)
+    return () => window.clearInterval(timer)
   }, [])
 
   // The result shows at the top, out of sight of anyone who saved from further down
@@ -195,7 +199,7 @@ export default function PredheatPage() {
 
       <div className="config-toolbar apps-toolbar">
         <label className="switch-label">
-          <input type="checkbox" role="switch" className="switch" aria-label="Predheat" checked={enabled} disabled={!data || saving} onChange={(event) => { setEnabled(event.target.checked); setMessage('') }} />
+          <input type="checkbox" role="switch" className="switch" checked={enabled} disabled={!data || saving} onChange={(event) => { setEnabled(event.target.checked); setMessage('') }} />
           <strong>Predheat is {enabled ? 'on' : 'off'}</strong>
         </label>
         <button type="button" className="button" disabled={!data?.configured || saving} onClick={() => setSuggesting(true)}>Work out from my data</button>

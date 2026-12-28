@@ -29,5 +29,5 @@
 .predheat-summary small { color: var(--color-text-muted); }
 
 @media (pointer: coarse) {
-  .predheat-page .apps-setting .button { min-width: 44px; min-height: 44px; }
+  .predheat-page .apps-setting :is(input[type='text'], select, .button) { min-width: 44px; min-height: 44px; }
 }

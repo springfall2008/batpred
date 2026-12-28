@@ -85,7 +85,7 @@ If any value is not valid, nothing is saved and the page marks what to correct.
 - Leave a setting empty to remove it from `apps.yaml` and use its default.
 - Most settings that take a number can also take a Home Assistant entity, such as `number.boiler_flow_temperature`.
 - To set Predheat up for the first time, choose the weather forecast and the outdoor and indoor temperature sensors, fill in what you know about your heating, turn **Predheat** on at the top and press **Save**.
-- Anything else in the `predheat` section is left as it is, and so are your comments, except any inside a table such as **weather_compensation** when you change it. The previous file is kept as `apps.yaml.backup`.
+- Anything else in the `predheat` section is left as it is, and so are your comments, except any inside a list or a table, such as **weather_compensation**, when you change it. The previous file is kept as `apps.yaml.backup`.
 
 ### What Predheat has worked out
 
@@ -120,7 +120,7 @@ Predheat works in °C internally. Temperatures that come from Home Assistant ent
 **target_temperature**, and **flow_temp** or **volume_temp** when they point at a sensor - are converted from each entity's unit (°F or K), so °F sensors
 work and can be mixed with °C ones. An entity with no unit, such as a template sensor or helper without one, is read in Home Assistant's unit as your weather entity reports it.
 Temperatures you type in as numbers (**flow_temp**, **volume_temp**,
-**hysteresis**, **hysteresis_off**, **flow_difference_target**, the **weather_compensation** curve) are in °C, and **heat_loss_degrees** and **heat_loss_watts** are per °C.
+**hysteresis**, **hysteresis_off**, **flow_difference_target**, **heating_limit**, **weather_compensation_setpoint**, **emitter_rating_delta**, the **weather_compensation** curve) are in °C, and **heat_loss_degrees** and **heat_loss_watts** are per °C.
 The temperatures Predheat publishes (predheat.internal_temp and so on) are in the unit of your internal temperature sensor, or Home Assistant's if it has none.
 If they change to °F after an update, Home Assistant may report a one-off change of unit for their long-term statistics, which you can fix in Developer Tools > Statistics.
 
@@ -182,7 +182,7 @@ Set **hysteresis** (default 0.5°C) to the amount below target at which the mode
 
 Set **heating_cop** to the maximum COP used by the model (existing configurations using **heat_cop** are still supported). For a gas boiler, use 1.0; gas efficiency is adjusted separately. For a heat pump, use an appropriate best-case COP for your installation. Predheat scales this using **heat_pump_efficiency** according to outdoor temperature. The code default is 0.9 when neither key is set, so heat-pump users should set this explicitly.
 
-**heating_cop** can also be a sensor. It must be the best-case COP, not a seasonal average (SCOP), because Predheat lowers it again for colder weather. If the sensor is unavailable, Predheat keeps the last value it read.
+**heating_cop** can also be a sensor. It must be the best-case COP, not a seasonal average (SCOP), because Predheat lowers it again for colder weather. If the sensor is unavailable or reads 0, as a live COP does while the heat pump is off, Predheat keeps the last value it read, or uses 4.3 if it has not read one since Predbat started.
 
 Set **heat_delivered** to a cumulative kWh sensor of the heat your heat pump puts out, if it has one, and Predheat works out the COP for you. It divides the heat delivered by **heating_energy**, over the same days of history it reads for everything else (8 days by default), and allows for how cold it was. The result is used instead of **heating_cop** once there are 10 kWh of heat to go on; until then, and in summer, **heating_cop** is used. Both sensors must cover the same thing, either both with hot water or both without. The measured COP is published as **predheat.heating_cop**, with today's COP in its **today** attribute and the best-case COP used by the model in **highest_cop**. It covers recent days, so it is not a SCOP; the **Predheat** page shows that separately.
 

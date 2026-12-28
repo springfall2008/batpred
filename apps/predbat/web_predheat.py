@@ -6,6 +6,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from io import StringIO
 
+import yaml as pyyaml
 from aiohttp import web
 
 from config import PREDHEAT_SECTIONS, PREDHEAT_SETTINGS
@@ -45,6 +46,9 @@ def _entity(text):
 def convert_setting(item, value):
     """Convert one value from the page to what apps.yaml holds, raising ValueError with what to tell the user."""
     kind = item["type"]
+    if kind == "entity" and isinstance(value, list):
+        # apps.yaml can already hold several sensors to average, which the page then shows as a list
+        kind = "entity_list"
     if kind in ("entity_list", "integer_list", "number_list", "table") and not isinstance(value, list):
         raise ValueError("Enter a list.")
     if kind == "entity":
@@ -72,11 +76,80 @@ def convert_setting(item, value):
             key = _number(point[0], {"min": -100, "max": 200}, whole=not item.get("fractions"))
             if key in table:
                 raise ValueError(f"{key} is entered twice.")
-            table[key] = _number(point[1], {})
+            table[key] = _number(point[1], {"above": item["above"]} if "above" in item else {})
         return dict(sorted(table.items()))
     if ENTITY_PATTERN.fullmatch(str(value).strip()):
         return str(value).strip()
     return _number(value, item, whole=kind == "integer")
+
+
+def _tree(node):
+    """Return what a composed YAML node means, without its layout or comments, to compare two files by."""
+    if isinstance(node, pyyaml.MappingNode):
+        return {_tree(key): _tree(value) for key, value in node.value}
+    if isinstance(node, pyyaml.SequenceNode):
+        return [_tree(value) for value in node.value]
+    # Read as a value, since the same one can be written in more than one way, such as True and true. Others, such as !secret, stay as text.
+    known = node.tag in pyyaml.SafeLoader.yaml_constructors
+    return (node.tag, pyyaml.constructor.SafeConstructor().construct_object(node) if known else node.value)
+
+
+def _last_line(node):
+    """Return the last line a composed YAML node is written on. A block ends where the next thing starts, past any comments, so its last child is used."""
+    if isinstance(node, pyyaml.CollectionNode) and not node.flow_style and node.value:
+        child = node.value[-1]
+        return _last_line(child[1] if isinstance(child, tuple) else child)
+    return node.end_mark.line
+
+
+def edit_section(text, changes):
+    """
+    Return apps.yaml with these predheat settings changed, or removed when None, touching only the lines they are on.
+    Writing the whole file out again would drop the comments after each setting that is replaced or removed. Raises
+    ValueError when the section is laid out in a way this can't follow.
+    """
+    root = pyyaml.compose(text, Loader=pyyaml.SafeLoader)
+    app = next((value for key, value in root.value if key.value == ROOT_YAML_KEY), None)
+    if not isinstance(app, pyyaml.MappingNode) or app.flow_style or not app.value:
+        raise ValueError("no block to edit")
+    lines = text.split("\n")
+    heading, section = next(((key, value) for key, value in app.value if key.value == "predheat"), (None, None))
+    app_column = app.value[0][0].start_mark.column
+    entries = {}
+    if isinstance(section, pyyaml.MappingNode):
+        if section.flow_style or not section.value:
+            raise ValueError("the section is on one line")
+        column = section.value[0][0].start_mark.column
+        entries = {key.value: (key, value) for key, value in section.value}
+        after = _last_line(section)
+    elif heading:
+        column = app_column + 2
+        after = heading.end_mark.line
+    else:
+        column = app_column + 2
+        after = _last_line(app)
+
+    edits, added = [], []
+    for name, value in changes.items():
+        entry = entries.get(name)
+        new = [] if value is None else [" " * column + line for line in pyyaml.safe_dump({name: value}, sort_keys=False, allow_unicode=True, width=YAML_DUMP_WIDTH).splitlines()]
+        if not entry:
+            added += new
+            continue
+        first, last = entry[0].start_mark.line, _last_line(entry[1])
+        # Keep a note at the end of the line
+        note = re.search(r"\s+#.*$", lines[last][entry[1].end_mark.column :]) if first == last and len(new) == 1 else None
+        if note:
+            new[0] += note.group()
+        edits.append((first, last + 1, new))
+    if added and not heading:
+        added.insert(0, " " * app_column + "predheat:")
+    if added:
+        edits.append((after + 1, after + 1, added))
+    # From the bottom up, so that the line numbers above stay right
+    for first, end, new in sorted(edits, key=lambda edit: (edit[0], edit[1]), reverse=True):
+        lines[first:end] = new
+    return "\n".join(lines)
 
 
 class WebPredheat:
@@ -100,13 +173,15 @@ class WebPredheat:
             if name == "heating_cop" and value is None:
                 # The older name, which predheat.py still reads
                 value = config.get("heat_cop")
+            if item["type"] == "entity" and isinstance(value, list):
+                item = {**item, "type": "entity_list"}
             if item["type"] == "table":
                 value = [[str(key), str(entry)] for key, entry in value.items()] if isinstance(value, dict) else None
             elif item["type"].endswith("_list") and value is not None:
                 value = [str(entry) for entry in (value if isinstance(value, list) else [value]) if entry is not None]
             elif item["type"] == "boolean":
                 # Can be on/off text or an entity, so show what it currently means
-                value = self.interface.base.get_arg_bool(self.interface.base.get_arg(name, False, domain="predheat"))
+                value = bool(config) and self.interface.base.get_arg_bool(self.interface.base.get_arg(name, False, domain="predheat"))
             elif value is not None:
                 value = str(value)
             settings.append({"name": name, "value": value, **item})
@@ -156,15 +231,15 @@ class WebPredheat:
         if self.current().get("heat_delivered") and predheat.mode != "gas":
             cop, today = read("heating_cop"), read("heating_cop", "today")
             if cop is None:
-                cards.append({"label": "COP", "value": "Not yet", "detail": "Needs a full day and 10 kWh of heat"})
+                cards.append({"label": "COP", "value": "Not yet", "detail": read("heating_cop", "problem") or ""})
             else:
                 days = read("heating_cop", "days")
                 cards.append({"label": "COP", "value": f"{cop:.1f}", "detail": f"Over {days} days" + (f", {today:.1f} today" if today else "")})
-            season, days = self.season_cop()
+            season, days, problem = self.season_cop()
             if season:
                 cards.append({"label": "Seasonal COP (SCOP)", "value": f"{season:.1f}", "detail": f"Over {days} days"})
             elif days is not None:
-                cards.append({"label": "Seasonal COP (SCOP)", "value": "Not yet", "detail": f"{days} of the {MIN_SEASON_DAYS} days it needs"})
+                cards.append({"label": "Seasonal COP (SCOP)", "value": "Not yet", "detail": problem})
 
         for label, used, forecast, show in (("Energy today", read("heat_energy"), by_midnight("heat_energy"), lambda value: f"{dp1(value)} kWh"), ("Cost today", read("cost_today"), by_midnight("cost"), money)):
             if used is not None and self.current().get("heating_energy"):
@@ -179,8 +254,8 @@ class WebPredheat:
 
     def season_cop(self):
         """
-        Return the COP over up to a year and the days it covers, from the statistics Home Assistant keeps after its history is gone.
-        The COP is None until there are enough days, and the days are None when the statistics can't be read.
+        Return the COP over up to a year, the days it covers and why there isn't one, from the statistics Home Assistant keeps after
+        its history is gone. All three are None when the statistics can't be read.
         """
         config = self.current()
         sensors = []
@@ -188,26 +263,32 @@ class WebPredheat:
             value = config.get(name)
             sensors.append([entity for entity in (value if isinstance(value, list) else [value]) if is_entity_id(entity) and "$" not in entity])
         if not all(sensors):
-            return None, None
+            return None, None, None
         reply = self.interface.call_service_wrapper(
             "recorder/get_statistics",
             start_time=(datetime.now(timezone.utc) - timedelta(days=365)).strftime("%Y-%m-%d %H:%M:%S"),
             statistic_ids=sensors[0] + sensors[1],
             period="day",
             types=["change"],
-            units={"energy": "kWh"},
             return_response=True,
         )
         statistics = reply.get("statistics") if isinstance(reply, dict) else None
         if not isinstance(statistics, dict):
-            return None, None
+            return None, None, None
+        # In each sensor's own unit and averaged over several sensors, as the forecast reads them.
         # Only days that every sensor has, or energy from before the heat sensor was added would count against it
         changes = [[{day["start"]: day["change"] for day in statistics.get(entity, []) if day.get("change") is not None} for entity in entities] for entities in sensors]
         days = set.intersection(*(set(series) for entities in changes for series in entities))
-        heat, used = [sum(series[day] for series in entities for day in days) for entities in changes]
+        heat, used = [sum(series[day] for series in entities for day in days) / len(entities) for entities in changes]
         used *= self.interface.base.get_arg("heating_energy_scaling", 1.0, domain="predheat")
         cop = heat / used if used > 0 else 0
-        return dp2(cop) if len(days) >= MIN_SEASON_DAYS and 1 <= cop <= 10 else None, len(days)
+        if not days:
+            return None, 0, "Home Assistant has no statistics for both energy sensors yet"
+        if len(days) < MIN_SEASON_DAYS:
+            return None, len(days), f"{len(days)} of the {MIN_SEASON_DAYS} days it needs"
+        if not 1 <= cop <= 10:
+            return None, len(days), "Not possible. Check both energy sensors are in kWh"
+        return dp2(cop), len(days), None
 
     async def suggest(self, request):
         """Return the settings that can be worked out from the history of the saved sensors. Changes nothing."""
@@ -257,7 +338,8 @@ class WebPredheat:
         yaml.width = YAML_DUMP_WIDTH
         try:
             with open("apps.yaml", "r") as handle:
-                data = yaml.load(handle)
+                text = handle.read()
+            data = yaml.load(text)
             root = data[ROOT_YAML_KEY]
         except Exception as error:
             return web.json_response({"success": False, "message": f"Unable to read apps.yaml: {error}"}, status=500)
@@ -274,24 +356,34 @@ class WebPredheat:
             return web.json_response({"success": False, "message": "Nothing was saved. Correct the settings marked below.", "errors": errors}, status=400)
 
         try:
+            if enabled is not None:
+                # Saved to disk before apps.yaml is written, as the restart reads the switch back from there
+                await self.interface.set_state_external(f"switch.{self.interface.prefix}_predheat_enable", enabled)
+                self.interface.base.save_current_config()
             if converted:
+                if "heating_cop" in converted and "heat_cop" in section:
+                    converted["heat_cop"] = None
                 for name, value in converted.items():
                     if value is None:
                         section.pop(name, None)
                     else:
                         section[name] = value
-                    if name == "heating_cop":
-                        section.pop("heat_cop", None)
-                if section:
-                    root["predheat"] = section
-                else:
-                    root.pop("predheat", None)
+                root["predheat"] = section or None
                 stream = StringIO()
                 yaml.dump(data, stream)
-                write_apps_yaml(stream.getvalue())
+                content = stream.getvalue()
+                try:
+                    edited = edit_section(text, converted)
+                    if _tree(pyyaml.compose(edited, Loader=pyyaml.SafeLoader)) == _tree(pyyaml.compose(content, Loader=pyyaml.SafeLoader)):
+                        content = edited
+                    else:
+                        self.interface.log("Warn: The predheat section could not be edited in place, so comments in it may be lost")
+                except (ValueError, TypeError, IndexError, pyyaml.YAMLError) as error:
+                    self.interface.log(f"Warn: The predheat section could not be edited in place ({error}), so comments in it may be lost")
+                write_apps_yaml(content)
+                # Shown if the page is loaded again before the restart
+                self.interface.args["predheat"] = {name: value for name, value in {**self.current(), **converted}.items() if value is not None}
                 self.interface.log("Predheat settings saved to apps.yaml: {}".format(", ".join(converted)))
-            if enabled is not None:
-                await self.interface.set_state_external(f"switch.{self.interface.prefix}_predheat_enable", enabled)
         except Exception as error:
             self.interface.log(f"ERROR: Failed to save the Predheat settings: {error}")
             return web.json_response({"success": False, "message": f"Unable to save: {error}"}, status=500)

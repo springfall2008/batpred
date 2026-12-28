@@ -14,7 +14,8 @@ from ruamel.yaml import YAML
 
 from config import PREDHEAT_SECTIONS, PREDHEAT_SETTINGS
 from predheat import PredHeat
-from web_predheat import WebPredheat
+from web import predheat_json_schema
+from web_predheat import WebPredheat, convert_setting
 
 APPS_YAML = """pred_bat:
   module: predbat
@@ -57,8 +58,12 @@ def make_page(args, switches):
         """Read a live setting."""
         return args.get("predheat", {}).get(name, default) if domain else default
 
-    base = SimpleNamespace(get_arg=get_arg, get_arg_bool=lambda value: value in (True, "on", "true"))
-    return WebPredheat(SimpleNamespace(args=args, base=base, prefix="predbat", log=lambda message: None, set_state_external=set_state_external))
+    def save_current_config():
+        """Record that the switch was saved, and whether apps.yaml, which restarts Predbat, was still to be written."""
+        switches.append(("saved", os.path.exists("apps.yaml.backup")))
+
+    base = SimpleNamespace(save_current_config=save_current_config, get_arg=get_arg, get_arg_bool=lambda value: value in (True, "on", "true"))
+    return WebPredheat(SimpleNamespace(args=args, base=base, prefix="predbat", log=print, set_state_external=set_state_external))
 
 
 def save(page, payload):
@@ -76,7 +81,7 @@ def saved_section():
 def check_settings_match_model():
     """Every setting predheat.py reads is on the page, and the page has no others."""
     source = Path(__file__).parent.parent.joinpath("predheat.py").read_text()
-    read = set(re.findall(r'(?:get_arg|get_temperature_arg|get_optional_number|minute_data_entity)\((?:now_utc, )?"(\w+)"', source))
+    read = set(re.findall(r'(?:get_arg|get_temperature_arg|get_optional_number|get_optional_temperature|minute_data_entity)\((?:now_utc, )?"(\w+)"', source))
     # Read elsewhere: the first three are not predheat settings, prefix renames the entities, and heat_cop is the old heating_cop
     read -= {"timezone", "predheat_enable", "next_volume_temp", "prefix", "heat_cop"}
     assert read == set(PREDHEAT_SETTINGS), read ^ set(PREDHEAT_SETTINGS)
@@ -113,7 +118,7 @@ def check_group_save():
     }
     status, reply = save(make_page({}, switches), {"changes": changes, "enabled": True})
     assert status == 200 and reply == {"success": True, "restarting": True}, reply
-    assert switches == [("switch.predbat_predheat_enable", True)]
+    assert switches == [("switch.predbat_predheat_enable", True), ("saved", False)], "the restart reads the switch back from what was saved"
     section = saved_section()
     assert (section["mode"], section["heat_volume"], section["heat_loss_degrees"], section["flow_temp"]) == ("gas", 75, 0.03, "number.boiler_flow")
     assert section["smart_thermostat"] is True and section["days_previous"] == [7, 14] and section["internal_temperature"] == ["sensor.a", "sensor.b"]
@@ -125,6 +130,65 @@ def check_group_save():
     text = Path("apps.yaml").read_text()
     assert "# keep this comment" in text and "# and this one" in text and "!secret octopus_key" in text
     assert os.path.exists("apps.yaml.backup")
+
+
+def check_comments_kept():
+    """Changing or clearing settings leaves every comment and every other line of the file as it was."""
+    template = Path(__file__).parent.parent.parent.parent.joinpath("templates", "predheat.yaml").read_text()
+    layouts = {
+        "template": template.replace("predbat:\n", "pred_bat:\n", 1) + "\n  # --- Car charging ---\n  # num_cars: 1\n  # car_charging_limit: 80\n",
+        "end of file": "pred_bat:\n  predheat:\n    weather: weather.home # forecast\n    external_temperature: sensor.out\n    internal_temperature:\n      - sensor.a\n      # upstairs\n    # curve\n    weather_compensation: {-5: 45, 15: 30}\n    heat_volume: 75 # litres\n    # last note",
+        "followed": "pred_bat:\n  predheat:\n    weather: weather.home\n    external_temperature: sensor.out\n    internal_temperature: sensor.a\n    weather_compensation:\n      -5: 45\n      15: 30\n    # after the curve\n\n  # next section\n  key: !secret name\n",
+    }
+    changes = {"weather_compensation": [["-5", "50"], ["15", "28"]], "internal_temperature": ["sensor.a", "sensor.b"], "heat_volume": "80", "heating_cop": None, "flow_difference_target": None, "days_previous": ["7", "14"], "emitter_exponent": "1.3"}
+    for name, text in layouts.items():
+        for names in list(changes) + [list(changes)]:
+            chosen = {key: changes[key] for key in ([names] if isinstance(names, str) else names)}
+            Path("apps.yaml").write_text(text)
+            before = YAML().load(text)["pred_bat"]["predheat"]
+            args = {"predheat": dict(before)}
+            page = make_page(args, [])
+            assert save(page, {"changes": chosen})[0] == 200, name
+            after = Path("apps.yaml").read_text()
+            comments = [line.strip() for line in text.splitlines() if line.strip().startswith("#")]
+            assert [line.strip() for line in after.splitlines() if line.strip().startswith("#")] == comments, (name, names)
+            section = saved_section()
+            for key, value in before.items():
+                assert key in chosen or section[key] == value, (name, names, key)
+            for key, value in chosen.items():
+                assert (key not in section) if value is None else section[key] == convert_setting(PREDHEAT_SETTINGS[key], value), (name, names, key)
+            assert args["predheat"] == section, "the page shows what was saved if it is loaded before the restart"
+            assert ("# litres" in after and "# forecast" in after) or name != "end of file"
+
+    # One that can't be edited by line is still saved
+    Path("apps.yaml").write_text("pred_bat: {predheat: {weather: weather.home, external_temperature: sensor.out, internal_temperature: sensor.a}}\n")
+    assert save(make_page({"predheat": dict(YAML().load(Path("apps.yaml").read_text())["pred_bat"]["predheat"])}, []), {"changes": {"heat_volume": "80"}})[0] == 200 and saved_section()["heat_volume"] == 80
+
+
+def check_other_forms():
+    """A blank section loads, and what predheat.py reads can be shown, changed and kept in the apps.yaml editor."""
+    for empty in ({"predheat": None}, {}):
+        settings = json.loads(asyncio.run(make_page(empty, []).get(None)).text)
+        assert settings["configured"] is False and all(not item["value"] for item in settings["settings"])
+    page = make_page({"predheat": {"external_temperature": ["sensor.a", "sensor.b"], "volume_temp": 35}}, [])
+    shown = {item["name"]: item for item in json.loads(asyncio.run(page.get(None)).text)["settings"]}
+    assert shown["external_temperature"]["type"] == "entity_list" and shown["external_temperature"]["value"] == ["sensor.a", "sensor.b"]
+    assert shown["target_temperature"]["type"] == "entity" and shown["volume_temp"]["value"] == "35"
+    assert convert_setting(PREDHEAT_SETTINGS["external_temperature"], ["sensor.a", "sensor.b"]) == ["sensor.a", "sensor.b"]
+    assert convert_setting(PREDHEAT_SETTINGS["volume_temp"], "40") == 40 and convert_setting(PREDHEAT_SETTINGS["volume_temp"], "sensor.water") == "sensor.water"
+    for name in ("heat_pump_efficiency", "gas_efficiency"):
+        try:
+            convert_setting(PREDHEAT_SETTINGS[name], [["5", "0"]])
+            raise AssertionError("an efficiency of 0 would stop the forecast")
+        except ValueError:
+            pass
+
+    kinds = {int: "number", float: "number", bool: "boolean", str: "string", list: "array", dict: "object", type(None): "null"}
+    schema = predheat_json_schema()
+    working = {"days_previous": 7, "days_previous_weight": 1, "volume_temp": 35, "heating_active": False, "external_temperature": ["sensor.a"], "target_temperature": None, "weather_compensation": None, "smart_thermostat": 1, "forecast_days": 2.5}
+    for name, value in working.items():
+        assert kinds[type(value)] in schema[name]["type"], f"the editor must accept {name}: {value}"
+    assert schema["mode"]["enum"] == ["gas", "pump", None]
 
 
 def check_refused():
@@ -166,7 +230,7 @@ def check_first_setup_and_switch():
     assert status == 400 and set(reply["errors"]) == {"weather", "external_temperature", "internal_temperature"}
     assert save(page, {"enabled": True})[0] == 400 and not switches, "it can't run with no settings"
     assert save(page, {"enabled": False}) == (200, {"success": True, "restarting": False})
-    assert switches == [("switch.predbat_predheat_enable", False)] and Path("apps.yaml").read_text() == empty
+    assert switches[0] == ("switch.predbat_predheat_enable", False) and Path("apps.yaml").read_text() == empty
     needed = {"weather": "weather.home", "external_temperature": "sensor.out", "internal_temperature": ["sensor.in"]}
     assert save(page, {"changes": needed})[0] == 200 and dict(saved_section()) == needed
     assert save(page, {"changes": dict.fromkeys(needed)})[0] == 200 and saved_section() is None
@@ -237,15 +301,25 @@ def check_summary():
     }
     assert calls[0][0] == "recorder/get_statistics" and calls[0][1]["statistic_ids"] == ["sensor.heat", "sensor.used"] and calls[0][1]["return_response"]
 
+    # Several sensors are averaged, and each is in its own unit as the forecast reads it
+    config["heating_energy"] = ["sensor.used", "sensor.used2"]
+    config["heating_energy_scaling"] = 0.001
+    replies.append({"statistics": {**statistics(40)["statistics"], "sensor.used": [{"start": day, "change": 2000.0} for day in range(300)], "sensor.used2": [{"start": day, "change": 4000.0} for day in range(300)]}})
+    assert cards()["Seasonal COP (SCOP)"] == ("3.0", "Over 40 days")
+    del config["heating_energy_scaling"]
+    config["heating_energy"] = ["sensor.used"]
+    replies.append(statistics(40, heat=9000.0))
+    assert cards()["Seasonal COP (SCOP)"] == ("Not yet", "Not possible. Check both energy sensors are in kWh")
+
     # Too little to go on, and a Home Assistant without the action
-    states["predheat.heating_cop"] = ("unknown", {})
+    states["predheat.heating_cop"] = ("unknown", {"problem": "Needs a full day and 10 kWh of heat"})
     replies.append(statistics(12))
     assert cards()["COP"][0] == "Not yet" and cards()["Seasonal COP (SCOP)"] == ("Not yet", "12 of the 30 days it needs")
     for reply in (None, False, {}, {"statistics": None}):
         replies.append(reply)
         assert "Seasonal COP (SCOP)" not in cards(), reply
     replies.append({"statistics": {}})
-    assert cards()["Seasonal COP (SCOP)"][1].startswith("0 of")
+    assert "no statistics" in cards()["Seasonal COP (SCOP)"][1]
 
     del config["heat_delivered"], config["heating_energy"]
     states["predheat.volume_temp"] = ("unavailable", {})
@@ -261,11 +335,13 @@ def run_web_predheat_tests(my_predbat):
     check_get()
     check_suggestions()
     check_summary()
+    check_other_forms()
     previous = os.getcwd()
     with tempfile.TemporaryDirectory(prefix="predbat_test_predheat_") as directory:
         os.chdir(directory)
         try:
             check_group_save()
+            check_comments_kept()
             check_refused()
             check_first_setup_and_switch()
         finally:

@@ -1,5 +1,6 @@
 """Works out Predheat settings that are hard to know from the history of the sensors it already uses."""
 
+import math
 from datetime import datetime, timezone
 from statistics import median
 
@@ -8,13 +9,17 @@ from predheat import PredHeat
 from utils import dp1, dp2, minute_data_state
 
 HISTORY_DAYS = 10  # What Home Assistant keeps by default
+DAY = 24 * 60
 MIN_DAYS = 3
 MIN_HEAT = 10  # kWh
 MIN_ROOM_DIFFERENCE = 5  # °C between indoors and outdoors, below which sun and people matter more than the heating
+HEAT_LOSS_RANGE = (10, 3000)  # W per °C, from a very small insulated flat to a very large old house
+MIN_ACTIVE_SHARE = 0.1  # Of the time between two meter readings, so that the last minute of an hour of hot water isn't enough
+SMALL_RISE = 0.1  # kWh
 MIN_CURVE_HOURS = 24
+MIN_CURVE_MINUTES = 15  # Heating in an hour for its flow temperature to count
 MIN_CURVE_RANGE = 5  # °C of outdoor temperature
 CURVE_ENDS = (-5, 15)  # Outdoor temperatures the curve is given to, or further if it has been colder or warmer
-STEPS_PER_HOUR = 60 // PREDICT_STEP
 
 
 class CannotSuggest(Exception):
@@ -27,135 +32,193 @@ class PredheatSuggester:
     def __init__(self, base):
         """Prepare a PredHeat of our own, so that the one making the forecasts is not disturbed."""
         self.now_utc = datetime.now(timezone.utc)
+        self.get_arg_bool = base.get_arg_bool
         self.predheat = PredHeat(base)
         # A sensor that can't be read is reported in the reply rather than as Predbat's status
-        self.predheat.record_status = lambda *args, **kwargs: None
+        self.unreadable = False
+        self.predheat.record_status = self.note_unreadable
+        # Read once, without adding these sensors to the history that is kept up to date
+        self.predheat.get_history = lambda entity_id, days: base.get_history_wrapper(entity_id, days=days, tracked=False)
         self.predheat.reset()
         self.predheat.max_days_previous = HISTORY_DAYS
         self.predheat.set_units()
         self.predheat.load_model_settings()
-        self.predheat.heat_volume = self.setting("heat_volume", 200)
+        self.predheat.heat_volume = self.number("heat_volume", 200)
         self.predheat.heat_output = 1.0
-        self.get_arg_bool = base.get_arg_bool
+        self.gas = self.predheat.get_arg("mode", "pump", domain="predheat") == "gas"
         self.inside = self.history("internal_temperature", temperature=True)
         self.outside = self.history("external_temperature", temperature=True)
+        self.target = self.history("target_temperature", smoothing=False, temperature=True)
         self.water = self.history("volume_temp", temperature=True)
         self.flow = self.history("flow_temp", temperature=True)
-        self.active = self.active_minutes()
-        self.heat_problem = None
-        try:
-            self.heat, self.heat_days = self.heat_steps()
-        except CannotSuggest as problem:
-            self.heat, self.heat_days, self.heat_problem = {}, 0, str(problem)
+        self.active, self.active_days = self.active_minutes()
+        # Spread over the time each reading covers, unless only some of that time counts
+        smoothing = self.active is None
+        self.delivered = self.energy_steps("heat_delivered", smoothing)
+        self.used = self.energy_steps("heating_energy", smoothing, scaling=self.number("heating_energy_scaling", 1.0))
 
-    def setting(self, name, default=None):
-        """Return a predheat setting."""
-        return self.predheat.get_arg(name, default, domain="predheat")
+    def note_unreadable(self, *args, **kwargs):
+        """Remember that a sensor could not be read, in place of setting Predbat's status."""
+        self.unreadable = True
 
-    def history(self, name, **kwargs):
-        """Return the values by minutes ago and the whole days they cover, or nothing when the setting is not a sensor."""
+    def number(self, name, default):
+        """Return a number setting, or its default when it can't be read."""
+        value = self.predheat.get_optional_number(name)
+        return default if value is None else value
+
+    def history(self, name, smoothing=True, **kwargs):
+        """Return the values by minutes ago and the whole days they cover, or nothing when the setting is not a sensor or one can't be read."""
         if not self.predheat.first_entity(name):
             return {}, 0
-        values, days = self.predheat.minute_data_entity(self.now_utc, name, smoothing=True, **kwargs)
+        self.unreadable = False
+        values, days = self.predheat.minute_data_entity(self.now_utc, name, smoothing=smoothing, **kwargs)
+        # Several sensors are averaged, so one with no history would count as 0
+        if self.unreadable:
+            return {}, 0
         # The oldest record can be from before the minutes that were read
         return values, min(days, HISTORY_DAYS)
 
     def active_minutes(self):
-        """Return whether the heating was on by minutes ago, or None when no sensor says so."""
+        """Return whether the heating was on by minutes ago and the whole days that covers, or None when no sensor says so."""
         entity = self.predheat.first_entity("heating_active")
         if not entity:
-            return None
+            return None, 0
         try:
             history = self.predheat.get_history(entity_id=entity, days=HISTORY_DAYS)
         except (ValueError, TypeError):
             history = None
         if not history:
-            return None
+            return None, 0
         active = {minute: self.get_arg_bool(state) for minute, state in minute_data_state(history[0], HISTORY_DAYS, self.now_utc, "state", "last_updated", pad=False).items()}
         # One that never came on is not a sensor we understand
-        return active if any(active.values()) else None
+        return (active, (max(active) + 1) // DAY) if any(active.values()) else (None, 0)
+
+    def energy_steps(self, name, smoothing, **kwargs):
+        """Return the energy in kWh in each step by minutes ago, leaving out hot water where Heating active allows, and the whole days it covers."""
+        values, days = self.history(name, smoothing=smoothing, incrementing=True, **kwargs)
+        if not values:
+            return {}, 0
+        minutes = days * DAY
+        if smoothing:
+            return {minute: values.get(minute, 0) - values.get(minute + PREDICT_STEP, values.get(minute, 0)) for minute in range(0, minutes, PREDICT_STEP)}, days
+
+        # A meter reports energy after it is used, perhaps once the heating has stopped, so each rise counts if the heating was on for some of the time since the last one
+        days = min(days, self.active_days)
+        steps = dict.fromkeys(range(0, days * DAY, PREDICT_STEP), 0)
+        previous = minutes
+        for minute in range(minutes - 1, -1, -1):
+            rise = values.get(minute, 0) - values.get(minute + 1, values.get(minute, 0))
+            if rise > 0:
+                step = minute - minute % PREDICT_STEP
+                on = sum(self.active.get(since, False) for since in range(minute, previous + 1))
+                # A small rise is the heat of its last few minutes, so any heating will do
+                if step in steps and on > (0 if rise <= SMALL_RISE else (previous - minute) * MIN_ACTIVE_SHARE):
+                    steps[step] += rise
+                previous = minute
+        return steps, days
 
     def heat_steps(self):
-        """Return the heat in kWh given in each step by minutes ago, leaving out hot water where Heating active allows, and the whole days it covers."""
-        delivered, days = self.history("heat_delivered", incrementing=True)
-        measured = bool(delivered) and days >= MIN_DAYS
-        if not measured:
-            delivered, days = self.history("heating_energy", incrementing=True, scaling=self.setting("heating_energy_scaling", 1.0))
-            if not delivered:
-                raise CannotSuggest("Choose a Heat delivered or Heating energy sensor.")
-        gas = self.setting("mode", "pump") == "gas"
-        if not measured and not gas and self.setting("heating_cop") is None and self.setting("heat_cop") is None:
-            raise CannotSuggest("Choose a Heat delivered sensor or set Efficiency (COP).")
-        cop = self.predheat.get_heating_cop() if not measured else 1.0
-        flow_temp = self.predheat.get_temperature_arg("flow_temp", 40.0)
+        """Return the heat in kWh given in each step by minutes ago and the whole days it covers."""
+        delivered, days = self.delivered
+        if days >= MIN_DAYS:
+            return delivered, days
+        used, used_days = self.used
+        if not used:
+            if delivered:
+                raise CannotSuggest(self.too_few_days(days))
+            raise CannotSuggest("Choose a Heat delivered or Heating energy sensor, with some history.")
+        if self.gas:
+            cop = self.predheat.get_heating_cop()
+            typed_flow = self.number("flow_temp", 40.0)
+            water = self.water[0] or self.flow[0]
+            return {minute: energy * cop * self.predheat.gas_efficiency.get(min(max(int(self.finite(water, minute, typed_flow) + 0.5), 0), 100), 0.8) for minute, energy in used.items()}, used_days
+        if not self.predheat.first_entity("heating_cop") and not self.predheat.first_entity("heat_cop") and not (self.number("heating_cop", 0) or self.number("heat_cop", 0)):
+            raise CannotSuggest("Set Efficiency (COP), or choose a Heat delivered sensor with 3 days of history.")
+        cop = self.predheat.get_optional_number("heating_cop", above=0) or self.predheat.get_optional_number("heat_cop", above=0)
+        if not cop:
+            raise CannotSuggest("The Efficiency (COP) sensor has no value at the moment. Enter a number, or try again while the heat pump is running.")
+        return {minute: energy * cop * self.predheat.get_cop_factor(self.outside[0].get(minute, math.nan)) for minute, energy in used.items()}, used_days
 
-        heat = {}
-        for minute in range(0, days * 24 * 60, PREDICT_STEP):
-            energy = delivered.get(minute, 0) - delivered.get(minute + PREDICT_STEP, delivered.get(minute, 0))
-            if self.active is not None and not self.active.get(minute, False):
-                energy = 0
-            if not measured and gas:
-                water = min(max(int(self.water[0].get(minute, flow_temp) + 0.5), 0), 100)
-                energy *= cop * self.predheat.gas_efficiency.get(water, 0.8)
-            elif not measured:
-                outside = min(max(int(self.outside[0].get(minute, 7) + 0.5), -20), 20)
-                energy *= cop * self.predheat.heat_pump_efficiency.get(outside, self.predheat.heat_pump_efficiency_max) / self.predheat.heat_pump_efficiency_max
-            heat[minute] = energy
-        return heat, days
+    @staticmethod
+    def finite(series, minute, default):
+        """Return a reading, or the default when it is missing or not a number."""
+        value = series.get(minute, default)
+        return value if math.isfinite(value) else default
+
+    @staticmethod
+    def too_few_days(days):
+        """Return the message for too little history."""
+        return f"Needs {MIN_DAYS} days of history from each sensor, and there {'is' if days == 1 else 'are'} {days}."
+
+    def readings(self, days, *series):
+        """Return the values of each series at every step that all of them have one."""
+        found = [[values.get(minute, math.nan) for values in series] for minute in range(0, days * DAY, PREDICT_STEP)]
+        return [values for values in found if all(math.isfinite(value) for value in values)]
 
     def average_heat(self, *series):
-        """Return the average heat in watts and the steps it covers, over the whole days that every series has."""
-        if self.heat_problem:
-            raise CannotSuggest(self.heat_problem)
-        days = min([self.heat_days] + [covered for _, covered in series])
-        if days < MIN_DAYS:
-            raise CannotSuggest(f"Needs {MIN_DAYS} days of history from each sensor, and there {'is' if days == 1 else 'are'} {days}.")
-        steps = range(0, days * 24 * 60, PREDICT_STEP)
-        total = sum(self.heat[minute] for minute in steps)
+        """Return the average heat in watts and the readings of each series, over the whole days that all of them have."""
+        heat, heat_days = self.heat_steps()
+        days = min([heat_days] + [covered for _, covered in series])
+        readings = self.readings(days, *(values for values, _ in series))
+        if days < MIN_DAYS or not readings:
+            raise CannotSuggest(self.too_few_days(days))
+        total = sum(heat[minute] for minute in range(0, days * DAY, PREDICT_STEP))
         if total < MIN_HEAT:
             raise CannotSuggest("There hasn't been enough heating to work it out.")
-        return total * 1000 / (days * 24), steps, days
+        return total * 1000 / (days * 24), readings, days
 
     def heat_loss_watts(self):
         """Heat loss is the average heat going in over the average difference between indoors and outdoors."""
-        inside, outside = self.inside[0], self.outside[0]
-        watts, steps, days = self.average_heat(self.inside, self.outside)
-        difference = sum(inside.get(minute, 0) - outside.get(minute, 0) for minute in steps) / len(steps)
+        watts, readings, days = self.average_heat(self.inside, self.outside)
+        difference = sum(inside - outside for inside, outside in readings) / len(readings)
         if difference < MIN_ROOM_DIFFERENCE:
             raise CannotSuggest("It hasn't been cold enough outside to work it out.")
-        value = (watts + self.setting("heat_gain_static", 0)) / difference
+        value = (watts + self.number("heat_gain_static", 0)) / difference
+        if not HEAT_LOSS_RANGE[0] <= value <= HEAT_LOSS_RANGE[1]:
+            raise CannotSuggest(f"It comes to {round(value)} W per °C, which isn't likely. Check the energy sensors are in kWh.")
         return str(round(value)), f"{dp2(watts / 1000)} kW of heat on average, with {dp1(difference)}°C between indoors and outdoors, over {days} days."
 
     def heat_output(self):
         """The radiators give out all the heat that goes in, so their rating is that heat over what the emitter model gives for one watt."""
         if not self.water[0]:
-            raise CannotSuggest("Choose a Radiator water temperature sensor.")
-        inside, water = self.inside[0], self.water[0]
-        watts, steps, days = self.average_heat(self.inside, self.water)
-        share = sum(self.predheat.get_emitter_output(water.get(minute, 0), inside.get(minute, 0)) for minute in steps) / len(steps)
+            raise CannotSuggest("Choose a Radiator water temperature sensor, with some history.")
+        watts, readings, days = self.average_heat(self.inside, self.water)
+        share = sum(self.predheat.get_emitter_output(water, inside) for inside, water in readings) / len(readings)
         if share < 0.01:
             raise CannotSuggest("The radiator water hasn't been warm enough to work it out.")
         return str(int(round(watts / share, -1))), f"{dp2(watts / 1000)} kW of heat on average, from the water and room temperatures over {days} days."
 
+    def curve_points(self, days):
+        """Return the outdoor and flow temperatures of each hour the heating ran in."""
+        if self.active is None:
+            steps, _ = self.used if self.used[0] else self.delivered
+            threshold = sum(steps.values()) / len(steps) / 4
+        # With a setpoint, the controller has moved its curve along the 45 degree line, so move each reading back
+        setpoint = self.predheat.weather_compensation_setpoint if self.target[0] else None
+        points = []
+        for start in range(0, days * DAY, 60):
+            running = []
+            for minute in range(start, start + 60, PREDICT_STEP):
+                if self.active.get(minute, False) if self.active is not None else steps.get(minute, 0) > threshold:
+                    outside, flow = self.outside[0].get(minute, math.nan), self.flow[0].get(minute, math.nan)
+                    shift = 0 if setpoint is None else self.finite(self.target[0], minute, setpoint) - setpoint
+                    if math.isfinite(outside) and math.isfinite(flow):
+                        running.append((outside - shift, flow - shift))
+            if len(running) * PREDICT_STEP >= MIN_CURVE_MINUTES:
+                points.append([sum(values) / len(running) for values in zip(*running)])
+        return points
+
     def weather_compensation(self):
         """Fit a line to the flow temperature by outdoor temperature in the hours the heating ran, ignoring odd ones such as hot water."""
-        flow, flow_days = self.flow
-        if not flow:
-            raise CannotSuggest("Choose a sensor for Flow temperature.")
-        if self.active is None and self.heat_problem:
+        if not self.flow[0]:
+            raise CannotSuggest("Choose a sensor for Flow temperature, with some history.")
+        if self.active is None and not self.used[0] and not self.delivered[0]:
             raise CannotSuggest("Choose a Heating active or Heating energy sensor, to know when the heating is on.")
-        days = min(flow_days, self.outside[1])
-        if self.active is None:
-            days = min(days, self.heat_days)
+        running_days = self.active_days if self.active is not None else (self.used if self.used[0] else self.delivered)[1]
+        days = min(self.flow[1], self.outside[1], running_days)
         if days < MIN_DAYS:
-            raise CannotSuggest(f"Needs {MIN_DAYS} days of history from each sensor, and there {'is' if days == 1 else 'are'} {days}.")
-        threshold = sum(self.heat.values()) / max(len(self.heat), 1) / 4
-
-        points = []
-        for start in range(0, days * 24 * 60, 60):
-            running = [minute for minute in range(start, start + 60, PREDICT_STEP) if (self.active.get(minute, False) if self.active is not None else self.heat.get(minute, 0) > threshold)]
-            if len(running) >= STEPS_PER_HOUR / 2:
-                points.append([sum(series.get(minute, 0) for minute in running) / len(running) for series in (self.outside[0], flow)])
+            raise CannotSuggest(self.too_few_days(days))
+        points = self.curve_points(days)
         if len(points) < MIN_CURVE_HOURS:
             raise CannotSuggest("There hasn't been enough heating to work it out.")
         coldest, warmest = min(point[0] for point in points), max(point[0] for point in points)
@@ -172,11 +235,13 @@ class PredheatSuggester:
 
     def suggest(self):
         """Return each setting with its value and what it is based on, or the reason there is none."""
+        # Hot water is counted when a sensor is chosen but gives no help, so say so
+        note = " Heating active was not used, as it never showed the heating on." if self.predheat.first_entity("heating_active") and self.active is None else ""
         results = []
         for name in ("heat_loss_watts", "weather_compensation", "heat_output"):
             try:
                 value, basis = getattr(self, name)()
-                results.append({"name": name, "value": value, "basis": basis})
+                results.append({"name": name, "value": value, "basis": basis + note})
             except CannotSuggest as problem:
                 results.append({"name": name, "problem": str(problem)})
         return results

@@ -255,6 +255,10 @@ def run_test_web_if(my_predbat):
             ("GET", "/api/log"),
             ("GET", "/api/entities"),
             ("GET", "/api/config"),
+            ("GET", "/api/predheat"),
+            ("POST", "/api/predheat"),
+            ("GET", "/api/predheat/summary"),
+            ("GET", "/api/predheat/suggestions"),
             ("GET", "/api/components"),
             ("GET", "/api/browse"),
             ("POST", "/api/login"),
@@ -613,6 +617,15 @@ def run_test_web_if(my_predbat):
             accessed_endpoints.add(("POST", "/component_config_save"))
         else:
             print("ERROR: Unexpected response from /component_config_save: {} - {}".format(res.status_code, res.text))
+            failed = 1
+
+        # Nothing to change, so nothing is written
+        print("Test POST /api/predheat")
+        res = http_post(base_url + "/api/predheat", json={"changes": {}})
+        if res.status_code == 200 and res.json() == {"success": True, "restarting": False}:
+            accessed_endpoints.add(("POST", "/api/predheat"))
+        else:
+            print("ERROR: Unexpected response from /api/predheat: {} - {}".format(res.status_code, res.text))
             failed = 1
 
         # Test /api/login POST

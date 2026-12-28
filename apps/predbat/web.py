@@ -315,19 +315,25 @@ def _apps_schema_value(spec):
 
 
 def predheat_json_schema():
-    """Describe the predheat section for the apps.yaml editor, which offers entity names where x-ha-entity is set."""
-    entity = {"type": "string", "x-ha-entity": True}
+    """
+    Describe the predheat section for the apps.yaml editor, which offers entity names where x-ha-entity is set.
+    An error stops the whole file being saved, so this allows every form predheat.py reads: a single value for a list, a list
+    for a sensor, a fixed value in place of one, and a setting left blank.
+    """
+    entity = {"type": ["string", "number", "boolean", "array", "null"], "x-ha-entity": True, "items": {"type": "string", "x-ha-entity": True}}
+    number = {"type": ["number", "string", "null"]}
+    number_list = {"type": ["number", "array", "null"], "items": {"type": "number"}}
     kinds = {
         "entity": entity,
-        "entity_list": {"type": ["string", "array"], "x-ha-entity": True, "items": entity},
-        "number": {"type": ["number", "string"]},
-        "integer": {"type": ["integer", "string"]},
-        "boolean": {"type": ["boolean", "string"]},
-        "integer_list": {"type": "array", "items": {"type": "integer"}},
-        "number_list": {"type": "array", "items": {"type": "number"}},
-        "table": {"type": "object"},
+        "entity_list": entity,
+        "number": number,
+        "integer": number,
+        "boolean": {"type": ["boolean", "number", "string", "null"]},
+        "integer_list": number_list,
+        "number_list": number_list,
+        "table": {"type": ["object", "null"]},
     }
-    return {name: {**({"type": "string", "enum": item["allowed"]} if item["type"] == "choice" else kinds[item["type"]]), "description": item["description"]} for name, item in PREDHEAT_SETTINGS.items()}
+    return {name: {**({"enum": item["allowed"] + [None]} if item["type"] == "choice" else kinds[item["type"]]), "description": item["description"]} for name, item in PREDHEAT_SETTINGS.items()}
 
 
 def component_field_type(config_key):
@@ -6231,8 +6237,10 @@ chart.render();
         elif not isinstance(current, dict):
             raise KeyError(f"Path '{path}' does not refer to a dictionary")
         else:
-            # YAML reads a key such as -3 as a number, so a point added to a table must be one too or it can't be sorted
-            if re.fullmatch(r"-?[0-9]+", key):
+            # YAML reads a key such as -3 as a number, so a point added to a table must be one too or it can't be sorted.
+            # Elsewhere a key can be a serial number, which has to stay text to keep its leading zeros
+            is_table = keys[0] == "predheat" or "int_float_dict" in APPS_SCHEMA.get(keys[0], {}).get("type", "") or any(isinstance(name, int) for name in current)
+            if is_table and re.fullmatch(r"-?[0-9]+", key):
                 key = int(key)
             if key in current or str(key) in current:
                 raise KeyError(f"Key '{key}' already exists in path '{path}'")
