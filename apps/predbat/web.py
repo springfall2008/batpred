@@ -3204,6 +3204,7 @@ chart.render();
             since_line = int(args.get("since", 0))  # Line number to start from
             max_lines = int(args.get("max_lines", 1024))  # Maximum lines to return
             search_term = args.get("search", "").lower().strip()  # Search term
+            excludes = [phrase.strip() for phrase in args.get("exclude", "").lower().split("\n") if phrase.strip()]  # Phrases to leave out, one per line
 
             loglines = logdata.split("\n")
             total_lines = len(loglines)
@@ -3231,8 +3232,14 @@ chart.render();
 
                 # Apply log level filtering first - shared with the get_log MCP tool so the
                 # two views of the same log can't drift apart (#4768)
-                line_type = classify_log_line(log_entry_start(loglines, lineno))
+                entry_start = log_entry_start(loglines, lineno)
+                line_type = classify_log_line(entry_start)
                 include_line = line_type in levels if levels else log_line_included(line_type, filter_type)
+
+                # Leaving out an entry leaves out the rest of its traceback too
+                if include_line and excludes:
+                    entry_lower = entry_start.lower()
+                    include_line = not any(phrase in line_lower or phrase in entry_lower for phrase in excludes)
 
                 # Apply search filter if search term is provided
                 if include_line and search_term:

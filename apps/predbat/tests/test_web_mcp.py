@@ -1041,6 +1041,14 @@ def test_web_api_log_unchanged(my_predbat):
                 print("  ERROR: expected levels={} to return only {}, got {}".format(levels, expected, types))
                 failed = True
 
+        # Excluding the error also drops its traceback; phrases are one per line, and blank lines exclude nothing (#7066)
+        for exclude, search, expected in (("WRITE charge window\n\n iboost target ", "", 6), ("\n \n", "", 9), ("iboost", "warn", 2)):
+            response = asyncio.run(w.html_api_get_log(FakeRequest({"filter": "all", "exclude": exclude, "search": search})))
+            data = json.loads(response.text)
+            if len(data["lines"]) != expected or data.get("search_matches", expected) != expected:
+                print("  ERROR: expected {} lines with exclude={!r} search={!r}, got {}".format(expected, exclude, search, [line["raw_full_line"] for line in data["lines"]]))
+                failed = True
+
         response = asyncio.run(w.html_api_get_log(FakeRequest({"filter": "all"})))
         data = json.loads(response.text)
         if not any(line["type"] == "log" for line in data["lines"]):
