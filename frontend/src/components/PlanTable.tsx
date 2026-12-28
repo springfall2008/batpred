@@ -35,7 +35,7 @@ import NordPoolIcon from './NordPoolIcon'
 import { getRateSource } from './rateSource'
 
 import type { DebugSnapshot, Plan, PlanOverrides } from '../types/plan'
-import { formatMajorCurrency, formatTwoDecimals, resolveCurrencySymbols } from '../utils/currency'
+import { formatMajorCurrency, formatMajorNumber, formatTwoDecimals, resolveCurrencySymbols } from '../utils/currency'
 import { parseNumberInput } from '../utils/numberInput'
 import { formatPlanTime, planDateKey, resolvePlanTimeZone } from '../utils/planTime'
 import {
@@ -1472,7 +1472,7 @@ export default function PlanTable({
   const touchScreen = useMediaQuery('(pointer: coarse)')
   const compact = smallScreen && phoneLayout === 'compact'
   // Phones leave currency symbols and % out of the cells, as narrower columns mean bigger text, and give every unit under the table
-  const cellTotal = (value: number) => actionSheetLayout ? formatMajorCurrency(value, '') : formatCost(value)
+  const cellTotal = (value: number) => actionSheetLayout ? formatMajorNumber(value, currencyMajor, plan.currency_code) : formatCost(value)
   const cellCost = (value: number) => actionSheetLayout ? String(Math.round(value * 100)) : minorAmount(value)
   const units = ([
     [['Import', 'Export'], `${currencyMinor}/kWh`],
