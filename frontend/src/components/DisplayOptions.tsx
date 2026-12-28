@@ -1,3 +1,4 @@
+import { useId, type ReactNode } from 'react'
 import type { ThemePreference } from './theme'
 import { useStoredState } from '../hooks/useStoredState'
 
@@ -14,11 +15,12 @@ const PLAN_COLOUR_STYLES = ['dots', 'cells'] as const
 const PLAN_PHONE_LAYOUTS = ['fit', 'compact', 'scroll'] as const
 const PLAN_POWER_COLUMNS = ['off', 'on'] as const
 
-function Choice<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: readonly (readonly [T, string])[]; onChange: (value: T) => void }) {
+function Choice<T extends string>({ label, help, value, options, onChange }: { label: string; help?: ReactNode; value: T; options: readonly (readonly [T, string])[]; onChange: (value: T) => void }) {
+  const helpId = useId()
   return (
     <div className="theme-choice">
-      <span>{label}</span>
-      <div role="group" aria-label={label}>
+      <span className="theme-choice-label">{label}{help && <small id={helpId}>{help}</small>}</span>
+      <div role="group" aria-label={label} aria-describedby={help ? helpId : undefined}>
         {options.map(([option, text]) => <button type="button" className="button" key={option} aria-pressed={value === option} onClick={() => onChange(option)}>{text}</button>)}
       </div>
     </div>
@@ -47,10 +49,10 @@ export function PlanOptions() {
   return (
     <section id="plan-options" className="theme-section">
       <h2>Plan</h2>
-      <p>Choose how the Detailed Plan shows each slot's colours, and how it fits a phone or tablet screen (up to 1024 px wide): <strong>Fit to width</strong> shrinks the whole table to fit, <strong>Compact</strong> shows only Time, Action, Import, Export, SOC, Cost and Total, and <strong>Scroll</strong> keeps full size and scrolls sideways. <strong>Power columns</strong> adds the average battery and grid power in each slot. These apply on this device only.</p>
-      <Choice label="Plan colours" value={colourStyle} options={[['dots', 'Dots'], ['cells', 'Cells']]} onChange={setColourStyle} />
-      <Choice label="Power columns" value={powerColumns} options={[['off', 'Off'], ['on', 'On']]} onChange={setPowerColumns} />
-      <Choice label="On phones and tablets" value={phoneLayout} options={[['fit', 'Fit to width'], ['compact', 'Compact'], ['scroll', 'Scroll']]} onChange={setPhoneLayout} />
+      <p>Options for the Plan page. They apply straight away and are saved on this device only.</p>
+      <Choice label="Plan colours" help="Show each slot's colours in the Detailed Plan as dots beside the values, or fill the whole cell." value={colourStyle} options={[['dots', 'Dots'], ['cells', 'Cells']]} onChange={setColourStyle} />
+      <Choice label="Power columns" help="Add the average battery and grid power in each slot to the Detailed Plan. Compact leaves them out." value={powerColumns} options={[['off', 'Off'], ['on', 'On']]} onChange={setPowerColumns} />
+      <Choice label="On phones and tablets" help={<>How the Detailed Plan fits screens up to 1024 px wide. <strong>Fit to width</strong> shrinks the whole table to fit, <strong>Compact</strong> shows only Time, Action, Import, Export, SOC, Cost and Total, and <strong>Scroll</strong> keeps full size and scrolls sideways.</>} value={phoneLayout} options={[['fit', 'Fit to width'], ['compact', 'Compact'], ['scroll', 'Scroll']]} onChange={setPhoneLayout} />
     </section>
   )
 }

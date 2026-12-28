@@ -90,6 +90,8 @@
 .theme-switch-nested { padding-left: 3.15rem; }
 .theme-choice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; padding: 0.65rem 0; border-top: 1px solid var(--color-border); }
 .theme-choice > div { display: inline-flex; gap: 0.35rem; }
+.theme-choice-label:has(small) { flex: 1 1 16rem; }
+.theme-choice-label small { display: block; max-width: 65ch; margin-top: 0.2rem; color: var(--color-text-muted); font-size: 0.8rem; }
 .house-editor { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--color-border); }
 .house-editor h3 { margin: 0 0 0.35rem; font-size: 1rem; }
 .house-editor > p { color: var(--color-text-secondary); }
