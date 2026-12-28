@@ -83,6 +83,7 @@ from utils import (
     mask_secret_yaml_text,
     read_predbat_log,
     classify_log_line,
+    log_entry_start,
     log_line_included,
     predbat_log_file_prev,
     is_secret_key,
@@ -3199,6 +3200,7 @@ chart.render();
             # Get query parameters
             args = request.query
             filter_type = args.get("filter", "warnings")  # all, info, warnings, errors
+            levels = [level for level in args.get("levels", "").split(",") if level]  # error, warning, info: only these, in place of filter
             since_line = int(args.get("since", 0))  # Line number to start from
             max_lines = int(args.get("max_lines", 1024))  # Maximum lines to return
             search_term = args.get("search", "").lower().strip()  # Search term
@@ -3229,8 +3231,8 @@ chart.render();
 
                 # Apply log level filtering first - shared with the get_log MCP tool so the
                 # two views of the same log can't drift apart (#4768)
-                line_type = classify_log_line(line)
-                include_line = log_line_included(line_type, filter_type)
+                line_type = classify_log_line(log_entry_start(loglines, lineno))
+                include_line = line_type in levels if levels else log_line_included(line_type, filter_type)
 
                 # Apply search filter if search term is provided
                 if include_line and search_term:

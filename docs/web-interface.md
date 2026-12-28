@@ -357,9 +357,11 @@ Predbat writes detailed logging, status and progress activity information to a l
 
 ![image](images/web-interface-log-view.png)
 
-By default the Log view opens in the Warnings tab which shows a filtered list of Warnings and Errors in the Predbat logfile.
+In the classic interface, the Log view opens in the Warnings tab which shows a filtered list of Warnings and Errors in the Predbat logfile.
 
-The Errors tab shows a filtered list of logfile Errors, the Info tab shows a filtered list of Info logfile entries, and the All tab shows all entries in the Predbat logfile.
+The Errors tab shows a filtered list of logfile Errors, the Info tab shows a filtered list of Info and Error logfile entries, and the All tab shows all entries in the Predbat logfile.
+
+In the modern interface, select **Info**, **Warnings** and **Errors** in any combination to show only those levels. The page opens with **Warnings** and **Errors** selected. Select **All** to show every entry, including those with no level.
 
 Normal and info log messages are coloured Green, Warnings are Orange, and Errors in Red.  The Logfile view shows newest entries at the top and auto-refreshes so as Predbat is executing the most recent logs will appear at the top and the log will scroll downwards.
 
