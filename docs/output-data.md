@@ -820,6 +820,13 @@ Nothing is checked in read-only mode, while an inverter is calibrating, after th
 Common causes are an inverter app or schedule overriding Predbat's mode, a battery management system limiting the charge or discharge rate, a command that never reached the inverter, or a cloud integration that reports battery power several minutes late.
 The same data is shown in the Control Failures section of the [Metrics view](web-interface.md#metrics-view), and under **Control failures** on the modern interface's Dashboard.
 
+## Charge completion data
+
+- **predbat.charge_completion_missed** - the number of low-rate periods in the current plan for which Predbat could not schedule the requested charge completion margin.
+    - `periods` - one entry per missed margin. Each entry gives the requested completion time (`deadline`), the end of the low-rate period (`period_end`), the planned battery energy in kWh (`target_kwh`) and the `reason`. See [Battery charge timing](customisation.md#battery-charge-timing) for the reason codes and what to check.
+
+A missed margin means the planner kept the original charging window and target. It does not tell you whether the battery reached that target in practice.
+
 ## Inverter balancing data
 
 With two or more inverters, Predbat publishes what [inverter balancing](customisation.md#balance-inverters) is doing each time it runs. That is once a minute while it is switched on, and with each plan run otherwise. There is no sensor for a single inverter.
