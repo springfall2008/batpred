@@ -154,7 +154,6 @@
 }
 
 .solar-table td:nth-child(2) {
-  color: var(--color-solar-text);
   font-weight: 700;
 }
 

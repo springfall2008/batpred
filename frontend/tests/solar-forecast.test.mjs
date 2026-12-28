@@ -118,7 +118,7 @@ test("today has a graph by the hour with the weather below it, and every day's s
   assert.match(text, /Forecast\|Generated\|View solar chart/)
   assert.match(text, /Generated so far: \|6\.20 kWh\|Figure/)
   assert.match(text, /Power through the day, 12:00–00:00, peak 12:00/)
-  assert.match(text, /Time\|11:00\|12:00\|Forecast \(kW\)\|1\.20\|1\.50\|Generated \(kW\)\|1\.30\|—\|Sky\|Rainy\|Temp\|9°\|Cloud\|85%\|Rain\|60%/)
+  assert.match(text, /Time\|11:00\|12:00\|Gen\. kW\|Generated \(kW\)\|1\.30\|Forecast \(kW\)\|1\.20\|1\.50\|Sky\|Rainy\|Temp\|9°\|Cloud\|85%\|Rain\|60%/)
   assert.doesNotMatch(html, /<details open/)
 
   const { text: plain } = await renderPage()

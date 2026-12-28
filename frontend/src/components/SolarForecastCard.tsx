@@ -1,5 +1,5 @@
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
-import { faArrowRight, faArrowTrendDown, faArrowTrendUp } from '@fortawesome/free-solid-svg-icons'
+import { faArrowRight, faArrowTrendDown, faArrowTrendUp, faSun } from '@fortawesome/free-solid-svg-icons'
 
 import { useSolarForecast } from '../hooks/useSolarForecast'
 import type { SolarForecastData, SolarForecastDay, SolarForecastTotals } from '../types/solarForecast'
@@ -22,6 +22,8 @@ function Comparison({ generated, expected }: { generated: number; expected: numb
   )
 }
 
+const sun = <FontAwesomeIcon icon={faSun} className="solar-forecast-sun" aria-hidden="true" />
+
 function DayBox({ day, used, generated }: { day: SolarForecastDay; used: keyof SolarForecastTotals; generated: number | null }) {
   const forecast = day[used]
   const range = <span className="metric-detail">Low {solarNumber(day.total10, 1)} · High {solarEnergy(day.total90)}</span>
@@ -29,8 +31,8 @@ function DayBox({ day, used, generated }: { day: SolarForecastDay; used: keyof S
   if (day.offset !== 0 || generated === null) {
     return (
       <div className="plan-summary-metric">
-        <span className="metric-label">{solarDayLabel(day)}</span>
-        <strong className="metric-value solar-forecast-value">{solarEnergy(forecast)}</strong>
+        <span className="metric-label">{sun}{solarDayLabel(day)}</span>
+        <strong className="metric-value">{solarEnergy(forecast)}</strong>
         {range}
       </div>
     )
@@ -38,8 +40,8 @@ function DayBox({ day, used, generated }: { day: SolarForecastDay; used: keyof S
 
   return (
     <div className="plan-summary-metric">
-      <span className="metric-label">Generated today</span>
-      <strong className="metric-value solar-forecast-value">{solarEnergy(generated)}</strong>
+      <span className="metric-label">{sun}Generated today</span>
+      <strong className="metric-value">{solarEnergy(generated)}</strong>
       <div className="solar-forecast-bar"><span style={{ width: `${forecast ? Math.min(100, generated / forecast * 100) : 0}%` }} /></div>
       <span className="metric-detail">of {solarEnergy(forecast)} forecast</span>
       {day.so_far?.[used] != null && <Comparison generated={generated} expected={day.so_far[used]} />}

@@ -1,5 +1,7 @@
-.solar-forecast-value {
-  color: var(--color-solar-text);
+.solar-forecast-sun {
+  margin-right: 0.35rem;
+  color: var(--color-flow-solar);
+  font-size: 0.9rem;
 }
 
 .solar-forecast-stale {

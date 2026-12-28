@@ -92,9 +92,9 @@
   --shadow-card: 0 2px 8px color-mix(in srgb, var(--color-text) 6%, transparent);
   --shadow-tooltip: 0 8px 24px color-mix(in srgb, var(--color-text) 18%, transparent);
   --color-flow-solar: var(--user-light-flow-solar, var(--default-light-flow-solar));
-  --color-solar-text: #b45309;
+  --color-solar-text: #8f6a00;
   /* Darker for the plan, whose highlighted rows are tinted */
-  --color-solar-text-tinted: #92400e;
+  --color-solar-text-tinted: #6e5200;
   /* Match the battery connection to the charging label; green identifies household load. */
   --color-flow-battery: var(--color-charge);
   --color-flow-grid: var(--user-light-flow-grid, var(--default-light-flow-grid));

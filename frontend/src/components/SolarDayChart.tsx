@@ -67,7 +67,7 @@ export default function SolarDayChart({ hours, measured, weather, timezone }: { 
     })
     const chart = new Chart(canvasRef.current, {
       type: 'line',
-      data: { datasets: [line('Forecast', 'forecast', colour('--color-current'), [6, 4]), ...(showGenerated ? [line('Generated', 'generated', colour('--color-solar-text'))] : [])] },
+      data: { datasets: [line('Forecast', 'forecast', colour('--color-current'), [6, 4]), ...(showGenerated ? [line('Generated', 'generated', colour('--color-flow-solar'))] : [])] },
       plugins: [{
         // The scale is copied to a canvas that stays in place while the graph scrolls
         id: 'solar-axis',
@@ -123,7 +123,7 @@ export default function SolarDayChart({ hours, measured, weather, timezone }: { 
     <div className="solar-day-chart">
       <div className="solar-day-chart-header">
         <div className="battery-chart-legend">
-          {[['Forecast', '--color-current'], ...(measured ? [['Generated', '--color-solar-text']] : [])].map(([name, colour]) => (
+          {[['Forecast', '--color-current'], ...(measured ? [['Generated', '--color-flow-solar']] : [])].map(([name, colour]) => (
             <span className={`battery-chart-legend-item is-line ${name === 'Forecast' ? 'is-dashed' : ''}`} key={name}>
               <span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': `var(${colour})` } as React.CSSProperties} aria-hidden="true" />{name}
             </span>
@@ -138,10 +138,14 @@ export default function SolarDayChart({ hours, measured, weather, timezone }: { 
           <table>
             <thead><tr><th scope="col">Time</th>{labels.map((label, index) => <th scope="col" aria-current={index === current ? 'time' : undefined} key={hours[index].start}>{label}</th>)}</tr></thead>
             <tbody>
-              {/* The graph's figures, for screen readers */}
-              {([['Forecast (kW)', 'forecast'], ...(measured ? [['Generated (kW)', 'generated']] : [])] as [string, 'forecast' | 'generated'][]).map(([label, key]) => (
-                <tr className="is-spoken" key={key}><th scope="row"><span className="visually-hidden">{label}</span></th>{hours.map((hour) => <td key={hour.start}><span className="visually-hidden">{solarNumber(hour[key], 2)}</span></td>)}</tr>
-              ))}
+              {measured && (
+                <tr>
+                  <th scope="row"><span aria-hidden="true">Gen. kW</span><span className="visually-hidden">Generated (kW)</span></th>
+                  {hours.map((hour) => <td key={hour.start}>{hour.generated !== null && solarNumber(hour.generated, 2)}</td>)}
+                </tr>
+              )}
+              {/* The graph's other line, for screen readers */}
+              <tr className="is-spoken"><th scope="row"><span className="visually-hidden">Forecast (kW)</span></th>{hours.map((hour) => <td key={hour.start}><span className="visually-hidden">{solarNumber(hour.forecast, 2)}</span></td>)}</tr>
               {items.some(Boolean) && rows.filter((row) => row.shown).map((row) => (
                 <tr key={row.label}><th scope="row">{row.label}</th>{items.map((item, index) => <td key={hours[index].start}>{item && row.cell(item)}</td>)}</tr>
               ))}
