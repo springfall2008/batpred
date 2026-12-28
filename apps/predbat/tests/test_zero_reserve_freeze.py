@@ -101,9 +101,7 @@ def _freeze_windows(my_predbat):
 def _plan_states(my_predbat):
     """The State shown on each plan table row, keyed by the row's start minute from midnight"""
     with contextlib.redirect_stdout(io.StringIO()):
-        raw_plan = my_predbat.publish_html_plan(
-            my_predbat.pv_forecast_minute_step, my_predbat.pv_forecast_minute10_step, my_predbat.load_minutes_step, my_predbat.load_minutes_step10, my_predbat.end_record, publish=False
-        )[1]
+        raw_plan = my_predbat.publish_html_plan(my_predbat.pv_forecast_minute_step, my_predbat.pv_forecast_minute10_step, my_predbat.load_minutes_step, my_predbat.load_minutes_step10, my_predbat.end_record, publish=False)[1]
     return {row["slot_minute"]: row["state"] for row in raw_plan["rows"]}
 
 
