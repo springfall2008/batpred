@@ -489,7 +489,7 @@ function RateCell({
 
   return (
     <td
-      className={['plan-number', 'plan-rate-cell', rateColour ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
+      className={['plan-number', 'plan-rate-cell', type === 'export' ? 'is-export' : '', rateColour ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
       style={cellColour(rateColour)}
     >
       <div ref={controlRef} className="plan-rate-control">

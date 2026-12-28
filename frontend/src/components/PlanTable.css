@@ -410,6 +410,10 @@
   color: var(--color-current);
 }
 
+.plan-rate-cell.is-export :is(.plan-rate-predicted, .plan-rate-source.is-adjusted) {
+  color: var(--color-export-text);
+}
+
 /*
  * Generic tooltip trigger.
  *
