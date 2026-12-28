@@ -116,6 +116,11 @@
   white-space: nowrap;
 }
 
+/* The longer health labels wrap instead of being cut off. */
+.metrics-grid-health .metrics-card > span {
+  white-space: normal;
+}
+
 .metrics-card strong {
   margin-top: 0.2rem;
   font-size: 0.9rem;
@@ -256,11 +261,6 @@
   .metrics-grid-compact,
   .metrics-conflict-summary {
     grid-template-columns: 1fr;
-  }
-
-  /* Two narrow columns, so the longer labels wrap instead of being cut off. */
-  .metrics-grid-health .metrics-card > span {
-    white-space: normal;
   }
 }
 

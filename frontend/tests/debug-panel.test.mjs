@@ -54,12 +54,11 @@ test('raw API data is not stringified while its sections are closed', () => {
 
 test('the Debug panel starts with only Restart, and keeps the files behind Debug files', () => {
   const html = renderToStaticMarkup(React.createElement(loaded.default, { planData: {}, statusData: {}, powerFlowData: null }))
-  const [shown, files] = html.split('<div id="debug-files" hidden="">')
+  const [shown, files] = html.split('<details class="debug-files">')
   assert.match(shown, /Restart Predbat/)
-  assert.match(shown, /aria-expanded="false" aria-controls="debug-files"/)
   assert.doesNotMatch(shown, /apps\.yaml|predbat\.log/)
-  assert.match(files, /apps\.yaml.*predbat\.log.*Raw API data/s)
-  assert.match(source, /setFilesOpen\(!filesOpen\)/)
+  assert.match(files, /^<summary class="button">.*Debug files<\/summary>.*apps\.yaml.*predbat\.log.*Raw API data/s)
+  assert.match(source, /onToggle=\{\(event\) => setFilesOpen\(event\.currentTarget\.open\)\}/)
 })
 
 test('the Debug panel Restart opens the shared restart dialog instead of window.confirm', () => {

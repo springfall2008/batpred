@@ -104,12 +104,12 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
           </button>
         </div>
 
-        <button type="button" className="button debug-files-toggle" aria-expanded={filesOpen} aria-controls="debug-files" onClick={() => setFilesOpen(!filesOpen)}>
-          <FontAwesomeIcon icon={filesOpen ? faChevronUp : faChevronDown} />
-          Debug files
-        </button>
+        <details className="debug-files" onToggle={(event) => setFilesOpen(event.currentTarget.open)}>
+          <summary className="button">
+            <FontAwesomeIcon icon={filesOpen ? faChevronUp : faChevronDown} />
+            Debug files
+          </summary>
 
-        <div id="debug-files" hidden={!filesOpen}>
           {/*
            * apps.yaml
            */}
@@ -256,7 +256,7 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
               </div>
             )}
           </details>
-        </div>
+        </details>
       </div>
 
       {restartOpen && <RestartDialog onClose={() => setRestartOpen(false)} />}

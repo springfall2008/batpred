@@ -53,9 +53,14 @@
   border-bottom: 1px solid var(--color-border);
 }
 
-.debug-files-toggle {
-  align-self: flex-end;
-  margin-top: 0.8rem;
+.debug-files > summary {
+  display: flex;
+  width: fit-content;
+  margin: 0.8rem 0 0 auto;
+}
+
+.debug-files > summary::-webkit-details-marker {
+  display: none;
 }
 
 .debug-action-icon {
