@@ -79,7 +79,7 @@ The rest of this page explains how to work out each value, and applies to both.
 ### Change the settings in the web interface
 
 The **Predheat** page lists every setting with a short description and its default. The search button beside a sensor finds it by name.
-Change as many settings as you like, then press **Save**. They are all written to `apps.yaml` together and Predbat restarts once.
+Change as many settings as required, then press **Save**. They are all written to `apps.yaml` together and Predbat restarts once.
 If any value is not valid, nothing is saved and the page marks what to correct.
 
 - Leave a setting empty to remove it from `apps.yaml` and use its default.

@@ -233,7 +233,7 @@ export default function PredheatPage() {
           {shown.map(({ label, value, detail }, index) => <div key={index}><dt>{label}</dt><dd><strong>{value}</strong>{detail && <small>{detail}</small>}</dd></div>)}
         </dl>
       )}
-      {data && <p className="apps-guide">Change as many settings as you like, then save them together. They are written to the <code>predheat</code> section of apps.yaml and Predbat restarts once. Leave a setting empty to use its default. Most number settings can also take a Home Assistant entity.</p>}
+      {data && <p className="apps-guide">Change as many settings as required, then save them together. They are written to the <code>predheat</code> section of apps.yaml and Predbat restarts once. Leave a setting empty to use its default. Most number settings can also take a Home Assistant entity.</p>}
 
       {!data ? !error && <div className="config-empty">Loading settings…</div> : (
         <div className="config-groups" key="settings">
