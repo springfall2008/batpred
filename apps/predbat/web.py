@@ -3638,7 +3638,10 @@ chart.render();
                 if internal_temperature is None and internal_temperature_entity:
                     internal_temperature = _optional_float(self.get_state_wrapper(entity_id=internal_temperature_entity, default=None))
 
-                ashp = {"power": ashp_power, "status": ashp_status, "energy_today": ashp_energy, "internal_temperature": internal_temperature}
+                hot_water_entity = (predheat_config.get("hot_water_temperature") if predheat_is_pump else None) or self.get_arg("hot_water_temperature", default=None, indirect=False)
+                hot_water_temperature = _optional_float(self.get_state_wrapper(entity_id=hot_water_entity, default=None, required_unit="°C")) if is_entity_id(hot_water_entity) else None
+
+                ashp = {"power": ashp_power, "status": ashp_status, "energy_today": ashp_energy, "internal_temperature": internal_temperature, "hot_water_temperature": hot_water_temperature}
 
             # Match the existing diagram's direction thresholds/sign conventions.
             grid_importing = grid_power <= -10

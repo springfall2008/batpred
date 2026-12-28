@@ -3292,6 +3292,12 @@ APPS_SCHEMA = {
         "transient_ok": True,
         "description": "Home Assistant indoor-temperature entity shown on the Overview heat-pump card when PredHeat is not configured.",
     },
+    "hot_water_temperature": {
+        "type": "sensor",
+        "sensor_type": "float",
+        "transient_ok": True,
+        "description": "Home Assistant hot water cylinder temperature entity shown on the Overview heat-pump card when PredHeat is not configured.",
+    },
     "heat_energy": {
         "type": "sensor",
         "sensor_type": "float",
@@ -3680,6 +3686,12 @@ PREDHEAT_SETTINGS = {
         "unit": "°C",
         "label": "Radiator water temperature",
         "description": "Sensor on the heating water close to the radiators, not at the boiler or heat pump. Without one, Predheat estimates it.",
+    },
+    "hot_water_temperature": {
+        "section": "sensors",
+        "type": "entity",
+        "label": "Hot water temperature",
+        "description": "Sensor on your hot water cylinder. It is only shown here and on the Overview heat-pump card, and doesn't change the forecast.",
     },
     "mode": {
         "section": "system",

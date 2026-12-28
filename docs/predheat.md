@@ -96,6 +96,7 @@ While Predheat is on, the top of the **Predheat** page shows what it knows. A ca
 - **Energy today** and **Cost today** - so far, and expected by midnight.
 - **Indoors** - the temperature now, and expected in 8 hours.
 - **Heating water** - the water temperature near the radiators, estimated when **volume_temp** is not set.
+- **Hot water** - the temperature of your hot water cylinder. It needs **hot_water_temperature**.
 
 ### Work out settings from your data
 
@@ -189,6 +190,8 @@ Set **heat_delivered** to a cumulative kWh sensor of the heat your heat pump put
 Set **flow_temp** To the target flow temperature of your system, either via a sensor or as a fixed value. E.g. gas boilers are often set to say 60 or 70 degrees while heat pumps are much lower e.g. 30 or 40.
 
 Set **flow_difference_target** to the difference between the target flow temperature and Predheat's modelled heating-water temperature (`volume_temp`) at which the model reaches full heating power. This is **not** the measured flow-minus-return temperature difference. A boiler might use approximately 40°C, while a heat pump generally needs a smaller value.
+
+Set **hot_water_temperature** to a sensor on your hot water cylinder to see it on the **Predheat** page and the Overview **Heat pump** card. It is only shown, as Predheat doesn't model hot water.
 
 Set **volume_temp** If you have a sensor on your radiators which can confirm the water temperature, this must not be near the heat pump/boiler but instead as close to the
 interior temperature sensor as possible. If you do not have a sensor then instead PredHeat will calculate the next temperature and store it in **next_volume_temp** for use

@@ -629,6 +629,9 @@ pred_bat:
   # Optional indoor temperature in °C.
   internal_temperature: sensor.living_room_temperature
 
+  # Optional hot water cylinder temperature.
+  hot_water_temperature: sensor.hot_water_cylinder_temperature
+
   # Optional daily heat-pump electricity use in kWh.
   heat_energy: sensor.heat_pump_energy_today
 ```
@@ -651,7 +654,7 @@ ashp_status should point to an entity that returns `off` / `hot_water` / `heatin
 
 ```
 
-When PredHeat is configured in `pump` mode, Overview enables the heat-pump card automatically. It reuses PredHeat's daily heating energy and indoor temperature from `predheat.internal_temperature`; no duplicate Overview setting is needed. PredHeat also publishes the calculated indoor temperature as `sensor.predheat_internal_temp` by default. Without PredHeat, set the top-level `internal_temperature` shown above and `ashp_enable: true` to show the heat-pump card.
+When PredHeat is configured in `pump` mode, Overview enables the heat-pump card automatically. It reuses PredHeat's daily heating energy and indoor temperature from `predheat.internal_temperature`, and shows `predheat.hot_water_temperature` if you set it; no duplicate Overview setting is needed. PredHeat also publishes the calculated indoor temperature as `sensor.predheat_internal_temp` by default. Without PredHeat, set the top-level `internal_temperature` shown above and `ashp_enable: true` to show the heat-pump card.
 
 Overview uses `predheat.weather` when PredHeat is configured. Otherwise it uses the top-level `weather` setting shown above. For compatibility with earlier test releases it will still try `weather.forecast_home` when neither is set. If the selected entity does not exist, Overview hides the weather reading and weather effects.
 

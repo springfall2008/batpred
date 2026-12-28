@@ -250,6 +250,13 @@ class WebPredheat:
         water = read("volume_temp")
         if water is not None:
             cards.append({"label": "Heating water", "value": f"{dp1(water)}{predheat.display_unit}", "detail": "" if self.current().get("volume_temp") else "Estimated"})
+        cylinder = self.current().get("hot_water_temperature")
+        try:
+            cylinder = float(self.interface.get_state_wrapper(cylinder, required_unit=predheat.display_unit)) if is_entity_id(cylinder) else None
+        except (TypeError, ValueError):
+            cylinder = None
+        if cylinder is not None and math.isfinite(cylinder):
+            cards.append({"label": "Hot water", "value": f"{dp1(cylinder)}{predheat.display_unit}", "detail": "In the cylinder"})
         return cards
 
     def season_cop(self):

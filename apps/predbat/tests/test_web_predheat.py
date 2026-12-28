@@ -84,6 +84,8 @@ def check_settings_match_model():
     read = set(re.findall(r'(?:get_arg|get_temperature_arg|get_optional_number|get_optional_temperature|minute_data_entity)\((?:now_utc, )?"(\w+)"', source))
     # Read elsewhere: the first three are not predheat settings, prefix renames the entities, and heat_cop is the old heating_cop
     read -= {"timezone", "predheat_enable", "next_volume_temp", "prefix", "heat_cop"}
+    # Only shown, so the forecast doesn't read it
+    read.add("hot_water_temperature")
     assert read == set(PREDHEAT_SETTINGS), read ^ set(PREDHEAT_SETTINGS)
     assert {item["section"] for item in PREDHEAT_SETTINGS.values()} == set(PREDHEAT_SECTIONS)
 
@@ -265,14 +267,15 @@ def check_summary():
         "predheat.internal_temp": ("20.31", {}),
         "predheat.internal_temp_h8": ("19.9", {}),
         "predheat.volume_temp": ("34.2", {}),
+        "sensor.cylinder": ("48.52", {}),
     }
-    config = {"heat_delivered": "sensor.heat", "heating_energy": ["sensor.used"]}
+    config = {"heat_delivered": "sensor.heat", "heating_energy": ["sensor.used"], "hot_water_temperature": "sensor.cylinder"}
     page = make_page({"predheat": config}, [])
     enabled, calls, replies = [True], [], []
     get_arg = page.interface.base.get_arg
     page.interface.base.get_arg = lambda name, default=None, domain=None: enabled[0] if name == "predheat_enable" else get_arg(name, default, domain)
     page.interface.base.predheat = SimpleNamespace(prefix="predheat", mode="pump", display_unit="°C", midnight_utc=datetime(2026, 1, 5, tzinfo=timezone.utc))
-    page.interface.get_state_wrapper = lambda entity, attribute=None: states.get(entity, (None, {}))[1].get(attribute) if attribute else states.get(entity, (None, {}))[0]
+    page.interface.get_state_wrapper = lambda entity, attribute=None, required_unit=None: states.get(entity, (None, {}))[1].get(attribute) if attribute else states.get(entity, (None, {}))[0]
     page.interface.currency_symbols = ["£", "p"]
 
     def call_service(service, **kwargs):
@@ -298,7 +301,10 @@ def check_summary():
         "Cost today": ("£1.52", "£2.83 expected by midnight"),
         "Indoors": ("20.3°C", "19.9°C expected in 8 hours"),
         "Heating water": ("34.2°C", "Estimated"),
+        "Hot water": ("48.5°C", "In the cylinder"),
     }
+    states["sensor.cylinder"] = ("unavailable", {})
+    assert "Hot water" not in cards()
     assert calls[0][0] == "recorder/get_statistics" and calls[0][1]["statistic_ids"] == ["sensor.heat", "sensor.used"] and calls[0][1]["return_response"]
 
     # Several sensors are averaged, and each is in its own unit as the forecast reads it

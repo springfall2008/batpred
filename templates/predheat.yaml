@@ -56,6 +56,9 @@ predbat:
     # Heat pumps only: cumulative heat delivered in kWh, to work out the COP instead of using heating_cop
     # heat_delivered: sensor.heat_pump_heat_delivered
 
+    # Hot water cylinder temperature, only shown on the Predheat page and the Overview
+    # hot_water_temperature: sensor.hot_water_cylinder_temperature
+
     # Heating is turned on history
     heating_active: binary_sensor.boiler_heatingactive
 
