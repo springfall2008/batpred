@@ -111,7 +111,7 @@ Tick the values you want and press **Use selected** to fill them in. Nothing is 
 
 - It reads up to 10 days of history, which is what Home Assistant keeps by default, and needs at least 3. If a setting can't be worked out, the page says why.
 - The heat loss includes the help you get from the sun, people and appliances, so it is lower than a survey would give. That is what the forecast needs. Work it out again as the seasons change.
-- The energy sensors should leave out hot water. If they can't, choose a **heating_active** sensor that is on only for central heating, and energy used at other times is ignored.
+- The energy sensors should leave out hot water. If they can't, choose a **heating_active** sensor that is on only for central heating, and energy used at other times is ignored. This needs energy sensors that update every few minutes: one that updates hourly can count heating and hot water in the same reading, which makes the heat loss too high.
 
 ### Edit apps.yaml
 

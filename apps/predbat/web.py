@@ -87,6 +87,8 @@ from utils import (
     predbat_log_file_prev,
     is_secret_key,
     PackedRates,
+    convert_temperature,
+    temperature_scale,
     write_apps_yaml,
 )
 from utils import is_data_numerical, ROOT_YAML_KEY, SECRET_MASK, YAML_DUMP_WIDTH, parse_yaml_path, resolve_nested_yaml_value, update_nested_yaml_value  # noqa: F401 - re-exported: moved to utils.py, agent_tools.py/chat_tools.py must not import from web.py
@@ -3639,7 +3641,7 @@ chart.render();
                     internal_temperature = _optional_float(self.get_state_wrapper(entity_id=internal_temperature_entity, default=None))
 
                 hot_water_entity = (predheat_config.get("hot_water_temperature") if predheat_is_pump else None) or self.get_arg("hot_water_temperature", default=None, indirect=False)
-                hot_water_temperature = _optional_float(self.get_state_wrapper(entity_id=hot_water_entity, default=None, required_unit="°C")) if is_entity_id(hot_water_entity) else None
+                hot_water_temperature = self.read_temperature(hot_water_entity, "°C")
 
                 ashp = {"power": ashp_power, "status": ashp_status, "energy_today": ashp_energy, "internal_temperature": internal_temperature, "hot_water_temperature": hot_water_temperature}
 
@@ -3726,6 +3728,19 @@ chart.render();
         if not isinstance(predheat_config, dict):
             predheat_config = {}
         return predheat_config.get("weather") or self.get_arg("weather", default=None, indirect=False) or "weather.forecast_home"
+
+    def read_temperature(self, entity_id, required_unit):
+        """
+        Return an entity's temperature in the required unit, or None without one. An entity with no temperature unit, such as an
+        attribute of a water heater, is in Home Assistant's unit, which the weather entity reports.
+        """
+        value = _optional_float(self.get_state_wrapper(entity_id=entity_id, default=None)) if is_entity_id(entity_id) else None
+        if value is None:
+            return None
+        unit = self.get_state_wrapper(entity_id=entity_id.split("$")[0], attribute="unit_of_measurement", default=None)
+        if not temperature_scale(unit):
+            unit = self.get_state_wrapper(entity_id=self.overview_weather_entity(), attribute="temperature_unit", default=None)
+        return convert_temperature(value, unit, required_unit) if temperature_scale(unit) else value
 
     def fetch_weather_forecast(self, entity_id):
         """

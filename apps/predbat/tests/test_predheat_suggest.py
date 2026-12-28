@@ -41,13 +41,15 @@ def make_history(now, mild=False, short=False):
     return records
 
 
-def make_cycling_history(now, minutes_on, minutes_off, meter_step=0.01, poll=1):
-    """History by the minute of the same house at a steady 5°C outside, with heating that cycles and a meter that reads in steps or is polled."""
+def make_cycling_history(now, minutes_on, minutes_off, meter_step=0.01, poll=1, hot_water=0.0):
+    """History by the minute of the same house at a steady 5°C outside, with heating that cycles, a meter that reads in steps or is polled, and kWh of hot water in an hour a day."""
     records = {name: [] for name in ("inside", "outside", "heat", "active")}
     heat = 0.0
     cycle, total = minutes_on + minutes_off, DAYS * 24 * 60
+    share = sum(minute % cycle < minutes_on and not (hot_water and 200 <= minute < 260) for minute in range(24 * 60)) / (24 * 60)
     for minute in range(total + 1):
-        running = minute % cycle < minutes_on
+        heating_water = hot_water and 200 <= minute % (24 * 60) < 260
+        running = minute % cycle < minutes_on and not heating_water
         stamp = (now - timedelta(minutes=total - minute)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
         values = {"heat": round(heat // meter_step * meter_step, 3) if minute % poll == 0 else None, "active": "on" if running else "off"}
         if minute % 60 == 0:
@@ -56,7 +58,9 @@ def make_cycling_history(now, minutes_on, minutes_off, meter_step=0.01, poll=1):
             if value is not None and (not records[name] or records[name][-1]["state"] != str(value) or name in ("inside", "outside")):
                 records[name].append({"state": str(value), "last_updated": stamp, "attributes": {"unit_of_measurement": "kWh" if name == "heat" else "°C"}})
         if running:
-            heat += LOSS * 15 / 1000 / 60 * cycle / minutes_on
+            heat += LOSS * 15 / 1000 / 60 / share
+        if heating_water:
+            heat += hot_water / 60
     return records
 
 
@@ -115,8 +119,11 @@ def test_predheat_suggest(my_predbat):
         assert all(abs(float(before) - float(after) - 4) < 0.3 for (_, before), (_, after) in zip(plain, moved)), (plain, moved)
 
         # Heating that cycles, through meters that report late or in large steps
-        for cycle in ((20, 40, 0.01, 1), (20, 40, 1, 1), (10, 20, 1, 1), (20, 40, 0.01, 15), (30, 30, 0.01, 60)):
-            assert near(suggest(make_cycling_history(now, *cycle), heat_delivered="sensor.heat", heating_active="binary_sensor.active")["heat_loss_watts"], LOSS, 0.07), cycle
+        for cycle in ((20, 40, 0.01, 1), (20, 40, 1, 1), (10, 20, 1, 1), (20, 40, 0.01, 15), (30, 30, 0.01, 60), (5, 55, 0.01, 1), (5, 55, 1, 1), (5, 55, 0.01, 5)):
+            assert near(suggest(make_cycling_history(now, *cycle), heat_delivered="sensor.heat", heating_active="binary_sensor.active")["heat_loss_watts"], LOSS, 0.02), cycle
+            # An hour of hot water a day is left out, unless the meter is read too rarely to tell them apart
+            if cycle[3] < 15:
+                assert near(suggest(make_cycling_history(now, *cycle, hot_water=6.0), heat_delivered="sensor.heat", heating_active="binary_sensor.active")["heat_loss_watts"], LOSS, 0.03), cycle
 
         # Only the days that Heating active covers count
         newer = make_history(now)

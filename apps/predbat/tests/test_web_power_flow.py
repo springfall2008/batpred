@@ -430,6 +430,7 @@ def run_overview_api_tests(my_predbat, web_interface):
         "sensor.internal_temperature",
         "sensor.cylinder",
         "sensor.cylinder_f",
+        "water_heater.tank",
     ]
     original_entities = {name: my_predbat.ha_interface.dummy_items.get(name) for name in added_entities}
 
@@ -710,6 +711,17 @@ def run_overview_api_tests(my_predbat, web_interface):
             failed += 1
         if predheat_data.get("ashp") != {"power": 1250.0, "status": None, "energy_today": 3.25, "internal_temperature": 19.7, "hot_water_temperature": 50.0}:
             print("  ERROR: pump-mode PredHeat should enable ASHP and provide its calculated daily energy and indoor temperature")
+            failed += 1
+
+        # With no unit of its own, such as a water heater's, it is in Home Assistant's unit, which the weather entity reports
+        my_predbat.ha_interface.dummy_items["water_heater.tank"] = {"state": "eco", "current_temperature": 122}
+        for system_unit, wanted in (("°F", 50.0), ("°C", 122.0)):
+            my_predbat.ha_interface.dummy_items["weather.predheat_test"]["temperature_unit"] = system_unit
+            if web_interface.read_temperature("water_heater.tank$current_temperature", "°C") != wanted:
+                print(f"  ERROR: a temperature with no unit should be read as {system_unit}")
+                failed += 1
+        if web_interface.read_temperature("water_heater.gone", "°C") is not None or web_interface.read_temperature(45, "°C") is not None:
+            print("  ERROR: a missing or fixed temperature should not be shown")
             failed += 1
 
         my_predbat.args["ashp_enable"] = False

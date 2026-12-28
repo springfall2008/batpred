@@ -14,8 +14,7 @@ MIN_DAYS = 3
 MIN_HEAT = 10  # kWh
 MIN_ROOM_DIFFERENCE = 5  # °C between indoors and outdoors, below which sun and people matter more than the heating
 HEAT_LOSS_RANGE = (10, 3000)  # W per °C, from a very small insulated flat to a very large old house
-MIN_ACTIVE_SHARE = 0.1  # Of the time between two meter readings, so that the last minute of an hour of hot water isn't enough
-SMALL_RISE = 0.1  # kWh
+MAX_HEAT_PER_MINUTE = 0.5  # kWh, or 30 kW, the most a home's heating gives. More than that while it was on is hot water
 MIN_CURVE_HOURS = 24
 MIN_CURVE_MINUTES = 15  # Heating in an hour for its flow temperature to count
 MIN_CURVE_RANGE = 5  # °C of outdoor temperature
@@ -102,7 +101,7 @@ class PredheatSuggester:
         if smoothing:
             return {minute: values.get(minute, 0) - values.get(minute + PREDICT_STEP, values.get(minute, 0)) for minute in range(0, minutes, PREDICT_STEP)}, days
 
-        # A meter reports energy after it is used, perhaps once the heating has stopped, so each rise counts if the heating was on for some of the time since the last one
+        # A meter reports energy after it is used, perhaps once the heating has stopped, so each rise counts if the heating was on for long enough since the last one to have made it
         days = min(days, self.active_days)
         steps = dict.fromkeys(range(0, days * DAY, PREDICT_STEP), 0)
         previous = minutes
@@ -111,8 +110,7 @@ class PredheatSuggester:
             if rise > 0:
                 step = minute - minute % PREDICT_STEP
                 on = sum(self.active.get(since, False) for since in range(minute, previous + 1))
-                # A small rise is the heat of its last few minutes, so any heating will do
-                if step in steps and on > (0 if rise <= SMALL_RISE else (previous - minute) * MIN_ACTIVE_SHARE):
+                if step in steps and rise <= on * MAX_HEAT_PER_MINUTE:
                     steps[step] += rise
                 previous = minute
         return steps, days
@@ -132,9 +130,9 @@ class PredheatSuggester:
             typed_flow = self.number("flow_temp", 40.0)
             water = self.water[0] or self.flow[0]
             return {minute: energy * cop * self.predheat.gas_efficiency.get(min(max(int(self.finite(water, minute, typed_flow) + 0.5), 0), 100), 0.8) for minute, energy in used.items()}, used_days
-        if not self.predheat.first_entity("heating_cop") and not self.predheat.first_entity("heat_cop") and not (self.number("heating_cop", 0) or self.number("heat_cop", 0)):
-            raise CannotSuggest("Set Efficiency (COP), or choose a Heat delivered sensor with 3 days of history.")
         cop = self.predheat.get_optional_number("heating_cop", above=0) or self.predheat.get_optional_number("heat_cop", above=0)
+        if not cop and not self.predheat.first_entity("heating_cop") and not self.predheat.first_entity("heat_cop"):
+            raise CannotSuggest("Set Efficiency (COP), or choose a Heat delivered sensor with 3 days of history.")
         if not cop:
             raise CannotSuggest("The Efficiency (COP) sensor has no value at the moment. Enter a number, or try again while the heat pump is running.")
         return {minute: energy * cop * self.predheat.get_cop_factor(self.outside[0].get(minute, math.nan)) for minute, energy in used.items()}, used_days

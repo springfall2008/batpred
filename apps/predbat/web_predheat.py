@@ -3,6 +3,7 @@
 import asyncio
 import math
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from io import StringIO
 
@@ -16,6 +17,7 @@ ENTITY_PATTERN = re.compile(r"[a-z_][a-z0-9_]*\.[A-Za-z0-9_]+(\$\w+)?")
 NUMBER_PATTERN = re.compile(r"-?(\d+\.?\d*|\.\d+)")
 MAX_TABLE_POINTS = 200
 MIN_SEASON_DAYS = 30
+SEASON_CACHE_SECONDS = 3600
 
 
 def _number(text, item, whole=False):
@@ -158,6 +160,8 @@ class WebPredheat:
     def __init__(self, interface):
         """Keep the web interface, which holds the live settings and Home Assistant access."""
         self.interface = interface
+        self.season = (None, None, None)
+        self.season_expires = 0
 
     def current(self):
         """Return the live predheat section, or an empty one before it is set up."""
@@ -235,7 +239,11 @@ class WebPredheat:
             else:
                 days = read("heating_cop", "days")
                 cards.append({"label": "COP", "value": f"{cop:.1f}", "detail": f"Over {days} days" + (f", {today:.1f} today" if today else "")})
-            season, days, problem = self.season_cop()
+            # A year of statistics that change once a day, so it isn't read each time the page refreshes. One that couldn't be read is tried again
+            if time.monotonic() >= self.season_expires:
+                self.season = self.season_cop()
+                self.season_expires = time.monotonic() + SEASON_CACHE_SECONDS if self.season[1] is not None else 0
+            season, days, problem = self.season
             if season:
                 cards.append({"label": "Seasonal COP (SCOP)", "value": f"{season:.1f}", "detail": f"Over {days} days"})
             elif days is not None:
@@ -250,12 +258,8 @@ class WebPredheat:
         water = read("volume_temp")
         if water is not None:
             cards.append({"label": "Heating water", "value": f"{dp1(water)}{predheat.display_unit}", "detail": "" if self.current().get("volume_temp") else "Estimated"})
-        cylinder = self.current().get("hot_water_temperature")
-        try:
-            cylinder = float(self.interface.get_state_wrapper(cylinder, required_unit=predheat.display_unit)) if is_entity_id(cylinder) else None
-        except (TypeError, ValueError):
-            cylinder = None
-        if cylinder is not None and math.isfinite(cylinder):
+        cylinder = self.interface.read_temperature(self.current().get("hot_water_temperature"), predheat.display_unit)
+        if cylinder is not None:
             cards.append({"label": "Hot water", "value": f"{dp1(cylinder)}{predheat.display_unit}", "detail": "In the cylinder"})
         return cards
 

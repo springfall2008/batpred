@@ -276,6 +276,7 @@ def check_summary():
     page.interface.base.get_arg = lambda name, default=None, domain=None: enabled[0] if name == "predheat_enable" else get_arg(name, default, domain)
     page.interface.base.predheat = SimpleNamespace(prefix="predheat", mode="pump", display_unit="°C", midnight_utc=datetime(2026, 1, 5, tzinfo=timezone.utc))
     page.interface.get_state_wrapper = lambda entity, attribute=None, required_unit=None: states.get(entity, (None, {}))[1].get(attribute) if attribute else states.get(entity, (None, {}))[0]
+    page.interface.read_temperature = lambda entity, unit: float(states[entity][0]) if states.get(entity, ("unavailable",))[0] != "unavailable" else None
     page.interface.currency_symbols = ["£", "p"]
 
     def call_service(service, **kwargs):
@@ -285,8 +286,9 @@ def check_summary():
 
     page.interface.call_service_wrapper = call_service
 
-    def cards():
-        """Return each card as its value and detail."""
+    def cards(keep_season=False):
+        """Return each card as its value and detail, looking the SCOP up again unless told to keep it."""
+        page.season_expires = page.season_expires if keep_season else 0
         return {card["label"]: (card["value"], card["detail"]) for card in json.loads(asyncio.run(page.summary(None)).text)["cards"]}
 
     def statistics(days, heat=9.0):
@@ -306,6 +308,14 @@ def check_summary():
     states["sensor.cylinder"] = ("unavailable", {})
     assert "Hot water" not in cards()
     assert calls[0][0] == "recorder/get_statistics" and calls[0][1]["statistic_ids"] == ["sensor.heat", "sensor.used"] and calls[0][1]["return_response"]
+
+    # The page refreshes often, but a year of statistics is only read once an hour, or again after it failed
+    looked_up = len(calls)
+    assert cards(keep_season=True)["Seasonal COP (SCOP)"] == ("3.0", "Over 40 days") and len(calls) == looked_up
+    replies.append(None)
+    cards()
+    cards(keep_season=True)
+    assert len(calls) == looked_up + 2
 
     # Several sensors are averaged, and each is in its own unit as the forecast reads it
     config["heating_energy"] = ["sensor.used", "sensor.used2"]
