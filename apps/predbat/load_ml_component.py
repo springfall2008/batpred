@@ -24,7 +24,7 @@ import os
 from datetime import datetime, timezone, timedelta
 from component_base import ComponentBase
 from utils import get_now_from_cumulative, dp2, dp4, minute_data, load_exclude_entity_ids, load_exclude_split
-from load_predictor import LoadPredictor, MODEL_VERSION
+from load_predictor import LoadPredictor, MODEL_VERSION, PREDICT_HORIZON, CHUNK_MINUTES
 from const import TIME_FORMAT, PREDICT_STEP
 import json
 import traceback
@@ -32,6 +32,7 @@ import numpy as np
 
 # Training intervals
 PREDICTION_INTERVAL_SECONDS = 30 * 60  # 30 minutes between predictions
+FORECAST_DAYS = PREDICT_HORIZON * CHUNK_MINUTES // (24 * 60) + 1  # Days to read forecasts over: the prediction horizon plus a day of margin
 
 # Database schema version - increment when the saved format changes to force a clean rebuild
 DATABASE_VERSION = 1
@@ -392,6 +393,7 @@ class LoadMLComponent(ComponentBase):
             # Use the same reference time for both histories and gap warnings, even if the main loop advances the clock during a read.
             load_time = self.now_utc
             load_minutes, load_minutes_age = self.base.minute_data_load(load_time, "load_today", days_to_fetch, required_unit="kWh", load_scaling=1.0, interpolate=True, pad=False)
+            history_days_wanted = days_to_fetch
             if not load_minutes:
                 self.log("Warn: ML Component: Failed to convert load history to minute data")
                 return None, 0, 0, None, None, None, None
@@ -497,7 +499,9 @@ class LoadMLComponent(ComponentBase):
 
             # PV Data
             if self.ml_pv_sensor:
-                pv_data_hist, pv_minutes_age = self.base.minute_data_load(self.now_utc, "pv_today", days_to_fetch, required_unit="kWh", load_scaling=1.0, interpolate=True, pad=False)
+                # Ask for the same days as the load. A history age is in whole days and can read a day short, so asking for
+                # the load's age here would lose a second day, leaving none of the two fetched after a restart
+                pv_data_hist, pv_minutes_age = self.base.minute_data_load(self.now_utc, "pv_today", history_days_wanted, required_unit="kWh", load_scaling=1.0, interpolate=True, pad=False)
                 days_to_fetch = min(days_to_fetch, pv_minutes_age)
             else:
                 pv_data_hist = {}
@@ -534,6 +538,10 @@ class LoadMLComponent(ComponentBase):
                     step_energy = sum(pv_forecast_minute.get(step_minute, 0.0) for step_minute in range(minute - PREDICT_STEP, minute))
                     pv_data[-(minute - self.minutes_now)] = dp4(step_energy)
 
+            # minute_data covers as many days ahead as back, so the temperature and rate forecasts are read over the prediction
+            # horizon at least, however little history was fetched
+            forecast_days = max(days_to_fetch, FORECAST_DAYS)
+
             # Temperature predictions
             temp_entity = "sensor." + self.prefix + "_temperature"
             temperature_info = self.get_state_wrapper(temp_entity, attribute="results")
@@ -547,7 +555,7 @@ class LoadMLComponent(ComponentBase):
                 # We also get the last N days in the past to help the model learn the daily pattern
                 temperature_data, _ = minute_data(
                     data_array,
-                    days_to_fetch,
+                    forecast_days,
                     self.now_utc,
                     "state",
                     "last_updated",
@@ -572,7 +580,7 @@ class LoadMLComponent(ComponentBase):
                     data_array.append({"state": value, "last_updated": key})
                 import_rates_data, _ = minute_data(
                     data_array,
-                    days_to_fetch,
+                    forecast_days,
                     self.now_utc,
                     "state",
                     "last_updated",
@@ -591,7 +599,7 @@ class LoadMLComponent(ComponentBase):
                     data_array.append({"state": value, "last_updated": key})
                 export_rates_data, _ = minute_data(
                     data_array,
-                    days_to_fetch,
+                    forecast_days,
                     self.now_utc,
                     "state",
                     "last_updated",
