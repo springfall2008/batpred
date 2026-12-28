@@ -1756,7 +1756,6 @@ export default function PlanTable({
               <th>
                 <ColumnHeading
                   label="Time"
-                  mobileLabel="Time"
                   icon={faClock}
                   help="The start time of this Predbat planning slot."
                 />
