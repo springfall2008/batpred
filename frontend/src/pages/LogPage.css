@@ -5,7 +5,7 @@
   min-height: 0;
   margin-block: 0;
   padding: 1.5rem clamp(0.75rem, 2vw, 2rem);
-  overflow: hidden;
+  overflow: hidden auto;
 }
 
 .log-page {
@@ -82,7 +82,8 @@
 
 .log-viewer {
   flex: 1;
-  min-height: 0;
+  /* On a very small screen the page scrolls instead of squeezing the log out */
+  min-height: 8rem;
   overflow: auto;
   /* iOS automatic text sizing enlarges some messages and leaves others alone */
   -webkit-text-size-adjust: 100%;
@@ -149,6 +150,13 @@
   color: var(--color-console-muted);
 }
 
+@media (pointer: coarse) {
+  .log-page-toolbar > input,
+  .log-page-toolbar label {
+    min-height: 44px;
+  }
+}
+
 @media (max-width: 700px) {
   .app-content > main:has(> .log-page) {
     padding: 1rem 0.75rem;
@@ -168,6 +176,9 @@
   .log-filter {
     width: 100%;
     overflow-x: auto;
+    /* Room for the focus outline, which a scrolling row clips */
+    margin: -4px;
+    padding: 4px;
   }
 }
 
@@ -203,6 +214,8 @@
     flex-wrap: nowrap;
     min-width: 0;
     overflow-x: auto;
+    margin: -4px;
+    padding: 4px;
   }
 
   .log-page-actions .button {
@@ -223,5 +236,7 @@
     flex: 0 1 auto;
     width: auto;
     overflow-x: auto;
+    margin: -4px;
+    padding: 4px;
   }
 }
