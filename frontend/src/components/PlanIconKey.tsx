@@ -57,7 +57,7 @@ const groups = [
       [<span key="rate-override" className="plan-key-rate-adjusted">=</span>, 'Rate override', 'Replaced by a rate override from the configuration.'],
       [<span key="rate-increment" className="plan-key-rate-adjusted">±</span>, 'Rate increment', 'The tariff rate plus an increment from a rate override in the configuration.'],
       [<span key="rate-dispatch" className="plan-key-rate-adjusted">D</span>, 'Dispatch rate', 'Cheaper because of a smart-charge dispatch, such as Intelligent Octopus. A planned one can still move or be withdrawn.'],
-      [<SnailIcon key="slow" />, 'Slow', 'Charging or exporting at less than full power.'],
+      [<SnailIcon key="slow" />, 'Slow', 'Exporting at less than full power.'],
       [<span key="manual" className="plan-key-manual-dot" />, 'Manual override', 'A manually set action, rate or target.'],
       [icon(faCircleInfo), 'Help', 'Hover or focus for an explanation of the column.']
     ]

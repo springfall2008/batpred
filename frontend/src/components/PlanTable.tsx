@@ -1305,7 +1305,7 @@ export default function PlanTable({
 
   const showCarbon = plan.carbon_enable === true
 
-  // A History view has no power figures
+  // A recorded History view has no power figures; the simulated one without Predbat does
   const showPower = rows.some((row) => row.battery_power !== undefined)
 
   // Billing columns appear on a History view only once the supplier's half-hourly bill is attached

@@ -62,7 +62,7 @@ function VisibleColumns() {
       <div>
         {PLAN_COLUMNS.map(({ key, label }) => <label key={key}><input type="checkbox" checked={choices[key]} onChange={(event) => show(key, event.target.checked)} />{label}</label>)}
       </div>
-      <small id={helpId}>Time, Action, Import, Load, Target, SOC and Total always show. Car, iBoost and CO₂ only appear when Predbat is set up for them. Battery kW and Grid kW are the average power in each slot, and aren't available in History.</small>
+      <small id={helpId}>Time, Action, Import, Load, Target, SOC and Total always show. Car, iBoost and CO₂ only appear when Predbat is set up for them. Battery kW and Grid kW are the average power in each slot, and only show for planned or simulated slots, not recorded ones.</small>
     </fieldset>
   )
 }
