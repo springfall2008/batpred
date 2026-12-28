@@ -339,6 +339,11 @@
 }
 
 @media (max-width: 700px), (max-width: 950px) and (max-height: 500px) and (orientation: landscape) {
+  /* Narrow sides, as every bit of width makes the Fit to width text bigger */
+  .app-content > main:has(> .plan-page) {
+    padding-inline: 0.375rem;
+  }
+
   .plan-view-tabs {
     align-self: center;
   }
@@ -374,7 +379,7 @@
     font-size: 0.75rem;
   }
 
-  .plan-table th {
+  .plan-table thead th {
     width: auto;
     padding: 0.35rem 0.09rem;
     font-size: 0.75rem;
@@ -386,7 +391,7 @@
 
   .plan-table td {
     width: auto;
-    padding: 0.35rem 0.09rem;
+    padding: 0.35rem 0.16rem;
     text-align: center;
   }
 
@@ -398,7 +403,6 @@
   .plan-table td.plan-rate-cell,
   .plan-table td.plan-load,
   .plan-table td.plan-target,
-  .plan-table td.plan-soc,
   .plan-table td.plan-time,
   .plan-table td:nth-child(2) {
     padding-inline: 0.05rem;
@@ -420,6 +424,11 @@
 
   .plan-table .plan-target-button {
     min-width: 0;
+  }
+
+  /* The whole cell is the button here, so a taller one only spreads the rows out */
+  .plan-table.is-fit :is(.plan-action, .plan-rate-button, .plan-load-button, .plan-target-button) {
+    min-height: 32px;
   }
 
   .plan-table .plan-action {
@@ -468,6 +477,18 @@
 
   .plan-table .plan-value-with-indicator {
     gap: 0.12rem;
+  }
+
+  /* The icon or mark of an estimated rate goes under it: beside it, a few of them widen the whole column */
+  .plan-table .plan-rate-values .plan-value-with-indicator:has(> .plan-tooltip-trigger) {
+    display: inline-grid;
+    grid-template-columns: auto auto;
+    justify-content: center;
+    justify-items: center;
+  }
+
+  .plan-table .plan-rate-values .plan-value-with-indicator > .plan-tooltip-trigger {
+    grid-column: 1 / -1;
   }
 
   .plan-table .plan-value-indicator {

@@ -399,6 +399,8 @@ type RateCellProps = {
   batching: boolean
   debugEnabled: boolean
   currencyMinor: string
+  /** Off on phones, where a line under the table gives the units instead */
+  showUnit: boolean
   onOverrideSubmitted: () => void
   onSaveFailed: (message: string) => void
   open: boolean
@@ -416,6 +418,7 @@ function RateCell({
   batching,
   debugEnabled,
   currencyMinor,
+  showUnit,
   onOverrideSubmitted,
   onSaveFailed,
   open,
@@ -432,6 +435,8 @@ function RateCell({
   const adjustType = type === 'import' ? row.import_rate_adjust_type : row.export_rate_adjust_type
 
   const rateSource = getRateSource(adjustType)
+
+  const shownUnit = showUnit ? currencyMinor : ''
 
   const isPredicted = adjustType === 'future'
 
@@ -517,7 +522,7 @@ function RateCell({
                   aria-hidden="true"
                 />
               )}
-              <span className={rateSource ? `plan-rate-value is-${rateSource.kind}` : 'plan-rate-value'}>{formatTwoDecimals(rate)}{currencyMinor}</span>
+              <span className={rateSource ? `plan-rate-value is-${rateSource.kind}` : 'plan-rate-value'}>{formatTwoDecimals(rate)}{shownUnit}</span>
 
               {isPredicted && rateSource && (
                 <span
@@ -559,7 +564,7 @@ function RateCell({
             {' '}
             {showAdjusted && (
               <small title="Rate adjusted for conversion losses and battery cycling">
-                {formatTwoDecimals(adjustedRate)}{currencyMinor}<span className="plan-with-loss"> with loss</span>
+                {formatTwoDecimals(adjustedRate)}{shownUnit}<span className="plan-with-loss"> with loss</span>
               </small>
             )}
 
@@ -567,7 +572,7 @@ function RateCell({
               <small className="plan-rate-car" title="Car rate (differs from the house rate above)">
                 {row.car_rate_color && <span className="plan-value-indicator" style={{ backgroundColor: row.car_rate_color }} aria-hidden="true" />}
                 <FontAwesomeIcon icon={faCar} aria-hidden="true" />
-                <span>{formatTwoDecimals(carRate)}{currencyMinor}</span>
+                <span>{formatTwoDecimals(carRate)}{shownUnit}</span>
               </small>
             )}
           </span>
@@ -764,10 +769,13 @@ type TargetCellProps = {
   onClose: () => void
   onOverrideSubmitted: () => void
   onSaveFailed: (message: string) => void
+  /** Off on phones, where a line under the table gives the units instead */
+  showUnit: boolean
 }
 
 function TargetCell({
   row,
+  showUnit,
   timezone,
   overrides,
   debugEnabled,
@@ -875,7 +883,7 @@ function TargetCell({
           aria-disabled={isPast}
           aria-label={`Target SOC ${displayedTarget !== null ? `${displayedTarget}%` : 'not set'}${override ? ', manually overridden' : ''}${maximum ? `, max ${maximum.target}%` : ''}`}
         >
-          <span>{displayedTarget !== null ? `${displayedTarget}%` : '—'}</span>
+          <span>{displayedTarget !== null ? `${displayedTarget}${showUnit ? '%' : ''}` : '—'}</span>
 
           {debugEnabled && debugLimit && (
             <small className="plan-debug-value" title="Internal optimiser limit">
@@ -888,7 +896,7 @@ function TargetCell({
           )}
 
           {maximum && (
-            <small className="plan-target-maximum" title="Manual maximum SOC">max {maximum.target}%</small>
+            <small className="plan-target-maximum" title="Manual maximum SOC">max {maximum.target}{showUnit && '%'}</small>
           )}
         </button>
 
@@ -1322,7 +1330,9 @@ export default function PlanTable({
   const { major: currencyMajor, minor: currencyMinor } = resolveCurrencySymbols(plan.currency_symbols)
 
   const formatCost = (value: number) => formatMajorCurrency(value, currencyMajor, plan.currency_code)
-  const formatCostChange = (value: number) => `${value > 0 ? '+' : ''}${formatCost(value)}`
+  // Slot costs are in the whole minor unit, as on the classic page
+  const minorAmount = (value: number) => `${Math.round(value * 100)}${currencyMinor}`
+  const formatCostChange = (value: number) => `${Math.round(value * 100) > 0 ? '+' : ''}${minorAmount(value)}`
 
   const showCar = plan.num_cars > 0
 
@@ -1461,6 +1471,18 @@ export default function PlanTable({
   const fitToWidth = smallScreen && phoneLayout === 'fit'
   const touchScreen = useMediaQuery('(pointer: coarse)')
   const compact = smallScreen && phoneLayout === 'compact'
+  // Phones leave currency symbols and % out of the cells, as narrower columns mean bigger text, and give every unit under the table
+  const cellTotal = (value: number) => actionSheetLayout ? formatMajorCurrency(value, '') : formatCost(value)
+  const cellCost = (value: number) => actionSheetLayout ? String(Math.round(value * 100)) : minorAmount(value)
+  const units = ([
+    [['Import', 'Export'], `${currencyMinor}/kWh`],
+    [compact ? [] : ['PV', 'Load', debugEnabled && 'Clip', showExtraLoad && 'XLoad', showCar && 'Car', showIBoost && 'iBoost'], 'kWh'],
+    [[!compact && 'Target', 'SOC'], '%'],
+    [['Cost', showBilling && 'Billed', showBilling && !compact && 'Diff'], currencyMinor],
+    [['Total'], currencyMajor],
+    [[showCarbon && !compact && 'CO₂ intensity'], 'g/kWh'],
+    [[showCarbon && !compact && 'CO₂ total'], 'kg'],
+  ] as [(string | false)[], string][]).map(([names, unit]) => ({ names: names.filter(Boolean).join(', '), unit })).filter(({ names }) => names)
   const scrollRef = useRef<HTMLDivElement>(null)
   // How far a pinch has enlarged the fitted table, kept for the next visit
   const [savedPinch] = useState(() => {
@@ -1854,7 +1876,7 @@ export default function PlanTable({
               <th>
                 <ColumnHeading
                   label="Cost"
-                  mobileLabel={currencyMajor}
+                  mobileLabel={currencyMinor}
                   help="The estimated change in energy cost during this plan slot."
                 />
               </th>
@@ -2224,6 +2246,7 @@ export default function PlanTable({
                       batching={batching}
                       debugEnabled={debugEnabled}
                       currencyMinor={currencyMinor}
+                      showUnit={!actionSheetLayout}
                       onOverrideSubmitted={onOverrideSubmitted}
                       onSaveFailed={(text) => setOverrideError({ slot: row.time, text })}
                       open={openCellEditor === `rate:${row.time}:import`}
@@ -2246,6 +2269,7 @@ export default function PlanTable({
                       batching={batching}
                       debugEnabled={debugEnabled}
                       currencyMinor={currencyMinor}
+                      showUnit={!actionSheetLayout}
                       onOverrideSubmitted={onOverrideSubmitted}
                       onSaveFailed={(text) => setOverrideError({ slot: row.time, text })}
                       open={openCellEditor === `rate:${row.time}:export`}
@@ -2373,6 +2397,7 @@ export default function PlanTable({
                     )}
 
                     <TargetCell
+                      showUnit={!actionSheetLayout}
                       row={row}
                       timezone={plan.timezone}
                       overrides={overrides}
@@ -2402,7 +2427,7 @@ export default function PlanTable({
                           style={{ backgroundColor: getSocColour(row.soc_percent, socBoundaries) }}
                           aria-hidden="true"
                         />
-                        <ScenarioValue tip={scenarioText(plan, row, 'soc_percent', row.soc_percent, (value) => `${value}%`)}><span>{row.soc_percent}%</span></ScenarioValue>
+                        <ScenarioValue tip={scenarioText(plan, row, 'soc_percent', row.soc_percent, (value) => `${value}%`)}><span>{row.soc_percent}{!actionSheetLayout && '%'}</span></ScenarioValue>
                         {row.alert && <FontAwesomeIcon icon={faCloudBolt} title="Weather alert" aria-label="Weather alert" />}
                       </span>
                     </td>
@@ -2419,19 +2444,19 @@ export default function PlanTable({
                             aria-hidden="true"
                           />
                         )}
-                        <ScenarioValue tip={scenarioText(plan, row, 'cost_change', row.cost_change, formatCostChange)}><span>{formatCostChange(row.cost_change)}</span></ScenarioValue>
+                        <ScenarioValue tip={scenarioText(plan, row, 'cost_change', row.cost_change, formatCostChange)}><span>{Math.round(row.cost_change * 100) > 0 ? '+' : ''}{cellCost(row.cost_change)}</span></ScenarioValue>
                       </span>
                     </td>
 
                     {showBilling && (
                       <>
-                        <BilledCell row={row} money={formatCost} minor={currencyMinor} />
-                        <BillingDiffCell diff={row.billing_diff} money={formatCost} />
+                        <BilledCell row={row} money={cellCost} minor={currencyMinor} />
+                        <BillingDiffCell diff={row.billing_diff} money={cellCost} />
                       </>
                     )}
 
                     <td className="plan-number">
-                      <ScenarioValue tip={scenarioText(plan, row, 'total_cost', totalCost(index), formatCost, scenarioTotalCost(index))}>{formatCost(totalCost(index))}</ScenarioValue>
+                      <ScenarioValue tip={scenarioText(plan, row, 'total_cost', totalCost(index), formatCost, scenarioTotalCost(index))}>{cellTotal(totalCost(index))}</ScenarioValue>
                     </td>
 
                     {showCarbon && (
@@ -2498,7 +2523,7 @@ export default function PlanTable({
                 {showCar && <td>{(plan.totals.car_charging ?? 0).toFixed(2)}</td>}
                 {showIBoost && <td>{(plan.totals.iboost ?? 0) > 0 ? (plan.totals.iboost ?? 0).toFixed(2) : '—'}</td>}
                 <td>—</td>
-                <td>{plan.totals.soc_percent}%</td>
+                <td>{plan.totals.soc_percent}{!actionSheetLayout && '%'}</td>
                 <td>—</td>
                 {showBilling && (
                   <>
@@ -2506,7 +2531,7 @@ export default function PlanTable({
                     <td>—</td>
                   </>
                 )}
-                <td>{formatMajorCurrency(plan.totals.total_cost, currencyMajor, plan.currency_code)}</td>
+                <td>{cellTotal(plan.totals.total_cost)}</td>
                 {showCarbon && (
                   <>
                     <td>—</td>
@@ -2519,6 +2544,11 @@ export default function PlanTable({
           )}
         </table>
       </div>
+      {actionSheetLayout && (
+        <p className="plan-units">
+          {units.map(({ names, unit }) => <span key={unit}>{names}: <strong>{unit}</strong></span>)}
+        </p>
+      )}
     </section>
   )
 }

@@ -73,6 +73,18 @@
   }
 }
 
+/* What the columns are in, on phones, whose cells leave out currency symbols and % */
+.plan-units {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.9rem;
+  margin: 0;
+  padding: 0.6rem 0.8rem;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+  font-size: 0.75rem;
+}
+
 .plan-debug-notice {
   /* Wraps to the table's width instead of widening the card */
   contain: inline-size;
@@ -330,7 +342,7 @@
 
   .plan-table.is-fit :is(.plan-action, .plan-rate-button, .plan-load-button, .plan-target-button) {
     /* Any wider only widens the table, which makes Fit to width shrink all its text (#7044) */
-    min-width: 40px;
+    min-width: 30px;
   }
 
   .plan-table.is-fit :is(.plan-action, .plan-rate-button, .plan-load-button, .plan-target-button)::after {

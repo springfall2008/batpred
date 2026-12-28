@@ -163,6 +163,27 @@ test('daily cost resets at each new day while the forecast total stays unchanged
   assert.match(daily, /€2.34/)
 })
 
+test('phones leave the units out of the cells and list them under the table', () => {
+  const window = { matchMedia: query => ({ matches: query !== '(orientation: landscape)' && query.startsWith('(max-width'), addEventListener() {}, removeEventListener() {} }) }
+  const selected = { ...plan, num_cars: 1, carbon_enable: true }
+  const cells = html => [...html.match(/<tr[^>]*class="[^"]*plan-row[\s\S]*?<\/tr>/)[0].matchAll(/<td[\s\S]*?<\/td>/g)].map(([cell]) => cell.replace(/<span class="visually-hidden">.*?<\/span>/g, '').replace(/<[^>]+>/g, ''))
+  const units = html => html.match(/<p class="plan-units">(.*?)<\/p>/)?.[1].replace(/<\/strong>/g, '; ').replace(/<[^>]+>/g, '')
+  const fit = { window, localStorage: { getItem: key => key === 'predbat-plan-small-screen-layout' ? 'fit' : null, setItem() {}, removeItem() {} } }
+  const desktop = renderPlanTable(false, selected)
+  const phone = renderPlanTable(false, selected, fit)
+
+  assert.ok(cells(desktop).includes('+12c') && cells(desktop).includes('€1.23') && cells(desktop).includes('60%'))
+  assert.equal(units(desktop), undefined)
+  assert.ok(cells(phone).includes('+12') && cells(phone).includes('1.23') && cells(phone).includes('60'))
+  assert.doesNotMatch(cells(phone).join('|'), /[€%]|\dc/)
+  assert.equal(units(phone), 'Import, Export: c/kWh; PV, Load, Car: kWh; Target, SOC: %; Cost: c; Total: €; CO₂ intensity: g/kWh; CO₂ total: kg; ')
+  // Compact only lists the columns it shows
+  assert.equal(units(renderPlanTable(false, selected, { window })), 'Import, Export: c/kWh; SOC: %; Cost: c; Total: €; ')
+  // The buttons still say their units
+  assert.match(phone, /import rate \d+\.\d\dc/i)
+  assert.match(phone, /aria-label="Target SOC 60%/)
+})
+
 test('historical warnings show a flag and all errors in the action tooltip', () => {
   const html = renderPlanTable(false, {
     ...plan,
@@ -369,7 +390,7 @@ test('normal mode keeps diagnostic plan values hidden', () => {
   assert.match(html, /background-color:#3AEE85/)
   assert.match(html, /background-color:#F18261/)
   assert.match(html, /background-color:#FFFF00/)
-  assert.match(html, /\+€0\.12/)
+  assert.match(html, /\+12c/)
   assert.match(html, /plan-column-label">Total<\/span>/)
   assert.match(html, /Plan total/)
   assert.match(html, /€2\.34/)
@@ -550,7 +571,7 @@ test('plan cells explain what each scenario gives, and stay quiet where the scen
     ['Expected 1.20 kWh', 'Pessimistic 0.80 kWh', 'Optimistic 2.40 kWh'],
     // The load is the same in every scenario, so it has no tip
     ['Expected 60%', 'Pessimistic 48%', 'Optimistic 75%'],
-    ['Expected +€0.12', 'Pessimistic +€0.20', 'Optimistic -€0.05'],
+    ['Expected +12c', 'Pessimistic +20c', 'Optimistic -5c'],
     ['Expected €1.23', 'Pessimistic €1.50', 'Optimistic €1.10']
   ])
   // Field order comes from the plan, and a scenario the plan does not name is still shown
@@ -1066,7 +1087,7 @@ test('history billing adds Billed and Diff columns with the classic markers', ()
   assert.match(html, /plan-column-label">Diff</)
   const billed = [...html.matchAll(/<td class="plan-number plan-billed(?: has-billing-event)?"[^>]*>(.*?)<\/td>/g)].map(match => match[1].replace(/<[^>]+>/g, ''))
   assert.equal(billed.length, 5)
-  assert.match(billed[0], /^€0.15$/)
+  assert.match(billed[0], /^15c$/)
   assert.match(html, /title="Day: 0.5 kWh 15c"/)
   assert.match(billed[1], /\*.*not posted yet/)
   assert.match(billed[2], /import, export not billed yet/)
@@ -1074,7 +1095,7 @@ test('history billing adds Billed and Diff columns with the classic markers', ()
   assert.equal(billed[4], '—')
   assert.match(html, /plan-billed has-billing-event/)
   const diffs = [...html.matchAll(/<td class="plan-number plan-billed-diff([^"]*)">(.*?)<\/td>/g)].map(match => [match[1].trim(), match[2].replace(/<!-- -->/g, '')])
-  assert.deepEqual(diffs, [['is-more', '+€0.03'], ['is-less', '-€0.02'], ['', '—'], ['', '€0.00'], ['', '—']])
+  assert.deepEqual(diffs, [['is-more', '+3c'], ['is-less', '-2c'], ['', '—'], ['', '0c'], ['', '—']])
   // The totals row gains a cell per billing column, so it still lines up
   const totals = html.match(/<tr class="plan-totals-row">(.*?)<\/tr>/)[1]
   assert.equal([...totals.matchAll(/<td/g)].length, 9)
