@@ -1,6 +1,6 @@
 import { FontAwesomeIcon, FontAwesomeLayers } from '@fortawesome/react-fontawesome'
 import {
-  faArrowRight, faArrowDown, faArrowUp, faArrowUpFromBracket, faArrowTrendUp,
+  faArrowRight, faArrowDown, faArrowUp, faArrowTrendUp,
   faBatteryThreeQuarters, faBan, faBolt, faCar, faCircleInfo, faClock,
   faCloudBolt, faCrosshairs, faGaugeSimpleHigh, faHouse, faPause, faPlay, faSolarPanel,
   faSnowflake, faWater, faFlag, faChevronDown, faCheck, faRotateLeft
@@ -27,7 +27,6 @@ const groups = [
     title: 'Controls',
     entries: [
       [icon(faChevronDown), 'Override menu', 'Open the available actions for a future slot.'],
-      [icon(faArrowUpFromBracket), 'Manual export', 'Choose an export override.'],
       [icon(faCheck), 'Selected', 'The currently selected override.'],
       [icon(faRotateLeft), 'Automatic', 'Clear the override and let Predbat choose.']
     ]

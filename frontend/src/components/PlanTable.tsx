@@ -6,7 +6,6 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 
 import {
   faArrowDown,
-  faArrowUpFromBracket,
   faArrowUp,
   faArrowsUpDown,
   faBatteryThreeQuarters,
@@ -23,7 +22,6 @@ import {
   faListCheck,
   faPlay,
   faSolarPanel,
-  faSnowflake,
   faCheck,
   faChevronDown,
   faRotateLeft
@@ -161,36 +159,36 @@ type OverrideAction =
 const OVERRIDE_OPTIONS: {
   action: OverrideAction
   label: string
-  icon: IconDefinition
+  type: ActionType
   tone?: 'charge' | 'export'
 }[] = [
     {
       action: 'Manual Demand',
       label: 'Demand',
-      icon: faHouse
+      type: 'demand'
     },
     {
       action: 'Manual Charge',
       label: 'Charge',
-      icon: faBolt,
+      type: 'charge',
       tone: 'charge'
     },
     {
       action: 'Manual Export',
       label: 'Export',
-      icon: faArrowUpFromBracket,
+      type: 'export',
       tone: 'export'
     },
     {
       action: 'Manual Freeze Charge',
       label: 'Freeze Charge',
-      icon: faSnowflake,
+      type: 'freeze-charge',
       tone: 'charge'
     },
     {
       action: 'Manual Freeze Export',
       label: 'Freeze Export',
-      icon: faSnowflake,
+      type: 'freeze-export',
       tone: 'export'
     }
   ]
@@ -1669,10 +1667,7 @@ export default function PlanTable({
                 disabled={batchRows.length === 0 || batch.period || savingOverrideTime !== null}
                 onClick={() => void setPlanOverride(batchRows, option.action)}
               >
-                <FontAwesomeIcon
-                  icon={option.icon}
-                  className={option.tone ? `plan-action-menu-icon is-${option.tone}` : 'plan-action-menu-icon'}
-                />
+                <span className={option.tone ? `plan-action-menu-icon is-${option.tone}` : 'plan-action-menu-icon'}>{getActionIcon(option.type)}</span>
                 {option.label}
               </button>
             ))}
@@ -2140,10 +2135,7 @@ export default function PlanTable({
                                         void setPlanOverride([row], option.action)
                                       }}
                                     >
-                                      <FontAwesomeIcon
-                                        icon={option.icon}
-                                        className={option.tone ? `plan-action-menu-icon is-${option.tone}` : 'plan-action-menu-icon'}
-                                      />
+                                      <span className={option.tone ? `plan-action-menu-icon is-${option.tone}` : 'plan-action-menu-icon'}>{getActionIcon(option.type)}</span>
 
                                       <span>{option.label}</span>
 

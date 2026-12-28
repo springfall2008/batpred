@@ -15,8 +15,10 @@ const loaded = runTs(source, {
 
 test('plan icon key explains every symbol and includes the red warning flag', () => {
   const html = renderToStaticMarkup(React.createElement(loaded.default))
-  assert.equal((html.match(/<dt>/g) ?? []).length, 32)
+  assert.equal((html.match(/<dt>/g) ?? []).length, 31)
   assert.deepEqual([...html.matchAll(/<h3>(.*?)<\/h3>/g)].map((match) => match[1]), ['Columns', 'Controls', 'Actions', 'Indicators'])
+  // The override menu uses the action icons, so it needs none of its own here
+  assert.doesNotMatch(html, /Manual export/)
   assert.match(html, /style="color:var\(--color-charge\)"/)
   assert.match(html, /style="color:var\(--color-export\)"/)
   assert.match(html, /Freeze charge/)
