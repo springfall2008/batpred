@@ -4,6 +4,7 @@ import { Chart, LinearScale, LineController, LineElement, PointElement, Tooltip 
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faArrowRight } from '@fortawesome/free-solid-svg-icons'
 
+import ScrollRegion from './ScrollRegion'
 import WeatherIcon from './WeatherIcon'
 import { useThemeRevision } from '../hooks/useThemeRevision'
 import type { SolarForecastDay } from '../types/solarForecast'
@@ -33,29 +34,51 @@ function chooseSolarChart() {
 /** Today's solar forecast and generation by the hour, with the weather for each hour below it. */
 export default function SolarDayChart({ hours, measured, weather, timezone }: { hours: NonNullable<SolarForecastDay['hours']>; measured: boolean; weather: WeatherForecast | null; timezone?: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const axisRef = useRef<HTMLCanvasElement>(null)
+  const nowRef = useRef<HTMLDivElement>(null)
   const themeRevision = useThemeRevision()
   const labels = hours.map(({ start }) => formatPlanTime(start, timezone, { hour: '2-digit', minute: '2-digit' }))
   const items = hours.map(({ start }) => weather ? hourlyWeatherAt(weather.hourly, start) : undefined)
+  const current = hours.findIndex(({ start }) => { const age = Date.now() - Date.parse(start); return age >= 0 && age < 3_600_000 })
   // Each poll brings new arrays, so the chart is redrawn only when what it shows has changed
   const chartKey = JSON.stringify([labels, hours, measured])
+
+  // A phone fits about half the day, so it opens on the present hour
+  useEffect(() => {
+    const now = nowRef.current
+    const box = now?.parentElement?.parentElement
+    if (now && box) box.scrollLeft = now.offsetLeft - (box.clientWidth + AXIS_WIDTH - now.offsetWidth) / 2
+  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) return
     const [names, values, showGenerated] = JSON.parse(chartKey) as [string[], typeof hours, boolean]
     const styles = getComputedStyle(document.documentElement)
     const colour = (name: string) => styles.getPropertyValue(name).trim()
-    const line = (label: string, key: 'forecast' | 'generated', lineColour: string) => ({
+    const line = (label: string, key: 'forecast' | 'generated', lineColour: string, borderDash?: number[]) => ({
       label,
       data: values.map((hour, x) => ({ x, y: hour[key] as number })),
       borderColor: lineColour,
       backgroundColor: lineColour,
       borderWidth: 3,
+      borderDash,
       pointRadius: 3,
       cubicInterpolationMode: 'monotone' as const
     })
     const chart = new Chart(canvasRef.current, {
       type: 'line',
-      data: { datasets: [line('Forecast', 'forecast', colour('--color-current')), ...(showGenerated ? [line('Generated', 'generated', colour('--color-flow-solar'))] : [])] },
+      data: { datasets: [line('Forecast', 'forecast', colour('--color-current'), [6, 4]), ...(showGenerated ? [line('Generated', 'generated', colour('--color-solar-text'))] : [])] },
+      plugins: [{
+        // The scale is copied to a canvas that stays in place while the graph scrolls
+        id: 'solar-axis',
+        afterDatasetsDraw: ({ canvas, height, currentDevicePixelRatio: ratio }) => {
+          const axis = axisRef.current
+          if (!axis) return
+          axis.width = AXIS_WIDTH * ratio
+          axis.height = height * ratio
+          axis.getContext('2d')?.drawImage(canvas, 0, 0)
+        }
+      }],
       options: {
         animation: false,
         responsive: true,
@@ -100,19 +123,20 @@ export default function SolarDayChart({ hours, measured, weather, timezone }: { 
     <div className="solar-day-chart">
       <div className="solar-day-chart-header">
         <div className="battery-chart-legend">
-          {[['Forecast', '--color-current'], ...(measured ? [['Generated', '--color-flow-solar']] : [])].map(([name, colour]) => (
-            <span className="battery-chart-legend-item is-line" key={name}>
+          {[['Forecast', '--color-current'], ...(measured ? [['Generated', '--color-solar-text']] : [])].map(([name, colour]) => (
+            <span className={`battery-chart-legend-item is-line ${name === 'Forecast' ? 'is-dashed' : ''}`} key={name}>
               <span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': `var(${colour})` } as React.CSSProperties} aria-hidden="true" />{name}
             </span>
           ))}
         </div>
         <a href="./charts" className="plan-summary-full-link" onClick={chooseSolarChart}>View solar chart <FontAwesomeIcon icon={faArrowRight} /></a>
       </div>
-      <div className="solar-day-chart-scroll" tabIndex={0} role="region" aria-label="Today by the hour">
-        <div style={{ '--solar-hours': hours.length, '--solar-axis': `${AXIS_WIDTH}px` } as React.CSSProperties}>
-          <div className="solar-day-chart-canvas"><canvas ref={canvasRef} role="img" aria-label="Line graph of today's forecast and generated solar power by the hour" /></div>
+      <ScrollRegion className="solar-day-chart-scroll" label="Today by the hour">
+        <div style={{ '--solar-hours': hours.length, '--solar-hour': current, '--solar-axis': `${AXIS_WIDTH}px` } as React.CSSProperties}>
+          {current >= 0 && <div className="solar-day-chart-now" ref={nowRef} aria-hidden="true">Now</div>}
+          <div className="solar-day-chart-canvas"><canvas className="solar-day-chart-axis" ref={axisRef} aria-hidden="true" /><canvas ref={canvasRef} role="img" aria-label="Line graph of today's forecast and generated solar power by the hour" /></div>
           <table>
-            <thead><tr><th scope="col">Time</th>{labels.map((label, index) => <th scope="col" key={hours[index].start}>{label}</th>)}</tr></thead>
+            <thead><tr><th scope="col">Time</th>{labels.map((label, index) => <th scope="col" aria-current={index === current ? 'time' : undefined} key={hours[index].start}>{label}</th>)}</tr></thead>
             <tbody>
               {/* The graph's figures, for screen readers */}
               {([['Forecast (kW)', 'forecast'], ...(measured ? [['Generated (kW)', 'generated']] : [])] as [string, 'forecast' | 'generated'][]).map(([label, key]) => (
@@ -124,7 +148,7 @@ export default function SolarDayChart({ hours, measured, weather, timezone }: { 
             </tbody>
           </table>
         </div>
-      </div>
+      </ScrollRegion>
     </div>
   )
 }

@@ -45,9 +45,7 @@
 
 .solar-page-header a,
 .solar-day > header a {
-  color: var(--color-charge-text);
-  font-size: 0.75rem;
-  font-weight: 600;
+  flex: none;
 }
 
 .solar-day {
@@ -99,11 +97,13 @@
   cursor: pointer;
 }
 
-.solar-day details[open] summary {
+.solar-day details p {
   margin-bottom: 0.5rem;
 }
 
 .solar-table {
+  /* Wider than this, a figure is hard to follow back to its label */
+  max-width: 60rem;
   overflow-x: auto;
   border: 1px solid var(--color-border);
   border-radius: 8px;
@@ -177,11 +177,16 @@
 }
 
 .solar-slot-weather small {
+  font-size: inherit;
   color: var(--color-charge-text);
   font-weight: 600;
 }
 
 @media (max-width: 700px) {
+  .solar-page-header {
+    flex-direction: column;
+  }
+
   .solar-day {
     padding: 1rem;
   }
@@ -193,6 +198,21 @@
 
   .solar-table thead th {
     font-size: 0.65rem;
+  }
+}
+
+@media (max-width: 360px) {
+  .solar-table th,
+  .solar-table td {
+    padding-inline: 0.15rem;
+  }
+
+  .solar-table th:first-child {
+    width: 22%;
+  }
+
+  .solar-table th:nth-child(5) {
+    width: 27%;
   }
 }
 

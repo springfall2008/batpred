@@ -14,6 +14,10 @@
   cursor: default;
 }
 
+.solar-day-chart-header .is-dashed .battery-chart-legend-marker {
+  background: repeating-linear-gradient(90deg, var(--battery-chart-legend-colour) 0 0.35rem, transparent 0.35rem 0.45rem);
+}
+
 /* A long summer day is wider than a phone, so the graph and its weather scroll sideways together.
    Positioned, so the icons' hidden names are clipped with it and can't widen the page */
 .solar-day-chart-scroll {
@@ -23,6 +27,34 @@
 
 .solar-day-chart-scroll > div {
   min-width: calc(var(--solar-axis) + var(--solar-hours) * 2.4rem);
+  position: relative;
+  padding-top: 1.2rem;
+}
+
+/* The present hour, from its name above the graph down through its weather */
+.solar-day-chart-now {
+  position: absolute;
+  inset-block: 0;
+  left: calc(var(--solar-axis) + (100% - var(--solar-axis)) * var(--solar-hour) / var(--solar-hours));
+  width: calc((100% - var(--solar-axis)) / var(--solar-hours));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--color-current) 10%, transparent);
+  color: var(--color-text);
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.2rem;
+  text-align: center;
+}
+
+.solar-day-chart-axis {
+  position: sticky;
+  z-index: 1;
+  left: 0;
+  display: block;
+  width: var(--solar-axis);
+  height: 100%;
+  background: var(--color-surface);
+  pointer-events: none;
 }
 
 .solar-day-chart-canvas {
@@ -30,7 +62,13 @@
   height: 220px;
 }
 
+.solar-day-chart-canvas > [role='img'] {
+  position: absolute;
+  inset: 0;
+}
+
 .solar-day-chart table {
+  position: relative;
   width: 100%;
   table-layout: fixed;
   border-collapse: collapse;
@@ -50,6 +88,10 @@
   font-weight: 600;
 }
 
+.solar-day-chart th[aria-current] {
+  color: var(--color-text);
+}
+
 /* Rows for screen readers take up no room */
 .solar-day-chart .is-spoken > * {
   padding: 0;
@@ -59,6 +101,7 @@
 .solar-day-chart th:first-child {
   position: sticky;
   left: 0;
+  z-index: 1;
   width: var(--solar-axis);
   background: var(--color-surface);
   text-align: left;

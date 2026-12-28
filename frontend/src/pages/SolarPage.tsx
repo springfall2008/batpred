@@ -1,5 +1,7 @@
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
+import { faArrowRight } from '@fortawesome/free-solid-svg-icons'
 
+import ScrollRegion from '../components/ScrollRegion'
 import SolarDayChart from '../components/SolarDayChart'
 import { SolarForecastSummary } from '../components/SolarForecastCard'
 import { conditionIcon } from '../components/weatherIcons'
@@ -30,7 +32,7 @@ function forecastColumns(calibrated: boolean) {
 /** One day: its figures, its weather and its forecast slots. */
 function DaySection({ day, data, generated, weather, timezone }: { day: SolarForecastDay; data: SolarForecastData; generated: number | null; weather: WeatherForecast | null; timezone?: string }) {
   const columns = forecastColumns(data.calibrated)
-  const time = (value: string) => formatPlanTime(value, timezone, { hour: '2-digit', minute: '2-digit' })
+  const time = (value: string | number) => formatPlanTime(value, timezone, { hour: '2-digit', minute: '2-digit' })
   const label = solarDayLabel(day)
   const slots = day.slots
     .filter((slot) => columns.some((column) => slot[column.slot] > 0))
@@ -39,6 +41,8 @@ function DaySection({ day, data, generated, weather, timezone }: { day: SolarFor
   const daily = weather?.daily.find((item) => planDateKey(item.datetime, timezone) === day.date)
 
   const peak = (slot: (typeof columns)[number]['slot']) => day.slots.reduce((best, item) => item[slot] > best[slot] ? item : best)
+  // The end of the last slot with sun
+  const sunset = slots.length ? Date.parse(slots[slots.length - 1].period_start) + (day.slots.length > 1 ? Date.parse(day.slots[1].period_start) - Date.parse(day.slots[0].period_start) : 0) : 0
   const rows: { label: string; value: (column: (typeof columns)[number]) => string }[] = [{ label: 'Total (kWh)', value: ({ total }) => solarNumber(day[total], 2) }]
   if (day.so_far) {
     const soFar = day.so_far
@@ -59,7 +63,7 @@ function DaySection({ day, data, generated, weather, timezone }: { day: SolarFor
     <section className="solar-day" aria-labelledby={`solar-day-${day.date}`}>
       <header>
         <h2 id={`solar-day-${day.date}`}>{label} <small>{new Intl.DateTimeFormat('en-GB', { weekday: day.offset < 2 ? 'long' : undefined, day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(day.date))}</small></h2>
-        <a href={`./entity?entity_id=${encodeURIComponent(day.entity_id)}`}>History</a>
+        <a href={`./entity?entity_id=${encodeURIComponent(day.entity_id)}`} className="plan-summary-full-link" aria-label={`Forecast history for ${label}`}>Forecast history <FontAwesomeIcon icon={faArrowRight} /></a>
       </header>
 
       {daily && (
@@ -73,20 +77,21 @@ function DaySection({ day, data, generated, weather, timezone }: { day: SolarFor
 
       {!!day.hours?.length && <SolarDayChart hours={day.hours} measured={data.measured} weather={weather} timezone={timezone} />}
 
-      <div className="solar-table" tabIndex={0} role="region" aria-label={`${label}'s totals`}>
+      {day.offset === 0 && generated !== null && <p>Generated so far: <strong>{solarNumber(generated, 2)} kWh</strong></p>}
+      <ScrollRegion className="solar-table" label={`${label}'s totals`}>
         <table>
           <thead><tr><th scope="col">Figure</th>{headings}</tr></thead>
           <tbody>
             {rows.map((row) => <tr key={row.label}><th scope="row">{row.label}</th>{columns.map((column) => <td key={column.total}>{row.value(column)}</td>)}</tr>)}
           </tbody>
         </table>
-      </div>
-      {day.offset === 0 && generated !== null && <p>Generated so far: <strong>{solarNumber(generated, 2)} kWh</strong></p>}
+      </ScrollRegion>
 
       {slots.length ? (
         <details>
-          <summary>Power through the day (kW), {time(slots[0].period_start)} onwards, peaking at {time(peak(columns[0].slot).period_start)}</summary>
-          <div className="solar-table" tabIndex={0} role="region" aria-label={`${label}'s forecast through the day`}>
+          <summary>Power through the day, {time(slots[0].period_start)}–{time(sunset)}, peak {time(peak(columns[0].slot).period_start)}</summary>
+          <p>Power in kW</p>
+          <ScrollRegion className="solar-table" label={`${label}'s forecast through the day`}>
             <table className={showWeather ? 'has-weather' : undefined}>
               <thead><tr><th scope="col">Time</th>{headings}{showWeather && <th scope="col">Weather</th>}</tr></thead>
               <tbody>
@@ -109,7 +114,7 @@ function DaySection({ day, data, generated, weather, timezone }: { day: SolarFor
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollRegion>
         </details>
       ) : <p>No solar is forecast for this day.</p>}
     </section>
@@ -128,16 +133,16 @@ export default function SolarPage({ generatedToday, timezone }: { generatedToday
       <header className="solar-page-header">
         <div>
           <h1>Solar Forecast</h1>
-          <p>Predbat's solar forecast for each day.</p>
+          {!!data?.days.length && <p>Generation should land between Low and High on most days. {data.calibrated ? 'Uncalibrated is the forecast before Predbat adjusts it to your past generation.' : 'Calibrated is the forecast adjusted to your past generation, which Predbat isn\'t using.'}</p>}
         </div>
-        {!weatherEnabled && <a href="./theme#overview-options">Add the weather forecast</a>}
+        {!weatherEnabled && <a href="./theme#overview-options" className="plan-summary-full-link">Add the weather forecast <FontAwesomeIcon icon={faArrowRight} /></a>}
       </header>
       {data?.days.length ? (
         <>
           <SolarForecastSummary data={data} error={error} generated={generated} />
           {data.days.map((day) => <DaySection day={day} data={data} generated={generated} weather={weather} timezone={timezone} key={day.date} />)}
         </>
-      ) : <p role="status">{data ? 'Predbat has no solar forecast.' : error ? 'The solar forecast is unavailable.' : 'Loading the solar forecast…'}</p>}
+      ) : <p role="status">{data ? 'Predbat has no solar forecast.' : error ? 'The solar forecast is unavailable. Trying again every minute.' : 'Loading the solar forecast…'}</p>}
     </div>
   )
 }

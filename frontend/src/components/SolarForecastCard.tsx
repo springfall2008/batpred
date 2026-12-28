@@ -50,10 +50,10 @@ function DayBox({ day, used, generated }: { day: SolarForecastDay; used: keyof S
 /** Today's generation against its forecast and the next three days, on the Dashboard and at the top of the Solar Forecast page. */
 export function SolarForecastSummary({ data, error, generated, showPageLink = false }: { data: SolarForecastData; error: boolean; generated: number | null; showPageLink?: boolean }) {
   return (
-    <section className="plan-summary">
+    <section className="plan-summary solar-forecast-summary">
       <div className="plan-summary-header">
         <h2>{showPageLink ? 'Solar Forecast' : 'Summary'}</h2>
-        {error && <small className="solar-forecast-stale">Refresh failed · showing the previous forecast</small>}
+        <small className="solar-forecast-stale" role="status">{error && 'Refresh failed · showing the previous forecast'}</small>
         {showPageLink && (
           <a href="./solar" className="plan-summary-full-link">
             View full solar forecast
@@ -73,7 +73,7 @@ export default function SolarForecastCard({ generatedToday }: { generatedToday: 
   const { data, error } = useSolarForecast()
 
   // Nothing to show without solar panels; a failed first load says so instead
-  if (!data) return error ? <section className="plan-summary"><h2>Solar Forecast</h2><p>The solar forecast is unavailable.</p></section> : null
+  if (!data) return error ? <section className="plan-summary"><h2>Solar Forecast</h2><p>The solar forecast is unavailable. Trying again every minute.</p></section> : null
   if (!data.days.length) return null
   return <SolarForecastSummary data={data} error={error} generated={data.measured ? generatedToday : null} showPageLink />
 }

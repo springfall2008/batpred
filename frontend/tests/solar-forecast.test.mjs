@@ -98,7 +98,7 @@ test('the page shows the summary, then every day and figure', async () => {
 
 test('the weather joins the days and hours it covers once it is turned on', async () => {
   const { html, text } = await renderPage({ showWeather: true })
-  assert.match(text, /Tomorrow \|Monday,? 28 December\|History\|Sunny\|High 11° · Low 3°\|10% chance of rain\|0\.4 mm of rain or snow\|/)
+  assert.match(text, /Tomorrow \|Monday,? 28 December\|Forecast history \|Sunny\|High 11° · Low 3°\|10% chance of rain\|0\.4 mm of rain or snow\|/)
   assert.match(text, /\|12:00\|1\.50\|1\.30\|2\.00\|1\.60\|[^0-9]*9°\|60%/)
   assert.equal(html.match(/>Weather</g).length, 1, 'a day beyond the hourly forecast has no weather column')
   assert.doesNotMatch(text, /Add the weather forecast/)
@@ -109,19 +109,37 @@ test('a home without a solar forecast has no card, and a failed load says so', a
   assert.equal((await renderCard(none)).html, '')
   assert.match((await renderPage(none)).text, /Predbat has no solar forecast/)
   assert.match((await renderCard({ ok: false })).text, /The solar forecast is unavailable/)
-  assert.match((await renderPage({ ok: false })).text, /The solar forecast is unavailable/)
+  assert.match((await renderPage({ ok: false })).text, /The solar forecast is unavailable\. Trying again every minute/)
 })
 
 test("today has a graph by the hour with the weather below it, and every day's slots start closed", async () => {
   const { html, text } = await renderPage({ showWeather: true })
-  assert.equal(html.match(/<canvas/g).length, 1)
+  assert.equal(html.match(/<canvas[^>]*role="img"/g).length, 1)
   assert.match(text, /Forecast\|Generated\|View solar chart/)
+  assert.match(text, /Generated so far: \|6\.20 kWh\|Figure/)
+  assert.match(text, /Power through the day, 12:00–00:00, peak 12:00/)
   assert.match(text, /Time\|11:00\|12:00\|Forecast \(kW\)\|1\.20\|1\.50\|Generated \(kW\)\|1\.30\|—\|Sky\|Rainy\|Temp\|9°\|Cloud\|85%\|Rain\|60%/)
   assert.doesNotMatch(html, /<details open/)
 
   const { text: plain } = await renderPage()
   assert.match(plain, /Time\|11:00\|12:00\|/)
   assert.doesNotMatch(plain, /Sky/)
+})
+
+test('the graph marks the present hour, and only while the sun is up', async () => {
+  const hour = 3_600_000
+  const from = Math.floor(Date.now() / hour) * hour
+  const withHours = (...ages) => ({ ...forecast, days: [{ ...forecast.days[0], hours: ages.map(age => ({ start: new Date(from + age * hour).toISOString(), forecast: 1, generated: null })) }] })
+  const { html } = await renderPage({ data: withHours(-1, 0, 1) })
+  assert.equal(html.match(/aria-current="time"/g).length, 1)
+  assert.match(html, /--solar-hour:1;/)
+  assert.match(html, />Now</)
+  assert.doesNotMatch((await renderPage({ data: withHours(-3, -2) })).html, /aria-current|>Now</)
+})
+
+test('the page explains its columns for either forecast', async () => {
+  assert.match((await renderPage()).text, /between Low and High on most days\. Uncalibrated is/)
+  assert.match((await renderPage({ data: { ...forecast, calibrated: false } })).text, /on most days\. Calibrated is/)
 })
 
 test('the solar chart link leaves Solar as the chart the Charts page opens on', () => {
