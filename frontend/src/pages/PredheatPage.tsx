@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type MouseEvent } from 'react'
 
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faMagnifyingGlass, faPlus, faXmark } from '@fortawesome/free-solid-svg-icons'
@@ -7,6 +7,7 @@ import ConfirmDialog from '../components/ConfirmDialog'
 import EntityPicker from '../components/EntityPicker'
 import PredheatSuggestions from '../components/PredheatSuggestions'
 import { draftOf, predheatChanges, type Draft, type DraftValue, type PredheatCard, type PredheatData, type PredheatSetting } from '../utils/predheatSettings'
+import { pollWhileVisible } from '../utils/polling'
 
 import './ConfigPage.css'
 import './AppsPage.css'
@@ -15,6 +16,12 @@ import './PredheatPage.css'
 type SaveResult = { success: boolean, message?: string, errors?: Record<string, string>, restarting?: boolean }
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
+
+/** Entity names and numbers, which a phone must not capitalise or correct. */
+const plainText = { type: 'text', autoComplete: 'off', autoCapitalize: 'none', autoCorrect: 'off', spellCheck: false } as const
+
+/** Keep keyboard focus in the list when the row holding it is about to go. */
+const focusAdd = (event: MouseEvent<HTMLElement>) => event.currentTarget.closest('.predheat-rows')?.querySelector<HTMLElement>('.predheat-add')?.focus()
 
 type InputProps = { setting: PredheatSetting, value: DraftValue, invalid: boolean, onChange: (value: DraftValue) => void }
 
@@ -39,7 +46,7 @@ function SettingInput({ setting, value, invalid, onChange }: InputProps) {
     const text = String(value)
     const options = text && !setting.allowed?.includes(text) ? [text, ...setting.allowed ?? []] : setting.allowed ?? []
     return (
-      <select {...field} aria-label={label} value={text} onChange={(event) => onChange(event.target.value)}>
+      <select {...field} value={text} onChange={(event) => onChange(event.target.value)}>
         <option value="">Default ({setting.choices?.[String(setting.default)] ?? String(setting.default)})</option>
         {options.map((option) => <option key={option} value={option}>{setting.choices?.[option] ?? option}</option>)}
       </select>
@@ -51,15 +58,15 @@ function SettingInput({ setting, value, invalid, onChange }: InputProps) {
     const [from, to] = setting.columns ?? ['From', 'To']
     const change = (row: number, column: number, text: string) => onChange(points.map((point, index) => index === row ? (column ? [point[0], text] : [text, point[1]]) : point) as [string, string][])
     return (
-      <div className="predheat-table" role="group" aria-label={label} aria-describedby={describedBy}>
+      <div className="predheat-table predheat-rows" role="group" aria-label={label} aria-describedby={describedBy}>
         {points.length > 0 && <div className="predheat-point is-heading" aria-hidden="true"><span>{from}</span><span>{to}</span></div>}
         {points.map((point, row) => (
           <div className="predheat-point" key={row}>
-            {[from, to].map((column, index) => <input key={column} type="text" autoComplete="off" aria-label={`${label} point ${row + 1}, ${column}`} aria-invalid={invalid} value={point[index]} onChange={(event) => change(row, index, event.target.value)} />)}
-            <button type="button" className="button" aria-label={`Remove ${label} point ${row + 1}`} title="Remove" onClick={() => onChange(points.filter((_, index) => index !== row))}><FontAwesomeIcon icon={faXmark} /></button>
+            {[from, to].map((column, index) => <input key={column} {...plainText} aria-label={`${label} point ${row + 1}, ${column}`} aria-invalid={invalid} value={point[index]} onChange={(event) => change(row, index, event.target.value)} />)}
+            <button type="button" className="button" aria-label={`Remove ${label} point ${row + 1}`} title="Remove" onClick={(event) => { if (row === points.length - 1) focusAdd(event); onChange(points.filter((_, index) => index !== row)) }}><FontAwesomeIcon icon={faXmark} /></button>
           </div>
         ))}
-        <button type="button" className="button" aria-label={`Add point to ${label}`} onClick={() => onChange([...points, ['', '']])}><FontAwesomeIcon icon={faPlus} /> Add point</button>
+        <button type="button" className="button predheat-add" aria-label={`Add point to ${label}`} onClick={() => onChange([...points, ['', '']])}><FontAwesomeIcon icon={faPlus} /> Add point</button>
       </div>
     )
   }
@@ -69,19 +76,19 @@ function SettingInput({ setting, value, invalid, onChange }: InputProps) {
     const rows = isList ? (value as string[]).length ? value as string[] : [''] : [String(value)]
     const change = (row: number, text: string) => onChange(isList ? rows.map((entry, index) => index === row ? text : entry) : text)
     return (
-      <div className="predheat-entities">
+      <div className="predheat-entities predheat-rows">
         {rows.map((entry, row) => {
           const rowLabel = isList && rows.length > 1 ? `${label} ${row + 1}` : label
           return (
             <div className="predheat-entity" key={row}>
-              <input {...field} id={row ? undefined : field.id} type="text" autoComplete="off" spellCheck={false} aria-label={rowLabel} value={entry} onChange={(event) => change(row, event.target.value)} />
+              <input {...field} id={row ? undefined : field.id} {...plainText} required={setting.required && !row} aria-label={rowLabel === label ? undefined : rowLabel} value={entry} onChange={(event) => change(row, event.target.value)} />
               {setting.unit && <span>{setting.unit}</span>}
               <button type="button" className="button" aria-label={`Find an entity for ${rowLabel}`} title="Find an entity" onClick={() => setPicking(row)}><FontAwesomeIcon icon={faMagnifyingGlass} /></button>
-              {isList && rows.length > 1 && <button type="button" className="button" aria-label={`Remove ${rowLabel}`} title="Remove" onClick={() => onChange(rows.filter((_, index) => index !== row))}><FontAwesomeIcon icon={faXmark} /></button>}
+              {isList && rows.length > 1 && <button type="button" className="button" aria-label={`Remove ${rowLabel}`} title="Remove" onClick={(event) => { if (row === rows.length - 1 || rows.length === 2) focusAdd(event); onChange(rows.filter((_, index) => index !== row)) }}><FontAwesomeIcon icon={faXmark} /></button>}
             </div>
           )
         })}
-        {isList && <button type="button" className="button" onClick={() => onChange([...rows, ''])}><FontAwesomeIcon icon={faPlus} /> Add sensor</button>}
+        {isList && <button type="button" className="button predheat-add" onClick={() => onChange([...rows, ''])}><FontAwesomeIcon icon={faPlus} /> Add sensor</button>}
         {picking !== null && <EntityPicker title={`Choose ${label.toLowerCase()}`} homeAssistant domain={setting.domain} chosen={rows} onClose={() => setPicking(null)} onChoose={(entity) => { change(picking, entity); setPicking(null) }} />}
       </div>
     )
@@ -89,7 +96,7 @@ function SettingInput({ setting, value, invalid, onChange }: InputProps) {
 
   return (
     <div className="predheat-number">
-      <input {...field} type="text" autoComplete="off" spellCheck={false} aria-label={label} value={String(value)} onChange={(event) => onChange(event.target.value)} />
+      <input {...field} {...plainText} value={String(value)} onChange={(event) => onChange(event.target.value)} />
       {setting.unit && <span>{setting.unit}</span>}
     </div>
   )
@@ -105,7 +112,7 @@ export default function PredheatPage() {
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const [saving, setSaving] = useState(false)
-  const [cards, setCards] = useState<PredheatCard[]>([])
+  const [cards, setCards] = useState<PredheatCard[] | null>(null)
   const [suggesting, setSuggesting] = useState(false)
   const [confirming, setConfirming] = useState<'save' | 'discard' | null>(null)
 
@@ -130,22 +137,30 @@ export default function PredheatPage() {
 
   // An extra on this page, so it is left out rather than reported when it can't be read
   useEffect(() => {
-    const refresh = () => fetch('../api/predheat/summary', { cache: 'no-store' }).then((response) => response.json()).then((result) => setCards(result.cards ?? [])).catch(() => {})
+    const refresh = () => fetch('../api/predheat/summary', { cache: 'no-store' }).then((response) => response.json()).then((result) => setCards(result.cards ?? [])).catch(() => setCards((current) => current ?? []))
     refresh()
     // Predbat works them out again every 5 minutes
-    const timer = window.setInterval(refresh, 5 * 60 * 1000)
-    return () => window.clearInterval(timer)
+    return pollWhileVisible(refresh, 5 * 60 * 1000)
   }, [])
 
-  // The result shows at the top, out of sight of anyone who saved from further down
+  // A refused save goes to the first setting to correct. Any other result shows at the top, out of sight of anyone who saved from further down
   useEffect(() => {
-    if (error || message) window.scrollTo({ top: 0 })
+    const field = error && document.querySelector<HTMLElement>('.predheat-page [aria-invalid="true"]')
+    if (field) {
+      field.focus()
+      field.scrollIntoView({ block: 'center' })
+    } else if (error || message) window.scrollTo({ top: 0 })
   }, [error, message])
 
   const changes = data ? predheatChanges(data.settings, saved, draft) : {}
   const settingCount = Object.keys(changes).length
   const enabledChanged = data !== null && enabled !== data.enabled
   const changeCount = settingCount + (enabledChanged ? 1 : 0)
+
+  // Until the cards arrive, blank ones for these settings hold their space, so that the page doesn't jump
+  const has = (name: string) => String(saved[name] ?? '') !== ''
+  const expected = !data?.enabled || !data.configured ? 0 : 2 + (has('heating_energy') ? 2 : 0) + (has('heat_delivered') && saved.mode !== 'gas' ? 2 : 0) + (has('hot_water_temperature') ? 1 : 0)
+  const shown = !data ? [] : cards ?? Array<PredheatCard>(expected).fill({ label: '\u00a0', value: '\u00a0', detail: '\u00a0' })
 
   useEffect(() => {
     if (!changeCount) return
@@ -213,15 +228,15 @@ export default function PredheatPage() {
       {error && <div className="config-error" role="alert">{error} {!data && <button type="button" className="button" onClick={load}>Retry</button>}</div>}
       {message && <div className="config-empty" role="status">{message}</div>}
       {data && !data.configured && <div className="config-empty">Predheat isn’t set up yet. Choose the weather forecast, outdoor and indoor temperature sensors, describe your heating, then turn Predheat on and save.</div>}
-      {cards.length > 0 && (
-        <dl className="predheat-summary" aria-label="What Predheat has worked out">
-          {cards.map(({ label, value, detail }) => <div key={label}><dt>{label}</dt><dd><strong>{value}</strong>{detail && <small>{detail}</small>}</dd></div>)}
+      {shown.length > 0 && (
+        <dl className="predheat-summary" aria-hidden={!cards} aria-label="What Predheat has worked out">
+          {shown.map(({ label, value, detail }, index) => <div key={index}><dt>{label}</dt><dd><strong>{value}</strong>{detail && <small>{detail}</small>}</dd></div>)}
         </dl>
       )}
-      <p className="apps-guide">Change as many settings as you like, then save them together. They are written to the <code>predheat</code> section of apps.yaml and Predbat restarts once. Leave a setting empty to use its default. Most number settings can also take a Home Assistant entity.</p>
+      {data && <p className="apps-guide">Change as many settings as you like, then save them together. They are written to the <code>predheat</code> section of apps.yaml and Predbat restarts once. Leave a setting empty to use its default. Most number settings can also take a Home Assistant entity.</p>}
 
       {!data ? !error && <div className="config-empty">Loading settings…</div> : (
-        <div className="config-groups">
+        <div className="config-groups" key="settings">
           {data.sections.map((section) => (
             <section className="config-group" key={section.id} aria-labelledby={`predheat-section-${section.id}`}>
               <header><h2 id={`predheat-section-${section.id}`}>{section.title}</h2></header>
@@ -231,7 +246,7 @@ export default function PredheatPage() {
                 return (
                   <div className={`apps-setting ${problem ? 'has-error' : ''} ${setting.name in changes ? 'is-changed' : ''}`} key={setting.name}>
                     <div className="apps-setting-name">
-                      <strong>{setting.label}{setting.required && <em> (required)</em>}</strong>
+                      <strong>{setting.type === 'table' ? setting.label : <label htmlFor={`predheat-${setting.name}`}>{setting.label}</label>}{setting.required && <em> (required)</em>}</strong>
                       <small id={`predheat-${setting.name}-help`}>{setting.description}{hasDefault && ` Default: ${setting.default}.`}</small>
                       {problem && <span className="config-item-error" id={`predheat-${setting.name}-error`}>{problem}</span>}
                     </div>

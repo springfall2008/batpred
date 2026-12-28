@@ -5,9 +5,14 @@
   min-width: 0; padding: 0.5rem 0.6rem; border: 1px solid var(--color-field-border); border-radius: 7px;
   background: var(--color-bg); color: var(--color-text); font: inherit;
 }
+.predheat-page .apps-setting-name label { cursor: pointer; }
+/* Clear of the bar that stays at the top */
+.predheat-page .apps-setting :is(input, select, button) { scroll-margin-top: 5rem; }
+.app-shell.navigation-horizontal .predheat-page .apps-setting :is(input, select, button) { scroll-margin-top: 9rem; }
 .predheat-page .apps-setting input[aria-invalid='true'] { border-color: var(--color-danger); }
 .predheat-page .apps-setting select { justify-self: start; }
-.predheat-entities, .predheat-table { display: grid; justify-items: start; gap: 0.4rem; min-width: 0; }
+/* The column can be narrower than a text box, so the buttons beside it stay on a narrow screen */
+.predheat-entities, .predheat-table { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 0.4rem; min-width: 0; }
 .predheat-entity { display: flex; align-items: center; gap: 0.4rem; width: min(30rem, 100%); }
 .predheat-entity input { flex: 1; }
 .predheat-number { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; min-width: 0; }
@@ -30,4 +35,6 @@
 
 @media (pointer: coarse) {
   .predheat-page .apps-setting :is(input[type='text'], select, .button) { min-width: 44px; min-height: 44px; }
+  /* iOS zooms in on a field with smaller text */
+  .predheat-page .apps-setting :is(input[type='text'], select) { font-size: max(1rem, 16px); }
 }

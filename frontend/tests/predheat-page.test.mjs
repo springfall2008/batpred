@@ -27,10 +27,11 @@ test('only settings that differ are saved, without blank rows', () => {
 })
 
 test('several edits are saved in one request, and a refused save keeps them', async () => {
-  const hooks = fakeHooks(), posts = [], replies = [{ success: false, message: 'Nothing was saved.', errors: { heat_volume: 'Enter a number.' } }, { success: true, restarting: true }]
+  const hooks = fakeHooks(), focused = [], posts = [], replies = [{ success: false, message: 'Nothing was saved.', errors: { heat_volume: 'Enter a number.' } }, { success: true, restarting: true }]
   const { default: PredheatPage } = loadTs(url('pages/PredheatPage.tsx'), {
     Error, Promise, Object,
     window: { addEventListener() {}, removeEventListener() {}, scrollTo() {}, setInterval: () => 1, clearInterval() {} },
+    document: { addEventListener() {}, removeEventListener() {}, querySelector: () => /Enter a number/.test(text(latest)) ? { focus: () => focused.push('field'), scrollIntoView() {} } : null },
     fetch: async (_address, options) => {
       if (!options.method) return { ok: true, json: async () => ({ configured: true, enabled: false, sections: [{ id: 'system', title: 'System' }], settings }) }
       posts.push(JSON.parse(options.body))
@@ -38,7 +39,8 @@ test('several edits are saved in one request, and a refused save keeps them', as
     },
     mocks: { react: hooks.react }
   })
-  const render = () => { hooks.begin(); const tree = PredheatPage(); hooks.flush(); return tree }
+  let latest
+  const render = () => { hooks.begin(); latest = PredheatPage(); hooks.flush(); return latest }
   const button = label => nodes(render()).find(node => node.type === 'button' && text(node) === label).props
   const setting = name => nodes(render()).find(node => node.props?.setting?.name === name).props
   const confirm = async () => { button('Save').onClick(); nodes(render()).find(node => node.props?.confirmLabel === 'Save').props.onConfirm(); await settle() }
@@ -54,6 +56,7 @@ test('several edits are saved in one request, and a refused save keeps them', as
   same(posts, [{ changes: { heat_volume: 'lots', mode: 'gas' }, enabled: true }])
   assert.match(text(render()), /Nothing was saved.*Enter a number\./s)
   assert.match(text(render()), /3 unsaved changes/)
+  same(focused, ['field'])
 
   setting('heat_volume').onChange('80')
   assert.doesNotMatch(text(render()), /Enter a number/)
@@ -61,11 +64,12 @@ test('several edits are saved in one request, and a refused save keeps them', as
   assert.equal(posts[1].changes.heat_volume, '80')
   assert.match(text(render()), /Predbat is restarting/)
   assert.match(text(render()), /No unsaved changes/)
+  same(focused, ['field'])
 })
 
 test('a number a sensor can supply offers to find one, and other numbers do not', () => {
   const hooks = fakeHooks(), waits = []
-  const { default: PredheatPage } = loadTs(url('pages/PredheatPage.tsx'), { Error, Promise, Object, window: { setInterval: (_refresh, wait) => { waits.push(wait) }, clearInterval() {} }, fetch: async () => ({ ok: true, json: async () => ({ cards: [{ label: 'COP', value: '3.4', detail: 'Over 8 days' }], configured: true, enabled: false, sections: [{ id: 'system', title: 'System' }], settings: [{ name: 'heating_cop', section: 'system', type: 'number', sensor: true, label: 'Efficiency (COP)', description: '', value: '4' }, settings.find(({ name }) => name === 'heat_volume')] }) }), mocks: { react: hooks.react } })
+  const { default: PredheatPage } = loadTs(url('pages/PredheatPage.tsx'), { Error, Promise, Object, window: { setInterval: (_refresh, wait) => { waits.push(wait) }, clearInterval() {} }, document: { addEventListener() {}, removeEventListener() {} }, fetch: async () => ({ ok: true, json: async () => ({ cards: [{ label: 'COP', value: '3.4', detail: 'Over 8 days' }], configured: true, enabled: false, sections: [{ id: 'system', title: 'System' }], settings: [{ name: 'heating_cop', section: 'system', type: 'number', sensor: true, label: 'Efficiency (COP)', description: '', value: '4' }, settings.find(({ name }) => name === 'heat_volume')] }) }), mocks: { react: hooks.react } })
   const render = () => { hooks.begin(); const tree = PredheatPage(); hooks.flush(); return tree }
   render()
   return settle().then(() => {
@@ -75,6 +79,40 @@ test('a number a sensor can supply offers to find one, and other numbers do not'
     same(waits, [300000])
     assert.match(text(render()), /COP.*3\.4.*Over 8 days/s)
   })
+})
+
+test('removing the last row moves focus to Add point, and other rows keep it', () => {
+  const hooks = fakeHooks(), focused = [], changes = []
+  const { default: PredheatPage } = loadTs(url('pages/PredheatPage.tsx'), { Error, Promise, Object, window: { setInterval: () => 1, clearInterval() {} }, document: { addEventListener() {}, removeEventListener() {} }, fetch: async () => ({ ok: true, json: async () => ({ configured: true, enabled: false, sections: [{ id: 'system', title: 'System' }], settings: [{ ...settings.at(-1), value: [['-5', '45'], ['15', '28']] }, { ...settings[4], required: true }] }) }), mocks: { react: hooks.react } })
+  const render = () => { hooks.begin(); const tree = PredheatPage(); hooks.flush(); return tree }
+  render()
+  return settle().then(() => {
+    const [table, entities] = nodes(render()).filter(node => node.props?.setting?.name)
+    const event = { currentTarget: { closest: () => ({ querySelector: selector => ({ focus: () => focused.push(selector) }) }) } }
+    hooks.begin()
+    const removes = nodes(table.type({ ...table.props, onChange: value => changes.push(value) })).filter(node => /^Remove/.test(node.props?.['aria-label'] ?? ''))
+    removes[0].props.onClick(event)
+    same(focused, [])
+    removes[1].props.onClick(event)
+    same(focused, ['.predheat-add'])
+    same(changes, [[['15', '28']], [['-5', '45']]])
+    hooks.begin()
+    const input = nodes(entities.type(entities.props)).find(node => node.type === 'input').props
+    same([input.required, input.autoCapitalize, input.autoCorrect, input.id], [true, 'none', 'off', 'predheat-internal_temperature'])
+  })
+})
+
+test('blank cards hold the space until the real ones arrive', async () => {
+  const hooks = fakeHooks()
+  let arrive
+  const { default: PredheatPage } = loadTs(url('pages/PredheatPage.tsx'), { Error, Promise, Object, window: { setInterval: () => 1, clearInterval() {} }, document: { addEventListener() {}, removeEventListener() {} }, fetch: async address => address.endsWith('summary') ? new Promise(resolve => { arrive = () => resolve({ json: async () => ({ cards: [{ label: 'Indoors', value: '20°C', detail: '' }] }) }) }) : { ok: true, json: async () => ({ configured: true, enabled: true, sections: [], settings: [{ name: 'heating_energy', section: 'sensors', type: 'entity', label: 'Energy used', value: 'sensor.energy' }] }) }, mocks: { react: hooks.react } })
+  const summary = () => { hooks.begin(); const tree = PredheatPage(); hooks.flush(); return nodes(tree).find(node => node.type === 'dl') }
+  assert.equal(summary(), undefined)
+  await settle()
+  same([nodes(summary()).filter(node => node.type === 'dt').length, summary().props['aria-hidden']], [4, true])
+  arrive()
+  await settle()
+  same([nodes(summary()).filter(node => node.type === 'dt').map(text), summary().props['aria-hidden']], [['Indoors'], false])
 })
 
 test('chosen suggestions fill in the page, and one that could not be worked out says why', async () => {
