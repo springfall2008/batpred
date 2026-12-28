@@ -34,6 +34,7 @@ If it says "Already up to date", there's nothing to do here — move on to step 
 Otherwise the merge either completes cleanly (a fast-forward, which creates no new commit, or an automatic merge, which does — either way there is now something to push even if step 3 turns up no other feedback) or stops with conflicts. For conflicts, resolve each conflicted file by hand:
 
 - Read both sides of every `<<<<<<<`/`=======`/`>>>>>>>` block and understand *why* each side changed — `git log`/`git diff` on the conflicting commits on both this branch and `main` — before writing the resolution. Never resolve by blindly keeping "ours" or "theirs" wholesale; combine the intent of both sides.
+- The exception is a built Modern UI file, `apps/predbat/predbat_ui*`. It is generated, often one minified line, and cannot be combined by hand, so for these files only take main's side wholesale (`git checkout --theirs -- <file>`, then `git add <file>`) and rebuild it from the merged source in step 6. A conflict in these files alone is never a reason to abort the merge.
 - After editing, confirm no conflict markers remain anywhere: `git grep -n -e '^<<<<<<<' -e '^=======' -e '^>>>>>>>'` should find nothing.
 - `git add` the resolved files and `git commit --no-edit` (the default merge commit message is fine) to complete the merge.
 
@@ -72,8 +73,11 @@ tools/triage_test.sh <name> <scratch>/test.log
 ```
 
 Use the test module the changed area maps to in `TEST_REGISTRY` (`apps/predbat/unit_test.py`), or `./run_all --quick` (from `coverage/`, same as above) if there's no clean single-module mapping.
+
 If either still fails, go to step 7 and report what's still broken — do not push a change that doesn't pass its own quality gate,
 even if step 2's merge commit already exists locally.
+
+If the PR changes anything under `frontend/`, step 2's merge brought in a `frontend/` change, or the `Frontend build` check failed, the Modern UI has to be rebuilt as well. Run the frontend commands from `/issue-pr` step 3 (`cd frontend`, then `npm ci`, `npm test`, `npm run build`) and commit every changed or new `apps/predbat/predbat_ui*` file the build wrote. If step 2 took main's side of a conflicted `predbat_ui*` file, this rebuild is what puts the PR's change back into it. Never run `npm install`, which rewrites the lockfile. A failing `npm test` or `npm run build` stops the push the same way as the two checks above.
 
 Run both in the foreground and wait for them to finish; the pre-commit run plus the quick suite takes a few minutes, well inside a single command's timeout. This is a non-interactive run: once you write your final message the session is over, and nothing comes back later to read a result or finish the job. Never end on "still running, I'll push when it finishes". PR #5216's cleanup did exactly that on 2026-09-26: its fixes were never committed, and the leftover edits blocked every later bot run until they were cleared by hand.
 

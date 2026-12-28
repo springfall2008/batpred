@@ -149,7 +149,7 @@
 }
 
 .rate-bad {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 
 .action-value {
@@ -264,7 +264,7 @@
 
 .plan-summary-header {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
   gap: 1rem;
   margin-bottom: 0.75rem;

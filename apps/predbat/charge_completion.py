@@ -54,10 +54,12 @@ def charge_completion_periods(plan):
         else:
             periods.append(window.copy())
 
+    # Match the predictor's export clipping without widening explicit manual controls.
+    _, windows = remove_intersecting_windows([1] * len(periods), periods, plan.export_limits_best, plan.export_window_best, plan.export_charge_slot_minutes())
     manual = set(plan.manual_all_times)
-    blocks = plan.export_window_best + [{"start": start, "end": start + plan.plan_interval_minutes} for start in manual]
-    limits = plan.export_limits_best + [pack_export_limit(EXPORT_MODE_FREEZE)] * len(manual)
-    _, windows = remove_intersecting_windows([1] * len(periods), periods, limits, blocks)
+    if manual:
+        blocks = [{"start": start, "end": start + plan.plan_interval_minutes} for start in manual]
+        _, windows = remove_intersecting_windows([1] * len(windows), windows, [pack_export_limit(EXPORT_MODE_FREEZE)] * len(blocks), blocks)
     horizon = plan.minutes_now + min(plan.end_record, plan.forecast_minutes - PREDICT_STEP)
     return [(window["start"], window["end"]) for window in windows if plan.minutes_now < window["end"] <= horizon]
 

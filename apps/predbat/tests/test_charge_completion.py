@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from pytz import timezone
 
-from charge_completion import apply_charge_completion, charge_completion_score, charge_completion_threshold, restore_charge_completion
+from charge_completion import apply_charge_completion, charge_completion_periods, charge_completion_score, charge_completion_threshold, restore_charge_completion
 from const import EXPORT_MODE_TARGET, PV_SCENARIO_NOMINAL
 from tests.test_infra import prime_flat_prediction, reset_inverter, reset_rates, update_rates_export, update_rates_import
 from utils import find_charge_rate, pack_export_limit
@@ -221,6 +221,19 @@ def test_charge_completion_clipped_prediction(create_plan):
         clipped = lookup.call_args_list[0].args[0]
         assert [(part["start"], part["end"]) for part in clipped] == [(1560, 1680), (1710, NIGHT_END)], clipped
         assert all("charge_complete_by" not in part for part in clipped), clipped
+
+        # A partial export blocks the entire slot only with export-on-charge disabled (#6553).
+        plan.export_window_best = [window(1690, 1700)]
+        plan.export_limits_best = [pack_export_limit(EXPORT_MODE_TARGET, 10)]
+        for allow_shared, left, right in ((False, 1680, 1710), (True, 1690, 1700)):
+            plan.calculate_export_oncharge = allow_shared
+            plan.prediction.export_charge_slot_minutes = plan.export_charge_slot_minutes()
+            lookup.reset_mock()
+            plan.prediction.run_prediction(base[0], [timed], plan.export_window_best, plan.export_limits_best, PV_SCENARIO_NOMINAL, plan.end_record, save="charge_completion")
+            clipped = lookup.call_args_list[0].args[0]
+            assert [(part["start"], part["end"]) for part in clipped] == [(1560, left), (right, NIGHT_END)], clipped
+            assert all("charge_complete_by" not in part for part in clipped), clipped
+            assert charge_completion_periods(plan) == [(NIGHT_START, left), (right, NIGHT_END)]
 
 
 def test_charge_completion_combined_refinement(create_plan):

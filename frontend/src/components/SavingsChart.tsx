@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import Popup from './Popup'
+import { useThemeRevision } from '../hooks/useThemeRevision'
+import { useEffect, useMemo, useRef } from 'react'
 import {
   BarController,
   BarElement,
@@ -14,11 +16,12 @@ import {
 } from 'chart.js'
 
 import type { SavingsChartData, SavingsChartSeries } from '../types/charts'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { useStoredState } from '../hooks/useStoredState'
 import { pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
 import { formatMajorCurrency } from '../utils/currency'
-import { alignedSavingsAxisBounds } from '../utils/savingsChart'
+import { alignedSavingsAxisBounds, savingsWindow } from '../utils/savingsChart'
 
 import './BatteryChart.css'
 
@@ -81,7 +84,7 @@ function SavingsLegend({ item }: { item: SavingsLegendItem }) {
         aria-hidden="true"
       />
       <span>{item.label}</span>
-      <span className="battery-chart-help-popup" role="tooltip">{item.description}</span>
+      <Popup className="battery-chart-help-popup">{item.description}</Popup>
     </span>
   )
 }
@@ -90,20 +93,15 @@ function SavingsLegend({ item }: { item: SavingsLegendItem }) {
 export default function SavingsChart({ data }: { data: SavingsChartData }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [rangeDays, setRangeDays] = useStoredState<number>('predbat-chart-savings-range', 28, [7, 14, 28])
-  const [themeRevision, setThemeRevision] = useState(0)
-  const window = useMemo(() => ({
-    start: Date.parse(data.generated_at) - rangeDays * 24 * 60 * 60 * 1000,
-    end: Date.parse(data.generated_at)
-  }), [data.generated_at, rangeDays])
+  const themeRevision = useThemeRevision()
+  const series = useMemo(() => Object.entries(data.series).map(([key, values]) => [key, toChartPoints(values)] as const), [data.series])
+  const window = useMemo(
+    () => savingsWindow(series.map(([, values]) => values), Date.parse(data.generated_at), rangeDays),
+    [data.generated_at, rangeDays, series]
+  )
   const points = useMemo(() => Object.fromEntries(
-    Object.entries(data.series).map(([key, series]) => [key, pointsInWindow(toChartPoints(series), window)])
-  ) as Record<keyof SavingsChartSeries, ChartPoint[]>, [data.series, window])
-
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
+    series.map(([key, values]) => [key, pointsInWindow(values, window)])
+  ) as Record<keyof SavingsChartSeries, ChartPoint[]>, [series, window])
 
   useEffect(() => {
     if (!canvasRef.current) {
@@ -134,7 +132,7 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
       pointHoverRadius: 4,
       showLine: true,
       spanGaps: true,
-      tension: 0.2,
+      cubicInterpolationMode: 'monotone',
       order: 1,
       yAxisID: 'y1'
     }))
@@ -154,14 +152,18 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
         scales: {
           x: {
             type: 'linear',
-            min: window.start,
+            afterBuildTicks: roundTimeTicks('UTC', true),
+            // Chart.js pads a bar chart by a whole tick each side; half a day is enough for the first day's bars
+            offset: false,
+            min: window.start - 12 * 60 * 60 * 1000,
             max: window.end,
-            grid: { color: gridColour },
+            grid: { color: gridColour, offset: false },
             ticks: {
               color: textColour,
               maxTicksLimit: 10,
+              // Points are Predbat's YYYY-MM-DD day keys, which parse as UTC midnight, so read the calendar date back in UTC.
               callback(value) {
-                return formatChartTimestamp(value, { day: 'numeric', month: 'short' })
+                return formatChartTimestamp(value, { day: 'numeric', month: 'short' }, 'UTC')
               }
             }
           },
@@ -186,7 +188,7 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
           tooltip: {
             callbacks: {
               title(items) {
-                return new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' }).format(Number(items[0]?.parsed.x))
+                return formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', month: 'short' }, 'UTC')
               },
               label(item) {
                 return `${item.dataset.label}: ${formatMajorCurrency(Number(item.parsed.y), data.currency_symbol, data.currency_code)}`
@@ -208,7 +210,7 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
           <h2 id="savings-chart-heading">Savings</h2>
           <p>Daily energy costs and the savings delivered by Predbat, solar and battery storage.</p>
         </div>
-        <div className="battery-chart-range" aria-label="History range">
+        <div className="battery-chart-range" role="group" aria-label="History range">
           {[7, 14, 28].map((days) => (
             <button type="button" className={rangeDays === days ? 'is-active' : ''} aria-pressed={rangeDays === days} onClick={() => setRangeDays(days)} key={days}>
               {days}d
@@ -224,7 +226,13 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
         <div><span>Total solar and battery saving</span><strong>{formatMajorCurrency(data.totals.pv_battery, data.currency_symbol, data.currency_code)}</strong></div>
       </div>
 
-      <div className="battery-chart-legend" aria-label="Chart series">
+      {window.historyStart !== null && (
+        <p className="solar-chart-availability" role="status">
+          Recorded savings only go back to {formatChartTimestamp(window.historyStart, { day: 'numeric', month: 'short' }, 'UTC')}. Home Assistant keeps 10 days of history by default.
+        </p>
+      )}
+
+      <div className="battery-chart-legend" role="group" aria-label="Chart series">
         {legendItems.map((item) => <SavingsLegend item={item} key={item.key} />)}
       </div>
 

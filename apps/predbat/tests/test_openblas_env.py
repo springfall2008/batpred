@@ -4,25 +4,38 @@
 # This application maybe used for personal use only and not for commercial use
 # -----------------------------------------------------------------------------
 """
-OpenBLAS spin timeout tests
+BLAS environment tests: OpenBLAS's spin timeout and the BLAS thread limit
 
-OpenBLAS (NumPy's BLAS on Linux) keeps its worker threads busy-waiting after every matrix product.
-predbat.py sets OPENBLAS_THREAD_TIMEOUT so they sleep almost at once, which OpenBLAS reads only
-when it is loaded, so it must be in place before anything imports NumPy. Each case runs in a fresh
-interpreter, since this test process has long since loaded NumPy.
+OpenBLAS (NumPy's BLAS on Linux) keeps its worker threads busy-waiting after every matrix product, and
+starts one per core. predbat.py sets OPENBLAS_THREAD_TIMEOUT so they sleep almost at once, and the
+*_NUM_THREADS variables so there are fewer of them. The BLAS reads both only when it is loaded, so they
+must be in place before anything imports NumPy. Each case runs in a fresh interpreter, since this test
+process has long since loaded NumPy.
 """
 
 import os
 import subprocess
 import sys
+from unittest.mock import patch
+
+import utils
+from utils import BLAS_THREAD_VARIABLES, default_blas_threads
 
 PROBE = "import os, sys; import predbat; print(os.environ.get('OPENBLAS_THREAD_TIMEOUT')); print('numpy' in sys.modules)"
+THREADS_PROBE = "import os; import predbat; from utils import BLAS_THREAD_VARIABLES; print(' '.join(os.environ.get(name, 'unset') for name in BLAS_THREAD_VARIABLES))"
+# The --jobs runner must share out the cores by the caller's environment, not by the limit importing predbat set. With
+# one worker on 16 cores that is 16 threads, which the limit never reaches
+WORKER_PROBE = "import unit_test; print(unit_test.worker_environment(unit_test.CALLER_ENVIRONMENT, 1, 16)['OPENBLAS_NUM_THREADS'])"
 WARNING = "NumPy was loaded before predbat.py set OPENBLAS_THREAD_TIMEOUT"
 
 
-def _run_probe(probe, preset=None):
-    """Run probe in a fresh interpreter in apps/predbat, without OPENBLAS_THREAD_TIMEOUT unless preset gives one; return its stdout."""
-    env = {key: value for key, value in os.environ.items() if key != "OPENBLAS_THREAD_TIMEOUT"}
+def _run_probe(probe, preset=None, **environment):
+    """Run probe in a fresh interpreter in apps/predbat and return its stdout.
+
+    OPENBLAS_THREAD_TIMEOUT is unset unless preset gives one, and the BLAS thread variables unless environment does.
+    """
+    env = {key: value for key, value in os.environ.items() if key != "OPENBLAS_THREAD_TIMEOUT" and key not in BLAS_THREAD_VARIABLES}
+    env.update(environment)
     if preset is not None:
         env["OPENBLAS_THREAD_TIMEOUT"] = preset
     folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -39,9 +52,56 @@ def _import_predbat(preset=None):
     return lines[-2], lines[-1] == "True", stdout
 
 
+def _threads_after(environ, cpus):
+    """Return environ's BLAS thread counts, in BLAS_THREAD_VARIABLES order, after default_blas_threads() on a machine with cpus usable CPUs."""
+    environ = dict(environ)
+    with patch.object(utils, "available_cpu_count", return_value=cpus):
+        default_blas_threads(environ)
+    return [environ[name] for name in BLAS_THREAD_VARIABLES]
+
+
+def _check_thread_limit():
+    """The BLAS threads default to half the usable CPUs, 1 to 4, and a value the user set is kept; return the number of failures."""
+    failed = 0
+    count = len(BLAS_THREAD_VARIABLES)
+    for environ, cpus, expected in (
+        ({}, 1, ["1"] * count),
+        ({}, 2, ["1"] * count),
+        ({}, 3, ["1"] * count),
+        ({}, 4, ["2"] * count),
+        ({}, 8, ["4"] * count),
+        ({}, 16, ["4"] * count),
+        # A library's own variable is kept and the rest still get the default
+        ({"OPENBLAS_NUM_THREADS": "12"}, 16, ["12", "4", "4", "4"]),
+        # OpenBLAS prefers its own variable to OMP_NUM_THREADS, so a default there would override the user's number
+        ({"OMP_NUM_THREADS": "1"}, 16, ["1"] * count),
+        ({"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "6"}, 16, ["6", "1", "1", "1"]),
+    ):
+        threads = _threads_after(environ, cpus)
+        if threads != expected:
+            print("ERROR: with {} CPUs and {} set the BLAS threads are {}, expected {}".format(cpus, environ, threads, expected))
+            failed += 1
+
+    # And importing predbat applies it, in time for NumPy (test_openblas_env checks NumPy isn't loaded by then)
+    expected = " ".join(_threads_after({}, utils.available_cpu_count()))
+    threads = _run_probe(THREADS_PROBE).strip().splitlines()[-1]
+    if threads != expected:
+        print("ERROR: importing predbat left the BLAS thread variables as '{}', expected '{}'".format(threads, expected))
+        failed += 1
+    threads = _run_probe(THREADS_PROBE, OPENBLAS_NUM_THREADS="7").strip().splitlines()[-1]
+    if threads.split()[0] != "7":
+        print("ERROR: a user's OPENBLAS_NUM_THREADS=7 became {}".format(threads.split()[0]))
+        failed += 1
+    threads = _run_probe(WORKER_PROBE).strip().splitlines()[-1]
+    if threads != "16":
+        print("ERROR: a --jobs worker with 16 cores to itself was given {} BLAS thread(s)".format(threads))
+        failed += 1
+    return failed
+
+
 def test_openblas_env(my_predbat=None):
-    """Importing predbat sets the OpenBLAS spin timeout before NumPy loads, and keeps a value the user set"""
-    print("\n=== Testing OPENBLAS_THREAD_TIMEOUT is set before NumPy loads ===")
+    """Importing predbat sets the OpenBLAS spin timeout and BLAS thread limit before NumPy loads, and keeps values the user set"""
+    print("\n=== Testing OPENBLAS_THREAD_TIMEOUT and the BLAS thread limit are set before NumPy loads ===")
     failed = 0
     value, numpy_loaded, stdout = _import_predbat()
     if value != "4":
@@ -64,6 +124,7 @@ def test_openblas_env(my_predbat=None):
     if WARNING in _run_probe("import numpy; import predbat", preset="10"):
         print("ERROR: warned although the user's OPENBLAS_THREAD_TIMEOUT was in place before NumPy loaded")
         failed += 1
+    failed += _check_thread_limit()
     if not failed:
-        print("✓ predbat sets OPENBLAS_THREAD_TIMEOUT=4 before NumPy loads, keeps a value already set, and warns when NumPy came first")
+        print("✓ predbat sets OPENBLAS_THREAD_TIMEOUT=4 and the BLAS thread limit before NumPy loads, keeps values already set, and warns when NumPy came first")
     return failed

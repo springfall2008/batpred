@@ -126,8 +126,8 @@ test('schema hover describes the selected field', async () => {
 
 test('save still sends the source checksum and validates current text before confirmation', async () => {
   const source = await readFile(new URL('../src/pages/AppsEditorPage.tsx', import.meta.url), 'utf8')
-  assert.match(source, /JSON.stringify\(\{ content, checksum: source.checksum \}\)/)
-  assert.ok(source.indexOf('const errors = createAppsYamlLinter()(editor)') < source.indexOf("window.confirm('Saving changes"))
+  assert.match(source, /JSON.stringify\(\{ content, checksum: checksumRef.current \}\)/)
+  assert.ok(source.indexOf('const errors = createAppsYamlLinter()(editor)') < source.indexOf("setConfirming('save')"))
   assert.match(source, /editor.destroy\(\)/)
   assert.doesNotMatch(source, /monaco|\?worker/i)
 })

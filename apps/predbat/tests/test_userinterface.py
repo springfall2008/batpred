@@ -593,4 +593,33 @@ def run_userinterface_tests(my_predbat):
     failed |= test_new_install_mode_default(my_predbat)
     failed |= test_config_resolution(my_predbat)
     failed |= test_debug_yaml_handling(my_predbat)
+    failed |= test_debug_enable_needs_expert_mode(my_predbat)
+    return failed
+
+
+def test_debug_enable_needs_expert_mode(my_predbat):
+    """debug_enable is an expert-mode item: with expert mode Off it is hidden and reads as Off even if
+    the switch is On, and with expert mode On the switch's value is honoured."""
+    failed = False
+    expert_item = my_predbat.config_index["expert_mode"]
+    debug_item = my_predbat.config_index["debug_enable"]
+    saved = (expert_item.get("value"), debug_item.get("value"))
+    try:
+        debug_item["value"] = True
+        expert_item["value"] = False
+        if my_predbat.user_config_item_enabled(debug_item):
+            print("ERROR: debug_enable should be hidden while expert mode is Off")
+            failed = True
+        if my_predbat.get_arg("debug_enable") is not False:
+            print("ERROR: debug_enable should read False while expert mode is Off, got {}".format(my_predbat.get_arg("debug_enable")))
+            failed = True
+        expert_item["value"] = True
+        if not my_predbat.user_config_item_enabled(debug_item):
+            print("ERROR: debug_enable should be shown while expert mode is On")
+            failed = True
+        if my_predbat.get_arg("debug_enable") is not True:
+            print("ERROR: debug_enable should read its switch value True while expert mode is On, got {}".format(my_predbat.get_arg("debug_enable")))
+            failed = True
+    finally:
+        expert_item["value"], debug_item["value"] = saved
     return failed
