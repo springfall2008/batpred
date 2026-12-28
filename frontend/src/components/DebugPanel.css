@@ -54,7 +54,7 @@
 }
 
 .debug-files-toggle {
-  align-self: flex-start;
+  align-self: flex-end;
   margin-top: 0.8rem;
 }
 
