@@ -530,7 +530,7 @@ Below the chart is a table of the forecast windows, which shows at a glance when
 
 To restart Predbat, open the **System** menu and select **Restart Predbat**. Predbat asks you to confirm before it restarts.
 
-The **Debug** panel is always shown at the foot of the Dashboard. It has downloads for `apps.yaml`, `predbat_debug.yaml`, `predbat.log`, the plan and the debug history, and a **Restart Predbat** button. None of these need debug mode.
+The **Debug** panel is always shown at the foot of the Dashboard. It has a **Restart Predbat** button. Select **Debug files** to show the downloads for `apps.yaml`, `predbat_debug.yaml`, `predbat.log`, the plan and the debug history. None of these need debug mode.
 
 The `apps.yaml` **Live** and **File** buttons ask whether to download the file **Masked** (credentials redacted, the one to attach to a bug report) or **With credentials**. **Cancel** downloads nothing.
 
