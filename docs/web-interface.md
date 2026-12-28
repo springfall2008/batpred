@@ -371,6 +371,8 @@ In the modern interface, open **Log** to download files for a [bug report](custo
 - **Download debug YAML** generates a snapshot of the current state and saves it as `predbat_debug.yaml.txt`.
 - **Download debug history** saves recent snapshots as `predbat_debug_history.tgz.dmp`.
 
+On a phone held sideways, the buttons stay on one row to leave more room for the log. Swipe the row sideways to reach the ones that do not fit.
+
 Further details about the Predbat logfile and its location is [described in the output data document](output-data.md#predbat-logfile).
 
 ### Plugins Menu

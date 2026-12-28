@@ -84,6 +84,9 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+  /* iOS automatic text sizing enlarges some messages and leaves others alone */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   border: 1px solid var(--color-border);
   border-radius: 10px;
   background: var(--color-console-bg);
@@ -164,6 +167,61 @@
 
   .log-filter {
     width: 100%;
+    overflow-x: auto;
+  }
+}
+
+/* Phone landscape: keep the header and the toolbar to one row each, so the log gets the height. */
+@media (max-height: 500px) {
+  .app-content > main:has(> .log-page) {
+    padding-block: 0.5rem;
+  }
+
+  .log-page {
+    gap: 0.5rem;
+  }
+
+  .log-page-header {
+    align-items: center;
+    flex-direction: row;
+  }
+
+  .log-page-header > div:first-child {
+    flex: none;
+  }
+
+  .log-page-header h1 {
+    font-size: 1.1rem;
+  }
+
+  .log-page-header p {
+    margin-top: 0;
+    font-size: 0.7rem;
+  }
+
+  .log-page-actions {
+    flex-wrap: nowrap;
+    min-width: 0;
+    overflow-x: auto;
+  }
+
+  .log-page-actions .button {
+    flex: none;
+  }
+
+  .log-page-toolbar {
+    flex-wrap: nowrap;
+    padding: 0.35rem 0.5rem;
+  }
+
+  .log-page-toolbar > input {
+    flex-basis: 6rem;
+    min-width: 6rem;
+  }
+
+  .log-filter {
+    flex: 0 1 auto;
+    width: auto;
     overflow-x: auto;
   }
 }
