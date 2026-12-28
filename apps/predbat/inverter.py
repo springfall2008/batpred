@@ -625,6 +625,9 @@ class Inverter(BatteryCurve):
         # clearing the window and holding on the reserve (SolisCloud, #6333). Defaults False so an inverter type has to opt
         # in, and an inverter with a timed pause holds with that.
         self.inv_hold_in_charge_window = INVERTER_DEF[self.inverter_type].get("hold_in_charge_window", False) and not self.inv_has_timed_pause
+        # True when the zero charge rate of such a hold stops solar charging the battery too, so the plan must store none in one
+        # (SolisCloud, #6333). Defaults False so an inverter type has to opt in, and means nothing without that hold.
+        self.inv_hold_blocks_solar = self.inv_hold_in_charge_window and INVERTER_DEF[self.inverter_type].get("hold_blocks_solar", False)
         # True when inverter_mode takes Predbat's own modes (const.py INVERTER_MODES), so the inverter is told what it is doing
         # rather than left to infer it (SolisCloud, #6333). Defaults False so an inverter type has to opt in.
         self.inv_explicit_inverter_mode = INVERTER_DEF[self.inverter_type].get("explicit_inverter_mode", False)

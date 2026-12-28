@@ -2130,9 +2130,9 @@ class Execute:
             # prediction cost the top-ups for the fleet (#6423) - the penalty only discourages such holds
             if inverter.inv_reserve_full_only_above_80:
                 inverter_reserve_full_only_above_80 = True
-            # Fleet-wide as well: an inverter that holds in a charge window with no charge rate is taken to store no solar
-            # while it does, so one of them means the plan cannot count on a hold or freeze charge to store any (#6333)
-            if inverter.inv_hold_in_charge_window:
+            # Fleet-wide as well: one inverter whose hold in a charge window stops solar charging means the plan cannot count
+            # on a hold or freeze charge to store any (#6333)
+            if inverter.inv_hold_blocks_solar:
                 inverter_hold_blocks_solar = True
             # Fleet-wide for the same reason, applied after the loop
             if not inverter.inv_battery_export_permitted:

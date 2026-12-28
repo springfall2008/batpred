@@ -34,6 +34,7 @@ ROW_DEFAULTS = {
     "reserve_full_only_above_80": False,
     "reserve_via_discharge_rate": False,
     "hold_in_charge_window": False,
+    "hold_blocks_solar": False,
     "explicit_inverter_mode": False,
 }
 

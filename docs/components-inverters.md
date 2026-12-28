@@ -735,7 +735,13 @@ Integrates with Solis inverters for monitoring and controlling Solis battery sys
     - `Freeze Export`: `Feed-in priority`, so solar covers the house and then exports. If the car or iBoost needs a hold at the same time, Freeze Export still wins, and the hold's 0A charge slot is kept open as well to keep the battery out of the car
 
     Outside a slot, the `No Timed Charge/Discharge` version of the same storage mode is used
-- **Solar during a hold**: solar probably won't charge the battery during a hold or freeze charge, as the 0A charge slot is expected to stop solar as well as the grid (this is not yet confirmed on an inverter). Predbat plans for that: solar covers the house, and the rest is exported, or lost if it is above your export limit
+- **Solar during a hold**: Predbat assumes solar does not charge the battery during a hold or freeze charge, as the 0A charge slot is expected to stop solar as well as the grid (this is not yet confirmed on an inverter). It plans for solar to cover the house, and the rest to be exported, or lost if it is above your export limit. If you see your battery charging from solar during a hold, turn this off with [`hold_blocks_solar`](inverter-custom.md#hold_blocks_solar) in `apps.yaml`. It changes the plan only, not how the battery is held:
+
+    ```yaml
+      inverter:
+        hold_blocks_solar: False
+    ```
+
 - With `solis_automatic: true`, Solis configures its inverters through discovery, as GE Cloud and Fox do (see [Automatic configuration](discovery-catalogue.md#automatic-configuration)). Each Solis inverter with a battery is one Predbat inverter, and every inverter's PV counts in `pv_today` and `pv_power`, battery or not. An inverter joins the configuration once Solis Cloud has returned its details, which can be a cycle or two after start-up; until then the log says `Info: Solis API: inverter details not read yet`
 - Settings Solis does not configure keep the value you set in `apps.yaml`, `soc_max` above all: leave it unset for Predbat to calculate each battery's size, or give a list with one entry per inverter (a single value applies to the first inverter only). The slot power caps Solis reports (`inverter_limit_charge`, `inverter_limit_discharge`) are written only where `apps.yaml` gives that inverter none, so a cap you state (an AC rating, a DNO limit) still wins
 - Your own `export_limit` in `apps.yaml` is used instead of the one read from the inverter. Predbat adds the inverters' limits together, so with more than one inverter give a list with one entry per inverter that adds up to your site's limit: for a 3600 W limit and two inverters give `[1800, 1800]`. A single `3600` counts once for each inverter, so Predbat would plan for 7200 W. The entries follow Predbat's inverter order, with any you configured by hand first; a Solis inverter with no battery has no entry, and nor does a parallel slave that Predbat folds into its master

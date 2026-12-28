@@ -63,6 +63,7 @@ class ActiveTestInverter:
         self.inv_reserve_via_discharge_rate = False
         self.reserve_hold_active = False
         self.inv_hold_in_charge_window = False
+        self.inv_hold_blocks_solar = False
         self.charge_window_hold_active = False
         self.inv_explicit_inverter_mode = False
         self.explicit_mode = None

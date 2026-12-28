@@ -157,8 +157,16 @@ CAPABILITY_KEYS = (
 # the field takes base's value, or this default - the rate_step_percent_of_capacity pattern. Only the
 # rows that need one (EnphaseCloud and TESLA set reserve_above_soc_charges_from_grid, TESLA alone sets
 # reserve_full_only_above_80, SIG alone sets reserve_via_discharge_rate, SolisCloud alone sets
-# hold_in_charge_window and explicit_inverter_mode) have to state it.
-OPTIONAL_CAPABILITY_DEFAULTS = {"reserve_above_soc_charges_from_grid": False, "reserve_full_only_above_80": False, "reserve_via_discharge_rate": False, "hold_in_charge_window": False, "explicit_inverter_mode": False, "min_export_minutes": 5}
+# hold_in_charge_window, hold_blocks_solar and explicit_inverter_mode) have to state it.
+OPTIONAL_CAPABILITY_DEFAULTS = {
+    "reserve_above_soc_charges_from_grid": False,
+    "reserve_full_only_above_80": False,
+    "reserve_via_discharge_rate": False,
+    "hold_in_charge_window": False,
+    "hold_blocks_solar": False,
+    "explicit_inverter_mode": False,
+    "min_export_minutes": 5,
+}
 
 # Capabilities stated as a whole number of minutes rather than True/False - TESLA alone sets min_export_minutes (GH#6434)
 CAPABILITY_MINUTE_KEYS = frozenset({"min_export_minutes"})

@@ -435,6 +435,7 @@ class TestInverter:
         self.inv_min_export_minutes = 5
         self.inv_reserve_full_only_above_80 = False
         self.inv_hold_in_charge_window = False
+        self.inv_hold_blocks_solar = False
 
     def refresh_config(self, quiet=False):
         """
