@@ -46,3 +46,11 @@ export function resolveStartPage(preferred: string, lastPage: string, allowed: r
 export function shouldRememberPage(page: string, allowed: readonly string[]): boolean {
   return page !== 'theme' && page !== 'plugin' && allowed.includes(page)
 }
+
+// 'solar' is offered once its page is in the menu
+const OFFERED_START_PAGES = [LAST_PAGE, 'dash', 'plan', 'overview', 'charts', 'solar']
+
+/** The start pages worth offering, plus the one already chosen. */
+export function offeredStartPages<T extends { value: string }>(options: T[], chosen: string): T[] {
+  return options.filter(({ value }) => value === chosen || OFFERED_START_PAGES.includes(value))
+}
