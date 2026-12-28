@@ -24,6 +24,7 @@ import {
   formatPlanAction,
   hasSeriesData,
   latestValueAt as latestCostValue,
+  heldPointsInWindow,
   pointsInWindow,
   toChartPoints,
   type ChartPoint
@@ -116,11 +117,11 @@ export default function CostChart({ data, plan }: CostChartProps) {
     [actualPoints, data.generated_at, forecastHours]
   )
   const optimizedPoints = useMemo(
-    () => pointsInWindow(toChartPoints(data.series.optimized), window),
+    () => heldPointsInWindow(toChartPoints(data.series.optimized), window),
     [data.series.optimized, window]
   )
   const basePoints = useMemo(
-    () => pointsInWindow(toChartPoints(data.series.base), window),
+    () => heldPointsInWindow(toChartPoints(data.series.base), window),
     [data.series.base, window]
   )
   const current = latestCostValue(actualPoints, generatedAt)
@@ -177,7 +178,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
 
       datasets.push({
         label,
-        data: pointsInWindow(toChartPoints(data.series[key]), window),
+        data: heldPointsInWindow(toChartPoints(data.series[key]), window),
         borderColor: comparisonColours[key],
         backgroundColor: comparisonColours[key],
         borderWidth: 1.5,

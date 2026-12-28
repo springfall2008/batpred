@@ -35,9 +35,9 @@ test('rates helpers find the active and best upcoming tariffs', () => {
 })
 
 test('a rate that crosses the edge of the chart is drawn up to that edge', () => {
-  const { steppedPointsInWindow } = loadTs(new URL('../src/utils/batteryChart.ts', import.meta.url))
+  const { heldPointsInWindow } = loadTs(new URL('../src/utils/batteryChart.ts', import.meta.url))
   const window = { start: 10, end: 20 }
-  const drawn = points => Array.from(steppedPointsInWindow(points.map(([x, y]) => ({ x, y })), window), ({ x, y }) => [x, y])
+  const drawn = points => Array.from(heldPointsInWindow(points.map(([x, y]) => ({ x, y })), window), ({ x, y }) => [x, y])
   // Predbat sends the first and last slot of each run: a flat rate has none inside the chart but the live one at now
   assert.deepEqual(drawn([[0, 15], [14, 15], [30, 15]]), [[10, 15], [14, 15], [20, 15]])
   assert.deepEqual(drawn([[0, 15], [30, 15]]), [[10, 15], [20, 15]])
@@ -47,7 +47,7 @@ test('a rate that crosses the edge of the chart is drawn up to that edge', () =>
   assert.deepEqual(drawn([[12, 5], [15, 6]]), [[12, 5], [15, 6]])
   assert.deepEqual(drawn([[0, 5], [5, 6]]), [])
   // The forecast range is carried with its rate
-  assert.deepEqual({ ...steppedPointsInWindow([{ x: 0, y: 20, low: 18, high: 29 }, { x: 15, y: 9, low: 9, high: 9 }], window)[0] }, { x: 10, y: 20, low: 18, high: 29 })
+  assert.deepEqual({ ...heldPointsInWindow([{ x: 0, y: 20, low: 18, high: 29 }, { x: 15, y: 9, low: 9, high: 9 }], window)[0] }, { x: 10, y: 20, low: 18, high: 29 })
 })
 
 test('the forecast range is shaded behind a rate only when its source gave one', () => {

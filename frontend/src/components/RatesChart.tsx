@@ -23,7 +23,7 @@ import {
   actionAtTime,
   formatPlanAction,
   getChartWindow,
-  steppedPointsInWindow,
+  heldPointsInWindow,
   toChartPoints,
   type ChartPoint
 } from '../utils/batteryChart'
@@ -112,20 +112,20 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
     [data.generated_at, forecastHours, plan.timezone]
   )
   const importPoints = useMemo(
-    () => steppedPointsInWindow(withRange(toChartPoints(data.series.import), data.series.import_range), window),
+    () => heldPointsInWindow(withRange(toChartPoints(data.series.import), data.series.import_range), window),
     [data.series.import, data.series.import_range, window]
   )
   const exportPoints = useMemo(
-    () => steppedPointsInWindow(withRange(toChartPoints(data.series.export), data.series.export_range), window),
+    () => heldPointsInWindow(withRange(toChartPoints(data.series.export), data.series.export_range), window),
     [data.series.export, data.series.export_range, window]
   )
   const currentImport = currentRate(importPoints, generatedAt)
   const currentExport = currentRate(exportPoints, generatedAt)
   const extremes = upcomingRateExtremes(importPoints, exportPoints, generatedAt, window.end)
   const comparisonPoints = useMemo<Record<ComparisonKey, ChartPoint[]>>(() => ({
-    gas: steppedPointsInWindow(toChartPoints(data.series.gas), window),
-    actual_hourly: steppedPointsInWindow(toChartPoints(data.series.actual_hourly), window),
-    actual_today: steppedPointsInWindow(toChartPoints(data.series.actual_today), window)
+    gas: heldPointsInWindow(toChartPoints(data.series.gas), window),
+    actual_hourly: heldPointsInWindow(toChartPoints(data.series.actual_hourly), window),
+    actual_today: heldPointsInWindow(toChartPoints(data.series.actual_today), window)
   }), [data.series, window])
 
 

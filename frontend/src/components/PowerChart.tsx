@@ -19,7 +19,7 @@ import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import type { Plan } from '../types/plan'
 import { useStoredState } from '../hooks/useStoredState'
-import { formatPlanAction, pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
+import { formatPlanAction, heldPointsInWindow, pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
 import { clippedSolar, cumulativeEnergyToPower, getPowerChartWindow, gridPowerPeaks } from '../utils/powerChart'
 
 import './BatteryChart.css'
@@ -131,11 +131,12 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
   )
 
   const points = useMemo(() => ({
-    battery: pointsInWindow(toChartPoints(data.series.battery), window),
-    solar: pointsInWindow(toChartPoints(data.series.solar), window),
-    clipped: pointsInWindow(toChartPoints(clippedSolar(data.series)), window),
-    grid: pointsInWindow(toChartPoints(data.series.grid), window),
-    load: pointsInWindow(toChartPoints(data.series.load), window),
+    battery: heldPointsInWindow(toChartPoints(data.series.battery), window),
+    solar: heldPointsInWindow(toChartPoints(data.series.solar), window),
+    clipped: heldPointsInWindow(toChartPoints(clippedSolar(data.series)), window),
+    grid: heldPointsInWindow(toChartPoints(data.series.grid), window),
+    load: heldPointsInWindow(toChartPoints(data.series.load), window),
+    // Not held: power worked out from energy is zero after the first point of a flat stretch, not equal to it
     iboost: pointsInWindow(cumulativeEnergyToPower(data.series.iboost_energy), window)
   }), [data.series, window])
   const visibleItems = useMemo(() => legendItems.filter((item) => (item.key !== 'iboost' || points.iboost.some((point) => point.y > 0)) && (item.key !== 'clipped' || points.clipped.length > 0)), [points])

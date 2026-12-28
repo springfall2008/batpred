@@ -36,18 +36,18 @@ export function getChartWindow(generatedAt: string, forecastHours: number, timez
   }
 }
 
-export function pointsInWindow(points: ChartPoint[], window: ChartWindow): ChartPoint[] {
+export function pointsInWindow<T extends ChartPoint>(points: T[], window: ChartWindow): T[] {
   return points.filter((point) => point.x >= window.start && point.x <= window.end)
 }
 
-/** A stepped series in the window. Predbat sends only the ends of a run of equal values, so a run that crosses an edge is given a point there. */
-export function steppedPointsInWindow<T extends ChartPoint>(points: T[], window: ChartWindow): T[] {
+/** As pointsInWindow, for rates and forecasts. Predbat sends only the ends of a run of equal values, so a run that crosses an edge is given a point there. */
+export function heldPointsInWindow<T extends ChartPoint>(points: T[], window: ChartWindow): T[] {
   const held = (edge: number): T[] => {
     const next = points.findIndex((point) => point.x > edge)
     return next > 0 && points[next - 1].x < edge ? [{ ...points[next - 1], x: edge }] : []
   }
 
-  return [...held(window.start), ...points.filter((point) => point.x >= window.start && point.x <= window.end), ...held(window.end)]
+  return [...held(window.start), ...pointsInWindow(points, window), ...held(window.end)]
 }
 
 /** Return the first timestamp outside Predbat's recorded prediction window. */
