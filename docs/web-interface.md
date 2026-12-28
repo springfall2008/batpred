@@ -524,7 +524,7 @@ Below the chart is a table of the forecast windows, which shows at a glance when
 
 ### See all the performance and health metrics
 
-**Performance and health** on the Dashboard starts with the first row of system health cards, plus any other system health card that has a problem. Select **All metrics** to show the rest, including the charts, costs and savings, API services, and control conflicts and failures.
+**Performance and health** on the Dashboard starts with the first row of system health cards, plus any other system health card that has a problem. Select **All metrics** to show the rest, including the charts, costs and savings, API services, and control conflicts and failures. Control conflicts and control failures also show without it while there are any from the last 24 hours.
 
 ### Restart Predbat and use the Debug panel
 

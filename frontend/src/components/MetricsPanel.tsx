@@ -120,13 +120,12 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries, timezone
             <a href="./config">Review configuration</a>
           </div>
         )}
-      </div>
-
-      <div className="metrics-expand">
-        <button type="button" className="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-          <FontAwesomeIcon icon={expanded ? faChevronUp : faChevronDown} />
-          All metrics
-        </button>
+        <div className="metrics-expand">
+          <button type="button" className="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            <FontAwesomeIcon icon={expanded ? faChevronUp : faChevronDown} />
+            All metrics
+          </button>
+        </div>
       </div>
 
       {expanded && (
@@ -169,48 +168,53 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries, timezone
               </div>
             </div>
           </div>
-
-          <div className="metrics-section">
-            <h3>Control conflicts</h3>
-            <div className="metrics-grid metrics-conflict-summary">
-              <MetricCard label="Changes outside Predbat · 24h" value={metrics.control_conflicts_24h.toFixed(0)} tone={metrics.control_conflicts_24h ? 'warning' : 'good'} />
-              <MetricCard label="Repeatedly changed controls" value={metrics.control_conflicts_sustained_total.toFixed(0)} detail={metrics.control_conflicts_sustained_controls.join(', ')} tone={metrics.control_conflicts_sustained_total ? 'bad' : 'good'} />
-            </div>
-            {conflicts.length > 0 && (
-              <div className="metrics-table-wrap metrics-conflict-table" tabIndex={0} role="region" aria-label="Control conflicts">
-                <table>
-                  <thead><tr><th>When</th><th>Control</th><th>Entity</th><th>Predbat set</th><th>Current value</th></tr></thead>
-                  <tbody>
-                    {conflicts.map((event, index) => (
-                      <tr key={`${event.at}-${event.entity_id}-${index}`}><td>{formatMetricAge(event.at)}</td><td>{event.control ?? '—'}</td><td>{event.entity_id ?? '—'}</td><td>{event.we_set == null ? '—' : String(event.we_set)}</td><td>{event.now_reads == null ? '—' : String(event.now_reads)}</td></tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-
-          <div className="metrics-section">
-            <h3>Control failures</h3>
-            <p className="metrics-section-note">Slots where the battery did not follow Predbat's command.</p>
-            <div className="metrics-grid metrics-conflict-summary">
-              <MetricCard label="Failed slots · 24h" value={metrics.control_failures_24h.toFixed(0)} tone={metrics.control_failures_24h ? 'warning' : 'good'} />
-              <MetricCard label="Failed slots · total" value={metrics.control_failures_total.toFixed(0)} />
-            </div>
-            {failures.length > 0 && (
-              <div className="metrics-table-wrap metrics-conflict-table" tabIndex={0} role="region" aria-label="Control failures">
-                <table>
-                  <thead><tr><th>When</th><th>Inverter</th><th>Mode</th><th>Slot</th><th>Requested</th><th>Measured</th><th>Failed minutes</th></tr></thead>
-                  <tbody>
-                    {failures.map((event) => (
-                      <tr key={`${event.inverter}-${event.mode}-${event.slot_start}`}><td>{formatMetricAge(event.at)}</td><td>{event.inverter}</td><td>{event.mode}</td><td>{`${slotTime(event.slot_start)}–${slotTime(event.slot_end)}`}</td><td>{formatWatts(event.requested_w)}</td><td>{formatWatts(event.measured_w)}</td><td>{event.failed_minutes.toFixed(1)}</td></tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
         </>
+      )}
+
+      {/* A control problem shows even while the panel is compact */}
+      {(expanded || metrics.control_conflicts_24h > 0) && (
+        <div className="metrics-section">
+          <h3>Control conflicts</h3>
+          <div className="metrics-grid metrics-conflict-summary">
+            <MetricCard label="Changes outside Predbat · 24h" value={metrics.control_conflicts_24h.toFixed(0)} tone={metrics.control_conflicts_24h ? 'warning' : 'good'} />
+            <MetricCard label="Repeatedly changed controls" value={metrics.control_conflicts_sustained_total.toFixed(0)} detail={metrics.control_conflicts_sustained_controls.join(', ')} tone={metrics.control_conflicts_sustained_total ? 'bad' : 'good'} />
+          </div>
+          {conflicts.length > 0 && (
+            <div className="metrics-table-wrap metrics-conflict-table" tabIndex={0} role="region" aria-label="Control conflicts">
+              <table>
+                <thead><tr><th>When</th><th>Control</th><th>Entity</th><th>Predbat set</th><th>Current value</th></tr></thead>
+                <tbody>
+                  {conflicts.map((event, index) => (
+                    <tr key={`${event.at}-${event.entity_id}-${index}`}><td>{formatMetricAge(event.at)}</td><td>{event.control ?? '—'}</td><td>{event.entity_id ?? '—'}</td><td>{event.we_set == null ? '—' : String(event.we_set)}</td><td>{event.now_reads == null ? '—' : String(event.now_reads)}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {(expanded || metrics.control_failures_24h > 0) && (
+        <div className="metrics-section">
+          <h3>Control failures</h3>
+          <p className="metrics-section-note">Slots where the battery did not follow Predbat's command.</p>
+          <div className="metrics-grid metrics-conflict-summary">
+            <MetricCard label="Failed slots · 24h" value={metrics.control_failures_24h.toFixed(0)} tone={metrics.control_failures_24h ? 'warning' : 'good'} />
+            <MetricCard label="Failed slots · total" value={metrics.control_failures_total.toFixed(0)} />
+          </div>
+          {failures.length > 0 && (
+            <div className="metrics-table-wrap metrics-conflict-table" tabIndex={0} role="region" aria-label="Control failures">
+              <table>
+                <thead><tr><th>When</th><th>Inverter</th><th>Mode</th><th>Slot</th><th>Requested</th><th>Measured</th><th>Failed minutes</th></tr></thead>
+                <tbody>
+                  {failures.map((event) => (
+                    <tr key={`${event.inverter}-${event.mode}-${event.slot_start}`}><td>{formatMetricAge(event.at)}</td><td>{event.inverter}</td><td>{event.mode}</td><td>{`${slotTime(event.slot_start)}–${slotTime(event.slot_end)}`}</td><td>{formatWatts(event.requested_w)}</td><td>{formatWatts(event.measured_w)}</td><td>{event.failed_minutes.toFixed(1)}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       )}
     </section>
   )

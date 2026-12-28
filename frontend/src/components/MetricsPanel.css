@@ -87,11 +87,7 @@
 .metrics-expand {
   display: flex;
   justify-content: flex-end;
-  padding: 0 1rem 1rem;
-}
-
-.metrics-expand + * {
-  border-top: 1px solid var(--color-border);
+  margin-top: 0.75rem;
 }
 
 .metrics-grid-compact {

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import { test } from 'node:test'
 
 import { fakeHooks, loadTs, nodes, settle, text } from './load-ts.mjs'
@@ -13,8 +14,8 @@ const metrics = {
   control_failures_24h: 0, control_failures_total: 0, control_failures_events: []
 }
 
-/** Render the panel with the given metrics and return its Control failures section. */
-async function renderFailures(changes) {
+/** Render the panel with the given metrics, and return a function that renders it again. */
+async function renderPanel(changes) {
   const hooks = fakeHooks()
   const { default: MetricsPanel } = loadTs(new URL('../src/components/MetricsPanel.tsx', import.meta.url), {
     mocks: { react: hooks.react, './MetricsCharts': { default: () => null }, '/polling': { pollWhileVisible: () => () => {} } },
@@ -23,7 +24,16 @@ async function renderFailures(changes) {
   const render = () => { hooks.begin(); const tree = MetricsPanel({ lastStarted: null, now: Date.parse('2026-12-24T02:00:00Z'), socBoundaries: { low: 20, medium: 50 }, timezone: 'Europe/Madrid' }); hooks.flush(); return tree }
   render()
   await settle()
-  nodes(render()).find(node => node.type === 'button').props.onClick()
+  return render
+}
+
+const allMetrics = panel => nodes(panel).find(node => node.type === 'button')
+const headings = panel => nodes(panel).filter(node => node.type === 'h3').map(text)
+
+/** Open All metrics and return the Control failures section. */
+async function renderFailures(changes) {
+  const render = await renderPanel(changes)
+  allMetrics(render()).props.onClick()
   return nodes(render()).find(node => node.props?.className === 'metrics-section' && nodes(node).some(child => child.type === 'h3' && text(child) === 'Control failures'))
 }
 
@@ -49,4 +59,28 @@ test('no recent failures leaves the counts and no table', async () => {
   const section = await renderFailures({ control_failures_total: 5 })
   assert.deepEqual(cards(section), [['Failed slots · 24h', '0', 'good'], ['Failed slots · total', '5', undefined]])
   assert.equal(nodes(section).some(node => node.type === 'table'), false)
+})
+
+test('the panel starts with system health only, and All metrics shows the rest', async () => {
+  const render = await renderPanel({ config_errors: { pv_today: 'missing' } })
+  assert.deepEqual(headings(render()), ['System health'])
+  assert.match(text(render()), /Configuration errors/)
+  assert.equal(allMetrics(render()).props['aria-expanded'], false)
+  allMetrics(render()).props.onClick()
+  assert.deepEqual(headings(render()), ['System health', 'Cost and savings', 'API services', 'Solar forecasting', 'Control conflicts', 'Control failures'])
+  assert.equal(allMetrics(render()).props['aria-expanded'], true)
+})
+
+test('control problems show without opening All metrics', async () => {
+  assert.deepEqual(headings((await renderPanel({ control_failures_24h: 1 }))()), ['System health', 'Control failures'])
+  assert.deepEqual(headings((await renderPanel({ control_conflicts_24h: 1 }))()), ['System health', 'Control conflicts'])
+  // Old failures are not a current problem
+  assert.deepEqual(headings((await renderPanel({ control_failures_total: 5 }))()), ['System health'])
+})
+
+test('the compact row of health cards never hides one with a problem', () => {
+  const css = fs.readFileSync(new URL('../src/components/MetricsPanel.css', import.meta.url), 'utf8')
+  const hiding = css.match(/\.is-compact[^{]*\{\s*display: none;/g)
+  assert.equal(hiding.length, 2, 'one rule for three columns and one for two')
+  for (const rule of hiding) assert.match(rule, /:nth-child\(n \+ [34]\):not\(:has\(\.is-warning, \.is-bad\)\)/)
 })
