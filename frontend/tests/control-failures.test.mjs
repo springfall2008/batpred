@@ -23,6 +23,7 @@ async function renderFailures(changes) {
   const render = () => { hooks.begin(); const tree = MetricsPanel({ lastStarted: null, now: Date.parse('2026-12-24T02:00:00Z'), socBoundaries: { low: 20, medium: 50 }, timezone: 'Europe/Madrid' }); hooks.flush(); return tree }
   render()
   await settle()
+  nodes(render()).find(node => node.type === 'button').props.onClick()
   return nodes(render()).find(node => node.props?.className === 'metrics-section' && nodes(node).some(child => child.type === 'h3' && text(child) === 'Control failures'))
 }
 

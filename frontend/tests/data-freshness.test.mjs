@@ -67,7 +67,7 @@ function renderMetrics(timestamp, time, failed, fields = {}) {
   let slot = 0
   return renderToStaticMarkup(React.createElement(runTs(metricsSource, {
     require(specifier) {
-      if (specifier === 'react') return { useState: () => [[data, failed][slot++], () => {}], useEffect: () => {} }
+      if (specifier === 'react') return { useState: () => [[data, failed, true][slot++], () => {}], useEffect: () => {} }
       if (specifier.endsWith('.css')) return {}
       if (specifier === './MetricsCharts') return { __esModule: true, default: () => null }
       if (specifier.endsWith('/polling')) return { pollWhileVisible() {} }

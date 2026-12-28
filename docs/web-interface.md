@@ -522,6 +522,10 @@ The modern interface's marginal costs chart shows at least the next 12 hours. If
 
 Below the chart is a table of the forecast windows, which shows at a glance when extra energy will be cheapest. It has the marginal cost of using an extra 1, 2, 4 and 8 kWh in the hour from each time, and the grid import and export rates then. Every cell is coloured on one scale, from green (lowest) to red (highest).
 
+### See all the performance and health metrics
+
+**Performance and health** on the Dashboard starts with the first row of system health cards, plus any other system health card that has a problem. Select **All metrics** to show the rest, including the charts, costs and savings, API services, and control conflicts and failures.
+
 ### Restart Predbat and use the Debug panel
 
 To restart Predbat, open the **System** menu and select **Restart Predbat**. Predbat asks you to confirm before it restarts.

@@ -84,6 +84,14 @@
   gap: 0.65rem;
 }
 
+.metrics-expand {
+  padding: 0 1rem 1rem;
+}
+
+.metrics-expand + * {
+  border-top: 1px solid var(--color-border);
+}
+
 .metrics-grid-compact {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
@@ -207,6 +215,11 @@
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
+  /* Compact keeps the first row of cards, plus any other card that has a problem. */
+  .metrics-grid-health.is-compact > :nth-child(n + 4):not(:has(.is-warning, .is-bad)) {
+    display: none;
+  }
+
   .metrics-grid-compact,
   .metrics-conflict-summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -234,10 +247,14 @@
   .metrics-conflict-summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  .metrics-grid-health.is-compact > :nth-child(n + 3):not(:has(.is-warning, .is-bad)) {
+    display: none;
+  }
 }
 
 @media (max-width: 460px) {
-  .metrics-grid,
+  .metrics-grid:not(.metrics-grid-health),
   .metrics-grid-compact,
   .metrics-conflict-summary {
     grid-template-columns: 1fr;
