@@ -18,11 +18,12 @@ const PLAN_PHONE_LAYOUTS = ['fit', 'compact', 'scroll'] as const
 function Choice<T extends string>({ label, help, value, options, onChange }: { label: string; help?: ReactNode; value: T; options: readonly (readonly [T, string])[]; onChange: (value: T) => void }) {
   const helpId = useId()
   return (
-    <div className="theme-choice">
-      <span className="theme-choice-label">{label}{help && <small id={helpId}>{help}</small>}</span>
+    <div className={help ? 'theme-choice is-stacked' : 'theme-choice'}>
+      <span>{label}</span>
       <div role="group" aria-label={label} aria-describedby={help ? helpId : undefined}>
         {options.map(([option, text]) => <button type="button" className="button" key={option} aria-pressed={value === option} onClick={() => onChange(option)}>{text}</button>)}
       </div>
+      {help && <small id={helpId}>{help}</small>}
     </div>
   )
 }
@@ -64,10 +65,10 @@ function VisibleColumns() {
   return (
     <fieldset className="theme-columns" aria-describedby={helpId}>
       <legend>Visible columns</legend>
-      <small id={helpId}>Time, Action, Import, Load, Target, SOC and Total always show. Car, iBoost and CO₂ only appear when Predbat is set up for them. Battery kW and Grid kW are the average power in each slot, and aren't available in History.</small>
       <div>
         {PLAN_COLUMNS.map(({ key, label }) => <label key={key}><input type="checkbox" checked={choices[key]} onChange={(event) => show(key, event.target.checked)} />{label}</label>)}
       </div>
+      <small id={helpId}>Time, Action, Import, Load, Target, SOC and Total always show. Car, iBoost and CO₂ only appear when Predbat is set up for them. Battery kW and Grid kW are the average power in each slot, and aren't available in History.</small>
     </fieldset>
   )
 }
