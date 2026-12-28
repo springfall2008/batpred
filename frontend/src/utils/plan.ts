@@ -185,3 +185,33 @@ export function debugSnapshotAt(snapshots: DebugSnapshot[], time: string): Debug
   const start = Date.parse(time)
   return snapshots.find((snapshot) => Math.abs(Date.parse(snapshot.timestamp) - start) <= 1000) ?? null
 }
+
+/** The Detailed Plan columns that can be hidden, in table order, and whether each shows until the user chooses. */
+export const PLAN_COLUMNS = [
+  { key: 'export', label: 'Export', shown: true },
+  { key: 'pv', label: 'PV', shown: true },
+  { key: 'car', label: 'Car', shown: true },
+  { key: 'iboost', label: 'iBoost', shown: true },
+  { key: 'battery-power', label: 'Battery kW', shown: false },
+  { key: 'grid-power', label: 'Grid kW', shown: false },
+  { key: 'cost', label: 'Cost', shown: true },
+  { key: 'co2', label: 'CO₂ intensity', shown: true },
+  { key: 'co2-total', label: 'CO₂ total', shown: true }
+] as const
+
+/** Local storage key for the choices, as JSON: { column key: shown }. */
+export const PLAN_COLUMNS_KEY = 'predbat-plan-columns'
+
+/** Whether each optional column shows: the stored choice, or its default. */
+export function planColumnChoices(stored: string | null): Record<string, boolean> {
+  let saved: Record<string, unknown> | null = null
+  try {
+    saved = JSON.parse(stored ?? 'null')
+  } catch {
+    // Not ours or damaged: use the defaults
+  }
+  return Object.fromEntries(PLAN_COLUMNS.map(({ key, shown }) => {
+    const choice = saved?.[key]
+    return [key, typeof choice === 'boolean' ? choice : shown]
+  }))
+}

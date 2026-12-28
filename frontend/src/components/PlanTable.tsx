@@ -51,6 +51,8 @@ import {
   fitTableToWidth,
   pickBatchSlot,
   scenarioText,
+  PLAN_COLUMNS_KEY,
+  planColumnChoices,
   slotStarts,
   OVERRIDE_LIMIT_MS,
   type ActionType,
@@ -1304,23 +1306,14 @@ export default function PlanTable({
 
   const showCarbon = plan.carbon_enable === true
 
-  // Set on the Theme & UI page (Plan section); a History view has no power figures
-  const [powerColumns] = useState(() => {
-    try {
-      return localStorage.getItem('predbat-plan-power-columns') === 'on'
-    } catch {
-      return false
-    }
-  })
-  const showPower = powerColumns && rows.some((row) => row.battery_power !== undefined)
+  // A History view has no power figures
+  const showPower = rows.some((row) => row.battery_power !== undefined)
 
   // Billing columns appear on a History view only once the supplier's half-hourly bill is attached
   const showBilling = rows.some((row) => row.billed !== undefined)
 
   const rowSnapshots = rows.map((row) => debugSnapshotAt(debugSnapshots, row.time))
   const showSnapshots = rowSnapshots.some(Boolean)
-
-  const columnCount = 10 + (showSnapshots ? 1 : 0) + (showCar ? 1 : 0) + (showIBoost ? 1 : 0) + (showPower ? 2 : 0) + (debugEnabled ? 1 : 0) + (showExtraLoad ? 1 : 0) + (showBilling ? 2 : 0) + (showCarbon ? 2 : 0)
 
   const [openOverrideTime, setOpenOverrideTime] = useState<string | null>(null)
 
@@ -1493,15 +1486,27 @@ export default function PlanTable({
   const compact = smallScreen && phoneLayout === 'compact'
   const scrollRef = useRef<HTMLDivElement>(null)
 
-  // Columns in table order, so Compact can hide the rest; the totals row's first cell spans Time to Export
+  // Columns in table order, so hidden ones can be found by position; the totals row's first cell spans Time to Export
   const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), ...(showPower ? ['battery-power', 'grid-power'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : []), ...(showSnapshots ? ['snapshot'] : [])]
   const compactColumns = new Set(['time', 'action', 'import', 'export', 'soc', 'cost', 'billed', 'total'])
-  const compactCss = compact
-    ? columnKeys.flatMap((key, index) => compactColumns.has(key) ? [] : [
-      `.plan-table.is-compact > :is(thead, tbody) > tr > :nth-child(${index + 1})`,
-      `.plan-table.is-compact > tfoot > tr > :nth-child(${index - 2})`,
-    ]).join(',\n') + ' { display: none; }'
-    : ''
+  // Visible columns, also set on the Theme & UI page
+  const [columnChoices] = useState(() => {
+    try {
+      return planColumnChoices(localStorage.getItem(PLAN_COLUMNS_KEY))
+    } catch {
+      return planColumnChoices(null)
+    }
+  })
+  const isHidden = (key: string) => columnChoices[key] === false || (compact && !compactColumns.has(key))
+  const visibleCount = columnKeys.filter((key) => !isHidden(key)).length
+  // Compare can show several plans at once, and their columns can differ
+  const tableSelector = `[data-plan-table="${tooltipIdPrefix}"]`
+  const hiddenSelectors = columnKeys.flatMap((key, index) => !isHidden(key) ? [] : [
+    `${tableSelector} > :is(thead, tbody) > tr > :nth-child(${index + 1})`,
+    // The totals row's first cell narrows instead when Export is hidden
+    ...(key === 'export' ? [] : [`${tableSelector} > tfoot > tr > :nth-child(${index - 2})`]),
+  ])
+  const hiddenCss = hiddenSelectors.length ? `${hiddenSelectors.join(',\n')} { display: none; }` : ''
 
   // Fit to width: zoom the table down until its full width fits the screen, as the classic view does
   useLayoutEffect(() => {
@@ -1525,7 +1530,7 @@ export default function PlanTable({
       observer.disconnect()
     }
     // Refit on every plan or override refresh: new values and override badges can widen the table without changing the row count. So can the batch select ticks.
-  }, [fitToWidth, columnCount, plan.rows, overrides, batching])
+  }, [fitToWidth, visibleCount, plan.rows, overrides, batching])
 
   useEffect(() => {
     function closeMenu() {
@@ -1698,13 +1703,13 @@ export default function PlanTable({
         </div>
       )}
 
-      {compactCss && <style>{compactCss}</style>}
+      {hiddenCss && <style>{hiddenCss}</style>}
       <div ref={scrollRef} className="plan-table-scroll">
-        <table ref={tableRef} className={['plan-table', debugEnabled ? 'is-debug' : '', colourCells ? 'is-cell-colours' : '', compact ? 'is-compact' : '', fitToWidth ? 'is-fit' : ''].filter(Boolean).join(' ')}>
+        <table ref={tableRef} data-plan-table={tooltipIdPrefix} className={['plan-table', debugEnabled ? 'is-debug' : '', colourCells ? 'is-cell-colours' : '', compact ? 'is-compact' : '', fitToWidth ? 'is-fit' : ''].filter(Boolean).join(' ')}>
           <colgroup>
             <col className="plan-time-column" />
-            {/* Compact: one col per visible column, or fixed layout (phone landscape) shares the width with the hidden ones */}
-            {Array.from({ length: (compact ? columnKeys.filter((key) => compactColumns.has(key)).length : columnCount) - 1 }, (_, index) => <col key={index} />)}
+            {/* One col per visible column, or fixed layout (phone landscape) shares the width with the hidden ones */}
+            {Array.from({ length: visibleCount - 1 }, (_, index) => <col key={index} />)}
           </colgroup>
 
           <thead>
@@ -1976,7 +1981,7 @@ export default function PlanTable({
                 <Fragment key={readOnly ? row.time : starts[index]}>
                   {newDay && (
                     <tr className="plan-day-row">
-                      <td colSpan={columnCount}>{formatDateHeading(row.time, plan.timezone)}</td>
+                      <td colSpan={visibleCount}>{formatDateHeading(row.time, plan.timezone)}</td>
                     </tr>
                   )}
 
@@ -2490,7 +2495,7 @@ export default function PlanTable({
           {plan.totals && (
             <tfoot>
               <tr className="plan-totals-row">
-                <td colSpan={4}>Plan total</td>
+                <td colSpan={isHidden('export') ? 3 : 4}>Plan total</td>
                 <td className={plan.totals.pv_forecast > 0 ? 'plan-pv-value is-generating' : ''}>
                   {plan.totals.pv_forecast.toFixed(2)}
                 </td>

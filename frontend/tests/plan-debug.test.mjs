@@ -897,14 +897,28 @@ test('slow charge and export slots carry the snail (#5352)', () => {
   assert.doesNotMatch(render({ state: 'Exp', state_text: 'Exp&searr;' }), /Slow: less than full power/)
 })
 
-test('power columns show only when turned on and the plan has the figures (#6715)', () => {
-  const localStorage = { getItem: key => (key === 'predbat-plan-power-columns' ? 'on' : null), setItem() {} }
+test('the Detailed Plan hides the columns unticked on the Theme & UI page (#6715)', () => {
+  const stored = choices => ({ getItem: key => (key === 'predbat-plan-columns' ? choices : null), setItem() {} })
   const powered = { ...plan, rows: [{ ...row, battery_power: -2.6, grid_power: 3.15 }] }
-  const html = renderPlanTable(false, powered, { localStorage })
-  assert.match(html, /Battery kW/)
-  assert.match(html, /<td class="plan-number">-2\.60<\/td><td class="plan-number">3\.15<\/td>/)
-  const cells = part => [...html.match(new RegExp(`<${part}>(.*?)</${part}>`, 's'))[1].matchAll(/<th[ >]/g)].length
-  assert.equal([...html.match(/<colgroup>(.*?)<\/colgroup>/)[1].matchAll(/<col/g)].length, cells('thead'))
-  assert.doesNotMatch(renderPlanTable(false, powered), /Battery kW/)
-  assert.doesNotMatch(renderPlanTable(false, plan, { localStorage }), /Battery kW/)
+  const render = (choices, extra) => {
+    const html = renderPlanTable(false, powered, { localStorage: stored(choices), ...extra })
+    const headings = [...html.match(/<thead>(.*?)<\/thead>/s)[1].matchAll(/<th[ >]/g)].length
+    const hidden = [...html.matchAll(/:is\(thead, tbody\) > tr > :nth-child\((\d+)\)/g)].map(match => Number(match[1]))
+    assert.equal([...html.match(/<colgroup>(.*?)<\/colgroup>/)[1].matchAll(/<col/g)].length, headings - hidden.length)
+    return { html, hidden, totals: [...html.matchAll(/> tfoot > tr > :nth-child\((-?\d+)\)/g)].map(match => Number(match[1])) }
+  }
+  // Time, Action, Import, Export, PV, Load, Battery kW, Grid kW, Target, SOC, Cost, Total. The power columns are off by default
+  for (const choices of [null, 'not json', '[]', '{"pv":"no"}']) assert.deepEqual(render(choices).hidden, [7, 8])
+  const shown = render('{"battery-power":true,"grid-power":true}')
+  assert.deepEqual(shown.hidden, [])
+  assert.match(shown.html, /<td class="plan-number">-2\.60<\/td><td class="plan-number">3\.15<\/td>/)
+  // The totals row's first cell covers Time to Export, so it narrows rather than disappears
+  const hidden = render('{"export":false,"pv":false,"cost":false,"load":false}')
+  assert.deepEqual(hidden.hidden, [4, 5, 7, 8, 11], 'an always-on column cannot be hidden')
+  assert.deepEqual(hidden.totals, [2, 4, 5, 8])
+  assert.match(shown.html, /data-plan-table="([^"]+)"/)
+  // Compact hides its own columns as well
+  const window = { matchMedia: query => ({ matches: query === '(max-width: 1024px)', addEventListener() {}, removeEventListener() {} }) }
+  const localStorage = { getItem: key => ({ 'predbat-plan-columns': '{"cost":false}', 'predbat-plan-phone-layout': 'compact' })[key] ?? null, setItem() {} }
+  assert.deepEqual(render(null, { window, localStorage }).hidden, [5, 6, 7, 8, 9, 11])
 })
