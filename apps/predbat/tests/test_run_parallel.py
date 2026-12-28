@@ -27,7 +27,9 @@ from tests.run_parallel import (
     AUTO_JOBS,
     BLAS_THREAD_VARIABLES,
     Progress,
+    combine_worker_coverage,
     format_duration,
+    gate_worker_coverage,
     is_progress_line,
     resolve_jobs,
     usable_cpus,
@@ -39,6 +41,7 @@ from tests.run_parallel import (
     run_workers,
     tracked_entries,
     worker_commands,
+    worker_coverage_files,
     worker_environment,
     worker_timings_paths,
     write_timings,
@@ -92,6 +95,55 @@ def test_run_parallel(my_predbat):
             worker_timings_paths(worker_commands("unit_test.py", 2, log_dir, ["--plot"])),
             [os.path.join(log_dir, "timings_1.json"), os.path.join(log_dir, "timings_2.json")],
         )
+        check(
+            "worker_commands with coverage runs each worker under coverage run --parallel-mode into its own data file",
+            worker_commands("unit_test.py", 2, log_dir, ["--plot"], coverage=True)[1],
+            [sys.executable, "-m", "coverage", "run", "--parallel-mode", "--data-file", os.path.join(log_dir, "coverage_2"), "unit_test.py", "--worker", "--timings-out", os.path.join(log_dir, "timings_2.json"), "--plot"],
+        )
+        check(
+            "worker_timings_paths still finds each worker's timings file with coverage",
+            worker_timings_paths(worker_commands("unit_test.py", 2, log_dir, coverage=True)),
+            [os.path.join(log_dir, "timings_1.json"), os.path.join(log_dir, "timings_2.json")],
+        )
+
+        # PREDBAT_COVERAGE: each worker measures itself into log_dir, and the runner combines them and gates on
+        # the floor. A tiny module measured the way a worker measures itself stands in for the real run
+        covered = os.path.join(log_dir, "covered.py")
+        with open(covered, "w") as handle:
+            handle.write("def used():\n    return 1\n\ndef unused():\n    return 2\n\nused()\n")
+        subprocess.run([sys.executable, "-m", "coverage", "run", "--parallel-mode", "--data-file", os.path.join(log_dir, "coverage_1"), covered], check=True, capture_output=True, text=True)
+        os.makedirs(os.path.join(log_dir, "coverage_dir"))
+        with open(os.path.join(log_dir, "timings_1.json"), "w") as handle:
+            handle.write("{}")
+        check(
+            "worker_coverage_files finds only the workers' parallel-mode data files",
+            worker_coverage_files(log_dir),
+            [os.path.join(log_dir, path) for path in sorted(os.listdir(log_dir)) if path.startswith("coverage_1.")],
+        )
+        os.makedirs(os.path.join(log_dir, "nothing"))
+        check("worker_coverage_files of an empty directory is empty", worker_coverage_files(os.path.join(log_dir, "nothing")), [])
+        combined = os.path.join(log_dir, "combined")
+        check("combine_worker_coverage combines the workers' files", combine_worker_coverage(log_dir, combined), True)
+        check("combine_worker_coverage with no data files is False", combine_worker_coverage(os.path.join(log_dir, "nothing"), os.path.join(log_dir, "none")), False)
+        report = subprocess.run([sys.executable, "-m", "coverage", "report", "--data-file", combined, "--include", covered], capture_output=True, text=True)
+        check("the combined data holds what the worker measured", (report.returncode, "covered.py" in report.stdout), (0, True))
+
+        def fake_checker(code):
+            """A checker script that exits with code, standing in for tools/check_module_coverage.py."""
+            path = os.path.join(log_dir, "checker_{}.py".format(code))
+            with open(path, "w") as handle:
+                handle.write("import sys\nsys.exit({})\n".format(code))
+            return path
+
+        def measure():
+            """Measure covered.py the way a worker measures itself; combine deletes the file, so re-measure per gate."""
+            subprocess.run([sys.executable, "-m", "coverage", "run", "--parallel-mode", "--data-file", os.path.join(log_dir, "coverage_1"), covered], check=True, capture_output=True, text=True)
+
+        measure()
+        check("gate_worker_coverage passes a checker's clean exit through", gate_worker_coverage(log_dir, os.path.join(log_dir, "gated"), fake_checker(0)), 0)
+        measure()
+        check("gate_worker_coverage passes a checker's violation exit through", gate_worker_coverage(log_dir, os.path.join(log_dir, "gated"), fake_checker(1)), 1)
+        check("gate_worker_coverage with no data to gate on fails loudly", gate_worker_coverage(os.path.join(log_dir, "nothing"), os.path.join(log_dir, "gated"), fake_checker(0)), 1)
 
         # Both runners put the progress column and [N/M] in front of a line in the same way
         check("progress_line puts the time column and [N/M] in front", progress_line(" 0:19 ~3:56 left", 71, 525, "**** str2time: PASSED in 0.00s ****\n"), " 0:19 ~3:56 left [71/525] **** str2time: PASSED in 0.00s ****")
@@ -248,7 +300,10 @@ def test_run_parallel(my_predbat):
         # ended, so its first line would arrive together with its last rather than while its workers start and run
         # It also merges the workers' run times into --timings-out, as refreshing test_timings.json does
         jobs_timings = os.path.join(log_dir, "jobs_timings.json")
-        with subprocess.Popen([sys.executable, script, "--jobs", "2", "--test", "select_tests", "--timings-out", jobs_timings], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as live:
+        # Without PREDBAT_COVERAGE: this nested run checks only progress printing, and a one-test run can't
+        # meet the coverage floor the flag gates on
+        nested_env = {name: value for name, value in os.environ.items() if name != "PREDBAT_COVERAGE"}
+        with subprocess.Popen([sys.executable, script, "--jobs", "2", "--test", "select_tests", "--timings-out", jobs_timings], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=nested_env) as live:
             arrivals = [(time.time(), line) for line in live.stdout]
             returncode = live.wait()
         first_at = next((at for at, line in arrivals if "Running 1 test(s) in 2 workers" in line), None)
@@ -256,6 +311,13 @@ def test_run_parallel(my_predbat):
         check("--jobs ends with all tests passed", (returncode, bool(arrivals) and "**** All tests passed in 2 workers" in arrivals[-1][1]), (0, True))
         check("--jobs prints its progress while it runs, not all at the end", first_at is not None and last_at - first_at > 0.3, True)
         check("--jobs --timings-out merges the run times the workers wrote", list(load_timings(jobs_timings)), ["select_tests"])
+
+        # PREDBAT_COVERAGE through unit_test.py itself, not just its helpers: a one-test run can't meet the
+        # floor, so the gate must fail it - proving the worker data file, combine, checker and exit code are
+        # wired together, and that a later edit can't silently drop the check
+        gated = subprocess.run([sys.executable, script, "--jobs", "2", "--test", "select_tests"], capture_output=True, text=True, timeout=120, env=dict(nested_env, PREDBAT_COVERAGE="1"))
+        check("PREDBAT_COVERAGE gates a run whose tests can't meet the floor", gated.returncode != 0, True)
+        check("PREDBAT_COVERAGE says the coverage floor was not met", "**** ERROR: coverage floor not met ****" in gated.stdout.splitlines(), True)
 
         # --timings-out: each worker writes its own file and --jobs merges them
         first, second, merged = (os.path.join(log_dir, name) for name in ("first.json", "second.json", "merged.json"))

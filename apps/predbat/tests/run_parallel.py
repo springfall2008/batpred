@@ -46,17 +46,14 @@ import sys
 import threading
 import time
 
+from utils import BLAS_THREAD_VARIABLES
+
 # Printed by unit_test.py --worker after each test, to ask for the next one
 WORKER_FINISHED = re.compile(r"^\*\*\*\* Worker finished: (\S+) (passed|failed)")
 
 # The lines unit_test.py prints for each test and at the end of a run. Tests print "****" headings of their own,
 # which stay in the worker's log
 PROGRESS_LINE = re.compile(r"^\*\*\*\* (Running: |Skipping: |ERROR|All tests passed)|^\*\*\*\* .*(PASSED|FAILED) in [0-9.]+s")
-
-# The thread counts numpy's BLAS libraries read when they load: OpenBLAS (Linux and Windows wheels), OpenMP builds,
-# MKL, and Accelerate's vecLib (macOS wheels)
-BLAS_THREAD_VARIABLES = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")
-
 
 # The test a worker's "Running:" line starts, and the time its PASSED or FAILED line says it took
 RUNNING_LINE = re.compile(r"^\*\*\*\* Running: (\S+)")
@@ -178,9 +175,51 @@ def is_progress_line(line):
     return bool(PROGRESS_LINE.match(line))
 
 
-def worker_commands(script, count, log_dir, extra_args=()):
-    """Return the command for each of count workers: script run with --worker, writing its run times to log_dir/timings_<i>.json."""
-    return [[sys.executable, script, "--worker", "--timings-out", os.path.join(log_dir, "timings_{}.json".format(index))] + list(extra_args) for index in range(1, count + 1)]
+def worker_commands(script, count, log_dir, extra_args=(), coverage=False):
+    """Return the command for each of count workers: script run with --worker, writing its run times to log_dir/timings_<i>.json.
+
+    With coverage, each worker runs under coverage run --parallel-mode instead, its data file named after
+    log_dir/coverage_<i>. Workers run in directories of their own, removed once they pass, so the data file has
+    to land in log_dir, which outlives them; --parallel-mode keeps each worker's file apart for coverage combine.
+    """
+    commands = []
+    for index in range(1, count + 1):
+        worker = [script, "--worker", "--timings-out", os.path.join(log_dir, "timings_{}.json".format(index))] + list(extra_args)
+        if coverage:
+            commands.append([sys.executable, "-m", "coverage", "run", "--parallel-mode", "--data-file", os.path.join(log_dir, "coverage_{}".format(index))] + worker)
+        else:
+            commands.append([sys.executable] + worker)
+    return commands
+
+
+def worker_coverage_files(log_dir):
+    """Return the parallel-mode coverage data files the workers in log_dir wrote, sorted by name.
+
+    --parallel-mode names each file after its --data-file plus the host, pid and a random suffix, so every
+    coverage_<i> base gets one file, and only regular files count.
+    """
+    return sorted(os.path.join(log_dir, name) for name in os.listdir(log_dir) if name.startswith("coverage_") and os.path.isfile(os.path.join(log_dir, name)))
+
+
+def combine_worker_coverage(log_dir, data_file):
+    """Combine the workers' parallel-mode coverage files in log_dir into data_file; False when there is nothing
+    to combine or coverage combine fails."""
+    files = worker_coverage_files(log_dir)
+    if not files:
+        return False
+    return subprocess.run([sys.executable, "-m", "coverage", "combine", "--data-file", data_file] + files).returncode == 0
+
+
+def gate_worker_coverage(log_dir, data_file, checker):
+    """Combine the workers' coverage files in log_dir into data_file and run checker on it.
+
+    Returns the checker's exit code - 0 when every measured module meets the floor, 1 when one sits below it,
+    2 when the data can't be read - or 1 when there is no worker coverage data to gate on, so a run that forgot
+    to measure fails loudly instead of passing silently.
+    """
+    if not combine_worker_coverage(log_dir, data_file):
+        return 1
+    return subprocess.run([sys.executable, checker, "--data-file", data_file]).returncode
 
 
 def worker_timings_paths(commands):

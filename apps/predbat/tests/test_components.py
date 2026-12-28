@@ -467,6 +467,12 @@ def test_event_dispatch_respects_configured_prefix(my_predbat):
     run_async(comps.select_event("select.acrobat_fox_ABC123_charge_start_time", "01:00:00"))
     assert fake.select_events == [], "an entity that merely contains the filter partway through its object_id must not match"
 
+    print("Test 6: handles_entity() answers as the events are routed, and an inactive component handles nothing")
+    base.prefix = "custom"
+    comps.components["octopus"] = None
+    for entity_id, expected in (("select.custom_fox_ABC123_mode", True), ("select.predbat_fox_ABC123_mode", False), ("select.custom_octopus_mode", False), ("sensor.elsewhere", False)):
+        assert comps.handles_entity(entity_id) == expected, entity_id
+
     print("✓ Test passed: event dispatch matches the configured prefix, in the default and custom case")
     return False
 

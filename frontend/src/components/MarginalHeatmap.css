@@ -1,0 +1,71 @@
+.marginal-heatmap {
+  margin: 0.75rem 1rem 1rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--color-border);
+}
+
+.marginal-heatmap h3,
+.marginal-heatmap p {
+  margin: 0;
+}
+
+.marginal-heatmap h3 {
+  color: var(--color-text);
+  font-size: 0.9rem;
+}
+
+.marginal-heatmap p {
+  margin: 0.2rem 0 0.6rem;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+}
+
+.marginal-heatmap-scroll {
+  overflow-x: auto;
+}
+
+.marginal-heatmap-scroll:focus-visible {
+  outline: 2px solid var(--focus-ring);
+}
+
+.marginal-heatmap table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 2px;
+  color: var(--color-text-secondary);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.marginal-heatmap th,
+.marginal-heatmap td {
+  padding: 0.45rem 0.4rem;
+  text-align: center;
+  white-space: nowrap;
+}
+
+/* Row names stay in view while the windows scroll on a narrow screen. */
+.marginal-heatmap th[scope='row'],
+.marginal-heatmap thead td {
+  position: sticky;
+  left: 0;
+  background: var(--color-surface);
+  text-align: left;
+}
+
+.marginal-heatmap .marginal-heatmap-group {
+  padding: 0.6rem 0 0.15rem;
+  color: var(--color-text);
+  text-align: left;
+}
+
+.marginal-heatmap-group span {
+  position: sticky;
+  left: 0;
+}
+
+.marginal-heatmap .is-rated {
+  border-radius: 3px;
+  color: #000000;
+  font-weight: 600;
+}

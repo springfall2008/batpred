@@ -95,20 +95,16 @@
 
 .battery-chart-summary span,
 .battery-chart-summary small {
-  overflow: hidden;
   color: var(--color-text-muted);
   font-size: 0.75rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: break-word;
 }
 
 .battery-chart-summary strong {
-  overflow: hidden;
   margin-top: 0.2rem;
   color: var(--color-text);
   font-size: 0.88rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: break-word;
 }
 
 .battery-chart-summary small {
@@ -118,7 +114,6 @@
 .battery-chart-summary-help {
   position: relative;
   width: fit-content;
-  overflow: visible;
   cursor: help;
   text-decoration: underline dotted;
   text-underline-offset: 0.18rem;
@@ -194,31 +189,7 @@
 }
 
 .battery-chart-help-popup {
-  position: absolute;
-  top: calc(100% + 0.45rem);
-  left: 50%;
-  z-index: 20;
-  display: none;
-  width: max-content;
-  max-width: min(260px, 75vw);
-  padding: 0.55rem 0.65rem;
-  transform: translateX(-50%);
-  border-radius: 7px;
-  background: var(--color-tooltip-bg);
-  color: var(--color-tooltip-text);
-  box-shadow: var(--shadow-tooltip);
-  font-size: 0.75rem;
-  font-weight: 500;
-  line-height: 1.4;
-  text-align: left;
-  white-space: normal;
-}
-
-.battery-chart-legend-item:hover .battery-chart-help-popup,
-.battery-chart-legend-item:focus .battery-chart-help-popup,
-.battery-chart-summary-help:hover .battery-chart-help-popup,
-.battery-chart-summary-help:focus .battery-chart-help-popup {
-  display: block;
+  --popup-width: min(260px, 75vw);
 }
 
 .battery-chart-canvas {

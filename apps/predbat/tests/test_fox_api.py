@@ -8,6 +8,7 @@
 
 from datetime import datetime
 import asyncio
+import copy
 import time
 import pytz
 import aiohttp
@@ -100,6 +101,9 @@ class MockFoxAPIWithRequests(FoxAPI):
         self.device_scheduler = {}
         self.scheduler_written_groups = {}
         self.scheduler_write_time = {}
+        self.scheduler_unapplied = {}
+        self.scheduler_verify_read_time = {}
+        self.api_started = True
         self.local_schedule = {}
         self.fdpwr_max = {}
         self.fdsoc_min = {}
@@ -7608,6 +7612,192 @@ def test_scheduler_read_is_trusted_once_the_write_window_has_passed(my_predbat):
     return False
 
 
+def _group(start_hour, start_minute, end_hour, end_minute, work_mode, fd_soc=10, min_soc_on_grid=10):
+    """One enabled scheduler group, shaped as Predbat writes it and Fox reads it back."""
+    return {"enable": 1, "startHour": start_hour, "startMinute": start_minute, "endHour": end_hour, "endMinute": end_minute, "workMode": work_mode, "fdSoc": fd_soc, "maxSoc": 100, "fdPwr": 9000, "minSocOnGrid": min_soc_on_grid}
+
+
+def _daytime_charge_write():
+    """Predbat's write for a daytime car-slot charge, from a field report (December 2026)."""
+    return [_group(0, 0, 7, 59, "SelfUse"), _group(8, 0, 9, 59, "ForceCharge", fd_soc=100, min_soc_on_grid=100), _group(10, 0, 23, 59, "SelfUse")]
+
+
+def _frozen_overnight_read():
+    """What the scheduler read back all that day instead: the previous night's schedule, frozen by a VPP lock."""
+    return [_group(0, 0, 4, 59, "ForceCharge", fd_soc=100), _group(5, 0, 23, 59, "SelfUse")]
+
+
+def _fox_with_device(fox, deviceSN):
+    """Give a mock Fox one battery device, started and polling, so is_alive() reflects only the scheduler."""
+    fox.device_detail[deviceSN] = {"hasBattery": True}
+    fox.device_list = [{"deviceSN": deviceSN}]
+    return fox
+
+
+def test_scheduler_write_not_applied_marks_fox_unhealthy(my_predbat):
+    """
+    Test a scheduler write the device never applies puts the Fox component into error
+
+    In a field report a third-party VPP lock held the Fox scheduler for 38 hours: every write returned
+    errno 0, and every hourly read returned the schedule from before the lock. The read was simply
+    cached and the write repeated, so the only trace was a Control failure warning in the log while
+    the battery ran in Self Use and emptied into the car. A settled read that does not show our
+    write has to surface as an unhealthy component, naming the inverter.
+    """
+    print("  - test_scheduler_write_not_applied_marks_fox_unhealthy")
+
+    deviceSN = "TEST123456"
+    fox = _fox_with_device(MockFoxAPIStaleRead(), deviceSN)
+
+    fox.note_scheduler_write(deviceSN, _daytime_charge_write())
+    fox.scheduler_write_time[deviceSN] = time.time() - (SCHEDULER_READ_STALE_SECONDS + 5)
+    fox.stale_groups = _frozen_overnight_read()
+    run_async(fox.get_scheduler(deviceSN, checkBattery=False))
+
+    assert not fox.is_alive(), "A write the device never applied must leave the Fox component unhealthy"
+    message = fox.health_message()
+    assert message and deviceSN in message, f"The health message should name the inverter, got {message}"
+
+    return False
+
+
+def test_scheduler_write_applied_with_normalised_fields_stays_healthy(my_predbat):
+    """
+    Test a write that landed is not flagged because Fox reports a field back differently
+
+    Seen in the field (December 2026): a ForceCharge group written with minSocOnGrid 100 read back as 10,
+    while the window and work mode matched. Judging the write on every field would put every
+    charge window into error, so only the windows and work modes decide whether it applied.
+    """
+    print("  - test_scheduler_write_applied_with_normalised_fields_stays_healthy")
+
+    deviceSN = "TEST123456"
+    fox = _fox_with_device(MockFoxAPIStaleRead(), deviceSN)
+
+    written = _daytime_charge_write()
+    fox.note_scheduler_write(deviceSN, written)
+    fox.scheduler_write_time[deviceSN] = time.time() - (SCHEDULER_READ_STALE_SECONDS + 5)
+    fox.stale_groups = [dict(group, minSocOnGrid=10) for group in written]
+    run_async(fox.get_scheduler(deviceSN, checkBattery=False))
+
+    assert fox.is_alive(), "A write that landed must not mark the Fox component unhealthy"
+    assert fox.health_message() is None, f"Expected no health message, got {fox.health_message()}"
+
+    return False
+
+
+def test_scheduler_unapplied_clears_once_a_write_lands(my_predbat):
+    """
+    Test the error clears by itself once a later write is read back
+
+    When the lock is released Predbat's next write lands, and the component must go back to healthy
+    without a restart.
+    """
+    print("  - test_scheduler_unapplied_clears_once_a_write_lands")
+
+    deviceSN = "TEST123456"
+    fox = _fox_with_device(MockFoxAPIStaleRead(), deviceSN)
+
+    fox.note_scheduler_write(deviceSN, _daytime_charge_write())
+    fox.scheduler_write_time[deviceSN] = time.time() - (SCHEDULER_READ_STALE_SECONDS + 5)
+    fox.stale_groups = _frozen_overnight_read()
+    run_async(fox.get_scheduler(deviceSN, checkBattery=False))
+    assert not fox.is_alive(), "Precondition: the unapplied write should have been detected"
+
+    # The lock is released; the next write lands and is read back
+    rewrite = _daytime_charge_write()
+    fox.note_scheduler_write(deviceSN, rewrite)
+    fox.scheduler_write_time[deviceSN] = time.time() - (SCHEDULER_READ_STALE_SECONDS + 5)
+    fox.stale_groups = rewrite
+    run_async(fox.get_scheduler(deviceSN, checkBattery=False))
+
+    assert fox.is_alive(), "The Fox component should be healthy again once a write is read back"
+    assert fox.health_message() is None, f"Expected no health message, got {fox.health_message()}"
+
+    return False
+
+
+def test_scheduler_read_inside_stale_window_is_not_judged(my_predbat):
+    """
+    Test a read that lags the write by seconds is not taken as the device refusing it
+
+    The read is eventually consistent (SCHEDULER_READ_STALE_SECONDS), so a disagreeing read inside
+    that window says nothing about whether the write applied.
+    """
+    print("  - test_scheduler_read_inside_stale_window_is_not_judged")
+
+    deviceSN = "TEST123456"
+    fox = _fox_with_device(MockFoxAPIStaleRead(), deviceSN)
+
+    fox.note_scheduler_write(deviceSN, _daytime_charge_write())
+    fox.stale_groups = _frozen_overnight_read()
+    run_async(fox.get_scheduler(deviceSN, checkBattery=False))
+
+    assert fox.is_alive(), "A read inside the stale window must not mark the component unhealthy"
+
+    return False
+
+
+def _run_tracking_fox_with_write(write_age_seconds, verify_read_age_seconds=None):
+    """A run-tracking mock with fresh caches and one scheduler write of the given age."""
+    from datetime import datetime, timezone
+
+    fox = MockFoxAPIWithRunTracking()
+    fox.device_list = [{"deviceSN": "TEST123"}]
+    now = datetime.now(timezone.utc)
+    for key in FOX_CACHE_KEYS:
+        fox.data_age[key] = now
+    fox.note_scheduler_write("TEST123", _daytime_charge_write())
+    fox.scheduler_write_time["TEST123"] = time.time() - write_age_seconds
+    if verify_read_age_seconds is not None:
+        fox.scheduler_verify_read_time["TEST123"] = time.time() - verify_read_age_seconds
+    return fox
+
+
+def test_run_reads_scheduler_back_after_a_write(my_predbat):
+    """
+    Test run() reads the scheduler back on the first cycle after a write has settled
+
+    Without this a write is only judged at the next hourly settings refresh, up to an hour later.
+    """
+    print("  - test_run_reads_scheduler_back_after_a_write")
+
+    fox = _run_tracking_fox_with_write(SCHEDULER_READ_STALE_SECONDS + 1)
+    assert run_async(fox.run(120, first=False)) is True
+    assert "get_scheduler:TEST123" in fox.method_calls, f"Expected a read-back after the write, got {fox.method_calls}"
+
+    return False
+
+
+def test_run_does_not_read_scheduler_back_inside_stale_window(my_predbat):
+    """
+    Test run() waits for the write to settle before reading it back, as an earlier read proves nothing
+    """
+    print("  - test_run_does_not_read_scheduler_back_inside_stale_window")
+
+    fox = _run_tracking_fox_with_write(5)
+    assert run_async(fox.run(120, first=False)) is True
+    assert "get_scheduler:TEST123" not in fox.method_calls, f"Did not expect a read-back yet, got {fox.method_calls}"
+
+    return False
+
+
+def test_run_reads_scheduler_back_at_most_once_an_hour(my_predbat):
+    """
+    Test the read-back is limited to once an hour per device
+
+    Predbat can write several times an hour around charge windows; the Fox API allows about 1440
+    calls a day, so the extra reads are capped rather than made after every write.
+    """
+    print("  - test_run_reads_scheduler_back_at_most_once_an_hour")
+
+    fox = _run_tracking_fox_with_write(SCHEDULER_READ_STALE_SECONDS + 1, verify_read_age_seconds=10 * 60)
+    assert run_async(fox.run(120, first=False)) is True
+    assert "get_scheduler:TEST123" not in fox.method_calls, f"Did not expect a second read-back within the hour, got {fox.method_calls}"
+
+    return False
+
+
 def test_merge_fox_credentials_from_config(my_predbat):
     """
     Test fox credentials are taken from an apps.yaml-format config when not given on the command line
@@ -8432,13 +8622,13 @@ def _fox_driven_mock(**detail):
 
 
 def test_fox_automatic_config_opts_in(my_predbat):
-    """automatic_config() opts in with no skipped or kept settings, files the report, and writes no arg."""
+    """automatic_config() opts in with no skipped settings and export_limit kept, files the report, and writes no arg."""
     print("**** test_fox_automatic_config_opts_in ****")
     fox = _fox_driven_mock()
     calls, refreshes = _fox_opt_in_recorder(fox)
     run_async(fox.automatic_config())
     # BATT001 has PV of its own, so PV-only devices are left out, as #2943 left them out
-    assert calls == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": False}], calls
+    assert calls == [{"skip_settings": (), "keep_user_settings": ("export_limit",), "include_pv_only": False}], calls
     assert refreshes == [1], refreshes
     assert fox.args_set == {}, fox.args_set
     print("PASS: Fox opts in to the coordinator")
@@ -8625,6 +8815,152 @@ def test_fox_checker_never_raises(my_predbat):
     return 0
 
 
+def _fox_export_site(my_predbat, apps_yaml=None, serials=("BATT001",), has_setting=True):
+    """A real FoxAPI configured through a real Coordinator with apps_yaml and one battery inverter per serial, each a copy of BATT001: (base, harness, fox)."""
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    base, harness, fox = _fox_on_coordinator(my_predbat)
+    base.args_from_apps_yaml = copy.deepcopy(apps_yaml or {})
+    base.args.update(copy.deepcopy(apps_yaml or {}))
+    fox.device_list = [dict(device_list[0], deviceSN=serial) for serial in serials]
+    fox.device_detail = {serial: dict(device_detail["BATT001"], deviceSN=serial) for serial in serials}
+    fox.device_settings = {serial: dict(device_settings["BATT001"]) for serial in serials}
+    if not has_setting:
+        for settings in fox.device_settings.values():
+            del settings["ExportLimit"]
+    run_async(fox.automatic_config())
+    assert base.args.get("inverter_type") == ["FoxCloud"] * len(serials), base.args.get("inverter_type")
+    return base, harness, fox
+
+
+def test_fox_export_limit_in_apps_yaml_wins(my_predbat):
+    """An export_limit apps.yaml gives wins over Fox's own: a single value as written, a list per slot, a slot it gives no value taking the inverter's."""
+    print("**** test_fox_export_limit_in_apps_yaml_wins ****")
+    own = {serial: "number.predbat_fox_{}_setting_exportlimit".format(serial.lower()) for serial in ("BATT001", "BATT002")}
+    one, two = ("BATT001",), ("BATT001", "BATT002")
+    cases = [
+        ("single value", one, {"export_limit": 3600}, 3600),
+        ("zero", one, {"export_limit": 0}, 0),
+        ("list", two, {"export_limit": [2000, 1600]}, [2000, 1600]),
+        ("zero in a list", two, {"export_limit": [0, 0]}, [0, 0]),
+        ("short list", two, {"export_limit": [2000]}, [2000, own["BATT002"]]),
+        ("None entry", two, {"export_limit": [None, 1600]}, [own["BATT001"], 1600]),
+        ("single value, two inverters", two, {"export_limit": 3600}, 3600),
+        ("nothing set", two, {}, [own["BATT001"], own["BATT002"]]),
+    ]
+    for name, serials, apps_yaml, expected in cases:
+        base, harness, fox = _fox_export_site(my_predbat, apps_yaml, serials=serials)
+        assert base.args.get("export_limit") == expected, "{}: {}".format(name, base.args.get("export_limit"))
+        harness.coordinator.configure()
+        assert base.args.get("export_limit") == expected, "{}, second pass: {}".format(name, base.args.get("export_limit"))
+    print("PASS: Fox keeps the user's export_limit")
+    return 0
+
+
+def test_fox_export_limit_without_the_setting(my_predbat):
+    """A Fox inverter with no ExportLimit setting keeps the user's value rather than the 99999 stand-in, which it gets only with none."""
+    print("**** test_fox_export_limit_without_the_setting ****")
+    base, harness, fox = _fox_export_site(my_predbat, {"export_limit": 3600}, has_setting=False)
+    assert base.args.get("export_limit") == 3600, base.args.get("export_limit")
+    base, harness, fox = _fox_export_site(my_predbat, has_setting=False)
+    assert base.args.get("export_limit") == [99999], base.args.get("export_limit")
+    print("PASS: Fox keeps the user's export_limit over the stand-in")
+    return 0
+
+
+def test_fox_checker_reports_a_kept_export_limit_as_info(my_predbat):
+    """A kept export_limit is one Info line per slot the user gave a value, never a Warn, and the options are not re-sent for it."""
+    print("**** test_fox_checker_reports_a_kept_export_limit_as_info ****")
+    two = ("BATT001", "BATT002")
+    for apps_value, kept in ((3600, ["export_limit[0]", "export_limit[1]"]), ([None, 0], ["export_limit[1]"]), (None, [])):
+        apps_yaml = {} if apps_value is None else {"export_limit": apps_value}
+        base, harness, fox = _fox_export_site(my_predbat, apps_yaml, serials=two)
+        assert fox.check_automatic_config([]) == [] and fox.check_automatic_config([]) == []
+        assert _fox_checker_warns(harness) == [], (apps_value, _fox_checker_warns(harness))
+        infos = [line for line in harness.log_lines if line.startswith("Info: Fox API: export_limit[")]
+        assert [line.split()[3] for line in infos] == kept, (apps_value, infos)
+        calls, _ = _fox_opt_in_recorder(fox)
+        fox._sync_automatic_options()
+        assert calls == [], calls
+    print("PASS: Fox checker reports a kept export_limit as Info")
+    return 0
+
+
+def test_fox_checker_export_limit_beside_a_manual_inverter(my_predbat):
+    """With a manual inverter in slot 0 the Fox one is slot 1: the checker reads apps.yaml at the slot, not at Fox's own index."""
+    print("**** test_fox_checker_export_limit_beside_a_manual_inverter ****")
+    manual = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.ge_charge_rate"]}
+    own = "number.predbat_fox_batt001_setting_exportlimit"
+    for given, live, lines in (([5000], [5000, own], []), ([5000, 3000], [5000, 3000], ["Info: Fox API: export_limit[1] keeps your apps.yaml value 3000"])):
+        base, harness, fox = _fox_on_coordinator(my_predbat)
+        apps_yaml = dict(manual, export_limit=given)
+        base.args_from_apps_yaml = copy.deepcopy(apps_yaml)
+        base.args.update(copy.deepcopy(apps_yaml))
+        device_list, device_detail, device_settings = _fox_discovery_devices()
+        fox.device_list = [device_list[0]]
+        fox.device_detail = {"BATT001": device_detail["BATT001"]}
+        fox.device_settings = {"BATT001": device_settings["BATT001"]}
+        run_async(fox.automatic_config())
+        assert base.args["inverter_type"] == ["GE", "FoxCloud"] and base.args["export_limit"] == live, (given, base.args["inverter_type"], base.args["export_limit"])
+        fox.check_automatic_config([])
+        assert [line for line in harness.log_lines if "export_limit" in line and line.startswith(("Info: Fox API", "Warn: Fox API"))] == lines, (given, harness.log_lines)
+    print("PASS: Fox checker reads apps.yaml at the slot")
+    return 0
+
+
+def test_fox_checker_single_export_limit_equal_to_the_inverters_own(my_predbat):
+    """A single value that equals an inverter's own reading still counts for every inverter: no Warn."""
+    print("**** test_fox_checker_single_export_limit_equal_to_the_inverters_own ****")
+    two = ("BATT001", "BATT002")
+    for value, has_setting in ((99999, False), ("number.predbat_fox_batt002_setting_exportlimit", True), ("number.predbat_fox_batt001_setting_exportlimit", True)):
+        base, harness, fox = _fox_export_site(my_predbat, {"export_limit": value}, serials=two, has_setting=has_setting)
+        assert fox.check_automatic_config([]) == [] and _fox_checker_warns(harness) == [], (value, _fox_checker_warns(harness))
+    print("PASS: Fox checker compares the value in force")
+    return 0
+
+
+def test_fox_checker_export_limit_logs_the_live_value(my_predbat):
+    """The kept line gives what is in use, not the apps.yaml text; a kept slot with no live value is a Warn."""
+    print("**** test_fox_checker_export_limit_logs_the_live_value ****")
+    base, harness, fox = _fox_export_site(my_predbat, {"export_limit": "re:(sensor.my_cap)"})
+    base.args["export_limit"] = "sensor.my_cap"
+    assert fox.check_automatic_config([]) == []
+    assert "Info: Fox API: export_limit[0] keeps your apps.yaml value sensor.my_cap" in harness.log_lines, harness.log_lines
+    base.args["export_limit"] = [None]
+    warnings = fox.check_automatic_config([])
+    assert len(warnings) == 1 and warnings[0].startswith("Warn: Fox API: discovery set export_limit[0] to None"), warnings
+    print("PASS: Fox checker logs the live export_limit")
+    return 0
+
+
+def test_fox_export_limit_list_outlives_a_late_or_returning_inverter(my_predbat):
+    """A second Fox inverter that joins late, or drops out of a report and returns, gets its own apps.yaml list entry, with no Warn."""
+    print("**** test_fox_export_limit_list_outlives_a_late_or_returning_inverter ****")
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    two = ("BATT001", "BATT002")
+
+    def report(fox, serials):
+        """Give fox one battery inverter per serial, each a copy of BATT001, and file its report."""
+        fox.device_list = [dict(device_list[0], deviceSN=serial) for serial in serials]
+        fox.device_detail = {serial: dict(device_detail["BATT001"], deviceSN=serial) for serial in serials}
+        fox.device_settings = {serial: dict(device_settings["BATT001"]) for serial in serials}
+        fox.refresh_discovery()
+
+    for start in (two[:1], two):
+        base, harness, fox = _fox_export_site(my_predbat, {"export_limit": [2000, 1600]}, serials=start)
+        for serials in (two[:1], two):
+            report(fox, serials)
+        assert base.args["export_limit"] == [2000, 1600], (start, base.args["export_limit"])
+        assert fox.check_automatic_config([]) == [] and _fox_checker_warns(harness) == [], _fox_checker_warns(harness)
+    base, harness, fox = _fox_export_site(my_predbat, {"export_limit": ["re:(sensor.no_such_cap)"]})
+    base.args["export_limit"] = [None]
+    harness.coordinator.configure()
+    assert base.args.get("export_limit") is None, "every entry unset, so no key: {}".format(base.args.get("export_limit"))
+    warnings = fox.check_automatic_config([])
+    assert len(warnings) == 1 and warnings[0].startswith("Warn: Fox API: discovery set export_limit[0] to None"), warnings
+    print("PASS: Fox keeps a late inverter's export_limit")
+    return 0
+
+
 def test_fox_include_pv_only_follows_the_previous_rule(my_predbat):
     """PV-only devices count only while some Fox battery inverter has no PV of its own (#2943), or when Fox drives no battery at all."""
     print("**** test_fox_include_pv_only_follows_the_previous_rule ****")
@@ -8667,9 +9003,9 @@ def test_fox_run_syncs_options_after_the_first_cycle(my_predbat):
     fox.device_list = [{"deviceSN": "TEST123"}]
     calls, _ = _fox_opt_in_recorder(fox)
     fox.refresh_discovery = lambda: None
-    fox.automatic_options = {"skip_settings": (), "keep_user_settings": (), "include_pv_only": False}
+    fox.automatic_options = {"skip_settings": (), "keep_user_settings": ("export_limit",), "include_pv_only": False}
     run_async(fox.run(120, first=False))
-    assert calls == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": True}], calls
+    assert calls == [{"skip_settings": (), "keep_user_settings": ("export_limit",), "include_pv_only": True}], calls
     run_async(fox.run(240, first=False))
     assert len(calls) == 1, calls
     print("PASS: run() re-sends changed options only")
@@ -8930,6 +9266,13 @@ def run_fox_api_tests(my_predbat):
         failed |= test_stale_scheduler_read_does_not_overwrite_a_recent_write(my_predbat)
         failed |= test_stale_scheduler_read_does_not_skip_the_write_that_ends_a_freeze(my_predbat)
         failed |= test_scheduler_read_is_trusted_once_the_write_window_has_passed(my_predbat)
+        failed |= test_scheduler_write_not_applied_marks_fox_unhealthy(my_predbat)
+        failed |= test_scheduler_write_applied_with_normalised_fields_stays_healthy(my_predbat)
+        failed |= test_scheduler_unapplied_clears_once_a_write_lands(my_predbat)
+        failed |= test_scheduler_read_inside_stale_window_is_not_judged(my_predbat)
+        failed |= test_run_reads_scheduler_back_after_a_write(my_predbat)
+        failed |= test_run_does_not_read_scheduler_back_inside_stale_window(my_predbat)
+        failed |= test_run_reads_scheduler_back_at_most_once_an_hour(my_predbat)
 
         # --config credential loading tests
         failed |= test_merge_fox_credentials_from_config(my_predbat)
@@ -9000,6 +9343,13 @@ def run_fox_api_tests(my_predbat):
         failed |= test_fox_checker_warns_on_double_counting(my_predbat)
         failed |= test_fox_checker_ignores_extra_pv_and_zero_stand_ins(my_predbat)
         failed |= test_fox_checker_never_raises(my_predbat)
+        failed |= test_fox_export_limit_in_apps_yaml_wins(my_predbat)
+        failed |= test_fox_export_limit_without_the_setting(my_predbat)
+        failed |= test_fox_checker_reports_a_kept_export_limit_as_info(my_predbat)
+        failed |= test_fox_checker_export_limit_beside_a_manual_inverter(my_predbat)
+        failed |= test_fox_checker_export_limit_logs_the_live_value(my_predbat)
+        failed |= test_fox_checker_single_export_limit_equal_to_the_inverters_own(my_predbat)
+        failed |= test_fox_export_limit_list_outlives_a_late_or_returning_inverter(my_predbat)
         failed |= test_fox_include_pv_only_follows_the_previous_rule(my_predbat)
         failed |= test_fox_pv_only_option_follows_the_devices(my_predbat)
         failed |= test_fox_run_syncs_options_after_the_first_cycle(my_predbat)

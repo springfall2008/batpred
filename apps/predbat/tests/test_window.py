@@ -66,8 +66,10 @@ def run_window_sort_test(name, my_predbat, charge_window_best, export_window_bes
     return failed
 
 
-def reference_remove_intersecting_windows(charge_limit_best, charge_window_best, export_limit_best, export_window_best):
+def reference_remove_intersecting_windows(charge_limit_best, charge_window_best, export_limit_best, export_window_best, slot_minutes=0):
     """Deliberately naive reference: clip each charge window against every enabled export window.
+
+    slot_minutes > 0 widens each enabled export window out to whole slots of that length first (#6553).
 
     Kept as a plain O(charge x export) scan with no early exits so it can be compared against the
     optimised implementation on randomised inputs - if the two ever disagree, the optimisation
@@ -89,6 +91,9 @@ def reference_remove_intersecting_windows(charge_limit_best, charge_window_best,
                 elif dlimit >= 100.0:
                     continue
                 dstart, dend = dwindow["start"], dwindow["end"]
+                if slot_minutes > 0:
+                    dstart = dstart - (dstart % slot_minutes)
+                    dend = dend + ((-dend) % slot_minutes)
                 new_segments = []
                 for start, end in segments:
                     if dstart >= end or dend < start:
@@ -331,7 +336,9 @@ def run_intersect_window_tests(my_predbat):
     # the clipping order. Export windows are sorted, which is the invariant callers provide and which
     # the single-pass clipping relies on.
     rng = random.Random(1234)
-    for case in range(1000):
+    for case in range(2000):
+        # Every other case widens exports to 30 minute slots, as with calculate_export_oncharge off (#6553)
+        slot_minutes = 30 if case % 2 else 0
         n_charge = rng.randint(0, 8)
         n_export = rng.randint(0, 8)
         charge_windows = []
@@ -354,12 +361,12 @@ def run_intersect_window_tests(my_predbat):
         export_windows = [export_windows[i] for i in order]
         export_limits = [export_limits[i] for i in order]
 
-        got_limits, got_windows = remove_intersecting_windows([x for x in charge_limits], [dict(w) for w in charge_windows], export_limits, export_windows)
-        exp_limits, exp_windows = reference_remove_intersecting_windows(charge_limits, charge_windows, export_limits, export_windows)
+        got_limits, got_windows = remove_intersecting_windows([x for x in charge_limits], [dict(w) for w in charge_windows], export_limits, export_windows, slot_minutes)
+        exp_limits, exp_windows = reference_remove_intersecting_windows(charge_limits, charge_windows, export_limits, export_windows, slot_minutes)
         got_pairs = [(w["start"], w["end"], limit) for w, limit in zip(got_windows, got_limits)]
         exp_pairs = [(w["start"], w["end"], limit) for w, limit in zip(exp_windows, exp_limits)]
         if got_pairs != exp_pairs:
-            print("ERROR: randomised case {} disagrees with reference".format(case))
+            print("ERROR: randomised case {} (slot_minutes {}) disagrees with reference".format(case, slot_minutes))
             print("   charge {} limits {}".format(charge_windows, charge_limits))
             print("   export {} limits {}".format(export_windows, export_limits))
             print("   got      {}".format(got_pairs))
@@ -428,6 +435,22 @@ def run_window_sort_tests(my_predbat):
     export_window_best.append({"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + 60, "average": export_rate * 3})
     failed |= run_window_sort_test("single_charge_discharge3", my_predbat, charge_window_best, export_window_best, expected=["d_0_50.0", "df_0_50.0", "c_1_20.0", "cf_1_20.0", "d_1_15.0", "df_1_15.0", "c_0_10.0", "cf_0_10.0"])
     failed |= run_window_sort_test("single_charge_discharge3_c1", my_predbat, charge_window_best, export_window_best, expected=["df_0_50.0", "d_0_49.0", "c_1_21.0", "cf_1_20.0", "df_1_15.0", "d_1_14.0", "c_0_11.0", "cf_0_10.0"], metric_battery_cycle=1.0)
+
+    # Equal prices above the old sort offset must still follow the requested time ordering.
+    prices = [-10000, 0, 363, 5001, 5001, 100000]
+    windows = [{"start": my_predbat.minutes_now + index * 30, "end": my_predbat.minutes_now + (index + 1) * 30, "average": price} for index, price in enumerate(prices)]
+    failed |= run_window_sort_test(
+        "wide_price_range",
+        my_predbat,
+        windows,
+        [],
+        expected=["c_5_100000.0", "cf_5_100000.0", "c_4_5001.0", "cf_4_5001.0", "c_3_5001.0", "cf_3_5001.0", "c_2_363.0", "cf_2_363.0", "c_1_0.0", "cf_1_0.0", "c_0_-10000.0", "cf_0_-10000.0"],
+    )
+    for reverse_time, expected in ((False, [5, 3, 4, 2, 1, 0]), (True, [5, 4, 3, 2, 1, 0])):
+        order = my_predbat.sort_window_by_price(windows, reverse_time=reverse_time)
+        if order != expected:
+            print("ERROR: price order with reverse_time={} should be {}, got {}".format(reverse_time, expected, order))
+            failed = True
 
     return failed
 
