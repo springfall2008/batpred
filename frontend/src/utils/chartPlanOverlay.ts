@@ -57,7 +57,7 @@ export function chartPlanOverlay(plan: Plan, { start, end, now, nowColour, zeroC
         }
 
         if (predictionEnd !== null && predictionEnd >= start && predictionEnd <= end) {
-          drawTimeMarker(chart, predictionEnd, 'Prediction ends', '#64748b', true)
+          drawTimeMarker(chart, predictionEnd, 'Prediction ends', '#64748b')
         }
       }
     }
