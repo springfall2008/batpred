@@ -80,6 +80,13 @@
   white-space: nowrap;
 }
 
+.log-filter {
+  overflow-x: auto;
+  /* Room for the focus outline, which a scrolling row clips */
+  margin: -4px;
+  padding: 4px;
+}
+
 .log-filter .button,
 .log-exclude-button {
   flex: none;
@@ -211,10 +218,6 @@
 
   .log-filter {
     width: 100%;
-    overflow-x: auto;
-    /* Room for the focus outline, which a scrolling row clips */
-    margin: -4px;
-    padding: 4px;
   }
 }
 
@@ -269,10 +272,6 @@
   }
 
   .log-filter {
-    flex: 0 1 auto;
     width: auto;
-    overflow-x: auto;
-    margin: -4px;
-    padding: 4px;
   }
 }

@@ -3225,8 +3225,8 @@ chart.render();
                 line = loglines[lineno]
                 line_lower = line.lower()
 
-                # Skip empty lines
-                if not line.strip():
+                # Skip empty lines, and lines the search leaves out before the slower checks below
+                if not line.strip() or search_term not in line_lower:
                     lineno -= 1
                     continue
 
@@ -3241,11 +3241,8 @@ chart.render();
                     entry_lower = entry_start.lower()
                     include_line = not any(phrase in line_lower or phrase in entry_lower for phrase in excludes)
 
-                # Apply search filter if search term is provided
                 if include_line and search_term:
-                    include_line = search_term in line_lower
-                    if include_line:
-                        total_search_matches += 1
+                    total_search_matches += 1
 
                 # Check if we've reached the max lines limit
                 if count_lines >= max_lines:
