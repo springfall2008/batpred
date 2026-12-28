@@ -1236,6 +1236,18 @@ def log_entry_start(loglines, lineno):
     return loglines[lineno]
 
 
+def log_entry_text(loglines, lineno):
+    """
+    Return the whole log entry that line lineno belongs to, with the later lines of a traceback, as one string.
+    """
+    start, end = lineno, lineno + 1
+    while start > 0 and not LOG_STAMP.match(loglines[start]):
+        start -= 1
+    while end < len(loglines) and not LOG_STAMP.match(loglines[end]):
+        end += 1
+    return "\n".join(loglines[start:end])
+
+
 def log_line_included(line_type, filter_type):
     """
     Return True when a log line of the given severity belongs in the requested view.

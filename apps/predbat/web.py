@@ -84,6 +84,7 @@ from utils import (
     read_predbat_log,
     classify_log_line,
     log_entry_start,
+    log_entry_text,
     log_line_included,
     predbat_log_file_prev,
     is_secret_key,
@@ -3232,14 +3233,13 @@ chart.render();
 
                 # Apply log level filtering first - shared with the get_log MCP tool so the
                 # two views of the same log can't drift apart (#4768)
-                entry_start = log_entry_start(loglines, lineno)
-                line_type = classify_log_line(entry_start)
+                line_type = classify_log_line(log_entry_start(loglines, lineno))
                 include_line = line_type in levels if levels else log_line_included(line_type, filter_type)
 
-                # Leaving out an entry leaves out the rest of its traceback too
+                # A phrase anywhere in an entry, such as the last line of its traceback, leaves out the whole entry
                 if include_line and excludes:
-                    entry_lower = entry_start.lower()
-                    include_line = not any(phrase in line_lower or phrase in entry_lower for phrase in excludes)
+                    entry_lower = log_entry_text(loglines, lineno).lower()
+                    include_line = not any(phrase in entry_lower for phrase in excludes)
 
                 if include_line and search_term:
                     total_search_matches += 1
