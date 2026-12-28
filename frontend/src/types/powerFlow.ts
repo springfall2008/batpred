@@ -7,6 +7,8 @@ export type PowerFlowData = {
   house_power: number
 
   soc_percent: number
+  /** Each inverter's own battery level; empty with a single inverter */
+  inverters?: { id: number; soc_percent: number }[]
 
   grid_importing: boolean
   battery_charging: boolean

@@ -194,21 +194,6 @@
   text-align: center;
 }
 
-.metrics-quota-card .metrics-quota {
-  overflow: hidden;
-  height: 0.35rem;
-  margin-top: 0.45rem;
-  border-radius: 1rem;
-  background: var(--color-border);
-}
-
-.metrics-quota span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--color-success);
-}
-
 .metrics-conflict-summary {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }

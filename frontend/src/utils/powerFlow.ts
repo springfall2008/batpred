@@ -21,7 +21,9 @@ export function resolvePowerFlow(data: PowerFlowData, subtractDevices: boolean) 
   const batteryGrid = Math.min(Math.max(0, discharging - batteryHome), Math.max(0, exporting - solarGrid))
   const gridBattery = Math.min(Math.max(0, netImport), Math.max(0, charging - solarBattery))
   const gridHome = Math.max(0, netImport - gridBattery)
-  return { home, car, heatPump, solarHome, solarBattery, solarGrid, batteryHome, batteryGrid, gridBattery, gridHome, gridCar }
+  // What the readings leave over: conversion losses, plus any lag between sensors
+  const losses = solar + discharging - charging + netImport - totalHome
+  return { losses, home, car, heatPump, solarHome, solarBattery, solarGrid, batteryHome, batteryGrid, gridBattery, gridHome, gridCar }
 }
 
 type Point = { x: number; y: number }

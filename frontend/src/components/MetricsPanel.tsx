@@ -75,7 +75,6 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries, timezone
   const conflicts = [...metrics.control_conflicts_events].reverse()
   const failures = [...metrics.control_failures_events].reverse()
   const slotTime = (seconds: number) => formatPlanTime(seconds * 1000, timezone, { hour: '2-digit', minute: '2-digit' })
-  const quotaPercent = metrics.solcast_api_limit > 0 ? Math.min(100, metrics.solcast_api_used / metrics.solcast_api_limit * 100) : 0
   const metricsReady = metrics.last_update_timestamp > 0
   if (!metricsReady) {
     return <section className="metrics-panel metrics-panel-message"><h2>Performance and health</h2><p>Awaiting the first completed Predbat update. Energy and health readings are not available yet.</p>{error && <p>Metrics refresh failed.</p>}</section>
@@ -151,12 +150,6 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries, timezone
         <div className="metrics-section">
           <h3>Solar forecasting</h3>
           <div className="metrics-grid metrics-grid-compact">
-            <div className="metrics-card metrics-quota-card">
-              <span>Solcast API quota</span>
-              <strong>{metrics.solcast_api_used.toFixed(0)} / {metrics.solcast_api_limit.toFixed(0)}</strong>
-              <div className="metrics-quota" role="img" aria-label={`${quotaPercent.toFixed(0)}% of Solcast quota used`}><span style={{ width: `${quotaPercent}%` }} /></div>
-              <small>{metrics.solcast_api_remaining.toFixed(0)} remaining</small>
-            </div>
             <MetricCard label="Worst-day scaling" value={metrics.pv_scaling_worst.toFixed(2)} />
             <MetricCard label="Best-day scaling" value={metrics.pv_scaling_best.toFixed(2)} />
             <MetricCard label="Total adjustment" value={metrics.pv_scaling_total.toFixed(2)} />

@@ -28,6 +28,8 @@ type PlanSummaryProps = {
   mode?: string
   batterySoc: number | null
   batteryStale: boolean
+  /** Each inverter's own battery level, shown when there is more than one */
+  inverters?: { id: number; soc_percent: number }[]
   socBoundaries: { low: number; medium: number }
   showPlanLink?: boolean
 }
@@ -131,7 +133,7 @@ function formatReason(template: string, params: Record<string, unknown>) {
  * 3. What is the current import rate and when does it change?
  * 4. What will Predbat do next?
  */
-function PlanSummary({ plan, mode = plan.mode, batterySoc, batteryStale, socBoundaries, showPlanLink = true }: PlanSummaryProps) {
+function PlanSummary({ plan, mode = plan.mode, batterySoc, batteryStale, inverters = [], socBoundaries, showPlanLink = true }: PlanSummaryProps) {
   const rows = plan.rows
   const showExportRate = mode === 'Control charge & discharge'
   const reasonTemplates = plan.reason_templates
@@ -376,6 +378,10 @@ function PlanSummary({ plan, mode = plan.mode, batterySoc, batteryStale, socBoun
               }}
             />
           </div>}
+
+          {inverters.length > 1 && <span className="metric-detail battery-inverters">
+            {inverters.map(({ id, soc_percent }) => <span key={id}>Inverter {id}: {soc_percent.toFixed(0)}%</span>)}
+          </span>}
 
           {batteryPercent === null && <span className="metric-detail">Battery reading unavailable</span>}
         </div>

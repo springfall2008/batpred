@@ -581,6 +581,7 @@ def run_test_plan_why_reason(my_predbat):
     # --- Test 5e: a real save="best" run fills predict_export_best, so the rows carry its export ---
     print("Test a real best-plan prediction publishes the export it models")
     saved_export_best = my_predbat.predict_export_best
+    saved_power = (my_predbat.predict_battery_power_best, my_predbat.predict_grid_power_best)
     try:
         my_predbat.run_prediction([], [], window, [0.0], False, end_record=my_predbat.end_record, save="best")
         export_series = my_predbat.predict_export_best
@@ -592,7 +593,18 @@ def run_test_plan_why_reason(my_predbat):
         elif row is None or row.get("export_kwh", 0) <= 0:
             print("ERROR: export slot carries no export_kwh after a real prediction: {}".format(row and row.get("export_kwh")))
             failed = True
+        # The average power over the slot: battery discharging and grid exporting, at the rate its export kWh implies (#6715)
+        elif row.get("battery_power", 0) <= 0 or abs(row.get("grid_power", 0) + row["export_kwh"] * 60 / my_predbat.plan_interval_minutes) > 0.05:
+            print("ERROR: slot power does not match its export: battery {} grid {} export {}".format(row.get("battery_power"), row.get("grid_power"), row["export_kwh"]))
+            failed = True
+        my_predbat.predict_battery_power_best = {}
+        my_predbat.predict_grid_power_best = {}
+        _, raw_plan = render()
+        if any("battery_power" in row or "grid_power" in row for row in raw_plan["rows"]):
+            print("ERROR: slot power published with no power series")
+            failed = True
     finally:
+        my_predbat.predict_battery_power_best, my_predbat.predict_grid_power_best = saved_power
         my_predbat.predict_export_best = saved_export_best
 
     # --- Test 5f: a plan with no export series (a replayed history day) leaves export_kwh out ---

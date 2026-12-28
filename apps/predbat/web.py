@@ -3652,6 +3652,8 @@ chart.render();
                     "load_power": load_power,
                     "house_power": house_power,
                     "soc_percent": self.base.soc_percent,
+                    # Each inverter's own battery level, where there is more than one to tell apart
+                    "inverters": [{"id": inverter.id, "soc_percent": inverter.soc_percent} for inverter in self.base.inverters if inverter.soc_percent is not None] if len(self.base.inverters) > 1 else [],
                     "grid_importing": grid_importing,
                     "battery_charging": battery_charging,
                     "battery_discharging": battery_discharging,

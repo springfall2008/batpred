@@ -466,7 +466,7 @@ you can also set **latitude** and **longitude** in the alerts section of the `ap
 Events that match the given criteria will try to keep your battery at the percentage level specified by keep (default 100%) during the entire event period.
 This works by using a much stronger version of best_soc_keep but only for that time period.
 
-During an active weather alert, Predbat adds `[Alert]` to its status and shows a cloud with lightning (&#127785;) beside the battery state of charge in each affected HTML plan slot.
+During an active weather alert, Predbat adds `[Alert]` to its status and shows a cloud with lightning (&#127785;) beside the battery state of charge in each affected HTML plan slot. The plan's History view shows it on past slots too.
 
 Predbat records details of any weather alerts in the entity **sensor.predbat_alertfeed_status** which has a state value of the textual description of the alert.  The entity has two attributes:
 

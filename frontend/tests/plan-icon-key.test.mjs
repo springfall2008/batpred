@@ -10,12 +10,12 @@ import { runTs } from './load-ts.mjs'
 const require = createRequire(import.meta.url)
 const source = fs.readFileSync(new URL('../src/components/PlanIconKey.tsx', import.meta.url), 'utf8')
 const loaded = runTs(source, {
-  require: (name) => name === './NordPoolIcon' ? () => React.createElement('svg', { 'data-icon': 'nord-pool' }) : require(name)
+  require: (name) => name === './NordPoolIcon' ? () => React.createElement('svg', { 'data-icon': 'nord-pool' }) : name === './SnailIcon' ? () => React.createElement('svg', { 'data-icon': 'snail' }) : require(name)
 })
 
 test('plan icon key explains every symbol and includes the red warning flag', () => {
   const html = renderToStaticMarkup(React.createElement(loaded.default))
-  assert.equal((html.match(/<dt>/g) ?? []).length, 30)
+  assert.equal((html.match(/<dt>/g) ?? []).length, 32)
   assert.deepEqual([...html.matchAll(/<h3>(.*?)<\/h3>/g)].map((match) => match[1]), ['Columns', 'Controls', 'Actions', 'Indicators'])
   assert.match(html, /style="color:var\(--color-charge\)"/)
   assert.match(html, /style="color:var\(--color-export\)"/)
@@ -31,6 +31,8 @@ test('plan icon key explains every symbol and includes the red warning flag', ()
   assert.match(html, /Estimated rate \(italic\)/)
   assert.match(html, /Rate override/)
   assert.match(html, /Rate increment/)
+  assert.match(html, /Dispatch rate/)
+  assert.match(html, /data-icon="snail".*Slow/)
   const page = fs.readFileSync(new URL('../src/pages/PlanPage.tsx', import.meta.url), 'utf8')
   assert.ok(page.indexOf('<PlanIconKey />') > page.indexOf('<PlanTable'))
 })

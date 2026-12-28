@@ -733,6 +733,7 @@ function App() {
           plan={planData.plan}
           mode={statusData.mode}
           batterySoc={livePowerFlow?.soc_percent ?? null}
+          inverters={livePowerFlow?.inverters}
           batteryStale={powerFreshness === 'stale'}
           socBoundaries={themeSettings.draft.socBoundaries}
           yesterday={planData.yesterday}
@@ -776,7 +777,7 @@ function App() {
 
           {statusCard}
 
-          <PlanSummary plan={planData.plan} mode={statusData.mode} batterySoc={livePowerFlow?.soc_percent ?? null} batteryStale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />
+          <PlanSummary plan={planData.plan} mode={statusData.mode} batterySoc={livePowerFlow?.soc_percent ?? null} inverters={livePowerFlow?.inverters} batteryStale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />
 
           <PlanDescription description={planData.plan?.description} />
 

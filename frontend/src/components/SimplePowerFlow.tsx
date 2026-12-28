@@ -81,6 +81,7 @@ function SimplePowerFlow({ data, socBoundaries }: { data: PowerFlowData; socBoun
       {data.ashp && <FlowNode x={490} y={54} label="Heat pump" value={data.ashp.power === null ? '—' : flow.heatPump < 100 ? 'Idle' : formatPower(flow.heatPump)} tone="flow-heat-pump" icon={faFan} />}
       {data.car.configured && <FlowNode x={carX} y={326} label="Car" value={flow.car < 100 ? 'Idle' : formatPower(flow.car)} tone="flow-car" icon={faCar} />}
     </svg>
+    {flow.losses >= 10 && <p className="simple-flow-losses" title="Power in less power out: mostly inverter and battery conversion losses. The readings aren't all taken at the same moment, so it can jump about.">Losses: about {formatPower(flow.losses)}</p>}
     {data.ashp && <label className="simple-flow-subtract">
       Subtract heat pump
       <input type="checkbox" role="switch" className="switch" checked={subtract === 'on'} onChange={(event) => setSubtract(event.target.checked ? 'on' : 'off')} />

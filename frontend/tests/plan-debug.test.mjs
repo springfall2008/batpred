@@ -71,6 +71,10 @@ function loadPlanTable(globals = {}) {
         return (props) => React.createElement('svg', { ...props, 'data-icon': 'nord-pool' })
       }
 
+      if (specifier === './SnailIcon') {
+        return () => React.createElement('svg', { 'data-icon': 'snail' })
+      }
+
       return require(specifier)
     }
   })
@@ -877,4 +881,30 @@ test('plans without billing keep the table unchanged', () => {
   const html = renderPlanTable(false)
   assert.doesNotMatch(html, /plan-billed|>Billed<|>Diff</)
   assert.equal([...html.match(/<tr class="plan-totals-row">(.*?)<\/tr>/)[1].matchAll(/<td/g)].length, 7)
+})
+
+test('a smart-charge dispatch marks the import rate, unless the rate already has a marker (#5567)', () => {
+  const render = extra => renderPlanTable(false, { ...plan, rows: [{ ...row, import_rate_adjust_type: undefined, export_rate_adjust_type: undefined, ...extra }] })
+  assert.equal([...render({ import_rate_dispatch: true }).matchAll(/plan-rate-source is-adjusted plan-tooltip-trigger"[^>]*>D</g)].length, 1)
+  assert.doesNotMatch(render({}), /plan-rate-source/)
+  assert.doesNotMatch(render({ import_rate_dispatch: true, import_rate_adjust_type: 'user' }), />D</)
+})
+
+test('slow charge and export slots carry the snail (#5352)', () => {
+  const render = extra => renderPlanTable(false, { ...plan, rows: [{ ...row, ...extra }] })
+  assert.match(render({ state: 'Exp', state_text: 'Exp&searr;&#x1F40C;' }), /aria-label="Slow: less than full power"><svg data-icon="snail"/)
+  assert.match(render({ state: 'Chrg', state_text: 'Chrg&nearr;&#x1F40C;' }), /aria-label="Slow: less than full power"><svg data-icon="snail"/)
+  assert.doesNotMatch(render({ state: 'Exp', state_text: 'Exp&searr;' }), /Slow: less than full power/)
+})
+
+test('power columns show only when turned on and the plan has the figures (#6715)', () => {
+  const localStorage = { getItem: key => (key === 'predbat-plan-power-columns' ? 'on' : null), setItem() {} }
+  const powered = { ...plan, rows: [{ ...row, battery_power: -2.6, grid_power: 3.15 }] }
+  const html = renderPlanTable(false, powered, { localStorage })
+  assert.match(html, /Battery kW/)
+  assert.match(html, /<td class="plan-number">-2\.60<\/td><td class="plan-number">3\.15<\/td>/)
+  const cells = part => [...html.match(new RegExp(`<${part}>(.*?)</${part}>`, 's'))[1].matchAll(/<th[ >]/g)].length
+  assert.equal([...html.match(/<colgroup>(.*?)<\/colgroup>/)[1].matchAll(/<col/g)].length, cells('thead'))
+  assert.doesNotMatch(renderPlanTable(false, powered), /Battery kW/)
+  assert.doesNotMatch(renderPlanTable(false, plan, { localStorage }), /Battery kW/)
 })

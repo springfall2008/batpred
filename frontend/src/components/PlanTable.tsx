@@ -32,6 +32,7 @@ import {
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 
 import NordPoolIcon from './NordPoolIcon'
+import SnailIcon from './SnailIcon'
 import { getRateSource } from './rateSource'
 
 import type { DebugSnapshot, Plan, PlanOverrides } from '../types/plan'
@@ -431,7 +432,7 @@ function RateCell({
 
   const adjustType = type === 'import' ? row.import_rate_adjust_type : row.export_rate_adjust_type
 
-  const rateSource = getRateSource(adjustType)
+  const rateSource = getRateSource(adjustType, type === 'import' && row.import_rate_dispatch)
 
   const isPredicted = adjustType === 'future'
 
@@ -1015,6 +1016,11 @@ function getActionTypeFromDisplayState(state?: string | null): ActionType | null
   return null
 }
 
+/** Predbat marks a slot running at less than full power with a snail in its display state. */
+function isSlowSlot(row: PlanRow) {
+  return /🐌|&#x1F40C;/i.test(`${row.state_text ?? ''}${row.state2_text ?? ''}`)
+}
+
 function getPlannedActions(row: PlanRow): ActionType[] {
   const hasCarHold = hasCarHoldBeforeExport(row)
   const reasonActions: ActionType[] = hasCarHold ? ['hold-car'] : []
@@ -1298,13 +1304,23 @@ export default function PlanTable({
 
   const showCarbon = plan.carbon_enable === true
 
+  // Set on the Theme & UI page (Plan section); a History view has no power figures
+  const [powerColumns] = useState(() => {
+    try {
+      return localStorage.getItem('predbat-plan-power-columns') === 'on'
+    } catch {
+      return false
+    }
+  })
+  const showPower = powerColumns && rows.some((row) => row.battery_power !== undefined)
+
   // Billing columns appear on a History view only once the supplier's half-hourly bill is attached
   const showBilling = rows.some((row) => row.billed !== undefined)
 
   const rowSnapshots = rows.map((row) => debugSnapshotAt(debugSnapshots, row.time))
   const showSnapshots = rowSnapshots.some(Boolean)
 
-  const columnCount = 10 + (showSnapshots ? 1 : 0) + (showCar ? 1 : 0) + (showIBoost ? 1 : 0) + (debugEnabled ? 1 : 0) + (showExtraLoad ? 1 : 0) + (showBilling ? 2 : 0) + (showCarbon ? 2 : 0)
+  const columnCount = 10 + (showSnapshots ? 1 : 0) + (showCar ? 1 : 0) + (showIBoost ? 1 : 0) + (showPower ? 2 : 0) + (debugEnabled ? 1 : 0) + (showExtraLoad ? 1 : 0) + (showBilling ? 2 : 0) + (showCarbon ? 2 : 0)
 
   const [openOverrideTime, setOpenOverrideTime] = useState<string | null>(null)
 
@@ -1478,7 +1494,7 @@ export default function PlanTable({
   const scrollRef = useRef<HTMLDivElement>(null)
 
   // Columns in table order, so Compact can hide the rest; the totals row's first cell spans Time to Export
-  const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : []), ...(showSnapshots ? ['snapshot'] : [])]
+  const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), ...(showPower ? ['battery-power', 'grid-power'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : []), ...(showSnapshots ? ['snapshot'] : [])]
   const compactColumns = new Set(['time', 'action', 'import', 'export', 'soc', 'cost', 'billed', 'total'])
   const compactCss = compact
     ? columnKeys.flatMap((key, index) => compactColumns.has(key) ? [] : [
@@ -1799,6 +1815,24 @@ export default function PlanTable({
                 </th>
               )}
 
+              {showPower && (
+                <>
+                  <th>
+                    <ColumnHeading
+                      label="Battery kW"
+                      help="Average battery power during this slot, in kW. Positive is discharging, negative is charging."
+                    />
+                  </th>
+
+                  <th>
+                    <ColumnHeading
+                      label="Grid kW"
+                      help="Average grid power during this slot, in kW. Positive is importing, negative is exporting."
+                    />
+                  </th>
+                </>
+              )}
+
               <th>
                 <ColumnHeading
                   label="Target"
@@ -2030,6 +2064,8 @@ export default function PlanTable({
                               <span className="plan-action-label">{getActionLabel(action)}</span>
                             </>
                           )}
+
+                          {isSlowSlot(row) && <span role="img" title="Slow: less than full power" aria-label="Slow: less than full power"><SnailIcon /></span>}
 
                           {rateEvent && (
                             <span className={`plan-saving-session-badge is-${rateEvent.colour}`}>
@@ -2331,6 +2367,13 @@ export default function PlanTable({
                       </td>
                     )}
 
+                    {showPower && (
+                      <>
+                        <td className="plan-number">{row.battery_power?.toFixed(2) ?? '—'}</td>
+                        <td className="plan-number">{row.grid_power?.toFixed(2) ?? '—'}</td>
+                      </>
+                    )}
+
                     <TargetCell
                       row={row}
                       timezone={plan.timezone}
@@ -2456,6 +2499,7 @@ export default function PlanTable({
                 {showExtraLoad && <td>{(plan.totals.extra_load ?? 0).toFixed(2)}</td>}
                 {showCar && <td>{(plan.totals.car_charging ?? 0).toFixed(2)}</td>}
                 {showIBoost && <td>{(plan.totals.iboost ?? 0) > 0 ? (plan.totals.iboost ?? 0).toFixed(2) : '—'}</td>}
+                {showPower && <><td>—</td><td>—</td></>}
                 <td>—</td>
                 <td>{plan.totals.soc_percent}%</td>
                 <td>—</td>

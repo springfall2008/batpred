@@ -8,7 +8,7 @@ const failure = { inverter: 0, mode: 'Charging', slot_start: at('2026-12-24T01:3
 const metrics = {
   up: { "{'version': 'v10'}": 1 }, errors_total: {}, last_update_timestamp: at('2026-12-24T02:00:00Z'), config_valid: 1, config_warnings: 0, config_errors: {}, plan_valid: 1, plan_age_minutes: 1,
   data_age_days: 7, data_age_required_days: 7, currency_symbol: '£', cost_today: 0, savings_today_pvbat: 0, savings_today_actual: 0, savings_today_predbat_adjusted: 0,
-  api_services: {}, solcast_api_limit: 0, solcast_api_used: 0, solcast_api_remaining: 0, pv_scaling_worst: 1, pv_scaling_best: 1, pv_scaling_total: 1,
+  api_services: {}, pv_scaling_worst: 1, pv_scaling_best: 1, pv_scaling_total: 1,
   control_conflicts_24h: 0, control_conflicts_sustained_total: 0, control_conflicts_events: [], control_conflicts_sustained_controls: [],
   control_failures_24h: 0, control_failures_total: 0, control_failures_events: []
 }
