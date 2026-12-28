@@ -1988,16 +1988,6 @@ def test_web_api_handlers(my_predbat):
         if response.status != 200:
             print(f"  ERROR: the power-flow API should succeed with hostile arg shapes, got {response.status}")
             failed = True
-        # Each inverter's battery level is given only when there is more than one (#4913)
-        saved_inverters = my_predbat.inverters
-        two = [SimpleNamespace(id=0, soc_percent=30), SimpleNamespace(id=1, soc_percent=54)]
-        for inverters, expected in ((two, [{"id": 0, "soc_percent": 30}, {"id": 1, "soc_percent": 54}]), (two[:1], [])):
-            my_predbat.inverters = inverters
-            levels = json.loads(asyncio.run(web_iface.html_api_power_flow(_FakeRequest())).text).get("inverters")
-            if levels != expected:
-                print(f"  ERROR: power-flow inverters should be {expected}, got {levels}")
-                failed = True
-        my_predbat.inverters = saved_inverters
         web_iface.get_arg = _raising_get_arg
         response = asyncio.run(web_iface.html_api_power_flow(_FakeRequest()))
         if response.status != 500:

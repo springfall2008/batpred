@@ -222,11 +222,6 @@
   transition: width 0.3s ease;
 }
 
-.battery-inverters {
-  flex-wrap: wrap;
-  gap: 0.15rem 0.75rem;
-}
-
 /* Battery level colours */
 
 .battery-low {

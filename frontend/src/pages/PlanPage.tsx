@@ -18,7 +18,6 @@ type PlanPageProps = {
   mode: string
   batterySoc: number | null
   batteryStale: boolean
-  inverters?: { id: number; soc_percent: number }[]
   socBoundaries: { low: number; medium: number }
   yesterday: Plan | null
   historyDays: string[]
@@ -44,7 +43,6 @@ export default function PlanPage({
   mode,
   batterySoc,
   batteryStale,
-  inverters,
   socBoundaries,
   yesterday,
   historyDays,
@@ -99,7 +97,7 @@ export default function PlanPage({
         </div>
       </header>
 
-      <PlanSummary plan={plan} mode={mode} batterySoc={batterySoc} batteryStale={batteryStale} inverters={inverters} socBoundaries={socBoundaries} showPlanLink={false} />
+      <PlanSummary plan={plan} mode={mode} batterySoc={batterySoc} batteryStale={batteryStale} socBoundaries={socBoundaries} showPlanLink={false} />
 
       <div className="plan-view-tabs" role="group" aria-label="Plan view">
         {([

@@ -557,8 +557,6 @@ The caption under **Battery** shows whether it is **Charging**, **Discharging** 
 
 **Losses**, under the diagram, is the power going in (solar, battery discharge and import) less the power going out. It is mostly inverter and battery conversion losses, but the readings aren't all taken at the same moment, so it can jump about. It is hidden when there is nothing left over.
 
-If you have more than one inverter, the Battery card on the Dashboard and Plan pages also shows each inverter's own level. Predbat reads one level per inverter, so batteries that share an inverter aren't shown separately.
-
 If you have a heat pump, turn on **Subtract heat pump** to exclude its power from **Home** as well.
 
 ### Configure the Overview page

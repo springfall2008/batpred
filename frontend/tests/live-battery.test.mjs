@@ -86,10 +86,3 @@ test('summary shows the next import rate change in the plan time zone', () => {
   assert.match(render('Europe/London'), / at 23:30/)
   assert.match(render('Europe/Madrid'), / at 00:30/)
 })
-
-test('each inverter shows its own battery level only when there is more than one (#4913)', () => {
-  const render = inverters => renderToStaticMarkup(React.createElement(PlanSummary, { plan, batterySoc: 42, batteryStale: false, inverters, socBoundaries: { low: 20, medium: 50 } }))
-  assert.match(render([{ id: 0, soc_percent: 30 }, { id: 1, soc_percent: 54 }]), /Inverter 0: 30%.*Inverter 1: 54%/)
-  assert.doesNotMatch(render([{ id: 0, soc_percent: 42 }]), /Inverter 0/)
-  assert.doesNotMatch(render(undefined), /Inverter/)
-})
