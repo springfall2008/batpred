@@ -48,12 +48,12 @@ def _fetch_zero_reserve(my_predbat, soc_max=BATTERY_KWH, soc_kw=SOC_KWH):
     return inverter
 
 
-def _plan(rate_import, manual_freeze=None, kernel=False):
+def _plan(rate_import, manual_freeze=None, kernel=False, charge_freeze=True):
     """
     Plan 24 hours from midday with a 0% reserve and return the instance.
 
     A 10 kWh battery at 60% runs a 1 kW house, with solar only from 08:00 tomorrow. rate_import is a function of
-    minute-of-day, export pays 5p.
+    minute-of-day, export pays 5p. charge_freeze is the set_charge_freeze switch.
     """
     # Imported here rather than at module scope: unit_test imports this module, so a top level import would be circular
     from unit_test import create_predbat
@@ -84,7 +84,7 @@ def _plan(rate_import, manual_freeze=None, kernel=False):
         my_predbat.manual_freeze_charge_times = list(manual_freeze or [])
         _fetch_zero_reserve(my_predbat)
         apply_scenario_to_predbat(my_predbat, scenario)
-        my_predbat.set_charge_freeze = True
+        my_predbat.set_charge_freeze = charge_freeze
         my_predbat.args["threads"] = 0
         my_predbat.prediction_kernel_enable = kernel
         my_predbat.plan_valid = False
@@ -188,6 +188,33 @@ def test_unused_windows_still_dropped():
     return False
 
 
+def test_off_chosen_with_freeze_disabled(kernel):
+    """
+    With set_charge_freeze off, a window that is not worth charging in can still be turned off (a limit of 0).
+
+    optimise_charge_limit() removes the reserve from the levels it tries when freeze is off. At a reserve of exactly 0
+    that removed "off" as well, so the search could only return a limit above 0.
+
+    This is checked on the limit itself, as is_freeze_charge() cannot tell the two apart: it compares percentages, so
+    at a 0% reserve it is True for a limit of 0 (unused) as well as for a real freeze at the floored reserve.
+    """
+    print("**** test_off_chosen_with_freeze_disabled kernel {} ****".format(kernel))
+    failed = False
+    planned = _plan(lambda minute: 20.0, kernel=kernel, charge_freeze=False)
+    before_solar = [(window["start"], window["end"], limit) for window, limit in zip(planned.charge_window_best, planned.charge_limit_best) if window["start"] < SOLAR_START]
+    if before_solar:
+        print("ERROR: no charge window should be planned before tomorrow's solar with freeze off, got {}".format(before_solar))
+        failed = True
+
+    # The search itself, on one window that arrives set to a full charge
+    window = [{"start": MANUAL_LATER, "end": MANUAL_LATER + planned.plan_interval_minutes, "average": 20.0}]
+    best_soc = planned.optimise_charge_limit(0, 1, [BATTERY_KWH], window, [], [], end_record=planned.end_record)[0]
+    if best_soc != 0:
+        print("ERROR: a charge window that is not worth using should be turned off with a limit of 0, got {}".format(best_soc))
+        failed = True
+    return failed
+
+
 def test_execute_freezes():
     """A manual freeze over the current slot is carried out as a freeze charge, with the reserve at the SoC"""
     print("**** test_execute_freezes ****")
@@ -234,6 +261,7 @@ def run_zero_reserve_freeze_tests(my_predbat):
     for kernel in [False] + ([True] if kernel_available()[0] else []):
         failed |= test_manual_freeze_planned(kernel)
         failed |= test_optimiser_chooses_freeze(kernel)
+        failed |= test_off_chosen_with_freeze_disabled(kernel)
     failed |= test_unused_windows_still_dropped()
     failed |= test_execute_freezes()
     if not failed:
