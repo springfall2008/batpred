@@ -622,7 +622,7 @@ test('history links each slot to the debug snapshot taken at its start', () => {
   const rows = [{ ...row, time: '2026-12-24T02:00:00+0000' }, { ...row, time: '2026-12-24T02:30:00+0000' }]
   const render = debugSnapshots => renderToStaticMarkup(React.createElement(PlanTable, { plan: { ...plan, rows, timezone: 'Europe/London' }, overrides, debugEnabled: false, readOnly: true, onOverrideSubmitted() {}, debugSnapshots }))
   const html = render([{ id: 'a b&c', timestamp: '2026-12-24T02:30:00.400000+00:00' }, { id: 'between', timestamp: '2026-12-24T02:10:00+00:00' }, { id: 'broken', timestamp: '' }])
-  assert.deepEqual([...html.matchAll(/href="([^"]*)"/g)].map(match => match[1]), ['../debug_history_download?id=a%20b%26c'])
+  assert.deepEqual([...html.matchAll(/href="([^"]*debug_history[^"]*)"/g)].map(match => match[1]), ['../debug_history_download?id=a%20b%26c'])
   assert.match(html, /aria-label="Download the debug snapshot from 02:30"/)
 
   // Every row keeps the same number of cells, and the column goes when no slot has a snapshot

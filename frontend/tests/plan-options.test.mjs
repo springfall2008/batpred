@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import test from 'node:test'
 import { fakeHooks, loadTs, nodes, text } from './load-ts.mjs'
 
@@ -43,4 +44,10 @@ test('the plan colours show Cells until Dots is chosen, and are saved only when 
   assert.deepEqual(options.selected('Plan colours'), ['Dots'])
   assert.deepEqual(options.stored, { 'predbat-plan-colours': 'dots' })
   assert.deepEqual(mount(false, options.stored).selected('Plan colours'), ['Dots'])
+})
+
+test("the plan table's cog links to the Plan options", () => {
+  const read = name => fs.readFileSync(new URL(`../src/components/${name}.tsx`, import.meta.url), 'utf8')
+  assert.match(read('PlanTable'), /href="\.\/theme#plan-options" aria-label="Plan display options"/)
+  assert.match(read('DisplayOptions'), /<section id="plan-options"/)
 })

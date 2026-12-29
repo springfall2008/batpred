@@ -27,6 +27,34 @@
   color: var(--color-text-muted);
 }
 
+.plan-settings-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  color: var(--color-text-secondary);
+}
+
+.plan-settings-link:hover {
+  color: var(--color-text);
+}
+
+.plan-settings-link:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .plan-settings-link {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 /*
  * The page scrolls the plan, with the column names sticking below the app's top bar. No box around the table may
  * hide its overflow: the names would stick to that box instead, and the last rows' menus would be cut off.

@@ -17,6 +17,7 @@ import {
   faCrosshairs,
   faDownload,
   faGaugeSimpleHigh,
+  faGear,
   faFlag,
   faHouse,
   faListCheck,
@@ -1646,6 +1647,9 @@ export default function PlanTable({
 
           <p>Forecast actions and energy use for each plan slot.{fitToWidth && touchScreen && ' Pinch the table to enlarge it.'}</p>
         </div>
+        <a className="plan-settings-link" href="./theme#plan-options" aria-label="Plan display options" title="Plan display options">
+          <FontAwesomeIcon icon={faGear} aria-hidden="true" />
+        </a>
       </header>
 
       {debugEnabled && (
