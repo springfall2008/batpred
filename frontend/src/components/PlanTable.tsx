@@ -59,31 +59,12 @@ import {
   type SlotBatch,
   type SocBoundaries
 } from '../utils/plan'
+import { useMediaQuery } from '../hooks/useMediaQuery'
 import { getActionIcon } from './planActionIcon'
 
 import './PlanTable.css'
 
 const SMALL_SCREEN_QUERY = '(max-width: 1024px)'
-
-function useMediaQuery(query: string): boolean {
-  const [matches, setMatches] = useState(
-    () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(query).matches
-  )
-
-  useEffect(() => {
-    if (typeof window.matchMedia !== 'function') {
-      return
-    }
-
-    const media = window.matchMedia(query)
-    const update = () => setMatches(media.matches)
-    update()
-    media.addEventListener('change', update)
-    return () => media.removeEventListener('change', update)
-  }, [query])
-
-  return matches
-}
 
 type PlanTableProps = {
   plan: Plan
@@ -1452,8 +1433,8 @@ export default function PlanTable({
   const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), ...(showPower ? ['battery-power', 'grid-power'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : []), ...(showSnapshots ? ['snapshot'] : [])]
   // Visible columns, also set on the Theme & UI page
   const columnChoices = planColumnChoices(actionSheetLayout)
-  // These have no tick, and on a phone they would shrink the text of all the others (#7044)
-  const isHidden = (key: string) => columnChoices[key] === false || (actionSheetLayout && ['clip', 'xload', 'billing-diff', 'snapshot'].includes(key))
+  // These have no tick, and in Fit to width on a phone they would shrink the text of all the others (#7044)
+  const isHidden = (key: string) => columnChoices[key] === false || (actionSheetLayout && fitToWidth && ['clip', 'xload', 'billing-diff', 'snapshot'].includes(key))
   const visibleCount = columnKeys.filter((key) => !isHidden(key)).length
   // The unit of each column shown, for the line under the table on phones
   const units = ([

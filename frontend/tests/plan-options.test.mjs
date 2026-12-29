@@ -6,10 +6,11 @@ import { fakeHooks, loadTs, nodes, text } from './load-ts.mjs'
 /** The Theme & UI page's plan options, on a phone or a wider screen, with some choices already saved. */
 function mount(phone, stored = {}) {
   const hooks = fakeHooks()
+  const turned = []
   const { PlanOptions } = loadTs(new URL('../src/components/DisplayOptions.tsx', import.meta.url), {
     mocks: { react: hooks.react },
     localStorage: { getItem: key => stored[key] ?? null, setItem: (key, value) => { stored[key] = value } },
-    window: { matchMedia: query => ({ matches: phone && query === '(max-width: 700px)' }) },
+    window: { matchMedia: query => ({ get matches() { return phone && query === '(max-width: 700px)' }, addEventListener: (_, update) => turned.push(update), removeEventListener() {} }) },
   })
   const buttons = label => {
     hooks.begin()
@@ -26,6 +27,7 @@ function mount(phone, stored = {}) {
   }
   return {
     stored,
+    turn: () => { phone = !phone; turned.forEach(update => update()) },
     ticked: () => Object.entries(columns()).filter(([, input]) => input.checked).map(([name]) => name),
     tick: (name, checked) => columns()[name].onChange({ target: { checked } }),
     selected: (label = 'Layout on phones and tablets') => buttons(label).filter(button => button.props['aria-pressed']).map(text),
@@ -51,6 +53,9 @@ test('the plan layout, row height and table width are saved only when chosen (#7
 test('only the column ticks that were changed are saved, so a wider screen keeps its own defaults', () => {
   const phone = mount(true)
   assert.deepEqual(phone.ticked(), ['Export', 'Cost'])
+  phone.turn()
+  assert.deepEqual(phone.ticked(), ['Export', 'PV', 'Car', 'iBoost', 'Cost', 'CO₂ intensity', 'CO₂ total'])
+  phone.turn()
   phone.tick('Battery kW', true)
   phone.tick('Export', false)
   assert.deepEqual(phone.ticked(), ['Battery kW', 'Cost'])

@@ -1,5 +1,6 @@
 import { useId, useState, type ReactNode } from 'react'
 import type { ThemePreference } from './theme'
+import { useMediaQuery } from '../hooks/useMediaQuery'
 import { PHONE_QUERY, PLAN_COLUMNS, PLAN_COLUMNS_KEY, planColumnChoices, savedPlanColumns, storedPlanOption, type PlanOption, type PlanOptionKey } from '../utils/plan'
 
 export type Appearance = {
@@ -50,7 +51,7 @@ function saveChoice(key: string, value: string) {
 function VisibleColumns() {
   const helpId = useId()
   const [saved, setSaved] = useState(savedPlanColumns)
-  const choices = planColumnChoices(window.matchMedia(PHONE_QUERY).matches, saved)
+  const choices = planColumnChoices(useMediaQuery(PHONE_QUERY), saved)
 
   function show(key: string, shown: boolean) {
     const next = { ...saved, [key]: shown }

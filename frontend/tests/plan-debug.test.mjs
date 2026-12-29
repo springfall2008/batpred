@@ -46,6 +46,10 @@ function loadPlanTable(globals = {}) {
         return loadTypeScriptModule(planUtilityPath, globals)
       }
 
+      if (specifier.endsWith('/hooks/useMediaQuery')) {
+        return loadTypeScriptModule(fileURLToPath(new URL('../src/hooks/useMediaQuery.ts', import.meta.url)), { ...globals, require })
+      }
+
       if (specifier.endsWith('/utils/numberInput')) {
         return loadTypeScriptModule(fileURLToPath(new URL('../src/utils/numberInput.ts', import.meta.url)))
       }
@@ -1154,7 +1158,9 @@ test('the Detailed Plan hides the columns unticked on the Theme & UI page (#6715
   assert.deepEqual(render(null, { window: phone }).hidden, [5, 7, 8])
   assert.deepEqual(render('{"pv":true}', { window: phone }).hidden, [7, 8])
   // Billed stays, but the debug columns and Diff would only shrink the text
-  const billed = renderPlanTable(true, { ...plan, rows: [{ ...row, billed: 0.1, billing_diff: 0 }] }, { window: phone, localStorage: stored(null) })
-  assert.match(billed, /<p class="plan-units">[^]*Cost, Billed: /)
-  assert.doesNotMatch(billed.match(/<p class="plan-units">[^]*?<\/p>/)[0], /Clip|XLoad|Diff/)
+  const units = localStorage => renderPlanTable(true, { ...plan, rows: [{ ...row, billed: 0.1, billing_diff: 0 }] }, { window: phone, localStorage }).match(/<p class="plan-units">[^]*?<\/p>/)[0]
+  assert.match(units(stored(null)), /Cost, Billed: /)
+  assert.doesNotMatch(units(stored(null)), /Clip|XLoad|Diff/)
+  // Scroll keeps the text at full size, so it has room for them
+  assert.match(units({ getItem: key => key === 'predbat-plan-phone-layout' ? 'scroll' : null, setItem() {} }), /Clip[^]*Cost, Billed, Diff: /)
 })
