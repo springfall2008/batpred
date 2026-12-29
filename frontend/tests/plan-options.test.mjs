@@ -73,6 +73,15 @@ test('the plan colours show Cells until Dots is chosen, and are saved only when 
   assert.deepEqual(mount(false, options.stored).selected('Plan colours'), ['Dots'])
 })
 
+test('Show debug is off until chosen, and saved only when chosen (#7085)', () => {
+  const options = mount(false)
+  assert.deepEqual(options.selected('Show debug'), ['Off'])
+  assert.deepEqual(options.stored, {})
+  options.choose('On', 'Show debug')
+  assert.deepEqual(options.selected('Show debug'), ['On'])
+  assert.deepEqual(options.stored, { 'predbat-plan-debug': 'on' })
+})
+
 test("the plan table's cog links to the Plan options", () => {
   const read = name => fs.readFileSync(new URL(`../src/components/${name}.tsx`, import.meta.url), 'utf8')
   assert.match(read('PlanTable'), /href="\.\/theme#plan-options" aria-label="Plan display options"/)

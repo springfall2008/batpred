@@ -192,6 +192,7 @@ A tooltip only appears when a scenario changes that cell's value as shown, and a
 If [Predbat expert mode](customisation.md#expert-mode) is turned on then a number of additional controls and switches are made available in Home Assistant.
 
 If **switch.predbat_plan_debug** is then turned on then the Predbat plan shows additional 'debugging' information for the import rate, export rate, load and PV columns, and the clip kWh column described above.
+In the web interface you can show the same information without expert mode: see [Show debug](web-interface.md#restart-predbat-and-use-the-debug-panel) for the modern interface, or tick **Show Debug** on the classic plan page.
 
 The Predbat plan will now look like this with plan_debug turned on:
 

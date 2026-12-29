@@ -19,11 +19,11 @@ export function selectPlanView(
 }
 
 /**
- * Debug columns follow switch.predbat_plan_debug (HTML Plan Debug), as the classic plan does,
- * not the developer switch.predbat_debug_enable.
+ * Debug columns show when Show debug is on in this browser, or for everyone while switch.predbat_plan_debug
+ * (HTML Plan Debug) is on. The developer switch.predbat_debug_enable has no effect on them.
  */
 export function shouldShowPlanDebug(view: PlanView, plan: Plan) {
-  return view === 'plan' && plan.plan_debug === true
+  return view === 'plan' && (plan.plan_debug === true || storedPlanOption('predbat-plan-debug') === 'on')
 }
 
 export type ActionType = 'charge' | 'hold-charge' | 'freeze-charge' | 'export' | 'hold-export' | 'freeze-export' | 'hold-car' | 'hold-car-export' | 'hold-iboost' | 'no-charge' | 'demand' | 'unknown'
@@ -180,6 +180,7 @@ const PLAN_OPTIONS = {
   'predbat-plan-row-height': ['comfortable', 'compact'],
   'predbat-plan-table-width': ['content', 'page'],
   'predbat-plan-phone-layout': ['fit', 'scroll'],
+  'predbat-plan-debug': ['off', 'on'],
 } as const
 
 export type PlanOptionKey = keyof typeof PLAN_OPTIONS

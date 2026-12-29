@@ -536,7 +536,7 @@ The `apps.yaml` **Live** and **File** buttons ask whether to download the file *
 
 The panel has no debug switch: `switch.predbat_debug_enable` is a developer tool and isn't needed for any of these (see [Developer debug mode](customisation.md#developer-debug-mode)).
 
-The Plan page's debug columns follow **HTML Plan Debug** (`switch.predbat_plan_debug`, an expert mode setting), as the classic plan does (see [Predbat Plan debug mode](predbat-plan-card.md#debug-mode-for-predbat-plan)).
+To see the figures behind Predbat's decisions on the Plan page, turn on **Show debug** in the **Plan** section of **Theme & UI**, which the cog at the top right of the Detailed Plan opens. It adds the import and export rates after losses, the 10% PV and load forecasts, and the Clip and XLoad columns to the live plan. It is off by default, saved in this browser only, and doesn't need expert mode. The figures also show, whatever you choose here, while **HTML Plan Debug** (`switch.predbat_plan_debug`, an expert mode setting) is on (see [Predbat Plan debug mode](predbat-plan-card.md#debug-mode-for-predbat-plan)).
 
 The **Status Notify** switch on the Dashboard status card is `switch.predbat_set_status_notify`. It turns on and off the notifications Predbat sends when it changes state, such as Charging or Exporting.
 

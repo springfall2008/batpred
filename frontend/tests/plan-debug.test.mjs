@@ -449,6 +449,10 @@ test('plan view selection maps history and baseline data', () => {
   assert.equal(shouldShowPlanDebug('plan', { ...plan, plan_debug: true }), true)
   assert.equal(shouldShowPlanDebug('plan', { ...plan, plan_debug: false }), false)
   assert.equal(shouldShowPlanDebug('yesterday', { ...plan, plan_debug: true }), false)
+  // Show debug on the Theme & UI page shows them too, without the switch (#7085)
+  const withChoice = loadTypeScriptModule(planUtilityPath, { localStorage: { getItem: key => key === 'predbat-plan-debug' ? 'on' : null } })
+  assert.equal(withChoice.shouldShowPlanDebug('plan', { ...plan, plan_debug: false }), true)
+  assert.equal(withChoice.shouldShowPlanDebug('yesterday', { ...plan, plan_debug: false }), false)
   // The developer switch no longer drives the Plan page's debug columns
   const app = fs.readFileSync(fileURLToPath(new URL('../src/App.tsx', import.meta.url)), 'utf8')
   assert.doesNotMatch(app, /statusData\.debug_enable/)
