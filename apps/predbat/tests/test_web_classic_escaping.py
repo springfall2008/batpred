@@ -223,6 +223,37 @@ process.stdout.write(JSON.stringify({
         check("timeline tooltip injects no tag", "<img" in tooltip, False)
         check("timeline tooltip keeps text", "&lt;img src=x onerror=injected()&gt;" in tooltip, True)
 
+    print("Test: render_heatmap_chart() escapes the series names, the title and the container id")
+    heatmap_data = [{"name": HOSTILE_NAME, "data": [{"x": "2026-12-26 10:00", "y": 1.0}]}]
+    heatmap_html = web.render_heatmap_chart(heatmap_data, title, 0.0, 10.0, chart_id=HOSTILE_TAGNAME)
+    page = FragmentParser(heatmap_html)
+    check("heatmap tags", page.tags(), {"script"})
+    check("heatmap script blocks", len(page.scripts), 1)
+    preamble = """
+const calls = [];
+global.window = {innerWidth: 1000, innerHeight: 800};
+global.document = {getElementById(id) { calls.push(id); return {}; }};
+global.ApexCharts = function(el, options) { global.capturedOptions = options; this.render = function() {}; };
+"""
+    driver = """
+process.stdout.write(JSON.stringify({
+  name: options.series[0].name,
+  x: options.series[0].data[0].x,
+  title: options.title.text,
+  id: calls
+}));
+"""
+    node = run_node(preamble + page.scripts[0] + driver) if page.scripts else None
+    if node is None:
+        print("  Skipping render_heatmap_chart script check: node is not installed")
+    else:
+        check("node exit", (node.returncode, node.stderr), (0, ""))
+        result = json.loads(node.stdout) if node.returncode == 0 else {}
+        check("heatmap series name", result.get("name"), HOSTILE_NAME)
+        check("heatmap category", result.get("x"), "2026-12-26 10:00")
+        check("heatmap title", result.get("title"), title)
+        check("heatmap chart id", result.get("id"), [HOSTILE_TAGNAME])
+
     print("Test: the entity picker escapes names, ids and groups, and passes ids through data attributes")
     picker_js = web_helper.get_entity_js("[]", "{}")
     page = FragmentParser(picker_js)

@@ -2939,7 +2939,7 @@ var options = {
             name = series.get("name", "")
             data_points = series.get("data", [])
             points_js = ", ".join("{{ x: '{}', y: {} }}".format(p["x"], "null" if p["y"] is None else p["y"]) for p in data_points)
-            series_js += "    {{ name: '{}', data: [{}] }},\n".format(name, points_js)
+            series_js += "    {{ name: '{}', data: [{}] }},\n".format(web_helper.js_str(name), points_js)
 
         # chart_id is only safe to interpolate as a *string* (DOM id, inside quotes) - it may
         # contain characters (e.g. "%") that are invalid in a JS identifier, so a separate
@@ -2976,12 +2976,12 @@ var options = {
         text += series_js
         text += "  ],\n"
         text += "  xaxis: { type: 'category' },\n"
-        text += "  title: {{ text: '{}' }},\n".format(title)
+        text += "  title: {{ text: '{}' }},\n".format(web_helper.js_str(title))
         text += "  tooltip: { y: { formatter: function(val) { return val !== null ? val.toFixed(2) : 'N/A'; } } }\n"
         text += "};\n"
         # getElementById, not a '#id' CSS selector - chart_id may contain characters (e.g. "%") that
         # are invalid in an unescaped CSS identifier and would throw in querySelector
-        text += "var chart_{jid} = new ApexCharts(document.getElementById('{cid}'), options);\n".format(jid=js_id, cid=chart_id)
+        text += "var chart_{jid} = new ApexCharts(document.getElementById('{cid}'), options);\n".format(jid=js_id, cid=web_helper.js_str(chart_id))
         text += "chart_{}.render();\n".format(js_id)
         text += "</script>\n"
         return text
