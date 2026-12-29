@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 import numpy as np
 
 from const import PREDICT_STEP
+from fetch import Fetch
 from load_ml_component import LoadMLComponent, DATABASE_VERSION
 import load_ml_component
 from tests.test_load_ml_component import _make_base, _run_async, _cumulative_load, _write_database_npz, _fixture_dir
@@ -41,6 +42,7 @@ def test_load_ml_component_quick(my_predbat=None):
         ("fetch_subtractions", _test_fetch_subtractions, "_fetch_load_data iBoost, car and load_exclude_energy subtraction"),
         ("fetch_car_threshold", _test_fetch_car_threshold, "_fetch_load_data car-rate threshold subtraction when no car series"),
         ("fetch_future_channels", _test_fetch_future_channels, "_fetch_load_data temperature and rate future channels plus rate history merge"),
+        ("fetch_startup_forecast_window", _test_fetch_startup_forecast_window, "first fetch after a restart reads the whole temperature and rate forecast and keeps the saved PV history"),
         ("shift_and_merge_channels", _test_shift_and_merge_channels, "_shift_channel, _merge_channel and _shift_fetch_data"),
         ("get_predictions_success", _test_get_predictions_success, "_get_predictions caches a predictor result"),
         ("run_startup_and_delay", _test_run_startup_and_delay, "run() startup fetch days from saved history and initial-training delay"),
@@ -238,6 +240,130 @@ def _test_fetch_future_channels():
     assert result[5][0] == 25.0 and result[6][0] == 5.0
     # Rate history fills minutes the future channel did not provide.
     assert result[5].get(100) == 99.0
+
+
+def _test_fetch_startup_forecast_window():
+    """Test that the short first fetch after loading the saved history keeps the forecasts and the PV history.
+
+    Home Assistant answers from a moment after the component's clock, so the oldest record of an N day read is just
+    under N days old and its age reads N - 1 whole days. The two day start-up fetch lost a day to the load and another
+    to the PV, and with no days left the temperature and rates were read no further than now, so the first prediction
+    carried the current values forward for the whole 48 hours. The real minute_data_load is used, as it does the rounding.
+    """
+    now_utc = datetime(2026, 1, 10, 12, 0, 0, tzinfo=timezone.utc)
+    midnight_utc = datetime(2026, 1, 10, 0, 0, 0, tzinfo=timezone.utc)
+    horizon_minutes = 48 * 60
+    pv_step = 0.05
+
+    class MockBase:
+        """Minimal PredBat stand-in with sensor history that starts just inside the days asked for."""
+
+        minute_data_load = Fetch.minute_data_load
+
+        def __init__(self, pv_days_short):
+            """Set up the mock at 2026-01-10 12:00, with PV history this many days shorter than the load's (None for no PV history)."""
+            self.pv_days_short = pv_days_short
+            self.prefix = "predbat"
+            self.config_root = None
+            self.now_utc = now_utc
+            self.midnight_utc = midnight_utc
+            self.minutes_now = 720
+            self.local_tz = timezone.utc
+            self.args = {}
+            self.log_messages = []
+            self.prediction_started = False
+
+        def log(self, msg):
+            """Record a log message."""
+            self.log_messages.append(msg)
+
+        def record_status(self, message, had_errors=False, **kwargs):
+            """No failures are expected."""
+            raise AssertionError("Unexpected status: {}".format(message))
+
+        def get_arg(self, key, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
+            """Return canned config values for the keys the component reads."""
+            return {
+                "load_today": ["sensor.load_today"],
+                "pv_today": ["sensor.pv_today"],
+                "load_power": None,
+                "car_charging_energy": None,
+                "load_scaling": 1.0,
+                "car_charging_energy_scale": 1.0,
+            }.get(key, default)
+
+        def car_rate_capped(self, car_n, rate):
+            """Pass-through: no car_charging_max_rate cap in this test."""
+            return rate
+
+        def get_history_wrapper(self, entity_id, days=30, **kwargs):
+            """A steadily rising counter, read a few seconds after now_utc as Home Assistant is."""
+            if entity_id == "sensor.pv_today":
+                if self.pv_days_short is None:
+                    return []
+                days = days - self.pv_days_short
+            start = now_utc + timedelta(seconds=5) - timedelta(days=days)
+            return [[{"state": str(round(step * pv_step, 4)), "last_updated": (start + timedelta(minutes=5 * step)).isoformat(), "attributes": {"unit_of_measurement": "kWh"}} for step in range(days * 24 * 12)]]
+
+        def get_state_wrapper(self, entity_id, default=None, attribute=None, refresh=False, required_unit=None, raw=False):
+            """Hourly temperature and rate forecasts from yesterday to four days ahead, valued by their hour."""
+            if attribute == "results":
+                return {(midnight_utc + timedelta(hours=hour)).strftime("%Y-%m-%dT%H:%M:%S%z"): float(hour) for hour in range(-24, 4 * 24)}
+            return default
+
+        def fetch_pv_forecast(self):
+            """No PV forecast."""
+            return {}, {}, {}
+
+        def minute_data_import_export(self, days, now_utc, entity, scale=1.0, increment=False, smoothing=False, required_unit=None, pad=True, required=True):
+            """No recorded rates or other sensors."""
+            return {}
+
+    def first_fetch(pv_days_short, saved_days_ago=0, pv_sensor=True):
+        """Run the first cycle after a restart and return the component."""
+        mock_base = MockBase(pv_days_short)
+        component = LoadMLComponent(mock_base, load_ml_enable=True, load_ml_max_days_history=28, load_ml_database_days=90)
+        component.ml_pv_sensor = ["sensor.pv_today"] if pv_sensor else []
+
+        async def fake_load_database_history():
+            """Stand in for the saved file: a full history saved a moment ago."""
+            saved = {minute: pv_step for minute in range(0, 28 * 24 * 60 + 1, 5)}
+            component.database_history_loaded = True
+            component.load_data = dict(saved)
+            component.pv_data = dict(saved)
+            component.load_data_age_days = 28
+            component.last_data_fetch = mock_base.now_utc - timedelta(days=saved_days_ago)
+            component.data_ready = True
+
+        component.load_database_history = fake_load_database_history
+        _run_async(component.run(0, True))
+
+        errors = [message for message in mock_base.log_messages if "Error" in message]
+        assert not errors, f"The first fetch must not fail, got {errors}"
+        return component
+
+    component = first_fetch(pv_days_short=0)
+
+    for name, data in (("temperature", component.temperature_data), ("import rate", component.import_rates_data), ("export rate", component.export_rates_data)):
+        missing = [minute for minute in range(5, horizon_minutes + 1, 5) if -minute not in (data or {})]
+        assert not missing, f"The first fetch must read the {name} forecast over the whole horizon, {len(missing)} of {horizon_minutes // 5} steps are missing"
+        ahead = data[-(24 * 60 + 30)]
+        assert 36 <= ahead <= 37, f"The {name} 24.5 hours ahead should be tomorrow's midday value, got {ahead}"
+
+    # The saved PV history must be left as recorded wherever no PV history was read, with nothing for the missing part nor a
+    # day's energy piled into one step: as long as the load's, a day shorter, under a day long, and none at all
+    for pv_days_short, saved_days_ago in ((0, 0), (1, 0), (2, 0), (None, 0), (0, 3), (1, 3), (None, 3)):
+        component = first_fetch(pv_days_short, saved_days_ago)
+        first_minute = 60 if pv_days_short == 0 or saved_days_ago == 0 else (saved_days_ago + 1) * 24 * 60
+        wrong = {minute: energy for minute, energy in component.pv_data.items() if first_minute <= minute < 28 * 24 * 60 and abs(energy - pv_step) > 0.01}
+        assert not wrong, f"PV {pv_days_short} days short, saved {saved_days_ago} days ago: {len(wrong)} steps of PV history changed, such as {sorted(wrong.items())[:3]}"
+        biggest = max(energy for minute, energy in component.pv_data.items() if minute >= 0)
+        assert biggest < pv_step * 3, f"PV {pv_days_short} days short, saved {saved_days_ago} days ago: a step holds {biggest} kWh"
+
+    # With the PV sensor taken out of apps.yaml, the PV history saved before must not stay in use
+    component = first_fetch(pv_days_short=0, pv_sensor=False)
+    kept = [minute for minute, energy in (component.pv_data or {}).items() if minute >= 0 and energy]
+    assert not kept, f"With no PV sensor the saved PV history must be cleared, {len(kept)} steps were kept"
 
 
 def _test_shift_and_merge_channels():

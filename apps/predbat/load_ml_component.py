@@ -507,6 +507,7 @@ class LoadMLComponent(ComponentBase):
             else:
                 pv_data_hist = {}
                 pv_max_minute = 0
+                self.pv_data = None  # The sensor was taken out of apps.yaml, so drop the PV history saved with it
 
             # Build per-minute cumulative PV history resampled to 30-min aligned boundaries.
             # This normalises the data regardless of how frequently the sensor is sampled.
