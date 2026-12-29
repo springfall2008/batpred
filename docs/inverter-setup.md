@@ -62,6 +62,7 @@ Once you get everything working please share the configuration as a GitHub issue
    | [SolarEdge inverters](#solaredge-inverters) | [Solaredge Modbus Multi](https://github.com/WillCodeForCats/solaredge-modbus-multi) | [solaredge.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/solaredge.yaml) |
    | [Solax Cloud](inverter-solax.md#solax-cloud) | Predbat | [solax_cloud.yaml](https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/solax_cloud.yaml) |
    | [Solax Gen4 inverters](inverter-solax.md#solax-gen4-inverters) | [Solax Modbus integration](https://github.com/wills106/homeassistant-solax-modbus)<BR>in Modbus Power Control Mode | [solax_sx4.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/solax_sx4.yaml) |
+   | [Solinteg inverters](#solinteg-inverters) | [Solax Modbus integration](https://github.com/wills106/homeassistant-solax-modbus) | [solinteg.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/solinteg.yaml) |
    | [Solis Cloud](#solis-cloud) | Predbat | [solis_cloud.yaml](https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/solis_cloud.yaml) |
    | [Solis Hybrid inverters (Firmware before FB00)](#solis-inverters-before-fb00) | [Solax Modbus integration](https://github.com/wills106/homeassistant-solax-modbus) | [ginlong_solis.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/ginlong_solis.yaml) |
    | [Solis Hybrid inverters (Firmware FB00 and later)](#solis-inverters-fb00-or-later) | [Solax Modbus integration](https://github.com/wills106/homeassistant-solax-modbus) | [ginlong_solis_fb00.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/ginlong_solis_fb00.yaml) |
@@ -907,6 +908,92 @@ These sections have moved to their own page, [SolaX](inverter-solax.md):
 
 - [Solax Cloud](inverter-solax.md#solax-cloud)
 - [Solax Gen4+ Inverters](inverter-solax.md#solax-gen4-inverters)
+
+## Solinteg Inverters
+
+Solinteg hybrid inverters have no native Predbat integration. They are read and controlled locally over Modbus TCP by the [Solax Modbus integration](https://github.com/wills106/homeassistant-solax-modbus), and Predbat drives them through its generic [Service API](inverter-custom.md#service-api).
+
+This setup was developed on, and is only tested on, a single MHT-10K-25. The integration lists other MHT and MHS models with the same controls, but check yours with step 3 before relying on it.
+
+Every service hook in `apps.yaml` calls one Home Assistant script, `script.predbat_solinteg_control`, with the complete state the inverter should be in:
+
+| Predbat wants | Working mode | Battery |
+| ------------- | ------------ | ------- |
+| Demand | EMS General | Free to charge and discharge |
+| Charge | EMS BattCtrl | Power target negative (charge) |
+| Freeze charge or hold | EMS General | Discharge current limited to 0.1 A |
+| Export | EMS BattCtrl | Power target positive (discharge) |
+| Freeze export | Feed-In | Solar goes to the house, then to the grid |
+
+The inverter has no target SoC here, so Predbat stops a charge or export itself when the SoC is reached.
+
+### Solinteg Prerequisites
+
+- Install the [Solax Modbus integration](https://github.com/wills106/homeassistant-solax-modbus) and set it up with the inverter type `solinteg` and the name prefix `Solinteg`. Only let one Modbus master talk to the inverter.
+- Confirm that its device shows battery SoC, battery power, PV power, `sensor.solinteg_inverter_meter_active_power` and `sensor.solinteg_inverter_house_total_load`, and that these controls exist:
+
+    - `select.solinteg_inverter_working_mode`
+    - `number.solinteg_inverter_battery_discharge_current_limit`
+    - `number.solinteg_inverter_ems_battctrl_charge_discharge_power_target`
+    - `number.solinteg_inverter_ems_battctrl_max_grid_export`
+    - `number.solinteg_inverter_ems_battctrl_max_grid_import`
+
+- Home Assistant keeps the entity IDs an entity was first created with, so an older installation can have different ones (for example `sensor.solinteg_inverter_measured_power` for the meter power). Change them in the package and `apps.yaml` if yours differ.
+- Make sure Home Assistant packages are enabled. `configuration.yaml` needs:
+
+```yaml
+homeassistant:
+  packages: !include_dir_named packages
+```
+
+### Solinteg Step 1 — Install the Home Assistant package
+
+Save [solinteg_package.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/solinteg_package.yaml) as `<config>/packages/solinteg_package.yaml` and restart Home Assistant. It creates `script.predbat_solinteg_control`.
+
+### Solinteg Step 2 — Configure apps.yaml
+
+- Copy the template [solinteg.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/solinteg.yaml) over your `apps.yaml`
+- Set `soc_max` to your battery size in kWh
+- Set `battery_rate_max` and `inverter_limit` (in watts) for your inverter and battery. The template's 10000 is for the MHT-10K-25
+- Set `battery_power` in `charge_start_service` and `discharge_start_service` (in kW, negative to charge), and set `inverter_limit_charge` and `inverter_limit_discharge` (in watts) to the same powers
+- Set `grid_import` in `charge_start_service` to the most your house may import while the battery charges (in kW, negative), within what your grid connection allows
+- If your export is limited, set the limit in the inverter and set `export_limit` (in watts) to match
+- Delete the `template: True` line to allow Predbat to start
+- Configure your energy rates - see [Energy Rates](energy-rates.md)
+
+### Solinteg Step 3 — Test control before handing it to Predbat
+
+With Predbat in read-only mode, run the script from Developer Tools → Actions. This asks for 1 kW of battery discharge:
+
+```yaml
+action: script.predbat_solinteg_control
+data:
+  working_mode: "EMS BattCtrl"
+  discharge_current: 200
+  battery_power: 1.0
+  grid_export: 10.0
+  grid_import: 0.0
+```
+
+Then go back to normal self-consumption:
+
+```yaml
+action: script.predbat_solinteg_control
+data:
+  working_mode: "EMS General"
+  discharge_current: 200
+```
+
+Once both work, turn off read-only mode and let Predbat take control.
+
+### Solinteg Notes
+
+- **Fewer register writes:** the integration sends every `number.set_value` and `select.select_option` to the inverter, even when the value is unchanged. The script compares first and writes only what differs, so the `repeat: True` services put a failed or outside change right on the next Predbat run without writing anything when all is well.
+- **Order of writes:** the limits are written before the working mode, so a new mode never starts with the old limits. If a write fails the script stops there and the next Predbat run tries again.
+- **No extra mode change:** Predbat calls a stop service right before a start service. The script waits 5 seconds before a stop, and the start that follows replaces it, so the inverter goes straight to the new mode. For this the services must call `script.turn_on`, as the template does.
+- **Don't add `repeat` to `discharge_stop_service`:** Predbat also calls it after the charge and freeze charge services, so repeating it would undo them.
+- **Reserve:** on the tested inverter the on-grid minimum SoC goes back to 10% about a minute after it is written. If yours does the same, turn off **switch.predbat_set_reserve_enable** so Predbat doesn't write it again on every change. Predbat then only uses the reserve for planning.
+- **Freeze export:** it has not been checked whether solar above the export limit charges the battery in Feed-In mode, so the template leaves `support_feedin_first` off.
 
 ## Solis Cloud
 
