@@ -52,9 +52,9 @@ export default function EntityControl({ entity, onSaved }: { entity: HistoryEnti
   return (
     <div className="entity-control">
       {type === 'toggle' && (
-        <label className="config-switch">
-          <input type="checkbox" aria-label={entity.name} checked={isOn} disabled={saving} onChange={(event) => save(event.target.checked ? 'on' : 'off')} />
-          <i aria-hidden="true" /><span>{isOn ? 'On' : 'Off'}</span>
+        <label className="switch-label">
+          <input type="checkbox" className="switch" aria-label={entity.name} checked={isOn} disabled={saving} onChange={(event) => save(event.target.checked ? 'on' : 'off')} />
+          <span>{isOn ? 'On' : 'Off'}</span>
         </label>
       )}
       {type === 'select' && (
@@ -68,7 +68,7 @@ export default function EntityControl({ entity, onSaved }: { entity: HistoryEnti
         <form noValidate onSubmit={submitNumber}>
           <input type="number" name="value" aria-label={entity.name} autoComplete="off" key={value} defaultValue={value} min={min ?? undefined} max={max ?? undefined} step={step ?? undefined} disabled={saving} />
           {entity.unit && <span>{entity.unit}</span>}
-          <button type="submit" disabled={saving}>Update</button>
+          <button type="submit" className="button" disabled={saving}>Update</button>
         </form>
       )}
       {error && <span className="entity-control-error" role="alert">Not saved. {error}</span>}

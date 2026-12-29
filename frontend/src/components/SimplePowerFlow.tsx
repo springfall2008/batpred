@@ -83,10 +83,7 @@ function SimplePowerFlow({ data, socBoundaries }: { data: PowerFlowData; socBoun
     </svg>
     {data.ashp && <label className="simple-flow-subtract">
       Subtract heat pump
-      <span className="toggle-switch">
-        <input type="checkbox" role="switch" checked={subtract === 'on'} onChange={(event) => setSubtract(event.target.checked ? 'on' : 'off')} />
-        <span className="toggle-slider" aria-hidden="true" />
-      </span>
+      <input type="checkbox" role="switch" className="switch" checked={subtract === 'on'} onChange={(event) => setSubtract(event.target.checked ? 'on' : 'off')} />
     </label>}
   </div>
 }

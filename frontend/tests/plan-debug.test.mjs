@@ -221,7 +221,7 @@ test('debug mode exposes the diagnostic plan values supplied by Predbat', () => 
   assert.match(html, /XLoad/)
   assert.match(html, /12\.34c with loss/)
   assert.match(html, /10\.00c/)
-  assert.match(html, /c per kWh/)
+  assert.match(html, /aria-label="import rate \d+\.\d\dc, 12\.34c with loss per kWh/)
   assert.match(html, /€1\.23/)
   assert.match(html, /0\.80/)
   assert.match(html, /0\.15/)
@@ -516,7 +516,7 @@ test('the target cell shows a maximum SOC override and clears it without touchin
   const limited = { ...overrides, manual_soc_max: [{ minutes: 720, target: 80 }] }
   const cellOf = html => html.match(/<td class="[^"]*plan-target.*?<\/td>/)[0]
   const shown = cellOf(renderPlanTable(false, plan, {}, limited))
-  assert.match(shown, /aria-label="Target SOC 60%, maximum 80%"/)
+  assert.match(shown, /aria-label="Target SOC 60%, max 80%"/)
   assert.match(shown, /max 80%/)
   assert.doesNotMatch(cellOf(renderPlanTable(false, plan)), /max/)
 
@@ -577,7 +577,7 @@ test('history shows the car rate beside the house rate where they differ', () =>
   const cells = html => [...html.matchAll(/<td class="[^"]*plan-rate-cell.*?<\/td>/g)].map(match => match[0])
 
   const [importCell, exportCell] = cells(render([split], true))
-  assert.match(importCell, /aria-label="import rate 10\.00 c per kWh, car rate 28\.00 c per kWh"/)
+  assert.match(importCell, /aria-label="import rate 10\.00c, car rate 28\.00c per kWh"/)
   assert.match(importCell, /plan-rate-car.*background-color:#F18261.*data-icon="car".*28\.00c/)
   assert.doesNotMatch(exportCell, /plan-rate-car|car rate/)
 
@@ -774,7 +774,7 @@ test('a published rate carries no rate source marker', () => {
 
   assert.doesNotMatch(html, /plan-rate-value is-/)
   assert.doesNotMatch(html, /plan-rate-source/)
-  assert.match(html, /aria-label="import rate 10\.00 c per kWh"/)
+  assert.match(html, /aria-label="import rate 10\.00c per kWh"/)
 })
 
 test('a rate copied from the day before is italic with a question mark', () => {
@@ -782,7 +782,7 @@ test('a rate copied from the day before is italic with a question mark', () => {
 
   assert.match(html, /class="plan-rate-value is-estimated">10\.00c</)
   assert.match(html, /class="plan-rate-source is-estimated plan-tooltip-trigger"[^>]*aria-hidden="true"[^>]*>\?</)
-  assert.match(html, /aria-label="import rate 10\.00 c per kWh, estimated rate"/)
+  assert.match(html, /aria-label="import rate 10\.00c per kWh, estimated rate"/)
   assert.match(html, /estimated from earlier rates, normally the same time the day before/)
 })
 
@@ -791,7 +791,7 @@ test('an offset estimate is italic with a question mark and its own label', () =
 
   assert.match(html, /class="plan-rate-value is-estimated">5\.00c</)
   assert.match(html, /class="plan-rate-source is-estimated plan-tooltip-trigger"[^>]*>\?</)
-  assert.match(html, /aria-label="export rate 5\.00 c per kWh, estimated rate with offset"/)
+  assert.match(html, /aria-label="export rate 5\.00c per kWh, estimated rate with offset"/)
   assert.match(html, /plus the future rate offset/)
 })
 
@@ -800,7 +800,7 @@ test('a Nord Pool prediction is italic with its icon and no text marker', () => 
 
   assert.match(html, /class="plan-rate-value is-estimated">10\.00c</)
   assert.match(html, /data-icon="nord-pool"/)
-  assert.match(html, /aria-label="import rate 10\.00 c per kWh, predicted rate"/)
+  assert.match(html, /aria-label="import rate 10\.00c per kWh, predicted rate"/)
   assert.doesNotMatch(html, /plan-rate-source/)
 })
 
@@ -809,7 +809,7 @@ test('an unknown adjust type falls back to the estimate marker', () => {
 
   assert.match(html, /class="plan-rate-value is-estimated">10\.00c</)
   assert.match(html, /class="plan-rate-source is-estimated plan-tooltip-trigger"[^>]*>\?</)
-  assert.match(html, /aria-label="import rate 10\.00 c per kWh, estimated rate"/)
+  assert.match(html, /aria-label="import rate 10\.00c per kWh, estimated rate"/)
 })
 
 test('configured overrides and increments are upright with their own markers', () => {
@@ -817,12 +817,12 @@ test('configured overrides and increments are upright with their own markers', (
 
   assert.match(userHtml, /class="plan-rate-value is-adjusted">10\.00c</)
   assert.match(userHtml, /class="plan-rate-source is-adjusted plan-tooltip-trigger"[^>]*>=</)
-  assert.match(userHtml, /aria-label="import rate 10\.00 c per kWh, rate override"/)
+  assert.match(userHtml, /aria-label="import rate 10\.00c per kWh, rate override"/)
 
   const incrementHtml = renderRateRow({ export_rate_adjust_type: 'increment' })
 
   assert.match(incrementHtml, /class="plan-rate-source is-adjusted plan-tooltip-trigger"[^>]*>±</)
-  assert.match(incrementHtml, /aria-label="export rate 5\.00 c per kWh, rate increment"/)
+  assert.match(incrementHtml, /aria-label="export rate 5\.00c per kWh, rate increment"/)
 })
 
 test('manual and saving-session tags add no marker; the manual dot follows the live override list', () => {

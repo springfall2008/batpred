@@ -521,6 +521,34 @@ def run_compare_empty_state_tests(my_predbat, web):
     finally:
         my_predbat.comparison = original_comparison
 
+    # -------------------------------------------------------------------------
+    print("Test: a tariff whose rates could not be fetched has no figures on either Compare page")
+
+    class _FailedComparison:
+        """Stand-in for Compare holding the entry run_all() keeps for a tariff that failed."""
+
+        def get_comparison(self, tariff_id):
+            """Return the name and entity_id only, with no cost, metric or date."""
+            return {"name": "Failed tariff", "best": False, "entity_id": "predbat.compare_tariff_failed"}
+
+    my_predbat.comparison = _FailedComparison()
+    my_predbat.args["compare_list"] = [{"id": "failed", "name": "Failed tariff"}]
+    try:
+        text = asyncio.run(web.html_compare(None)).text
+        if "Failed tariff" not in text:
+            print("  ERROR: expected the failed tariff to still be listed on the classic Compare page")
+            failed += 1
+        data = web.get_compare_data()
+        if not data["ready"]:
+            print("  ERROR: the modern Compare page should show the tariffs when they all failed, not say that no comparison has run")
+            failed += 1
+        tariff = data["tariffs"][0]
+        if [tariff[key] for key in ("true_cost", "cost", "cost10")] != [None, None, None]:
+            print(f"  ERROR: a failed tariff should have no costs, rather than 0, got {tariff}")
+            failed += 1
+    finally:
+        my_predbat.comparison = original_comparison
+
     my_predbat.args = original_args
 
     print("**** Compare empty state tests completed ****")
@@ -871,6 +899,21 @@ def run_web_page_refresh_tests(my_predbat):
     header = get_header_html("Test", False, "./dash", [], "v1.0", "")
     if "page-refresh-notice" in header or "http-equiv" in header.lower():
         print("  ERROR: refresh=0 should not add any page refresh")
+        failed += 1
+
+    print("Test: every classic page says the interface is being removed, once, and links to the new one")
+    notice = header[header.find('<div class="classic-removal-notice"') :]
+    if header.count('<div class="classic-removal-notice"') != 1 or "will be removed in a future release" not in notice or 'href="./ui/"' not in notice:
+        print("  ERROR: the classic header should carry one removal notice with a link to the new interface")
+        failed += 1
+
+    print("Test: the apps.yaml editor is laid out below the notice rather than fixed over it")
+    from web_helper import get_editor_css
+
+    body = get_css_rule(get_editor_css(), "body") or {}
+    container = get_css_rule(get_editor_css(), ".editor-container")
+    if body.get("display") != "flex" or body.get("flex-direction") != "column" or container is None or any(name.endswith("position") for name in container):
+        print("  ERROR: the editor should be a flex item in the page's column, got body {} and .editor-container {}".format(body, container))
         failed += 1
 
     print("**** Web page refresh tests completed ****")

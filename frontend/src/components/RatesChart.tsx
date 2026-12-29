@@ -15,6 +15,7 @@ import {
 
 import type { RatesChartData, RatesChartSeries } from '../types/charts'
 import { chartPlanOverlay } from '../utils/chartPlanOverlay'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import type { Plan } from '../types/plan'
 import { useStoredState } from '../hooks/useStoredState'
@@ -28,7 +29,7 @@ import {
   type ChartPoint
 } from '../utils/batteryChart'
 import { formatRate } from '../utils/currency'
-import { currentRate, upcomingRateExtremes } from '../utils/ratesChart'
+import { currentRate, hasRange, upcomingRateExtremes, withRange, type RatePoint } from '../utils/ratesChart'
 
 import './BatteryChart.css'
 
@@ -52,6 +53,11 @@ type RateLegendItem = {
 const primaryLegendItems: RateLegendItem[] = [
   { key: 'import', label: 'Import rate', colour: 'var(--color-current)' },
   { key: 'export', label: 'Export rate', colour: 'var(--color-export)' }
+]
+
+const rangeLegendItems: RateLegendItem[] = [
+  { key: 'import_range', label: 'Import forecast range', colour: 'color-mix(in srgb, var(--color-current) 24%, transparent)' },
+  { key: 'export_range', label: 'Export forecast range', colour: 'color-mix(in srgb, var(--color-export) 24%, transparent)' }
 ]
 
 const comparisonOptions: Array<RateLegendItem & { key: ComparisonKey }> = [
@@ -107,12 +113,12 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
     [data.generated_at, forecastHours]
   )
   const importPoints = useMemo(
-    () => pointsInWindow(toChartPoints(data.series.import), window),
-    [data.series.import, window]
+    () => withRange(pointsInWindow(toChartPoints(data.series.import), window), data.series.import_range),
+    [data.series.import, data.series.import_range, window]
   )
   const exportPoints = useMemo(
-    () => pointsInWindow(toChartPoints(data.series.export), window),
-    [data.series.export, window]
+    () => withRange(pointsInWindow(toChartPoints(data.series.export), window), data.series.export_range),
+    [data.series.export, data.series.export_range, window]
   )
   const currentImport = currentRate(importPoints, generatedAt)
   const currentExport = currentRate(exportPoints, generatedAt)
@@ -174,6 +180,17 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
       })
     })
 
+    // Added last so they are drawn behind every line. The low and high take their rate's label, for one shared tooltip line
+    for (const [label, points, colour] of [['Import rate', importPoints, importColour], ['Export rate', exportPoints, exportColour]] as const) {
+      if (!hasRange(points)) continue
+      const shade = `${colour}26`
+      const edge = { label, borderColor: colour, backgroundColor: colour, borderWidth: 0, pointRadius: 0, pointHoverRadius: 0, stepped: true }
+      datasets.push(
+        { ...edge, data: points.map((point) => ({ ...point, y: point.low })) },
+        { ...edge, data: points.map((point) => ({ ...point, y: point.high })), fill: { target: '-1', above: shade, below: shade } }
+      )
+    }
+
     const configuration: ChartConfiguration<'line', ChartPoint[]> = {
       type: 'line',
       data: { datasets },
@@ -188,6 +205,7 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
         scales: {
           x: {
             type: 'linear',
+            afterBuildTicks: roundTimeTicks(plan.timezone),
             min: window.start,
             max: window.end,
             grid: { color: gridColour },
@@ -216,6 +234,7 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
         plugins: {
           legend: { display: false },
           tooltip: {
+            filter: (item, index, items) => items.findIndex(({ dataset }) => dataset.label === item.dataset.label) === index,
             callbacks: {
               title(items) {
                 return formatChartTimestamp(items[0]?.parsed.x, {
@@ -227,7 +246,10 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
                 }, plan.timezone)
               },
               label(item) {
-                return `${item.dataset.label}: ${formatRate(Number(item.parsed.y), data.currency_unit)}`
+                const { rate, low, high } = item.raw as Partial<RatePoint>
+                const format = (value: number) => formatRate(value, data.currency_unit)
+                const value = `${item.dataset.label}: ${format(rate ?? Number(item.parsed.y))}`
+                return low !== undefined && high !== undefined && high > low ? `${value} (${format(low)} - ${format(high)})` : value
               },
               footer(items) {
                 const action = actionAtTime(plan.rows, Number(items[0]?.parsed.x))
@@ -263,7 +285,7 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
           <p>Import and export tariffs alongside Predbat's scheduled actions.</p>
         </div>
 
-        <div className="battery-chart-range" aria-label="Forecast range">
+        <div className="battery-chart-range" role="group" aria-label="Forecast range">
           {[12, 24, 48].map((hours) => (
             <button
               type="button"
@@ -285,8 +307,11 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
         <div><span>Highest upcoming export</span><strong>{formatRateValue(extremes.highestExport, data.currency_unit)}</strong></div>
       </div>
 
-      <div className="battery-chart-legend" aria-label="Chart series">
+      <div className="battery-chart-legend" role="group" aria-label="Chart series">
         {primaryLegendItems.map((item) => <RateLegend item={item} key={item.key} />)}
+        {rangeLegendItems
+          .filter(({ key }) => hasRange(key === 'import_range' ? importPoints : exportPoints))
+          .map((item) => <RateLegend square item={item} key={item.key} />)}
         {comparisonOptions
           .filter(({ key }) => comparisons.has(key) && comparisonAvailability[key])
           .map((item) => <RateLegend item={item} key={item.key} />)}
@@ -318,7 +343,7 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
         </div>
       </details>
 
-      <div className="battery-chart-band-key" aria-label="Plan action shading">
+      <div className="battery-chart-band-key" role="group" aria-label="Plan action shading">
         <RateLegend
           square
           item={{ key: 'import', label: 'Charge period', colour: 'color-mix(in srgb, var(--color-charge) 24%, transparent)' }}

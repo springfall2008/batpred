@@ -162,7 +162,7 @@ test('Download CSV saves the table', async () => {
 function card(selections, entity = DATA.entities[0]) {
   const chosen = []
   const Card = loadTs(url('components/EntityHistoryCard.tsx'), { mocks: { '/EntityControl': { __esModule: true, default: () => null } }, Date }).default
-  const tree = Card({ entity, selections, onSelect: next => chosen.push(plain(next)), onSaved() {} })
+  const tree = Card({ entity, selections, onSelect: next => chosen.push(plain(next)), onSaved() {}, timezone: 'Europe/London' })
   const boxes = Object.fromEntries(nodes(tree).filter(node => node.type === 'li').map(item => [text(item).trim(), nodes(item).find(node => node.type === 'input').props]))
   return { tree, boxes, chosen, remove: nodes(tree).find(node => node.type === 'button') }
 }
@@ -171,6 +171,7 @@ test('ticking attributes adds and removes them, and the last one stays', () => {
   const state = { entity_id: 'sensor.soc', attribute: null }, attribute = { entity_id: 'sensor.soc', attribute: 'soc_max' }
   const one = card([state])
   assert.match(text(one.tree), /5\.2 kWh/)
+  assert.match(text(one.tree), /23 Jul 2026, 13:00/, 'the time is Predbat\'s, whatever the browser\'s language')
   assert.deepEqual(Object.entries(one.boxes).map(([name, { checked, disabled }]) => [name, checked, disabled]), [['State5.2', true, true], ['soc_max9.5', false, false]])
   one.boxes['State5.2'].onChange()
   assert.deepEqual(one.chosen, [])
@@ -334,7 +335,7 @@ test('the entity list links to the history page', () => {
   hooks.react.useState = initial => [initial instanceof Function ? initial() : Array.isArray(initial) ? [{ id: 'sensor.a&b', name: 'A', group: 'G' }] : initial, () => {}]
   const page = loadTs(url('pages/EntitiesPage.tsx'), { mocks: { react: hooks.react, '/useStoredState': { useStoredState: () => ['false', () => {}] } }, encodeURIComponent, fetch: () => new Promise(() => {}) }).default
   hooks.begin()
-  assert.ok(nodes(page()).some(node => node.type === 'a' && node.props.href === './entity?entity_id=sensor.a%26b'))
+  assert.ok(nodes(page({ timezone: 'Europe/London' })).some(node => node.type === 'a' && node.props.href === './entity?entity_id=sensor.a%26b'))
 })
 
 const limits = { min: null, max: null, step: null, options: [] }
