@@ -19,6 +19,7 @@ function render(states, fetch, props = {}, globals = {}) {
     if (name === 'react/jsx-runtime') return require(name)
     if (name.endsWith('.css')) return {}
     if (name.endsWith('/useDebugSnapshots')) return { useDebugSnapshots: () => [] }
+    if (name.endsWith('/usePlanOptionsChange')) return { usePlanOptionsChange() {} }
     if (name === '../utils/plan') return { selectPlanView: (view, plan, yesterday, baseline) => view === 'plan' ? plan : view === 'yesterday' ? yesterday : baseline, shouldShowPlanDebug: () => false }
     return { __esModule: true, default: Object.assign(() => null, { module: name }) }
   } }).default({ plan: { rows: [] }, yesterday: { rows: [] }, historyDays: ['2026-12-03', '2026-12-05'], historyDayEvents: { '2026-12-05': ['Free electricity'] }, baseline: null, overrides: {}, socBoundaries: {}, onOverrideSubmitted() {}, ...props })
@@ -51,29 +52,49 @@ test('the Detailed Plan button scrolls to the table heading and focuses it, and 
   assert.match(fs.readFileSync(new URL('../src/components/PlanTable.tsx', import.meta.url), 'utf8'), /className="plan-table-header">\s*<div>\s*<h2 tabIndex=\{-1\}>/)
 })
 
-test('Show debug in the plan settings reaches the plan straight away (#7085)', () => {
+test('Show debug reaches the plan straight away, and is offered only on the live plan (#7085)', () => {
   const stored = {}
   const hooks = fakeHooks()
-  // React draws the page again only when some state changes
-  let updates = 0
-  const useState = initial => {
-    const [value, set] = hooks.react.useState(initial)
-    return [value, next => { updates++; set(next) }]
-  }
-  const { default: PlanPage } = loadTs(new URL('../src/pages/PlanPage.tsx', import.meta.url), {
-    mocks: { react: { ...hooks.react, useState }, '/PlanTable': { __esModule: true, default: function PlanTable() {} }, '/PlanVisual': {}, '/PlanSummary': {}, '/PlanBillingSummary': {}, '/useDebugSnapshots': { useDebugSnapshots: () => [] } },
-    localStorage: { getItem: key => stored[key] ?? null }
+  const window = new EventTarget()
+  const load = path => loadTs(new URL(path, import.meta.url), {
+    mocks: { react: hooks.react, '/PlanTable': { __esModule: true, default: function PlanTable() {} }, '/PlanVisual': {}, '/PlanSummary': {}, '/PlanBillingSummary': {}, '/useDebugSnapshots': { useDebugSnapshots: () => [] } },
+    localStorage: { getItem: key => stored[key] ?? null }, window, Event
   })
+  const { default: PlanPage } = load('../src/pages/PlanPage.tsx')
+  const plan = { rows: [], plan_debug: false }
+  let tree
   const table = () => {
     hooks.begin()
-    return nodes(PlanPage({ plan: { rows: [], plan_debug: false }, historyDays: [], historyDayEvents: {}, overrides: {} })).find(node => node.type?.name === 'PlanTable').props
+    tree = nodes(PlanPage({ plan, yesterday: plan, historyDays: [], historyDayEvents: {}, overrides: {} }))
+    hooks.flush()
+    return tree.find(node => node.type?.name === 'PlanTable').props
   }
-  const current = table()
-  assert.equal(current.debugEnabled, false)
+  assert.equal(table().debugEnabled, false)
+  assert.equal(table().offerDebug, true)
   stored['predbat-plan-debug'] = 'on'
-  current.onOptionsChanged()
-  assert.equal(updates, 1)
   assert.equal(table().debugEnabled, true)
+  tree.find(node => node.props?.children === 'History').props.onClick()
+  assert.equal(table().debugEnabled, false)
+  assert.equal(table().offerDebug, false)
+})
+
+test('a saved plan option redraws everything that uses it, until it leaves the page', () => {
+  const window = new EventTarget()
+  const hooks = fakeHooks()
+  let redraws = 0
+  const useState = initial => [hooks.react.useState(initial)[0], () => { redraws++ }]
+  const { planOptionsChanged, usePlanOptionsChange } = loadTs(new URL('../src/hooks/usePlanOptionsChange.ts', import.meta.url), { mocks: { react: { ...hooks.react, useState } }, window, Event })
+  hooks.begin()
+  usePlanOptionsChange()
+  usePlanOptionsChange()
+  hooks.flush()
+  planOptionsChanged()
+  assert.equal(redraws, 2)
+  hooks.unmount()
+  planOptionsChanged()
+  assert.equal(redraws, 2)
+  // Both read the options from storage, so each has to listen
+  for (const path of ['pages/PlanPage', 'components/PlanTable']) assert.match(fs.readFileSync(new URL(`../src/${path}.tsx`, import.meta.url), 'utf8'), /^  usePlanOptionsChange\(\)$/m)
 })
 
 test('history picker shows dated buttons and events, with yesterday selected', () => {

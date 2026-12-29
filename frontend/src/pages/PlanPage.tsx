@@ -10,6 +10,7 @@ import type { Plan, PlanOverrides } from '../types/plan'
 import { EMPTY_OVERRIDES, selectPlanView, shouldShowPlanDebug, type PlanView } from '../utils/plan'
 
 import { useDebugSnapshots } from '../hooks/useDebugSnapshots'
+import { usePlanOptionsChange } from '../hooks/usePlanOptionsChange'
 
 import './PlanPage.css'
 
@@ -57,7 +58,8 @@ export default function PlanPage({
   const [olderPlan, setOlderPlan] = useState<{ day: string; plan: Plan } | null>(null)
   const [historyStatus, setHistoryStatus] = useState<'loading' | 'error' | null>(null)
   const [retry, setRetry] = useState(0)
-  const [, refreshOptions] = useState(0)
+  // Show debug is one of them
+  usePlanOptionsChange()
   const historyDayAvailable = historyDay === 'yesterday' || historyDays.includes(historyDay)
   // The days list is a new array on every plan refresh; its joined value only changes when Predbat rebuilds the days
   const historyDaysKey = historyDays.join()
@@ -163,7 +165,7 @@ export default function PlanPage({
             plan={selectedPlan}
             overrides={historical ? EMPTY_OVERRIDES : overrides}
             debugEnabled={showPlanDebug}
-            onOptionsChanged={() => refreshOptions((count) => count + 1)}
+            offerDebug={!historical}
             readOnly={historical}
             onOverrideSubmitted={onOverrideSubmitted}
             socBoundaries={socBoundaries}

@@ -54,6 +54,7 @@ function planTable({ rows, overrides = {}, readOnly = false, reply, now }) {
       if (name.endsWith('.css')) return {}
       if (name.startsWith('../utils/')) return load(`${name.slice(3)}.ts`)
       if (name === '../hooks/useMediaQuery') return { useMediaQuery: () => false }
+      if (name === '../hooks/usePlanOptionsChange') return { usePlanOptionsChange() {} }
       if (name.startsWith('./')) return { __esModule: true, default: () => null, getActionIcon: () => null, getRateSource: () => null }
       return require(name)
     }

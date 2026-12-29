@@ -62,6 +62,7 @@ import {
   type SocBoundaries
 } from '../utils/plan'
 import { useMediaQuery } from '../hooks/useMediaQuery'
+import { usePlanOptionsChange } from '../hooks/usePlanOptionsChange'
 import { getActionIcon } from './planActionIcon'
 
 import './PlanTable.css'
@@ -76,8 +77,8 @@ type PlanTableProps = {
   onOverrideSubmitted: () => void
   /** Battery colour boundaries from UI Settings; the theme defaults when absent. */
   socBoundaries?: SocBoundaries
-  /** Runs after a choice in the settings dialog. Only for a page that follows Show debug, which the dialog leaves out without it. */
-  onOptionsChanged?: () => void
+  /** Whether the settings dialog offers Show debug: only for a plan whose debugEnabled follows it. */
+  offerDebug?: boolean
   /** Retained debug history, linked from the slots it was taken in (the History view) */
   debugSnapshots?: DebugSnapshot[]
 }
@@ -1303,7 +1304,7 @@ export default function PlanTable({
   onOverrideSubmitted,
   socBoundaries = DEFAULT_SOC_BOUNDARIES,
   debugSnapshots = [],
-  onOptionsChanged
+  offerDebug = false
 }: PlanTableProps) {
   const rows = plan.rows ?? []
   // The row each day's cost counts from: its midnight, or none on the first day
@@ -1410,8 +1411,8 @@ export default function PlanTable({
   }
 
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [, refreshOptions] = useState(0)
-  // Read on every render, so a choice made in the settings dialog shows behind it straight away
+  // Read on every render, so a choice shows in every plan on the page straight away
+  usePlanOptionsChange()
   const colourCells = storedPlanOption('predbat-plan-colours') === 'cells'
   const phoneLayout = storedPlanOption('predbat-plan-phone-layout')
   const rowHeight = storedPlanOption('predbat-plan-row-height')
@@ -1633,7 +1634,7 @@ export default function PlanTable({
 
       {settingsOpen && (
         <Modal title="Plan settings" onClose={() => setSettingsOpen(false)}>
-          <PlanOptions showDebug={onOptionsChanged !== undefined} onChanged={() => { refreshOptions((count) => count + 1); onOptionsChanged?.() }} />
+          <PlanOptions offerDebug={offerDebug} />
         </Modal>
       )}
 

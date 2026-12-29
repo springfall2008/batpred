@@ -3,23 +3,24 @@ import test from 'node:test'
 import { fakeHooks, loadTs, nodes, text } from './load-ts.mjs'
 
 /** The Theme & UI page's plan options, on a phone or a wider screen, with some choices already saved. */
-function mount(phone, stored = {}, onChanged) {
+function mount(phone, stored = {}, onSaved = () => {}) {
   const hooks = fakeHooks()
   const turned = []
   const { PlanOptions } = loadTs(new URL('../src/components/DisplayOptions.tsx', import.meta.url), {
     mocks: { react: hooks.react },
     localStorage: { getItem: key => stored[key] ?? null, setItem: (key, value) => { stored[key] = value } },
-    window: { matchMedia: query => ({ get matches() { return phone && query === '(max-width: 700px)' }, addEventListener: (_, update) => turned.push(update), removeEventListener() {} }) },
+    window: { matchMedia: query => ({ get matches() { return phone && query === '(max-width: 700px)' }, addEventListener: (_, update) => turned.push(update), removeEventListener() {} }), dispatchEvent: onSaved },
+    Event,
   })
   const buttons = label => {
     hooks.begin()
-    const choice = nodes(PlanOptions({ onChanged })).find(node => node.props?.label === label)
+    const choice = nodes(PlanOptions({})).find(node => node.props?.label === label)
     hooks.flush()
     return nodes(choice.type(choice.props)).filter(node => node.type === 'button')
   }
   const columns = () => {
     hooks.begin()
-    const picker = nodes(PlanOptions({ onChanged })).find(node => node.type?.name === 'VisibleColumns')
+    const picker = nodes(PlanOptions({})).find(node => node.type?.name === 'VisibleColumns')
     const labels = nodes(picker.type(picker.props)).filter(node => node.type === 'label')
     hooks.flush()
     return Object.fromEntries(labels.map(label => [text(label), nodes(label).find(node => node.type === 'input').props]))
@@ -81,7 +82,7 @@ test('Show debug is off until chosen, and saved only when chosen (#7085)', () =>
   assert.deepEqual(options.stored, { 'predbat-plan-debug': 'on' })
 })
 
-test('each choice tells the plan it changed, after it is saved', () => {
+test('each choice tells the plans it changed, after it is saved', () => {
   const seen = []
   const stored = {}
   const options = mount(false, stored, () => seen.push({ ...stored }))

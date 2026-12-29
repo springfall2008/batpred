@@ -50,6 +50,8 @@ function loadPlanTable(globals = {}) {
         return loadTypeScriptModule(fileURLToPath(new URL('../src/hooks/useMediaQuery.ts', import.meta.url)), { ...globals, require })
       }
 
+      if (specifier.endsWith('/usePlanOptionsChange')) return { usePlanOptionsChange() {} }
+
       if (specifier.endsWith('/utils/numberInput')) {
         return loadTypeScriptModule(fileURLToPath(new URL('../src/utils/numberInput.ts', import.meta.url)))
       }
@@ -558,7 +560,6 @@ for (const [cell, action, expected, blankMessage, subject, box = 0] of [
 test("the plan table's cog opens the plan options, and a choice there changes the plan behind it", () => {
   const hooks = fakeHooks()
   const stored = {}
-  let told = 0
   let fitDeps
   // The table isn't in a document here, so its layout effects don't run
   const useLayoutEffect = (_, deps) => { if (deps?.includes(plan.rows)) fitDeps = deps }
@@ -566,7 +567,7 @@ test("the plan table's cog opens the plan options, and a choice there changes th
     mocks: { react: { ...React, ...hooks.react, useLayoutEffect }, 'react-dom': { flushSync: run => run() } },
     localStorage: { getItem: key => stored[key] ?? null }
   })
-  const render = (props = { onOptionsChanged: () => { told++ } }) => {
+  const render = (props = { offerDebug: true }) => {
     hooks.begin()
     return nodes(PlanTable({ plan, overrides, debugEnabled: false, onOverrideSubmitted() {}, ...props }))
   }
@@ -577,13 +578,11 @@ test("the plan table's cog opens the plan options, and a choice there changes th
   tree.find(node => node.props?.['aria-label'] === 'Plan settings').props.onClick()
   tree = render()
   assert.equal(isDots(tree), false)
-  assert.equal(named(tree, 'PlanOptions').props.showDebug, true)
-  assert.equal(named(render({}), 'PlanOptions').props.showDebug, false, 'Compare and What If plans do not follow Show debug')
+  assert.equal(named(tree, 'PlanOptions').props.offerDebug, true)
+  assert.equal(named(render({}), 'PlanOptions').props.offerDebug, false, 'Compare and What If plans do not follow Show debug')
   const fittedWith = fitDeps
   stored['predbat-plan-colours'] = 'dots'
-  named(tree, 'PlanOptions').props.onChanged()
   tree = render()
-  assert.equal(told, 1)
   assert.equal(isDots(tree), true)
   assert.notDeepEqual(fitDeps, fittedWith, 'dots change the table width, so Fit to width measures it again')
   named(tree, 'Modal').props.onClose()
