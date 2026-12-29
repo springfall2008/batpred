@@ -73,11 +73,16 @@ test('the picture covers the whole table, leaves out tips and other parts of the
   scroll.parentElement = units.parentElement = card
   let options
   const { planImage } = loadTs(new URL('../src/utils/planImage.ts', import.meta.url), {
-    mocks: { 'modern-screenshot': { domToBlob: async (_, given) => { options = given; return 'png' } } },
+    mocks: { 'modern-screenshot': {
+      createContext: async (_, given) => options = { ...given, drawImageCount: 0 },
+      // Safari counts a redraw for every striped cell
+      domToBlob: async context => { context.drawImageCount = 400; context.onCreateForeignObjectSvg(); return 'png' }
+    } },
     Element, Error, getComputedStyle: () => Object.assign(['color', '--color-text', 'transition-delay', 'width'], { backgroundColor: 'white' })
   })
   assert.equal(await planImage(card), 'png')
   assert.deepEqual([options.width, options.height], [1400, 9040])
+  assert.equal(options.drawImageCount, 2)
   assert.ok(options.width * options.height * options.scale ** 2 <= 4096 * 4096 + 1)
   assert.deepEqual([...options.includeStyleProperties], ['color', 'width'])
   assert.equal(options.filter({}), true)

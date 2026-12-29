@@ -1,4 +1,4 @@
-import { domToBlob } from 'modern-screenshot'
+import { createContext, domToBlob } from 'modern-screenshot'
 
 /** iOS leaves a canvas with more pixels than this blank. */
 const MAX_PIXELS = 4096 * 4096
@@ -9,7 +9,7 @@ export async function planImage(card: HTMLElement): Promise<Blob> {
   const units = card.querySelector<HTMLElement>('.plan-units')
   const width = scroll.scrollWidth
   const height = Math.ceil(scroll.querySelector('.plan-table')!.getBoundingClientRect().height) + (units?.offsetHeight ?? 0)
-  const blob = await domToBlob(card, {
+  const context = await createContext(card, {
     width,
     height,
     scale: Math.min(3, Math.sqrt(MAX_PIXELS / (width * height))),
@@ -29,6 +29,10 @@ export async function planImage(card: HTMLElement): Promise<Blob> {
       if (day) day.textContent = day.dataset.first ?? ''
     },
   })
+  // In Safari and Firefox the library draws the picture again for every striped cell, which takes minutes. The repeats are
+  // only for images and fonts that load late, so two are enough.
+  context.onCreateForeignObjectSvg = () => { context.drawImageCount = Math.min(context.drawImageCount, 2) }
+  const blob = await domToBlob(context)
   if (!blob) throw new Error('The browser returned no image')
   return blob
 }
