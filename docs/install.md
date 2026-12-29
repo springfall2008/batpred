@@ -226,6 +226,7 @@ The azimuth uses the same convention as all other Predbat solar configs (Solcast
 The optional `azimuth_zero_south` (default False) can be set to True if you prefer to supply the azimuth already in the Open-Meteo convention (0=South, -90=East, 90=West, ±180=North). When True, Predbat passes the value straight to the API without conversion.
 The declination is the angle of the panels from horizontal, e.g. 35 for a typical pitched roof.
 The `efficiency` (optional, default 1.0) is the panel efficiency as a fraction where 1.0 = 100% (no losses), e.g. 0.95 for 5% losses. This uses the same convention as Forecast.solar.
+The `models` (optional) is a list, or comma-separated string, of Open-Meteo weather models for that array, e.g. `[ecmwf_ifs025, icon_seamless]`. When several are given they are averaged hour by hour; leave it unset to keep Open-Meteo's default. See [Open-Meteo Solar Forecast](apps-yaml.md#open-meteo-solar-forecast) for details.
 
 ```yaml
   open_meteo_forecast:

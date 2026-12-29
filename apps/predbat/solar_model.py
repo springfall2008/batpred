@@ -62,6 +62,30 @@ def convert_azimuth(az):
     return az
 
 
+def merge_open_meteo_models(hourly, keys):
+    """Average per-model Open-Meteo columns into the bare key.
+
+    When several models are requested (``models=a,b,c``), Open-Meteo returns one column per model
+    with the model name as a suffix (e.g. ``global_tilted_irradiance_ecmwf_ifs025``) and no bare
+    column. Each bare key that is missing is filled with the hour-by-hour mean of its suffixed
+    columns, ignoring models with no value for that hour (models have different horizons). A bare
+    key already present (one model, or none requested) is left untouched.
+    """
+    merged = dict(hourly)
+    for key in keys:
+        if key in hourly:
+            continue
+        columns = [values for name, values in hourly.items() if name.startswith(key + "_") and isinstance(values, list)]
+        if not columns:
+            continue
+        averaged = []
+        for idx in range(max(len(column) for column in columns)):
+            values = [column[idx] for column in columns if idx < len(column) and column[idx] is not None]
+            averaged.append(sum(values) / len(values) if values else None)
+        merged[key] = averaged
+    return merged
+
+
 def _temperature_efficiency(gti, temp, wind):
     """Return the cell-temperature efficiency multiplier for one irradiance sample."""
     t_cell = pvwatts_cell_temperature(gti, temp, wind)
