@@ -252,7 +252,7 @@ test('debug mode exposes the diagnostic plan values supplied by Predbat', () => 
   const html = renderPlanTable(true)
 
   assert.match(html, /Debug details are enabled/)
-  // The Dots / Cells choice lives on the Theme & UI page
+  // The Cells / Corners choice lives on the Theme & UI page
   assert.doesNotMatch(html, /Plan colour display/)
   assert.match(html, /PV \(10%\)/)
   assert.match(html, /Clip/)
@@ -389,7 +389,7 @@ test('iBoost column appears when iBoost is enabled', () => {
   assert.match(enabledHtml, /Cumulative energy diverted to iBoost/)
   assert.match(enabledHtml, /1\.25 \(\+0\.50\)/)
   assert.match(enabledHtml, /1\.75/)
-  assert.match(enabledHtml, /background-color:#FFFF00/)
+  assert.match(enabledHtml, /--plan-cell-colour:#FFFF00/)
   assert.doesNotMatch(disabledHtml, />iBoost</)
 })
 
@@ -397,16 +397,16 @@ test('normal mode keeps diagnostic plan values hidden', () => {
   const html = renderPlanTable(false)
 
   assert.doesNotMatch(html, /Debug details are enabled/)
-  // The Dots / Cells choice lives on the Theme & UI page
+  // The Cells / Corners choice lives on the Theme & UI page
   assert.doesNotMatch(html, /Plan colour display/)
   assert.doesNotMatch(html, /PV \(10%\)/)
   assert.doesNotMatch(html, /12\.34c with loss/)
   assert.doesNotMatch(html, /0\.10, 0\.05/)
   assert.doesNotMatch(html, /Internal optimiser limit/)
   assert.match(html, /plan-pv-value is-generating/)
-  assert.match(html, /background-color:#3AEE85/)
-  assert.match(html, /background-color:#F18261/)
-  assert.match(html, /background-color:#FFFF00/)
+  assert.match(html, /--plan-cell-colour:#3AEE85/)
+  assert.match(html, /--plan-cell-colour:#F18261/)
+  assert.match(html, /--plan-cell-colour:#FFFF00/)
   assert.match(html, /\+12c/)
   assert.match(html, /plan-column-label">Total<\/span>/)
   assert.match(html, /Plan total/)
@@ -439,7 +439,7 @@ test('carbon columns appear only when carbon planning is enabled', () => {
   assert.match(enabledHtml, /CO₂ total/)
   assert.match(enabledHtml, /0\.42/)
   assert.match(enabledHtml, /0\.67/)
-  assert.match(enabledHtml, /background-color:#90EE90/)
+  assert.match(enabledHtml, /--plan-cell-colour:#90EE90/)
   assert.doesNotMatch(disabledHtml, /CO₂ intensity/)
 })
 
@@ -584,7 +584,7 @@ test("the plan table's cog opens the plan options, and a choice there changes th
   stored['predbat-plan-colours'] = 'dots'
   tree = render()
   assert.equal(isDots(tree), true)
-  assert.notDeepEqual(fitDeps, fittedWith, 'dots change the table width, so Fit to width measures it again')
+  assert.notDeepEqual(fitDeps, fittedWith, 'Fit to width measures the table again when its colours change')
   named(tree, 'Modal').props.onClose()
   assert.equal(named(render(), 'Modal'), undefined)
 })
@@ -655,7 +655,8 @@ test('history shows the car rate beside the house rate where they differ', () =>
 
   const [importCell, exportCell] = cells(render([split], true))
   assert.match(importCell, /aria-label="import rate 10\.00c, car rate 28\.00c per kWh"/)
-  assert.match(importCell, /plan-rate-car.*background-color:#F18261.*data-icon="car".*28\.00c/)
+  assert.match(importCell, /has-plan-car-colour" style="[^"]*--plan-car-colour:#F18261".*data-icon="car".*28\.00c/)
+  assert.doesNotMatch(exportCell, /plan-car-colour/)
   assert.doesNotMatch(exportCell, /plan-rate-car|car rate/)
 
   // The same rate for both, or the live plan, where the cell is an editor for the house rate
@@ -688,7 +689,6 @@ test('export rates are coloured like the import rates', () => {
   assert.ok(exportCell, 'export rate cell carries a colour')
   assert.match(exportCell[1], /has-plan-cell-colour/)
   assert.match(exportCell[2], /--plan-cell-colour:#48deff/)
-  assert.match(html, /class="plan-value-indicator" style="background-color:#48deff"/)
 })
 
 test('phone layout hides action labels by class, so layered icons and split badges stay visible', () => {
@@ -701,10 +701,12 @@ test('phone layout hides action labels by class, so layered icons and split badg
   assert.doesNotMatch(css, /\.plan-action > span:first-of-type/)
 })
 
-test('plan cells are filled with colour unless dots were chosen', () => {
+test('plan cells are filled with colour unless Corners was chosen', () => {
   const stored = value => ({ localStorage: { getItem: key => key === 'predbat-plan-colours' ? value : null } })
   assert.match(renderPlanTable(false, plan, stored(null)), /class="plan-table is-cell-colours/)
   assert.doesNotMatch(renderPlanTable(false, plan, stored('dots')), /is-cell-colours/)
+  const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
+  assert.match(css, /:not\(\.is-cell-colours\) td\.has-plan-cell-colour::before,[^}]*position: absolute;[^}]*linear-gradient\([^;]*var\(--plan-cell-colour\)/, 'a corner that takes no space beside the value')
 })
 
 test('the phone layout hides the weekday on each slot, and the words after a debug rate', () => {
@@ -818,7 +820,6 @@ test('SOC cells use the theme battery colours and the UI Settings boundaries', (
   const PlanTable = loadPlanTable().default
   const custom = renderToStaticMarkup(React.createElement(PlanTable, { plan: rowAt(60), overrides, debugEnabled: false, onOverrideSubmitted() {}, socBoundaries: { low: 30, medium: 70 } }))
   assert.equal(socCell(custom), 'var(--color-battery-medium)')
-  assert.match(custom, /class="plan-value-indicator" style="background-color:var\(--color-battery-medium\)"/)
 })
 
 test('the plan column headers stay in view while the page scrolls, or the box when the table is too wide (#6862)', () => {

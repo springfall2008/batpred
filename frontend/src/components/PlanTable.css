@@ -252,16 +252,30 @@
   gap: 0.38rem;
 }
 
-.plan-value-indicator {
-  width: 0.42rem;
-  height: 0.42rem;
-  flex: 0 0 auto;
-  border: 1px solid color-mix(in srgb, var(--color-text) 18%, transparent);
-  border-radius: 50%;
+/* The Corners choice: the colour as a triangle in the cell's top corner, and a separate car rate's below it */
+.plan-table:not(.is-cell-colours) td:is(.has-plan-cell-colour, .has-plan-car-colour) {
+  position: relative;
 }
 
-.plan-table.is-cell-colours .plan-value-indicator {
-  display: none;
+.plan-table:not(.is-cell-colours) td.has-plan-cell-colour::before,
+.plan-table:not(.is-cell-colours) td.has-plan-car-colour::after {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 0.7rem;
+  height: 0.7rem;
+  /* The darker edge shows up the palest colours in light mode */
+  background: linear-gradient(to top right, color-mix(in srgb, var(--color-text) 35%, var(--plan-cell-colour)) 58%, var(--plan-cell-colour) 60%);
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+  content: '';
+  pointer-events: none;
+}
+
+.plan-table:not(.is-cell-colours) td.has-plan-car-colour::after {
+  --plan-cell-colour: var(--plan-car-colour);
+  top: auto;
+  bottom: 0;
+  transform: scaleY(-1);
 }
 
 /* Near the classic plan's solid blocks, as far as the text stays readable */

@@ -480,8 +480,8 @@ function RateCell({
 
   return (
     <td
-      className={['plan-number', 'plan-rate-cell', type === 'export' ? 'is-export' : '', rateColour ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
-      style={cellColour(rateColour)}
+      className={['plan-number', 'plan-rate-cell', type === 'export' ? 'is-export' : '', rateColour ? 'has-plan-cell-colour' : '', carRate !== null && row.car_rate_color ? 'has-plan-car-colour' : ''].filter(Boolean).join(' ')}
+      style={{ ...cellColour(rateColour), ...(carRate !== null && row.car_rate_color && { '--plan-car-colour': row.car_rate_color }) } as CSSProperties}
     >
       <div ref={controlRef} className="plan-rate-control">
         <button
@@ -502,13 +502,6 @@ function RateCell({
         >
           <span className="plan-rate-values">
             <span className="plan-value-with-indicator">
-              {rateColour && (
-                <span
-                  className="plan-value-indicator"
-                  style={{ backgroundColor: rateColour }}
-                  aria-hidden="true"
-                />
-              )}
               <span className={rateSource ? `plan-rate-value is-${rateSource.kind}` : 'plan-rate-value'}>{formatTwoDecimals(rate)}{shownUnit}</span>
 
               {isPredicted && rateSource && (
@@ -557,7 +550,6 @@ function RateCell({
 
             {carRate !== null && (
               <small className="plan-rate-car" title="Car rate (differs from the house rate above)">
-                {row.car_rate_color && <span className="plan-value-indicator" style={{ backgroundColor: row.car_rate_color }} aria-hidden="true" />}
                 <FontAwesomeIcon icon={faCar} aria-hidden="true" />
                 <span>{formatTwoDecimals(carRate)}{shownUnit}</span>
               </small>
@@ -690,12 +682,7 @@ function LoadCell({
           aria-disabled={isPast}
           aria-label={override ? `Load forecast ${row.load_forecast.toFixed(2)} kWh, manually overridden` : `Load forecast ${row.load_forecast.toFixed(2)} kWh`}
         >
-          <span className="plan-value-with-indicator">
-            {row.load_forecast > 0 && row.load_color && (
-              <span className="plan-value-indicator" style={{ backgroundColor: row.load_color }} aria-hidden="true" />
-            )}
-            <ScenarioValue tip={scenarioTip}><span>{row.load_forecast.toFixed(2)}</span></ScenarioValue>
-          </span>
+          <ScenarioValue tip={scenarioTip}><span>{row.load_forecast.toFixed(2)}</span></ScenarioValue>
 
           {override && <span className="plan-rate-manual-dot" title="Manual load override" aria-hidden="true" />}
         </button>
@@ -2358,18 +2345,7 @@ export default function PlanTable({
                         style={cellColour((row.iboost_change ?? 0) > 0 ? row.iboost_color : undefined)}
                       >
                         {(row.iboost_change ?? 0) > 0 ? (
-                          <span className="plan-value-with-indicator">
-                            {row.iboost_color && (
-                              <span
-                                className="plan-value-indicator"
-                                style={{ backgroundColor: row.iboost_color }}
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span>
-                              {(row.iboost ?? 0).toFixed(2)} (+{(row.iboost_change ?? 0).toFixed(2)})
-                            </span>
-                          </span>
+                          <>{(row.iboost ?? 0).toFixed(2)} (+{(row.iboost_change ?? 0).toFixed(2)})</>
                         ) : (row.iboost ?? 0) > 0 ? (
                           (row.iboost ?? 0).toFixed(2)
                         ) : (
@@ -2411,11 +2387,6 @@ export default function PlanTable({
                       style={cellColour(getSocColour(row.soc_percent, socBoundaries))}
                     >
                       <span className="plan-value-with-indicator">
-                        <span
-                          className="plan-value-indicator"
-                          style={{ backgroundColor: getSocColour(row.soc_percent, socBoundaries) }}
-                          aria-hidden="true"
-                        />
                         <ScenarioValue tip={scenarioText(plan, row, 'soc_percent', row.soc_percent, (value) => `${value}%`)}><span>{cellPercent(row.soc_percent)}</span></ScenarioValue>
                         {row.alert && <FontAwesomeIcon icon={faCloudBolt} title="Weather alert" aria-label="Weather alert" />}
                       </span>
@@ -2425,16 +2396,7 @@ export default function PlanTable({
                       className={['plan-number', Math.abs(row.cost_change) >= 0.005 && row.cost_color ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
                       style={cellColour(Math.abs(row.cost_change) >= 0.005 ? row.cost_color : undefined)}
                     >
-                      <span className="plan-value-with-indicator">
-                        {Math.abs(row.cost_change) >= 0.005 && row.cost_color && (
-                          <span
-                            className="plan-value-indicator"
-                            style={{ backgroundColor: row.cost_color }}
-                            aria-hidden="true"
-                          />
-                        )}
-                        <ScenarioValue tip={scenarioText(plan, row, 'cost_change', row.cost_change, formatCostChange)}><span>{Math.round(row.cost_change * 100) > 0 ? '+' : ''}{cellCost(row.cost_change)}</span></ScenarioValue>
-                      </span>
+                      <ScenarioValue tip={scenarioText(plan, row, 'cost_change', row.cost_change, formatCostChange)}><span>{Math.round(row.cost_change * 100) > 0 ? '+' : ''}{cellCost(row.cost_change)}</span></ScenarioValue>
                     </td>
 
                     {showBilling && (
@@ -2454,32 +2416,14 @@ export default function PlanTable({
                           className={['plan-number', row.carbon_intensity_color ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
                           style={cellColour(row.carbon_intensity_color)}
                         >
-                          <span className="plan-value-with-indicator">
-                            {row.carbon_intensity_color && (
-                              <span
-                                className="plan-value-indicator"
-                                style={{ backgroundColor: row.carbon_intensity_color }}
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span>{row.carbon_intensity?.toFixed(0) ?? '—'}</span>
-                          </span>
+                          {row.carbon_intensity?.toFixed(0) ?? '—'}
                         </td>
 
                         <td
                           className={['plan-number', Math.abs(row.carbon_change ?? 0) >= 10 && row.carbon_color ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
                           style={cellColour(Math.abs(row.carbon_change ?? 0) >= 10 ? row.carbon_color : undefined)}
                         >
-                          <span className="plan-value-with-indicator">
-                            {Math.abs(row.carbon_change ?? 0) >= 10 && row.carbon_color && (
-                              <span
-                                className="plan-value-indicator"
-                                style={{ backgroundColor: row.carbon_color }}
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span>{row.total_carbon?.toFixed(2) ?? '—'}</span>
-                          </span>
+                          {row.total_carbon?.toFixed(2) ?? '—'}
                         </td>
                       </>
                     )}
