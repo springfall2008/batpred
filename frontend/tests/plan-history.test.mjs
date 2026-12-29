@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 
-import { runTs } from './load-ts.mjs'
+import { fakeHooks, loadTs, nodes, runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 const source = fs.readFileSync(new URL('../src/pages/PlanPage.tsx', import.meta.url), 'utf8')
@@ -49,6 +49,31 @@ test('the Detailed Plan button scrolls to the table heading and focuses it, and 
   assert.equal(jump('baseline'), null)
   // The heading it looks for, which only takes focus with a tabIndex
   assert.match(fs.readFileSync(new URL('../src/components/PlanTable.tsx', import.meta.url), 'utf8'), /className="plan-table-header">\s*<div>\s*<h2 tabIndex=\{-1\}>/)
+})
+
+test('Show debug in the plan settings reaches the plan straight away (#7085)', () => {
+  const stored = {}
+  const hooks = fakeHooks()
+  // React draws the page again only when some state changes
+  let updates = 0
+  const useState = initial => {
+    const [value, set] = hooks.react.useState(initial)
+    return [value, next => { updates++; set(next) }]
+  }
+  const { default: PlanPage } = loadTs(new URL('../src/pages/PlanPage.tsx', import.meta.url), {
+    mocks: { react: { ...hooks.react, useState }, '/PlanTable': { __esModule: true, default: function PlanTable() {} }, '/PlanVisual': {}, '/PlanSummary': {}, '/PlanBillingSummary': {}, '/useDebugSnapshots': { useDebugSnapshots: () => [] } },
+    localStorage: { getItem: key => stored[key] ?? null }
+  })
+  const table = () => {
+    hooks.begin()
+    return nodes(PlanPage({ plan: { rows: [], plan_debug: false }, historyDays: [], historyDayEvents: {}, overrides: {} })).find(node => node.type?.name === 'PlanTable').props
+  }
+  const current = table()
+  assert.equal(current.debugEnabled, false)
+  stored['predbat-plan-debug'] = 'on'
+  current.onOptionsChanged()
+  assert.equal(updates, 1)
+  assert.equal(table().debugEnabled, true)
 })
 
 test('history picker shows dated buttons and events, with yesterday selected', () => {

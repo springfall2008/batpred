@@ -559,14 +559,16 @@ test("the plan table's cog opens the plan options, and a choice there changes th
   const hooks = fakeHooks()
   const stored = {}
   let told = 0
+  let fitDeps
+  // The table isn't in a document here, so its layout effects don't run
+  const useLayoutEffect = (_, deps) => { if (deps?.includes(plan.rows)) fitDeps = deps }
   const { default: PlanTable } = loadTs(new URL('../src/components/PlanTable.tsx', import.meta.url), {
-    mocks: { react: { ...React, ...hooks.react }, 'react-dom': { flushSync: run => run() } },
+    mocks: { react: { ...React, ...hooks.react, useLayoutEffect }, 'react-dom': { flushSync: run => run() } },
     localStorage: { getItem: key => stored[key] ?? null }
   })
-  // The table isn't in a document here, so its layout effects are left out
-  const render = () => {
+  const render = (props = { onOptionsChanged: () => { told++ } }) => {
     hooks.begin()
-    return nodes(PlanTable({ plan, overrides, debugEnabled: false, onOverrideSubmitted() {}, onOptionsChanged: () => { told++ } }))
+    return nodes(PlanTable({ plan, overrides, debugEnabled: false, onOverrideSubmitted() {}, ...props }))
   }
   const named = (tree, name) => tree.find(node => node.type?.name === name)
   const isDots = tree => !tree.find(node => node.type === 'table').props.className.includes('is-cell-colours')
@@ -575,11 +577,15 @@ test("the plan table's cog opens the plan options, and a choice there changes th
   tree.find(node => node.props?.['aria-label'] === 'Plan settings').props.onClick()
   tree = render()
   assert.equal(isDots(tree), false)
+  assert.equal(named(tree, 'PlanOptions').props.showDebug, true)
+  assert.equal(named(render({}), 'PlanOptions').props.showDebug, false, 'Compare and What If plans do not follow Show debug')
+  const fittedWith = fitDeps
   stored['predbat-plan-colours'] = 'dots'
   named(tree, 'PlanOptions').props.onChanged()
   tree = render()
   assert.equal(told, 1)
   assert.equal(isDots(tree), true)
+  assert.notDeepEqual(fitDeps, fittedWith, 'dots change the table width, so Fit to width measures it again')
   named(tree, 'Modal').props.onClose()
   assert.equal(named(render(), 'Modal'), undefined)
 })

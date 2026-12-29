@@ -84,7 +84,7 @@ function usePlanOption<K extends PlanOptionKey>(key: K, onChanged?: () => void) 
 }
 
 /** The Detailed Plan's display options, on the Theme & UI page and in the plan's settings dialog. `onChanged` runs after each choice is saved. */
-export function PlanOptions({ onChanged }: { onChanged?: () => void }) {
+export function PlanOptions({ showDebug = true, onChanged }: { showDebug?: boolean; onChanged?: () => void }) {
   const debug = usePlanOption('predbat-plan-debug', onChanged)
   const colours = usePlanOption('predbat-plan-colours', onChanged)
   const rowHeight = usePlanOption('predbat-plan-row-height', onChanged)
@@ -92,8 +92,8 @@ export function PlanOptions({ onChanged }: { onChanged?: () => void }) {
   const phoneLayout = usePlanOption('predbat-plan-phone-layout', onChanged)
   return (
     <div className="plan-options">
-      <p>Options for the Plan page. They apply straight away and are saved on this device only.</p>
-      <Choice label="Show debug" help={<>Adds the figures behind Predbat's decisions to the live plan: import and export rates after losses, the 10% PV and load forecasts, and, except on phones using Fit to width, the Clip and XLoad columns. They always show while the <strong>HTML Plan Debug</strong> setting is on.</>} {...debug} options={[['off', 'Off'], ['on', 'On']]} />
+      <p>Options for the Detailed Plan. They apply straight away and are saved on this device only.</p>
+      {showDebug && <Choice label="Show debug" help={<>Adds the figures behind Predbat's decisions to the live plan: import and export rates after losses, the 10% PV and load forecasts, and, except on phones using Fit to width, the Clip and XLoad columns. They always show while the <strong>HTML Plan Debug</strong> setting is on.</>} {...debug} options={[['off', 'Off'], ['on', 'On']]} />}
       <Choice label="Plan colours" help="Show each slot's colours in the Detailed Plan by filling the whole cell, or as dots beside the values." {...colours} options={[['cells', 'Cells'], ['dots', 'Dots']]} />
       <VisibleColumns onChanged={onChanged} />
       <Choice label="Row height" help="Compact makes the Detailed Plan's rows shorter, so more of the day fits on the screen." {...rowHeight} options={[['comfortable', 'Comfortable'], ['compact', 'Compact']]} />

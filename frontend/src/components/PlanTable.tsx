@@ -76,7 +76,7 @@ type PlanTableProps = {
   onOverrideSubmitted: () => void
   /** Battery colour boundaries from UI Settings; the theme defaults when absent. */
   socBoundaries?: SocBoundaries
-  /** Runs after a choice in the settings dialog, for a page whose own props depend on one (Show debug). */
+  /** Runs after a choice in the settings dialog. Only for a page that follows Show debug, which the dialog leaves out without it. */
   onOptionsChanged?: () => void
   /** Retained debug history, linked from the slots it was taken in (the History view) */
   debugSnapshots?: DebugSnapshot[]
@@ -1491,8 +1491,8 @@ export default function PlanTable({
       observer.disconnect()
       stop()
     }
-    // Refit on every plan or override refresh: new values and override badges can widen the table without changing the row count. So can the batch select ticks.
-  }, [fitToWidth, visibleCount, plan.rows, overrides, batching])
+    // Refit on every plan or override refresh: new values and override badges can widen the table without changing the row count. So can the batch select ticks and the options picked in the settings dialog.
+  }, [fitToWidth, visibleCount, plan.rows, overrides, batching, colourCells, rowHeight, debugEnabled])
 
   // On a phone the editor covers the top of the screen and the keyboard the bottom, so put the edited row just below the
   // editor. A layout effect, so it is in place before the input takes focus and iOS brings up the keyboard.
@@ -1633,7 +1633,7 @@ export default function PlanTable({
 
       {settingsOpen && (
         <Modal title="Plan settings" onClose={() => setSettingsOpen(false)}>
-          <PlanOptions onChanged={() => { refreshOptions((count) => count + 1); onOptionsChanged?.() }} />
+          <PlanOptions showDebug={onOptionsChanged !== undefined} onChanged={() => { refreshOptions((count) => count + 1); onOptionsChanged?.() }} />
         </Modal>
       )}
 

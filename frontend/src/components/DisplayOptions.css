@@ -6,6 +6,6 @@
 .theme-columns legend { float: left; width: 100%; padding: 0; }
 .theme-columns > div { clear: both; display: flex; flex-wrap: wrap; gap: 0 1.25rem; }
 .theme-columns label { display: inline-flex; align-items: center; gap: 0.45rem; min-height: 2.75rem; cursor: pointer; }
-.plan-options { font-size: 0.85rem; }
-.plan-options > p { margin: 0.3rem 0 0.75rem; color: var(--color-text-secondary); font-size: 0.8rem; line-height: 1.5; }
-.modal-body .plan-options > p { margin-top: 0; }
+/* On the Theme & UI page these come from .theme-page and .theme-section */
+.modal-body .plan-options { font-size: 0.85rem; }
+.modal-body .plan-options > p { margin: 0 0 0.75rem; color: var(--color-text-secondary); font-size: 0.8rem; line-height: 1.5; }
