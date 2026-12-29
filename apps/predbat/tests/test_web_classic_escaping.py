@@ -21,6 +21,7 @@ from types import SimpleNamespace
 
 from multidict import MultiDict
 
+import components as components_module
 import web_helper
 from web import WebInterface
 
@@ -354,7 +355,11 @@ global.document = {
 
     print("Test: components event_filter onclick escapes hostile quotes and tags")
     hostile_filter = "sensor.'\"<x>"
-    saved_components = getattr(my_predbat, "components", None)
+    saved_components = my_predbat.components
+    # html_components() reads the catalogue directly (COMPONENT_LIST.get()), so the filter has to
+    # come from there; a stub on the components object would never be consulted.
+    saved_catalogue = components_module.COMPONENT_LIST
+    components_module.COMPONENT_LIST = dict(saved_catalogue, demo={"event_filter": hostile_filter})
     try:
         comp_web = WebInterface.__new__(WebInterface)
         comp_web.registered_pages = {}
@@ -391,9 +396,6 @@ global.document = {
             def get_component(self, name):
                 return None
 
-            def get_component_info(self, name):
-                return {"event_filter": hostile_filter}
-
         my_predbat.components = _FilterStub()
         comp_html = asyncio.run(comp_web.html_components(SimpleNamespace(query={}))).text
         comp_parsed = FragmentParser(comp_html)
@@ -401,9 +403,7 @@ global.document = {
         expected_onclick = f"showEntityModal('{web_helper.js_str(hostile_filter)}')"
         check("components onclick escaped", spans[0].get("onclick") if spans else None, expected_onclick)
     finally:
-        if saved_components is not None:
-            my_predbat.components = saved_components
-        elif hasattr(my_predbat, "components"):
-            delattr(my_predbat, "components")
+        my_predbat.components = saved_components
+        components_module.COMPONENT_LIST = saved_catalogue
 
     return failed
