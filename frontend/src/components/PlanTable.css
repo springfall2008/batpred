@@ -252,24 +252,12 @@
   gap: 0.38rem;
 }
 
-/* The Borders choice: the colour down the cell's left side, the lower half for a car rate that differs */
-.plan-table:not(.is-cell-colours) td.has-plan-cell-colour {
-  position: relative;
-}
-
-.plan-table:not(.is-cell-colours) td.has-plan-cell-colour::after {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 4px;
-  background: linear-gradient(var(--plan-cell-colour) 50%, var(--plan-car-colour, var(--plan-cell-colour)) 50%);
-  content: '';
-  pointer-events: none;
-}
-
-@media (min-width: 1025px) {
-  .plan-table:not(.is-cell-colours) td.has-plan-cell-colour::after {
-    width: 8px;
-  }
+/* The Underlines choice */
+.plan-table:not(.is-cell-colours) .plan-colour-value {
+  /* Transparent where the cell has no colour, as the line would otherwise take the text's */
+  text-decoration: underline 3px var(--plan-cell-colour, transparent);
+  text-decoration-skip-ink: none;
+  text-underline-offset: 0.25em;
 }
 
 /* Near the classic plan's solid blocks, as far as the text stays readable */
