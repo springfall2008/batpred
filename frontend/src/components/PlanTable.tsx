@@ -1400,7 +1400,7 @@ export default function PlanTable({
   const [settingsOpen, setSettingsOpen] = useState(false)
   // Read on every render, so a choice shows in every plan on the page straight away
   usePlanOptionsChange()
-  const colourCells = storedPlanOption('predbat-plan-colours') === 'cells'
+  const planColours = storedPlanOption('predbat-plan-colours')
   const phoneLayout = storedPlanOption('predbat-plan-phone-layout')
   const rowHeight = storedPlanOption('predbat-plan-row-height')
   const tableWidth = storedPlanOption('predbat-plan-table-width')
@@ -1480,7 +1480,7 @@ export default function PlanTable({
       stop()
     }
     // Refit on every plan or override refresh: new values and override badges can widen the table without changing the row count. So can the batch select ticks and the options picked in the settings dialog.
-  }, [fitToWidth, visibleCount, plan.rows, overrides, batching, colourCells, rowHeight, debugEnabled])
+  }, [fitToWidth, visibleCount, plan.rows, overrides, batching, planColours, rowHeight, debugEnabled])
 
   // On a phone the editor covers the top of the screen and the keyboard the bottom, so put the edited row just below the
   // editor. A layout effect, so it is in place before the input takes focus and iOS brings up the keyboard.
@@ -1694,7 +1694,7 @@ export default function PlanTable({
 
       {hiddenCss && <style>{hiddenCss}</style>}
       <div ref={scrollRef} className="plan-table-scroll">
-        <table ref={tableRef} data-plan-table={tooltipIdPrefix} className={['plan-table', debugEnabled ? 'is-debug' : '', colourCells ? 'is-cell-colours' : '', rowHeight === 'compact' ? 'is-compact' : '', tableWidth === 'page' ? 'is-page-width' : '', fitToWidth ? 'is-fit' : ''].filter(Boolean).join(' ')}>
+        <table ref={tableRef} data-plan-table={tooltipIdPrefix} className={['plan-table', debugEnabled ? 'is-debug' : '', { cells: 'is-cell-colours', dots: 'is-dot-colours', underline: 'is-underline-colours' }[planColours], rowHeight === 'compact' ? 'is-compact' : '', tableWidth === 'page' ? 'is-page-width' : '', fitToWidth ? 'is-fit' : ''].filter(Boolean).join(' ')}>
           <colgroup>
             <col className="plan-time-column" />
             {/* One col per visible column, or fixed layout (phone landscape) shares the width with the hidden ones */}

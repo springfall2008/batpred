@@ -252,8 +252,19 @@
   gap: 0.38rem;
 }
 
-/* The Underlines choice */
-.plan-table:not(.is-cell-colours) .plan-colour-value {
+.plan-table.is-dot-colours .has-plan-cell-colour .plan-colour-value::before {
+  display: inline-block;
+  width: 0.42rem;
+  height: 0.42rem;
+  margin-right: 0.38rem;
+  border: 1px solid color-mix(in srgb, var(--color-text) 18%, transparent);
+  border-radius: 50%;
+  background: var(--plan-cell-colour);
+  content: '';
+  vertical-align: 0.1em;
+}
+
+.plan-table.is-underline-colours .plan-colour-value {
   /* Transparent where the cell has no colour, as the line would otherwise take the text's */
   text-decoration: underline 3px var(--plan-cell-colour, transparent);
   text-decoration-skip-ink: none;

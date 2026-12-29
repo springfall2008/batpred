@@ -252,7 +252,7 @@ test('debug mode exposes the diagnostic plan values supplied by Predbat', () => 
   const html = renderPlanTable(true)
 
   assert.match(html, /Debug details are enabled/)
-  // The Cells / Underlines choice lives on the Theme & UI page
+  // The Plan colours choice lives on the Theme & UI page
   assert.doesNotMatch(html, /Plan colour display/)
   assert.match(html, /PV \(10%\)/)
   assert.match(html, /Clip/)
@@ -397,7 +397,7 @@ test('normal mode keeps diagnostic plan values hidden', () => {
   const html = renderPlanTable(false)
 
   assert.doesNotMatch(html, /Debug details are enabled/)
-  // The Cells / Underlines choice lives on the Theme & UI page
+  // The Plan colours choice lives on the Theme & UI page
   assert.doesNotMatch(html, /Plan colour display/)
   assert.doesNotMatch(html, /PV \(10%\)/)
   assert.doesNotMatch(html, /12\.34c with loss/)
@@ -584,7 +584,7 @@ test("the plan table's cog opens the plan options, and a choice there changes th
   stored['predbat-plan-colours'] = 'dots'
   tree = render()
   assert.equal(isDots(tree), true)
-  assert.notDeepEqual(fitDeps, fittedWith, 'Fit to width measures the table again when its colours change')
+  assert.notDeepEqual(fitDeps, fittedWith, 'dots change the table width, so Fit to width measures it again')
   named(tree, 'Modal').props.onClose()
   assert.equal(named(render(), 'Modal'), undefined)
 })
@@ -700,12 +700,14 @@ test('phone layout hides action labels by class, so layered icons and split badg
   assert.doesNotMatch(css, /\.plan-action > span:first-of-type/)
 })
 
-test('plan cells are filled with colour unless Underlines was chosen', () => {
-  const stored = value => ({ localStorage: { getItem: key => key === 'predbat-plan-colours' ? value : null } })
-  assert.match(renderPlanTable(false, plan, stored(null)), /class="plan-table is-cell-colours/)
-  assert.doesNotMatch(renderPlanTable(false, plan, stored('dots')), /is-cell-colours/)
+test('plan cells are filled with colour unless Dots or Underline was chosen', () => {
+  const tableClass = value => renderPlanTable(false, plan, { localStorage: { getItem: key => key === 'predbat-plan-colours' ? value : null } }).match(/<table[^>]*class="([^"]*)"/)[1]
+  assert.equal(tableClass(null), 'plan-table is-cell-colours')
+  assert.equal(tableClass('dots'), 'plan-table is-dot-colours')
+  assert.equal(tableClass('underline'), 'plan-table is-underline-colours')
   const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
-  assert.match(css, /:not\(\.is-cell-colours\) \.plan-colour-value \{[^}]*text-decoration: underline 3px var\(--plan-cell-colour, transparent\);/, 'values without a colour get no line')
+  assert.match(css, /\.is-dot-colours \.has-plan-cell-colour \.plan-colour-value::before \{[^}]*background: var\(--plan-cell-colour\);/)
+  assert.match(css, /\.is-underline-colours \.plan-colour-value \{[^}]*underline 3px var\(--plan-cell-colour, transparent\);/, 'values without a colour get no line')
 })
 
 test('the phone layout hides the weekday on each slot, and the words after a debug rate', () => {
