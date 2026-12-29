@@ -75,7 +75,7 @@ export default function PlanImageDialog({ getCard, fileName, onClose }: PlanImag
     >
       <div className="plan-image" role="status">
         {!image && !error && <p>Creating image…</p>}
-        {copied && <span className="visually-hidden">Image copied</span>}
+        {image && <span className="visually-hidden">{copied ? 'Image copied' : 'Image ready'}</span>}
         {image && <p className="plan-image-touch">You can also press and hold the image to save or share it.</p>}
       </div>
       {error && <div className="config-message is-error" role="alert">{error}</div>}

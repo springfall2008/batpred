@@ -7,13 +7,12 @@ const MAX_PIXELS = 4096 * 4096
 export async function planImage(card: HTMLElement): Promise<Blob> {
   const scroll = card.querySelector<HTMLElement>('.plan-table-scroll')!
   const units = card.querySelector<HTMLElement>('.plan-units')
-  // The table can be wider than its box, or narrower
-  const width = Math.max(scroll.scrollWidth, scroll.offsetWidth)
+  const width = scroll.scrollWidth
   const height = Math.ceil(scroll.querySelector('.plan-table')!.getBoundingClientRect().height) + (units?.offsetHeight ?? 0)
   const blob = await domToBlob(card, {
     width,
     height,
-    scale: Math.min(width < 700 ? 3 : 2, Math.sqrt(MAX_PIXELS / (width * height))),
+    scale: Math.min(3, Math.sqrt(MAX_PIXELS / (width * height))),
     backgroundColor: getComputedStyle(card).backgroundColor,
     style: { margin: '0', border: '0', borderRadius: '0', boxShadow: 'none' },
     // These don't change a still picture, and leaving them out takes less than half the time

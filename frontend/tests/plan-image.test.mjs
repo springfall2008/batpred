@@ -32,6 +32,7 @@ test('the dialog says it is working, then shows the picture and saves it', async
   assert.equal(dialog.first.props.footer, null)
   assert.equal(nodes(dialog.render()).find(node => node.type === 'img').props.src, 'blob:png')
   assert.doesNotMatch(text(dialog.render()), /Creating image/)
+  assert.match(text(nodes(dialog.render()).find(node => node.props?.role === 'status')), /Image ready/)
   dialog.button('Save image').props.onClick()
   assert.deepEqual(dialog.links, [['blob:png', 'plan.png']])
   dialog.unmount()
@@ -66,7 +67,7 @@ test('the picture covers the whole table, leaves out tips and other parts of the
     constructor(props = {}) { Object.assign(this, props) }
     matches(selector) { return selector.split(', ').includes(this.selector) }
   }
-  const scroll = new Element({ scrollWidth: 1400, offsetWidth: 800, querySelector: () => ({ getBoundingClientRect: () => ({ height: 9000 }) }) })
+  const scroll = new Element({ scrollWidth: 1400, querySelector: () => ({ getBoundingClientRect: () => ({ height: 9000 }) }) })
   const units = new Element({ offsetHeight: 40 })
   const card = new Element({ querySelector: selector => selector === '.plan-units' ? units : scroll })
   scroll.parentElement = units.parentElement = card
