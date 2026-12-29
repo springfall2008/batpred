@@ -225,6 +225,9 @@ def run_iboost_smart_remainder_test(my_predbat):
     # A cheap hour, a slot over the threshold after it, then another cheap slot
     gap_after_hour = {(0, 60): 5.0, (60, 90): 50.0, (90, 120): 5.0}
 
+    # The cheapest hour is dearer in its first half, so a trim comes off its start
+    dear_start = {(0, 30): 6.0, (30, 60): 5.0, (300, 330): 7.0}
+
     # 10p from 22:30 and from 22:00, for the gas gates
     last_slot = {(1350, 1440): 10.0}
     last_hour = {(1320, 1440): 10.0}
@@ -232,7 +235,7 @@ def run_iboost_smart_remainder_test(my_predbat):
     after_run = {(1290, 1320): 0.0, (1320, 1350): 25.0, (1350, 1380): 10.0, (1380, 1410): 16.0}
 
     # (label, plan interval, rates, maximum kWh, min length, import rate threshold, expected runs, expected kWh, used today, smart),
-    # then for the gas gates (minutes now, gas gate on import, gas gate on export)
+    # then optionally (minutes now, gas gate on import, gas gate on export)
     cases = [
         ("books the cheaper free window and trims a run", 30, hour_then_slot, 4, 30, 9999, [(0, 50), (300, 330)], 4.0, 0, True),
         ("the #6528 settings: 15 minute slots, 30 minute minimum", 15, hour_then_slot, 4, 30, 9999, [(0, 50), (300, 330)], 4.0, 0, True),
@@ -245,6 +248,11 @@ def run_iboost_smart_remainder_test(my_predbat):
         ("energy used today: the leftover is placed as usual", 15, hour_then_slot, 4.6, 30, 9999, [(0, 50), (300, 330)], 4.0, 0.6, True),
         ("without smart the earliest choice is taken", 30, hour_then_slot, 4, 30, 9999, [(0, 80)], 4.0, 0, False),
         ("without smart a leftover that keeps no minimum is dropped", 30, gap_after_hour, 3.5, 30, 10, [(0, 60)], 3.0, 0, False),
+        ("trims the start of a run when that is dearer", 30, dear_start, 4, 30, 9999, [(10, 60), (300, 330)], 4.0, 0, True),
+        ("a trim longer than a slot removes it from the end of the run", 15, hour_then_slot, 3.25, 30, 9999, [(0, 35), (300, 330)], 3.25, 0, True),
+        ("a trim longer than a slot removes it from the start of the run", 15, dear_start, 3.25, 30, 9999, [(25, 60), (300, 330)], 3.25, 0, True),
+        ("a trim that is not whole 5 minutes still meets the maximum", 30, hour_then_slot, 4.1, 30, 9999, [(0, 55), (300, 330)], 4.1, 0, True),
+        ("what the trim leaves empties a one minute slot", 30, dear_start, 2.95, 30, 9999, [(30, 60), (300, 330)], 2.95, 0, True, 24, False, False),
         ("gas gate fails partway: no short run", 30, last_slot, 10, 60, 9999, [], 0, 0, True, 0, True, False),
         ("gas gate fails partway, smart off: no short run", 30, last_slot, 10, 60, 9999, [], 0, 0, False, 0, True, False),
         ("gas gate on export fails partway: no short run", 30, last_slot, 10, 60, 10, [], 0, 0, True, 0, False, True),
