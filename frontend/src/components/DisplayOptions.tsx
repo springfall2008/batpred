@@ -1,7 +1,7 @@
 import { useId, useState, type ReactNode } from 'react'
 import type { ThemePreference } from './theme'
 import { resolveStoredValue } from '../hooks/useStoredState'
-import { chosenPhoneLayout, chosenRowHeight, PHONE_QUERY, type PhoneLayout, type RowHeight, PLAN_COLUMNS, PLAN_COLUMNS_KEY, planColumnChoices } from '../utils/plan'
+import { chosenPhoneLayout, chosenRowHeight, chosenTableWidth, PHONE_QUERY, type PhoneLayout, type RowHeight, type TableWidth, PLAN_COLUMNS, PLAN_COLUMNS_KEY, planColumnChoices } from '../utils/plan'
 
 export type Appearance = {
   theme: ThemePreference
@@ -84,6 +84,7 @@ export function PlanOptions() {
   })
   const [phoneLayout, setPhoneLayout] = useState(chosenPhoneLayout)
   const [rowHeight, setRowHeight] = useState(chosenRowHeight)
+  const [tableWidth, setTableWidth] = useState(chosenTableWidth)
   const chooseColours = (style: typeof colourStyle) => {
     setColourStyle(style)
     saveChoice('predbat-plan-colours', style)
@@ -96,6 +97,10 @@ export function PlanOptions() {
     setRowHeight(height)
     saveChoice('predbat-plan-row-height', height)
   }
+  const chooseTableWidth = (width: TableWidth) => {
+    setTableWidth(width)
+    saveChoice('predbat-plan-table-width', width)
+  }
   return (
     <section id="plan-options" className="theme-section">
       <h2>Plan</h2>
@@ -103,6 +108,7 @@ export function PlanOptions() {
       <Choice label="Plan colours" help="Show each slot's colours in the Detailed Plan by filling the whole cell, or as dots beside the values." value={colourStyle} options={[['cells', 'Cells'], ['dots', 'Dots']]} onChange={chooseColours} />
       <Choice label="Row height" help="Compact makes the Detailed Plan's rows shorter, so more of the day fits on the screen." value={rowHeight} options={[['comfortable', 'Comfortable'], ['compact', 'Compact']]} onChange={chooseRowHeight} />
       <VisibleColumns />
+      <Choice label="Table width on desktop" help={<>For screens wider than 1024 px. <strong>Fit content</strong> makes the Detailed Plan only as wide as its columns need, and <strong>Fit page</strong> stretches it across the page.</>} value={tableWidth} options={[['content', 'Fit content'], ['page', 'Fit page']]} onChange={chooseTableWidth} />
       <Choice label="Layout on phones and tablets" help={<>How the Detailed Plan fits screens up to 1024 px wide. <strong>Fit to width</strong> shrinks the whole table to fit, and you can pinch to enlarge it. <strong>Scroll</strong> keeps full size and scrolls sideways.</>} value={phoneLayout} options={[['fit', 'Fit to width'], ['scroll', 'Scroll']]} onChange={chooseLayout} />
     </section>
   )

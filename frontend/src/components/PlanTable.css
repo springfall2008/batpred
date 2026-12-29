@@ -87,16 +87,17 @@
 }
 
 /*
- * On a wide screen the card is only as wide as its contents, because stretched columns are hard to read across (#7047).
+ * On a wide screen the card is only as wide as its contents, because stretched columns are hard to read across (#7047),
+ * unless Fit page was chosen on the Theme & UI page.
  * Not on small screens: Fit to width measures this box, which would then never grow back after the screen is rotated.
  */
 @media (min-width: 1025px) {
-  .plan-table-card:has(.plan-table) {
+  .plan-table-card:has(.plan-table:not(.is-page-width)) {
     width: fit-content;
     max-width: 100%;
   }
 
-  .plan-table {
+  .plan-table:not(.is-page-width) {
     min-width: 0;
   }
 }

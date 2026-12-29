@@ -49,6 +49,7 @@ import {
   debugSnapshotAt,
   chosenPhoneLayout,
   chosenRowHeight,
+  chosenTableWidth,
   PHONE_QUERY,
   pinchToZoom,
   pickBatchSlot,
@@ -1438,6 +1439,7 @@ export default function PlanTable({
   // Also set on the Theme & UI page
   const [phoneLayout] = useState(chosenPhoneLayout)
   const [rowHeight] = useState(chosenRowHeight)
+  const [tableWidth] = useState(chosenTableWidth)
   const smallScreen = useMediaQuery(SMALL_SCREEN_QUERY)
   const fitToWidth = smallScreen && phoneLayout === 'fit'
   const touchScreen = useMediaQuery('(pointer: coarse)')
@@ -1721,7 +1723,7 @@ export default function PlanTable({
 
       {hiddenCss && <style>{hiddenCss}</style>}
       <div ref={scrollRef} className="plan-table-scroll">
-        <table ref={tableRef} data-plan-table={tooltipIdPrefix} className={['plan-table', debugEnabled ? 'is-debug' : '', colourCells ? 'is-cell-colours' : '', rowHeight === 'compact' ? 'is-compact' : '', fitToWidth ? 'is-fit' : ''].filter(Boolean).join(' ')}>
+        <table ref={tableRef} data-plan-table={tooltipIdPrefix} className={['plan-table', debugEnabled ? 'is-debug' : '', colourCells ? 'is-cell-colours' : '', rowHeight === 'compact' ? 'is-compact' : '', tableWidth === 'page' ? 'is-page-width' : '', fitToWidth ? 'is-fit' : ''].filter(Boolean).join(' ')}>
           <colgroup>
             <col className="plan-time-column" />
             {/* One col per visible column, or fixed layout (phone landscape) shares the width with the hidden ones */}

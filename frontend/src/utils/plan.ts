@@ -195,6 +195,17 @@ export function chosenRowHeight(): RowHeight {
   }
 }
 
+export type TableWidth = 'content' | 'page'
+
+/** The table width on wide screens chosen on the Theme & UI page. */
+export function chosenTableWidth(): TableWidth {
+  try {
+    return localStorage.getItem('predbat-plan-table-width') === 'page' ? 'page' : 'content'
+  } catch {
+    return 'content'
+  }
+}
+
 /** How far a pinch can enlarge the plan: twice its full size. */
 const MAX_PINCH_ZOOM = 2
 

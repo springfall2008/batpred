@@ -689,9 +689,9 @@ test('very high carbon is filled more lightly, so its text stays readable', () =
   assert.match(html('#FF0000'), /style="--plan-cell-colour:#FF0000"/)
 })
 
-test('on a wide screen the plan is only as wide as its contents', () => {
+test('on a wide screen the plan is only as wide as its contents, unless Fit page was chosen', () => {
   const read = path => fs.readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8')
-  assert.match(read('../src/components/PlanTable.css'), /@media \(min-width: 1025px\) \{\s*\.plan-table-card:has\(\.plan-table\) \{\s*width: fit-content;/)
+  assert.match(read('../src/components/PlanTable.css'), /@media \(min-width: 1025px\) \{\s*\.plan-table-card:has\(\.plan-table:not\(\.is-page-width\)\) \{\s*width: fit-content;/)
   // PlanPage.css loads later, so a width there would stretch the table again
   assert.doesNotMatch(read('../src/pages/PlanPage.css'), /^\.plan-table \{[^}]*width:/m)
 })
@@ -884,13 +884,14 @@ test('phones and tablets use Fit to width unless Scroll was chosen, and rows are
   const classes = (small, stored = {}) => renderPlanTable(false, plan, {
     window: { matchMedia: query => ({ matches: small && query === '(max-width: 1024px)', addEventListener() {}, removeEventListener() {} }) },
     localStorage: { getItem: key => stored[key] ?? null, setItem() {} },
-  }).match(/class="(plan-table [^"]*)"/)[1].split(' ').filter(name => name === 'is-fit' || name === 'is-compact')
+  }).match(/class="(plan-table [^"]*)"/)[1].split(' ').filter(name => ['is-fit', 'is-compact', 'is-page-width'].includes(name))
   assert.deepEqual(classes(true), ['is-fit'])
   assert.deepEqual(classes(false), [])
   assert.deepEqual(classes(true, { 'predbat-plan-small-screen-layout': 'scroll' }), [])
   assert.deepEqual(classes(true, { 'predbat-plan-phone-layout': 'scroll' }), [], 'an old choice is kept')
   assert.deepEqual(classes(true, { 'predbat-plan-phone-layout': 'compact' }), ['is-fit'], 'the old Compact layout is gone')
   assert.deepEqual(classes(false, { 'predbat-plan-row-height': 'compact' }), ['is-compact'])
+  assert.deepEqual(classes(false, { 'predbat-plan-table-width': 'page' }), ['is-page-width'])
 })
 
 test('Fit to width zooms the table into its scroll box, correcting text that shrinks less than the zoom', () => {
