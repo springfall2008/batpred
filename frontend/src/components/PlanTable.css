@@ -257,21 +257,20 @@
   position: relative;
 }
 
-.plan-table:not(.is-cell-colours) td.has-plan-cell-colour::before,
-.plan-table:not(.is-cell-colours) td.has-plan-car-colour::after {
+.plan-table:not(.is-cell-colours) td.has-plan-cell-colour::after,
+.plan-table:not(.is-cell-colours) td.has-plan-car-colour::before {
   position: absolute;
   top: 0;
   right: 0;
   width: 0.7rem;
   height: 0.7rem;
-  /* The darker edge shows up the palest colours in light mode */
-  background: linear-gradient(to top right, color-mix(in srgb, var(--color-text) 35%, var(--plan-cell-colour)) 58%, var(--plan-cell-colour) 60%);
+  background: var(--plan-cell-colour);
   clip-path: polygon(0 0, 100% 0, 100% 100%);
   content: '';
   pointer-events: none;
 }
 
-.plan-table:not(.is-cell-colours) td.has-plan-car-colour::after {
+.plan-table:not(.is-cell-colours) td.has-plan-car-colour::before {
   --plan-cell-colour: var(--plan-car-colour);
   top: auto;
   bottom: 0;

@@ -706,7 +706,7 @@ test('plan cells are filled with colour unless Corners was chosen', () => {
   assert.match(renderPlanTable(false, plan, stored(null)), /class="plan-table is-cell-colours/)
   assert.doesNotMatch(renderPlanTable(false, plan, stored('dots')), /is-cell-colours/)
   const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
-  assert.match(css, /:not\(\.is-cell-colours\) td\.has-plan-cell-colour::before,[^}]*position: absolute;[^}]*linear-gradient\([^;]*var\(--plan-cell-colour\)/, 'a corner that takes no space beside the value')
+  assert.match(css, /:not\(\.is-cell-colours\) td\.has-plan-cell-colour::after,[^}]*position: absolute;[^}]*background: var\(--plan-cell-colour\);/, 'a corner that takes no space beside the value')
 })
 
 test('the phone layout hides the weekday on each slot, and the words after a debug rate', () => {
