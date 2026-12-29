@@ -418,7 +418,7 @@ If the zero rate also stops solar charging the battery, set [hold_blocks_solar](
 Optional, defaults to False, and only has an effect together with **hold_in_charge_window**. Set it True when the zero charge rate of a hold stops solar charging the battery as well as the grid.
 Predbat then plans for no solar to be stored during a hold or freeze charge: solar covers the house, and the rest is exported, or lost if it is above your export limit. It changes the plan only, not what Predbat writes to the inverter. With several inverters, one with this set is enough to plan that way.
 
-The built-in `SolisCloud` type sets it. If your battery does charge from solar during a hold, turn it off in the `inverter:` block in `apps.yaml`:
+The built-in `SolisCloud` type sets it, as a hold was measured to stop solar charging on a V1 Solis inverter. If your battery does charge from solar during a hold, turn it off in the `inverter:` block in `apps.yaml`:
 
 ```yaml
   inverter:

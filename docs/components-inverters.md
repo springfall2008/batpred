@@ -735,7 +735,7 @@ Integrates with Solis inverters for monitoring and controlling Solis battery sys
     - `Freeze Export`: `Feed-in priority`, so solar covers the house and then exports. If the car or iBoost needs a hold at the same time, Freeze Export still wins, and the hold's 0A charge slot is kept open as well to keep the battery out of the car
 
     Outside a slot, the `No Timed Charge/Discharge` version of the same storage mode is used
-- **Solar during a hold**: Predbat assumes solar does not charge the battery during a hold or freeze charge, as the 0A charge slot is expected to stop solar as well as the grid (this is not yet confirmed on an inverter). It plans for solar to cover the house, and the rest to be exported, or lost if it is above your export limit. If you see your battery charging from solar during a hold, turn this off with [`hold_blocks_solar`](inverter-custom.md#hold_blocks_solar) in `apps.yaml`. It changes the plan only, not how the battery is held:
+- **Solar during a hold**: solar does not charge the battery during a hold or freeze charge, as the 0A charge slot stops solar as well as the grid. This was measured on a V1 inverter on 29 December 2026: the battery charged from solar before and after a hold, and read 0W during it. Predbat plans for solar to cover the house, and the rest to be exported, or lost if it is above your export limit. If you see your battery charging from solar during a hold, turn [`hold_blocks_solar`](inverter-custom.md#hold_blocks_solar) off in `apps.yaml` so the plan expects it. It changes the plan only, not how the battery is held:
 
     ```yaml
       inverter:

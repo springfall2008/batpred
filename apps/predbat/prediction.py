@@ -831,7 +831,7 @@ class Prediction(PredictionBatch):
         set_export_freeze_only = self.set_export_freeze_only
         set_charge_window = self.set_charge_window
         set_export_window = self.set_export_window
-        # SolisCloud holds the battery in a charge slot at 0A, taken to stop solar charging it as well as the grid (#6333).
+        # SolisCloud holds the battery in a charge slot at 0A, which was measured to stop solar charging it as well as the grid (#6333).
         # Only when Predbat controls the charge window, as it opens no such slot otherwise
         hold_blocks_solar = self.inverter_hold_blocks_solar and set_charge_window
         battery_rate_max_charge = self.battery_rate_max_charge

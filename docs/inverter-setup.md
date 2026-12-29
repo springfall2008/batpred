@@ -916,9 +916,9 @@ These sections have moved to their own page, [SolaX](inverter-solax.md):
 
 See the components documentation for details [Components - Solis cloud](components-inverters.md#solis-cloud-api-solis)
 
-**Solar during a hold:** Predbat assumes that solar does not charge the battery during a hold or freeze charge, so it plans for the spare solar to be exported.
-This is because it holds a Solis Cloud battery with a charge slot at 0A, which is expected to stop solar charging as well as grid charging. That has not yet been confirmed on an inverter.
-If you see your battery charging from solar during a hold, turn the assumption off by adding this to `apps.yaml`:
+**Solar during a hold:** Solar does not charge the battery during a hold or freeze charge, so Predbat plans for the spare solar to be exported.
+This is because Predbat holds a Solis Cloud battery with a charge slot at 0A, which stops solar charging as well as grid charging. This was measured on a V1 inverter ([#6333](https://github.com/springfall2008/batpred/issues/6333)).
+If you see your battery charging from solar during a hold, tell Predbat to plan for that by adding this to `apps.yaml`:
 
 ```yaml
   inverter:

@@ -10,8 +10,8 @@
 """The plan stores no solar during a hold or freeze charge on an inverter that holds in a 0A charge slot (#6333).
 
 SolisCloud holds the battery (at a charge target, for a freeze charge, or for a car or iBoost) in a charge slot at 0A, as
-any other current imports from the grid. The 0A is taken to stop solar charging as well (hold_blocks_solar in the inverter
-definition), so with inverter_hold_blocks_solar set the prediction exports the solar left after the house instead of putting
+any other current imports from the grid. The 0A was measured to stop solar charging as well (hold_blocks_solar in the
+inverter definition), so with inverter_hold_blocks_solar set the prediction exports the solar left after the house instead of putting
 it in the battery. Every other type, and every step that is not a hold, is predicted as before.
 """
 
