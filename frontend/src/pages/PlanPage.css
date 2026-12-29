@@ -487,14 +487,7 @@
 
   /* The icon or mark of an estimated rate goes under it: beside it, a few of them widen the whole column */
   .plan-table .plan-rate-values .plan-value-with-indicator:has(> .plan-tooltip-trigger) {
-    display: inline-grid;
-    grid-template-columns: auto auto;
-    justify-content: center;
-    justify-items: center;
-  }
-
-  .plan-table .plan-rate-values .plan-value-with-indicator > .plan-tooltip-trigger {
-    grid-column: 1 / -1;
+    flex-direction: column;
   }
 
   .plan-table .plan-column-heading {
