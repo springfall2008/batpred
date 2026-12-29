@@ -252,38 +252,18 @@
   gap: 0.38rem;
 }
 
-/* The Corners choice: the colour as a triangle in the cell's top corner, and a separate car rate's below it */
-.plan-table:not(.is-cell-colours) td:is(.has-plan-cell-colour, .has-plan-car-colour) {
+/* The Borders choice: the colour down the cell's left side, the lower half for a car rate that differs */
+.plan-table:not(.is-cell-colours) td.has-plan-cell-colour {
   position: relative;
 }
 
-.plan-table:not(.is-cell-colours) td.has-plan-cell-colour::after,
-.plan-table:not(.is-cell-colours) td.has-plan-car-colour::before {
+.plan-table:not(.is-cell-colours) td.has-plan-cell-colour::after {
   position: absolute;
-  top: 0;
-  left: 0;
-  width: 1.05rem;
-  height: 1.05rem;
-  background: var(--plan-cell-colour);
-  clip-path: polygon(0 0, 100% 0, 0 100%);
+  inset: 0 auto 0 0;
+  width: 4px;
+  background: linear-gradient(var(--plan-cell-colour) 50%, var(--plan-car-colour, var(--plan-cell-colour)) 50%);
   content: '';
   pointer-events: none;
-}
-
-.plan-table:not(.is-cell-colours) td.has-plan-car-colour::before {
-  --plan-cell-colour: var(--plan-car-colour);
-  top: auto;
-  bottom: 0;
-  transform: scaleY(-1);
-}
-
-/* Any bigger and it runs into the first digit in a phone's narrow cells */
-@media (max-width: 700px) {
-  .plan-table:not(.is-cell-colours) td.has-plan-cell-colour::after,
-  .plan-table:not(.is-cell-colours) td.has-plan-car-colour::before {
-    width: 0.7rem;
-    height: 0.7rem;
-  }
 }
 
 /* Near the classic plan's solid blocks, as far as the text stays readable */

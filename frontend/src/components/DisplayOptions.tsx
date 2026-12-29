@@ -94,7 +94,7 @@ export function PlanOptions({ offerDebug = true }: { offerDebug?: boolean }) {
     <div className="plan-options">
       <p>Options for the Detailed Plan. They apply straight away and are saved on this device only.</p>
       {offerDebug && <Choice label="Show debug" help={<>Adds the figures behind Predbat's decisions to the live plan: import and export rates after losses, the 10% PV and load forecasts, and, except on phones using Fit to width, the Clip and XLoad columns. They always show while the <strong>HTML Plan Debug</strong> setting is on.</>} {...debug} options={[['off', 'Off'], ['on', 'On']]} />}
-      <Choice label="Plan colours" help="Show each slot's colours in the Detailed Plan by filling the whole cell, or as a small triangle in its corner." {...colours} options={[['cells', 'Cells'], ['dots', 'Corners']]} />
+      <Choice label="Plan colours" help="Show each slot's colours in the Detailed Plan by filling the whole cell, or as a border down its left side." {...colours} options={[['cells', 'Cells'], ['dots', 'Borders']]} />
       <VisibleColumns />
       <Choice label="Row height" help="Compact makes the Detailed Plan's rows shorter, so more of the day fits on the screen." {...rowHeight} options={[['comfortable', 'Comfortable'], ['compact', 'Compact']]} />
       <Choice label="Table width on desktop" help={<>For screens wider than 1024 px. <strong>Fit content</strong> makes the Detailed Plan only as wide as its columns need, and <strong>Fit page</strong> stretches it across the page.</>} {...tableWidth} options={[['content', 'Fit content'], ['page', 'Fit page']]} />

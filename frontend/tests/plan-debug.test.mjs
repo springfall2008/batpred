@@ -252,7 +252,7 @@ test('debug mode exposes the diagnostic plan values supplied by Predbat', () => 
   const html = renderPlanTable(true)
 
   assert.match(html, /Debug details are enabled/)
-  // The Cells / Corners choice lives on the Theme & UI page
+  // The Cells / Borders choice lives on the Theme & UI page
   assert.doesNotMatch(html, /Plan colour display/)
   assert.match(html, /PV \(10%\)/)
   assert.match(html, /Clip/)
@@ -397,7 +397,7 @@ test('normal mode keeps diagnostic plan values hidden', () => {
   const html = renderPlanTable(false)
 
   assert.doesNotMatch(html, /Debug details are enabled/)
-  // The Cells / Corners choice lives on the Theme & UI page
+  // The Cells / Borders choice lives on the Theme & UI page
   assert.doesNotMatch(html, /Plan colour display/)
   assert.doesNotMatch(html, /PV \(10%\)/)
   assert.doesNotMatch(html, /12\.34c with loss/)
@@ -655,8 +655,8 @@ test('history shows the car rate beside the house rate where they differ', () =>
 
   const [importCell, exportCell] = cells(render([split], true))
   assert.match(importCell, /aria-label="import rate 10\.00c, car rate 28\.00c per kWh"/)
-  assert.match(importCell, /has-plan-car-colour" style="[^"]*--plan-car-colour:#F18261".*data-icon="car".*28\.00c/)
-  assert.doesNotMatch(exportCell, /plan-car-colour/)
+  assert.match(importCell, /has-plan-cell-colour" style="[^"]*--plan-car-colour:#F18261".*data-icon="car".*28\.00c/)
+  assert.doesNotMatch(exportCell, /--plan-car-colour/)
   assert.doesNotMatch(exportCell, /plan-rate-car|car rate/)
 
   // The same rate for both, or the live plan, where the cell is an editor for the house rate
@@ -701,12 +701,12 @@ test('phone layout hides action labels by class, so layered icons and split badg
   assert.doesNotMatch(css, /\.plan-action > span:first-of-type/)
 })
 
-test('plan cells are filled with colour unless Corners was chosen', () => {
+test('plan cells are filled with colour unless Borders was chosen', () => {
   const stored = value => ({ localStorage: { getItem: key => key === 'predbat-plan-colours' ? value : null } })
   assert.match(renderPlanTable(false, plan, stored(null)), /class="plan-table is-cell-colours/)
   assert.doesNotMatch(renderPlanTable(false, plan, stored('dots')), /is-cell-colours/)
   const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
-  assert.match(css, /:not\(\.is-cell-colours\) td\.has-plan-cell-colour::after,[^}]*position: absolute;[^}]*background: var\(--plan-cell-colour\);/, 'a corner that takes no space beside the value')
+  assert.match(css, /:not\(\.is-cell-colours\) td\.has-plan-cell-colour::after \{[^}]*position: absolute;[^}]*background: linear-gradient\(var\(--plan-cell-colour\)/, 'a border that takes no space beside the value')
 })
 
 test('the phone layout hides the weekday on each slot, and the words after a debug rate', () => {
