@@ -10,6 +10,13 @@
   margin: 0 auto;
 }
 
+/* Beside the buttons, as the image can be scrolled */
+.plan-image-error {
+  flex: 1;
+  color: var(--color-danger-text);
+  font-size: 0.85rem;
+}
+
 @media not (pointer: coarse) {
   .plan-image .plan-image-touch {
     display: none;

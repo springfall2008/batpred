@@ -595,13 +595,14 @@ test('the camera opens the plan image, named after the first day of the plan', (
   const { default: PlanTable } = loadTs(new URL('../src/components/PlanTable.tsx', import.meta.url), {
     mocks: { react: { ...React, ...hooks.react, useLayoutEffect() {} }, 'react-dom': { flushSync: run => run() } }
   })
-  const render = () => { hooks.begin(); return nodes(PlanTable({ plan, overrides, debugEnabled: false, onOverrideSubmitted() {} })) }
+  const render = props => { hooks.begin(); return nodes(PlanTable({ plan, overrides, debugEnabled: false, onOverrideSubmitted() {}, ...props })) }
   const dialog = tree => tree.find(node => node.type?.name === 'PlanImageDialog')
   let tree = render()
   assert.equal(dialog(tree), undefined)
   tree.find(node => node.props?.['aria-label'] === 'Save plan as an image').props.onClick()
   tree = render()
   assert.match(dialog(tree).props.fileName, /^predbat-plan-\d{4}-\d\d-\d\d\.png$/)
+  assert.match(dialog(render({ tariff: 'Agile' })).props.fileName, /\d-Agile\.png$/)
   dialog(tree).props.onClose()
   assert.equal(dialog(render()), undefined)
 })

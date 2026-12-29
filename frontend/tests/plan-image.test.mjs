@@ -50,11 +50,12 @@ test('copying is offered only where the browser has it, as plain http does not',
 })
 
 test('a refused copy and a failed picture each say so', async () => {
-  const alert = dialog => text(nodes(dialog.render()).find(node => node.props?.role === 'alert'))
+  const alert = dialog => { const tree = dialog.render(); return text([...nodes(tree), ...nodes(tree.props.footer)].find(node => node.props?.role === 'alert')) }
   const refused = await open({ clipboard: { write: async () => { throw new Error('denied') } } })
   refused.button('Copy image').props.onClick()
   await settle()
   assert.match(alert(refused), /did not allow copying/)
+  assert.match(text(refused.render().props.footer), /did not allow copying/, 'the image may be scrolled, the buttons are always in view')
   assert.ok(refused.button('Save image'))
   const failed = await open({ planImage: async () => { throw new Error('too big') } })
   assert.match(alert(failed), /Unable to create the image: too big/)

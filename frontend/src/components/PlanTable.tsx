@@ -81,6 +81,8 @@ type PlanTableProps = {
   socBoundaries?: SocBoundaries
   /** Whether the settings dialog offers Show debug: only for a plan whose debugEnabled follows it. */
   offerDebug?: boolean
+  /** The tariff this plan is for, to tell saved images apart where a page shows several. */
+  tariff?: string
   /** Retained debug history, linked from the slots it was taken in (the History view) */
   debugSnapshots?: DebugSnapshot[]
 }
@@ -1293,7 +1295,8 @@ export default function PlanTable({
   onOverrideSubmitted,
   socBoundaries = DEFAULT_SOC_BOUNDARIES,
   debugSnapshots = [],
-  offerDebug = false
+  offerDebug = false,
+  tariff
 }: PlanTableProps) {
   const rows = plan.rows ?? []
   // The row each day's cost counts from: its midnight, or none on the first day
@@ -1636,7 +1639,7 @@ export default function PlanTable({
       {imageOpen && (
         <PlanImageDialog
           getCard={() => tableRef.current?.closest<HTMLElement>('.plan-table-card')}
-          fileName={`predbat-plan-${planDateKey(rows[0].time, plan.timezone)}.png`}
+          fileName={`predbat-plan-${planDateKey(rows[0].time, plan.timezone)}${tariff ? `-${tariff}` : ''}.png`}
           onClose={() => setImageOpen(false)}
         />
       )}

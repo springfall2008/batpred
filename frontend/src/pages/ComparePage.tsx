@@ -261,7 +261,7 @@ export default function ComparePage({ socBoundaries }: { socBoundaries?: SocBoun
           <div className="compare-plans">{data.tariffs.map((tariff) => (
             <details id={`compare-${tariff.id}`} key={tariff.id} open={tariff.best}>
               <summary>{tariff.name}{tariff.best && <span>Best result</span>}</summary>
-              {tariff.plan ? <PlanTable plan={tariff.plan} overrides={EMPTY_OVERRIDES} debugEnabled={false} readOnly onOverrideSubmitted={() => {}} socBoundaries={socBoundaries} /> : <p>No detailed plan is available yet.</p>}
+              {tariff.plan ? <PlanTable plan={tariff.plan} tariff={tariff.name} overrides={EMPTY_OVERRIDES} debugEnabled={false} readOnly onOverrideSubmitted={() => {}} socBoundaries={socBoundaries} /> : <p>No detailed plan is available yet.</p>}
             </details>
           ))}</div>
         </>

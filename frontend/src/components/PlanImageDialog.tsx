@@ -63,6 +63,7 @@ export default function PlanImageDialog({ getCard, fileName, onClose }: PlanImag
       onClose={onClose}
       footer={image && (
         <>
+          {error && <span className="plan-image-error" role="alert">{error}</span>}
           {canCopy && <button type="button" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy image'}</button>}
           <button type="button" className="is-primary" onClick={() => {
             const link = document.createElement('a')
@@ -78,7 +79,7 @@ export default function PlanImageDialog({ getCard, fileName, onClose }: PlanImag
         {image && <span className="visually-hidden">{copied ? 'Image copied' : 'Image ready'}</span>}
         {image && <p className="plan-image-touch">You can also press and hold the image to save or share it.</p>}
       </div>
-      {error && <div className="config-message is-error" role="alert">{error}</div>}
+      {error && !image && <div className="config-message is-error" role="alert">{error}</div>}
       {image && <img className="plan-image-preview" src={image.url} alt="The whole Detailed Plan table" />}
     </Modal>
   )
