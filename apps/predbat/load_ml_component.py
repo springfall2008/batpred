@@ -502,21 +502,25 @@ class LoadMLComponent(ComponentBase):
                 # Ask for the same days as the load. A history age is in whole days and can read a day short, so asking for
                 # the load's age here would lose a second day, leaving none of the two fetched after a restart
                 pv_data_hist, pv_minutes_age = self.base.minute_data_load(self.now_utc, "pv_today", history_days_wanted, required_unit="kWh", load_scaling=1.0, interpolate=True, pad=False)
-                days_to_fetch = min(days_to_fetch, pv_minutes_age)
+                # A history under a whole day old reads back empty, so none of the saved series is replaced
+                pv_max_minute = min(max_minute, (max(pv_data_hist.keys()) // PREDICT_STEP) * PREDICT_STEP) if pv_data_hist and pv_minutes_age else 0
             else:
                 pv_data_hist = {}
+                pv_max_minute = 0
 
             # Build per-minute cumulative PV history resampled to 30-min aligned boundaries.
             # This normalises the data regardless of how frequently the sensor is sampled.
+            # Only the minutes the PV history covers are built: it can be shorter than the load's, and zeros for the rest
+            # would replace the saved PV history when the two are merged.
             pv_data_cumulative = {}
             alignment = self.minutes_now % 30  # e.g. we are 17 minutes past a 30 minute boundary
             current_value = 0
-            for minute_align in range(max_minute - alignment, -30, -30):
+            for minute_align in range(pv_max_minute - alignment, -30, -30) if pv_max_minute else []:
                 new_value = pv_data_hist.get(minute_align, current_value)
                 delta_per_minute = max(new_value - current_value, 0) / 30.0
                 for m in range(29, -1, -1):
                     minute = minute_align + m
-                    if minute >= 0:
+                    if 0 <= minute <= pv_max_minute:
                         pv_data_cumulative[minute] = dp4(new_value - (delta_per_minute * m))
                 current_value = new_value
 
