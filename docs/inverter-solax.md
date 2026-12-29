@@ -385,7 +385,7 @@ In this example inverter 0 is the Gen4+ and inverter 1 is the Gen2:
 ```
 
   This needs Predbat v10.1.0 or later. Earlier releases keep one record of the last service call, shared by all the inverters ([issue 5627](https://github.com/springfall2008/batpred/issues/5627), fixed by [PR 6835](https://github.com/springfall2008/batpred/pull/6835)), so if the Gen2 inverter stops charging first, the stop for the Gen4+ inverter is skipped and it carries on charging.
-  Don't add **repeat** to these services, and remove it if you have it. In a charging cycle Predbat sends the stop service twice, before and after the charge start. The second one is normally skipped as a repeat, but with **repeat** it is sent too, and stops the charge straight after it starts. Thanks @C-G-White for finding this
+  Don't add **repeat** to these services, and remove it if you have it: it can stop a charge straight after it starts. Thanks @C-G-White for finding this
 
 - Leave inverter balancing off: **switch.predbat_balance_inverters_enable** is off by default, and if you have turned it on, turn it off again. Predbat can only send the Gen4+ inverter a rate when it starts a charge or export, so in Demand mode it can't hold that inverter's battery to balance the two
 - Predbat may log a warning that **charge_rate** and **discharge_rate** element None is not a valid entity_id. Only the Gen2 inverter needs these, so you can ignore it
