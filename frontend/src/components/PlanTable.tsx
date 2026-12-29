@@ -47,9 +47,7 @@ import {
   getSocColour,
   pastSlotClickOpensExplanation,
   debugSnapshotAt,
-  chosenPhoneLayout,
-  chosenRowHeight,
-  chosenTableWidth,
+  storedPlanOption,
   PHONE_QUERY,
   pinchToZoom,
   pickBatchSlot,
@@ -1426,20 +1424,10 @@ export default function PlanTable({
   }
 
   // Set on the Theme & UI page (Plan section)
-  const [colourStyle] = useState<'cells' | 'dots'>(() => {
-    try {
-      return localStorage.getItem('predbat-plan-colours') === 'dots' ? 'dots' : 'cells'
-    } catch {
-      return 'cells'
-    }
-  })
-
-  const colourCells = colourStyle === 'cells'
-
-  // Also set on the Theme & UI page
-  const [phoneLayout] = useState(chosenPhoneLayout)
-  const [rowHeight] = useState(chosenRowHeight)
-  const [tableWidth] = useState(chosenTableWidth)
+  const [colourCells] = useState(() => storedPlanOption('predbat-plan-colours') === 'cells')
+  const [phoneLayout] = useState(() => storedPlanOption('predbat-plan-phone-layout'))
+  const [rowHeight] = useState(() => storedPlanOption('predbat-plan-row-height'))
+  const [tableWidth] = useState(() => storedPlanOption('predbat-plan-table-width'))
   const smallScreen = useMediaQuery(SMALL_SCREEN_QUERY)
   const fitToWidth = smallScreen && phoneLayout === 'fit'
   const touchScreen = useMediaQuery('(pointer: coarse)')
@@ -1464,7 +1452,8 @@ export default function PlanTable({
   const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), ...(showPower ? ['battery-power', 'grid-power'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : []), ...(showSnapshots ? ['snapshot'] : [])]
   // Visible columns, also set on the Theme & UI page
   const columnChoices = planColumnChoices(actionSheetLayout)
-  const isHidden = (key: string) => columnChoices[key] === false
+  // These have no tick, and on a phone they would shrink the text of all the others (#7044)
+  const isHidden = (key: string) => columnChoices[key] === false || (actionSheetLayout && ['clip', 'xload', 'billing-diff', 'snapshot'].includes(key))
   const visibleCount = columnKeys.filter((key) => !isHidden(key)).length
   // The unit of each column shown, for the line under the table on phones
   const units = ([

@@ -173,36 +173,26 @@ function setTableZoom(table: Pick<HTMLElement, 'style'>, zoom: number) {
 /** Phones: PlanTable.css hides the action tooltip and shows the action menu as a bottom sheet. Keep the two in step. */
 export const PHONE_QUERY = '(max-width: 700px)'
 
-export type PhoneLayout = 'fit' | 'scroll'
+/** The choices on the Theme & UI page's Plan section by storage key, with the default first. */
+const PLAN_OPTIONS = {
+  // Not the old 'predbat-plan-colour-style' key: opening that page saved its default, dots, there even when nobody chose it
+  'predbat-plan-colours': ['cells', 'dots'],
+  'predbat-plan-row-height': ['comfortable', 'compact'],
+  'predbat-plan-table-width': ['content', 'page'],
+  'predbat-plan-phone-layout': ['fit', 'scroll'],
+} as const
 
-/** The phone and tablet layout chosen on the Theme & UI page. Fit to width unless Scroll was chosen, also for those who had the old Compact layout. */
-export function chosenPhoneLayout(): PhoneLayout {
+export type PlanOptionKey = keyof typeof PLAN_OPTIONS
+export type PlanOption<K extends PlanOptionKey> = (typeof PLAN_OPTIONS)[K][number]
+
+/** What was chosen for a plan option in this browser, or its default. */
+export function storedPlanOption<K extends PlanOptionKey>(key: K): PlanOption<K> {
+  const options: readonly PlanOption<K>[] = PLAN_OPTIONS[key]
   try {
-    return (localStorage.getItem('predbat-plan-small-screen-layout') ?? localStorage.getItem('predbat-plan-phone-layout')) === 'scroll' ? 'scroll' : 'fit'
+    const stored = localStorage.getItem(key)
+    return options.find((option) => option === stored) ?? options[0]
   } catch {
-    return 'fit'
-  }
-}
-
-export type RowHeight = 'comfortable' | 'compact'
-
-/** The row height chosen on the Theme & UI page. */
-export function chosenRowHeight(): RowHeight {
-  try {
-    return localStorage.getItem('predbat-plan-row-height') === 'compact' ? 'compact' : 'comfortable'
-  } catch {
-    return 'comfortable'
-  }
-}
-
-export type TableWidth = 'content' | 'page'
-
-/** The table width on wide screens chosen on the Theme & UI page. */
-export function chosenTableWidth(): TableWidth {
-  try {
-    return localStorage.getItem('predbat-plan-table-width') === 'page' ? 'page' : 'content'
-  } catch {
-    return 'content'
+    return options[0]
   }
 }
 
@@ -319,16 +309,20 @@ export const PLAN_COLUMNS = [
 /** Local storage key for the choices, as JSON: { column key: shown }. */
 export const PLAN_COLUMNS_KEY = 'predbat-plan-columns'
 
-/** Whether each optional column shows: the stored choice, or its default, which is fewer columns on a phone to keep the text large. */
-export function planColumnChoices(onPhone: boolean): Record<string, boolean> {
-  let saved: Record<string, unknown> | null = null
+/** The columns ticked or unticked on the Theme & UI page. Only those that were changed. */
+export function savedPlanColumns(): Record<string, unknown> {
   try {
-    saved = JSON.parse(localStorage.getItem(PLAN_COLUMNS_KEY) ?? 'null')
+    return { ...JSON.parse(localStorage.getItem(PLAN_COLUMNS_KEY) ?? 'null') }
   } catch {
     // Storage is disabled, or the choices are damaged: use the defaults
+    return {}
   }
+}
+
+/** Whether each optional column shows: the saved choice, or its default, which is fewer columns on a phone to keep the text large. */
+export function planColumnChoices(onPhone: boolean, saved = savedPlanColumns()): Record<string, boolean> {
   return Object.fromEntries(PLAN_COLUMNS.map(({ key, shown, phone }) => {
-    const choice = saved?.[key]
+    const choice = saved[key]
     return [key, typeof choice === 'boolean' ? choice : onPhone ? phone : shown]
   }))
 }

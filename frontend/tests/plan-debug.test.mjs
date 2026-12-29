@@ -893,8 +893,7 @@ test('phones and tablets use Fit to width unless Scroll was chosen, and rows are
   }).match(/class="(plan-table [^"]*)"/)[1].split(' ').filter(name => ['is-fit', 'is-compact', 'is-page-width'].includes(name))
   assert.deepEqual(classes(true), ['is-fit'])
   assert.deepEqual(classes(false), [])
-  assert.deepEqual(classes(true, { 'predbat-plan-small-screen-layout': 'scroll' }), [])
-  assert.deepEqual(classes(true, { 'predbat-plan-phone-layout': 'scroll' }), [], 'an old choice is kept')
+  assert.deepEqual(classes(true, { 'predbat-plan-phone-layout': 'scroll' }), [])
   assert.deepEqual(classes(true, { 'predbat-plan-phone-layout': 'compact' }), ['is-fit'], 'the old Compact layout is gone')
   assert.deepEqual(classes(false, { 'predbat-plan-row-height': 'compact' }), ['is-compact'])
   assert.deepEqual(classes(false, { 'predbat-plan-table-width': 'page' }), ['is-page-width'])
@@ -1154,4 +1153,8 @@ test('the Detailed Plan hides the columns unticked on the Theme & UI page (#6715
   const phone = { matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }) }
   assert.deepEqual(render(null, { window: phone }).hidden, [5, 7, 8])
   assert.deepEqual(render('{"pv":true}', { window: phone }).hidden, [7, 8])
+  // Billed stays, but the debug columns and Diff would only shrink the text
+  const billed = renderPlanTable(true, { ...plan, rows: [{ ...row, billed: 0.1, billing_diff: 0 }] }, { window: phone, localStorage: stored(null) })
+  assert.match(billed, /<p class="plan-units">[^]*Cost, Billed: /)
+  assert.doesNotMatch(billed.match(/<p class="plan-units">[^]*?<\/p>/)[0], /Clip|XLoad|Diff/)
 })

@@ -17,8 +17,17 @@ function mount(phone, stored = {}) {
     hooks.flush()
     return nodes(choice.type(choice.props)).filter(node => node.type === 'button')
   }
+  const columns = () => {
+    hooks.begin()
+    const picker = nodes(PlanOptions()).find(node => node.type?.name === 'VisibleColumns')
+    const labels = nodes(picker.type(picker.props)).filter(node => node.type === 'label')
+    hooks.flush()
+    return Object.fromEntries(labels.map(label => [text(label), nodes(label).find(node => node.type === 'input').props]))
+  }
   return {
     stored,
+    ticked: () => Object.entries(columns()).filter(([, input]) => input.checked).map(([name]) => name),
+    tick: (name, checked) => columns()[name].onChange({ target: { checked } }),
     selected: (label = 'Layout on phones and tablets') => buttons(label).filter(button => button.props['aria-pressed']).map(text),
     choose: (name, label = 'Layout on phones and tablets') => buttons(label).find(button => text(button) === name).props.onClick(),
   }
@@ -36,7 +45,17 @@ test('the plan layout, row height and table width are saved only when chosen (#7
   assert.deepEqual(phone.selected('Table width on desktop'), ['Fit page'])
   assert.deepEqual(phone.selected(), ['Scroll'])
   assert.deepEqual(phone.selected('Row height'), ['Compact'])
-  assert.deepEqual(phone.stored, { 'predbat-plan-small-screen-layout': 'scroll', 'predbat-plan-row-height': 'compact', 'predbat-plan-table-width': 'page' })
+  assert.deepEqual(phone.stored, { 'predbat-plan-phone-layout': 'scroll', 'predbat-plan-row-height': 'compact', 'predbat-plan-table-width': 'page' })
+})
+
+test('only the column ticks that were changed are saved, so a wider screen keeps its own defaults', () => {
+  const phone = mount(true)
+  assert.deepEqual(phone.ticked(), ['Export', 'Cost'])
+  phone.tick('Battery kW', true)
+  phone.tick('Export', false)
+  assert.deepEqual(phone.ticked(), ['Battery kW', 'Cost'])
+  assert.deepEqual(JSON.parse(phone.stored['predbat-plan-columns']), { 'battery-power': true, export: false })
+  assert.deepEqual(mount(false, phone.stored).ticked(), ['PV', 'Car', 'iBoost', 'Battery kW', 'Cost', 'CO₂ intensity', 'CO₂ total'])
 })
 
 test('the plan colours show Cells until Dots is chosen, and are saved only when chosen (#7047)', () => {

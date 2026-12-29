@@ -1,7 +1,6 @@
 import { useId, useState, type ReactNode } from 'react'
 import type { ThemePreference } from './theme'
-import { resolveStoredValue } from '../hooks/useStoredState'
-import { chosenPhoneLayout, chosenRowHeight, chosenTableWidth, PHONE_QUERY, type PhoneLayout, type RowHeight, type TableWidth, PLAN_COLUMNS, PLAN_COLUMNS_KEY, planColumnChoices } from '../utils/plan'
+import { PHONE_QUERY, PLAN_COLUMNS, PLAN_COLUMNS_KEY, planColumnChoices, savedPlanColumns, storedPlanOption, type PlanOption, type PlanOptionKey } from '../utils/plan'
 
 export type Appearance = {
   theme: ThemePreference
@@ -11,8 +10,6 @@ export type Appearance = {
   textSize: 'standard' | 'large'
   setTextSize: (size: 'standard' | 'large') => void
 }
-
-const PLAN_COLOUR_STYLES = ['cells', 'dots'] as const
 
 function Choice<T extends string>({ label, help, value, options, onChange }: { label: string; help?: ReactNode; value: T; options: readonly (readonly [T, string])[]; onChange: (value: T) => void }) {
   const helpId = useId()
@@ -52,11 +49,12 @@ function saveChoice(key: string, value: string) {
 /** Tick the Detailed Plan columns to show. */
 function VisibleColumns() {
   const helpId = useId()
-  const [choices, setChoices] = useState(() => planColumnChoices(window.matchMedia(PHONE_QUERY).matches))
+  const [saved, setSaved] = useState(savedPlanColumns)
+  const choices = planColumnChoices(window.matchMedia(PHONE_QUERY).matches, saved)
 
   function show(key: string, shown: boolean) {
-    const next = { ...choices, [key]: shown }
-    setChoices(next)
+    const next = { ...saved, [key]: shown }
+    setSaved(next)
     saveChoice(PLAN_COLUMNS_KEY, JSON.stringify(next))
   }
 
@@ -66,50 +64,36 @@ function VisibleColumns() {
       <div>
         {PLAN_COLUMNS.map(({ key, label }) => <label key={key}><input type="checkbox" checked={choices[key]} onChange={(event) => show(key, event.target.checked)} />{label}</label>)}
       </div>
-      <small id={helpId}>Time, Action, Import, Load, Target, SOC and Total always show. Until you change a tick, phones leave out PV, Car, iBoost and CO₂ to keep the text large. Car, iBoost and CO₂ only appear when Predbat is set up for them. Battery kW and Grid kW are the average power in each slot, and only show for planned or simulated slots, not recorded ones.</small>
+      <small id={helpId}>Time, Action, Import, Load, Target, SOC and Total always show. Phones leave out PV, Car, iBoost and CO₂ until you tick them, to keep the text large. Car, iBoost and CO₂ only appear when Predbat is set up for them. Battery kW and Grid kW are the average power in each slot, and only show for planned or simulated slots, not recorded ones.</small>
     </fieldset>
   )
 }
 
-/** Plan page display options. */
+/** The value and change handler of a plan option, for its Choice. */
+function usePlanOption<K extends PlanOptionKey>(key: K) {
+  const [value, setValue] = useState(() => storedPlanOption(key))
+  const onChange = (next: PlanOption<K>) => {
+    setValue(next)
+    saveChoice(key, next)
+  }
+  return { value, onChange }
+}
+
+/** Plan page display options. The plan tables read them when they mount. */
 export function PlanOptions() {
-  // The plan tables read the same key when they mount
-  // Not the old 'predbat-plan-colour-style' key: opening this page saved its default, dots, there even when nobody chose it
-  const [colourStyle, setColourStyle] = useState(() => {
-    try {
-      return resolveStoredValue(localStorage.getItem('predbat-plan-colours'), 'cells', PLAN_COLOUR_STYLES)
-    } catch {
-      return 'cells'
-    }
-  })
-  const [phoneLayout, setPhoneLayout] = useState(chosenPhoneLayout)
-  const [rowHeight, setRowHeight] = useState(chosenRowHeight)
-  const [tableWidth, setTableWidth] = useState(chosenTableWidth)
-  const chooseColours = (style: typeof colourStyle) => {
-    setColourStyle(style)
-    saveChoice('predbat-plan-colours', style)
-  }
-  const chooseLayout = (layout: PhoneLayout) => {
-    setPhoneLayout(layout)
-    saveChoice('predbat-plan-small-screen-layout', layout)
-  }
-  const chooseRowHeight = (height: RowHeight) => {
-    setRowHeight(height)
-    saveChoice('predbat-plan-row-height', height)
-  }
-  const chooseTableWidth = (width: TableWidth) => {
-    setTableWidth(width)
-    saveChoice('predbat-plan-table-width', width)
-  }
+  const colours = usePlanOption('predbat-plan-colours')
+  const rowHeight = usePlanOption('predbat-plan-row-height')
+  const tableWidth = usePlanOption('predbat-plan-table-width')
+  const phoneLayout = usePlanOption('predbat-plan-phone-layout')
   return (
     <section id="plan-options" className="theme-section">
       <h2>Plan</h2>
       <p>Options for the Plan page. They apply straight away and are saved on this device only.</p>
-      <Choice label="Plan colours" help="Show each slot's colours in the Detailed Plan by filling the whole cell, or as dots beside the values." value={colourStyle} options={[['cells', 'Cells'], ['dots', 'Dots']]} onChange={chooseColours} />
+      <Choice label="Plan colours" help="Show each slot's colours in the Detailed Plan by filling the whole cell, or as dots beside the values." {...colours} options={[['cells', 'Cells'], ['dots', 'Dots']]} />
       <VisibleColumns />
-      <Choice label="Row height" help="Compact makes the Detailed Plan's rows shorter, so more of the day fits on the screen." value={rowHeight} options={[['comfortable', 'Comfortable'], ['compact', 'Compact']]} onChange={chooseRowHeight} />
-      <Choice label="Table width on desktop" help={<>For screens wider than 1024 px. <strong>Fit content</strong> makes the Detailed Plan only as wide as its columns need, and <strong>Fit page</strong> stretches it across the page.</>} value={tableWidth} options={[['content', 'Fit content'], ['page', 'Fit page']]} onChange={chooseTableWidth} />
-      <Choice label="Layout on phones and tablets" help={<>How the Detailed Plan fits screens up to 1024 px wide. <strong>Fit to width</strong> shrinks the whole table to fit, and you can pinch to enlarge it. <strong>Scroll</strong> keeps full size and scrolls sideways.</>} value={phoneLayout} options={[['fit', 'Fit to width'], ['scroll', 'Scroll']]} onChange={chooseLayout} />
+      <Choice label="Row height" help="Compact makes the Detailed Plan's rows shorter, so more of the day fits on the screen." {...rowHeight} options={[['comfortable', 'Comfortable'], ['compact', 'Compact']]} />
+      <Choice label="Table width on desktop" help={<>For screens wider than 1024 px. <strong>Fit content</strong> makes the Detailed Plan only as wide as its columns need, and <strong>Fit page</strong> stretches it across the page.</>} {...tableWidth} options={[['content', 'Fit content'], ['page', 'Fit page']]} />
+      <Choice label="Layout on phones and tablets" help={<>How the Detailed Plan fits screens up to 1024 px wide. <strong>Fit to width</strong> shrinks the whole table to fit, and you can pinch to enlarge it. <strong>Scroll</strong> keeps full size and scrolls sideways.</>} {...phoneLayout} options={[['fit', 'Fit to width'], ['scroll', 'Scroll']]} />
     </section>
   )
 }
