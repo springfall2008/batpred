@@ -3,11 +3,15 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faArrowTrendUp, faBatteryQuarter, faBatteryHalf, faBatteryThreeQuarters, faBolt, faHouse, faMoon, faSolarPanel, faSun } from '@fortawesome/free-solid-svg-icons'
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 import GridIcon from '../components/GridIcon'
-import HouseEditor from '../components/HouseEditor'
+import OverviewOptions from '../components/OverviewOptions'
+import { AppearanceOptions, PlanOptions, type Appearance } from '../components/DisplayOptions'
 import { COLOURS, DEFAULT_THEME, type ColourKey, type ThemeSettings } from '../hooks/useThemeSettings'
 import './ThemePage.css'
 
 type Props = {
+  defaultPage: string
+  onDefaultPageChange: (value: string) => void
+  defaultPageOptions: { value: string; label: string }[]
   saved: ThemeSettings | null
   draft: ThemeSettings
   setDraft: (value: ThemeSettings) => void
@@ -17,6 +21,9 @@ type Props = {
   save: (overwrite?: boolean) => Promise<void>
   reload: () => Promise<void>
   cancel: () => void
+  appearance?: Appearance
+  hasCar?: boolean
+  hasHeatPump?: boolean
 }
 
 const PRESETS = [
@@ -40,7 +47,7 @@ function contrast(a: string, b: string) {
   return (lighter + 0.05) / (darker + 0.05)
 }
 
-export default function ThemePage({ saved, draft, setDraft, dirty, error, conflict, save, reload, cancel }: Props) {
+export default function ThemePage({ saved, draft, setDraft, dirty, error, conflict, save, reload, cancel, appearance, hasCar, hasHeatPump, defaultPage, onDefaultPageChange, defaultPageOptions }: Props) {
   const [mode, setMode] = useState<'light' | 'dark'>('light')
   const [saving, setSaving] = useState(false)
   const [, refreshDefaults] = useState(0)
@@ -54,8 +61,9 @@ export default function ThemePage({ saved, draft, setDraft, dirty, error, confli
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirty])
   useEffect(() => {
-    if (window.location.hash !== '#house-images') return
-    const frame = window.requestAnimationFrame(() => document.getElementById('house-images')?.scrollIntoView())
+    const target = window.location.hash.slice(1)
+    if (!target) return
+    const frame = window.requestAnimationFrame(() => document.getElementById(target)?.scrollIntoView())
     return () => window.cancelAnimationFrame(frame)
   }, [saved])
   const styles = getComputedStyle(document.documentElement)
@@ -77,13 +85,25 @@ export default function ThemePage({ saved, draft, setDraft, dirty, error, confli
   } as CSSProperties : undefined
 
   return <section className="theme-page">
-    <header><h1>Theme</h1><p>Choose a look for your dashboard and set your battery colour ranges. Changes preview here until saved.</p></header>
+    <header><h1>Theme &amp; UI</h1><p>Choose a look for your dashboard and set your battery colour ranges. The theme and battery levels preview here until you save them.</p></header>
+    {saved && <div className="theme-save" role="group" aria-label="Theme changes">
+      <span role="status">{dirty ? 'Unsaved theme changes' : 'Theme and battery levels saved'}</span>
+      <button type="button" className="button" onClick={cancel} disabled={!dirty || saving}>Cancel</button>
+      <button type="button" className="button is-primary" onClick={() => void submit()} disabled={!dirty || !valid || saving || conflict}>Save</button>
+    </div>}
+    {appearance && <AppearanceOptions {...appearance} />}
+    <section className="theme-section"><h2>Interface preferences</h2>
+      <label htmlFor="default-page">Default page</label>
+      <p id="default-page-description">Select the page displayed when opening Predbat. This preference is saved automatically in this browser.</p>
+      <select id="default-page" aria-describedby="default-page-description" value={defaultPage} onChange={event => onDefaultPageChange(event.target.value)}>
+        {defaultPageOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </select>
+    </section>
     {error && <p className="theme-message" role="alert">{error}</p>}
-    {!saved ? error ? <button type="button" onClick={() => void reload()}>Retry</button> : <p>Loading theme settings…</p> : <>
-      <div className="theme-actions"><span role="status">{dirty ? 'Unsaved changes' : 'All changes saved'}</span><button type="button" onClick={cancel} disabled={!dirty || saving}>Cancel</button><button type="button" onClick={() => void submit()} disabled={!dirty || !valid || saving || conflict}>Save</button></div>
-      {conflict && <div className="theme-message" role="alert"><p>Theme settings changed on another device. Reload them or overwrite them with your edits.</p><button type="button" onClick={() => void reload()}>Reload saved settings</button> <button type="button" disabled={!valid || saving} onClick={() => void submit(true)}>Overwrite newer settings</button></div>}
+    {!saved ? error ? <button type="button" className="button" onClick={() => void reload()}>Retry</button> : <p>Loading theme settings…</p> : <>
+      {conflict && <div className="theme-message" role="alert"><p>Theme settings changed on another device. Reload them or overwrite them with your edits.</p><button type="button" className="button" onClick={() => void reload()}>Reload saved settings</button> <button type="button" className="button" disabled={!valid || saving} onClick={() => void submit(true)}>Overwrite newer settings</button></div>}
       <section className="theme-section"><h2>Choose a theme</h2><p>Each theme includes a light and dark appearance.</p>
-        <div className="theme-presets" aria-label="Theme choices">{PRESETS.map(([key, name, description]) => <button type="button" className={`theme-preset theme-preset-${key}`} style={key === 'custom' ? customPreview : undefined} disabled={saving} aria-pressed={draft.preset === key} onClick={() => setDraft({ ...draft, preset: key })} key={key}>
+        <div className="theme-presets" role="group" aria-label="Theme choices">{PRESETS.map(([key, name, description]) => <button type="button" className={`theme-preset theme-preset-${key}`} style={key === 'custom' ? customPreview : undefined} disabled={saving} aria-pressed={draft.preset === key} onClick={() => setDraft({ ...draft, preset: key })} key={key}>
           <span className="theme-preset-preview" aria-hidden="true"><span /><span /><span /><span /></span><strong>{name}</strong><small>{description}</small>
         </button>)}</div>
       </section>
@@ -109,7 +129,7 @@ export default function ThemePage({ saved, draft, setDraft, dirty, error, confli
             </tr>)}
           </tbody>)}
         </table></div>
-        <div className="theme-reset-colours">{(['light', 'dark'] as const).map(palette => <button type="button" key={palette} disabled={saving} onClick={() => { setMode(palette); setDraft({ ...draft, colours: { ...draft.colours, [palette]: {} } }) }}>Reset {palette} colours</button>)}</div>
+        <div className="theme-reset-colours">{(['light', 'dark'] as const).map(palette => <button type="button" className="button" key={palette} disabled={saving} onClick={() => { setMode(palette); setDraft({ ...draft, colours: { ...draft.colours, [palette]: {} } }) }}>Reset {palette} colours</button>)}</div>
       </section>}
       <section className="theme-section" style={socPreview}><h2>Battery SOC levels</h2><p>Move the handles to set where each colour range ends.{draft.preset === 'custom' && ` Showing the ${mode} palette.`}</p>
         <div className="soc-range-labels"><span><i className="soc-swatch low" />Low <strong>0–{low}%</strong></span><span><i className="soc-swatch medium" />Medium <strong>{low + 1}–{medium}%</strong></span><span><i className="soc-swatch high" />High <strong>{medium === 100 ? 'None' : `${medium + 1}–100%`}</strong></span></div>
@@ -119,9 +139,10 @@ export default function ThemePage({ saved, draft, setDraft, dirty, error, confli
         </div>
         <div className="soc-slider-scale"><span>0%</span><span>100%</span></div>
         {!valid && <p role="alert">The low boundary must be below the medium boundary.</p>}
-        <button type="button" disabled={saving} onClick={() => setDraft({ ...draft, socBoundaries: DEFAULT_THEME.socBoundaries })}>Reset battery levels</button>
+        <button type="button" className="button" disabled={saving} onClick={() => setDraft({ ...draft, socBoundaries: DEFAULT_THEME.socBoundaries })}>Reset battery levels</button>
       </section>
     </>}
-    <HouseEditor />
+    <PlanOptions />
+    <OverviewOptions hasCar={hasCar} hasHeatPump={hasHeatPump} />
   </section>
 }

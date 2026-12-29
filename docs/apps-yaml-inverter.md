@@ -76,7 +76,7 @@ Use this if you have a separate PV-only inverter alongside your battery inverter
 
 - **ge_cloud_automatic_evc** - Optional, defaults to false. When set to `true`, any GivEnergy EV charger on your account is wired into
 Predbat's car planning, so **car_charging_energy**, **car_charging_planned** and **num_cars** need no `apps.yaml` entries of your own.
-Chargers are taken in serial order, so charger N is car N, and this happens whether or not you have a GivEnergy battery.
+Your GivEnergy chargers are taken in serial number order, alongside any Ohme, GivEnergy Gateway, Hypervolt, myenergi and Wallbox chargers (the Ohme first, then the GivEnergy Gateway's, GivEnergy Cloud, Hypervolt, myenergi and Wallbox), and this happens whether or not you have a GivEnergy battery.
 Everything else about your car - **car_charging_battery_size**, **car_charging_limit** and **car_charging_soc** - still comes from
 `apps.yaml` as usual.
 This is a separate setting from **ge_cloud_automatic** because it registers a car and changes **num_cars**, so turning on inverter
@@ -84,7 +84,7 @@ auto-configuration does not silently change your car setup. The charger's own en
 See [Components - GivEnergy Cloud Direct](components-inverters.md#ev-chargers-gecloud) for the entities this publishes.
 
 - **ge_cloud_evc_control** - Optional, defaults to false. When set to `true`, Predbat starts and stops your GivEnergy EV charger from its
-car charging plan, in the same way it can drive a myenergi Zappi or an Ohme charger. Charger N follows car N. Needs **ge_cloud_automatic_evc**,
+car charging plan, in the same way it can drive a myenergi Zappi or an Ohme charger. Each charger follows its own car. Needs **ge_cloud_automatic_evc**,
 since it is that setting which maps each charger to a car.
 A `switch.predbat_gecloud_evc_control` entity appears when control is on, on by default, so you can hand the charger back without editing
 `apps.yaml`; releasing sends a start command if Predbat had stopped the charger, so a car is never left unable to charge.
@@ -517,7 +517,7 @@ Keep `alphaess_app_id` and `alphaess_app_secret` in `secrets.yaml` rather than i
 
 Regardless of `alphaess_control_enable`, `switch.predbat_set_read_only` holds back Predbat's own automatic writes - **including Predbat's periodic re-apply** of a schedule it already believes is correct, not just new plan changes. It does **not** hold back a manual press of a schedule write button in Home Assistant - that matches Sunsynk's behaviour. A press is not forced, though: it applies the schedule through the same path Predbat's own cycle uses, so it sends nothing if the payload is unchanged since the last successful write, and is held until the next eligible cycle if it falls inside `alphaess_min_write_interval`. A press can therefore reach the inverter, but is not guaranteed to. If you want to be completely sure nothing is written, avoid pressing a write button while read-only is set, as well as checking the switch.
 
-An AlphaESS-connected EV charger is detected automatically.** `getLastPowerData` reports its per-charger power as `null` when no charger is fitted, which is the one documented signal that one physically exists. For a system that has one, Predbat publishes `ev_power` (W) and `ev_energy_today` (kWh) and, when `automatic` is enabled, points `car_charging_energy` at the charger energy of every system that has one. That mapping is inert on its own - Predbat only subtracts car energy from house load once `car_charging_hold` is enabled. Systems with no charger are left out, because their EV energy reads a permanent zero that is indistinguishable from a charger nobody uses. Controlling the charger is not supported
+**An AlphaESS-connected EV charger is detected automatically.** `getLastPowerData` reports its per-charger power as `null` when no charger is fitted, which is the one documented signal that one physically exists. For a system that has one, Predbat publishes `ev_power` (W) and `ev_energy_today` (kWh) and, when `automatic` is enabled, adds the charger of every system that has one to `car_charging_energy` and `car_charging_power`, after any charger that has a car, in place of what `apps.yaml` gives. The settings follow the systems whose load is counted, and your own values come back when no charger is left. The charger does not add a car or raise `num_cars`, because AlphaESS does not say whether a car is plugged in. `car_charging_hold`, which is on by default, takes the charger energy out of the house load. Systems with no charger are left out, because their EV energy reads a permanent zero that is indistinguishable from a charger nobody uses. Controlling the charger is not supported
 
 Settings changes do not reach the inverter immediately: they land on the AlphaESS cloud straight away, but the inverter only picks them up on its next poll of the cloud, typically one to five minutes after Predbat writes them. Reading the settings back immediately after a write showing the old values is expected during that window, not a failure.
 
@@ -529,7 +529,7 @@ Charge/discharge rate handling differs by system entitlement. Systems entitled t
 
 `battery_rate_max` is not reported by the API at all, so Predbat estimates it from the inverter's nominal AC power (`poinv`) rather than leave it unset - an unset value would silently fall back to a generic 2600W internal default instead. On a well-matched AlphaESS package `poinv` is close to the real battery rate, but where it isn't, correct it either with `battery_rate_max_scaling` (Predbat will suggest a value in the log once it has measured your actual achieved rate) or by setting `alphaess_battery_rate_max` directly to your pack's real limit in Watts.
 
-The API does not report a grid export limit either, and Predbat defaults `export_limit` to 99999W in its absence. If your site's grid connection is capped below the inverter's rating (a G98/G99 limitation notice), you **must** set `export_limit` by hand in `apps.yaml` - otherwise Predbat will plan exports your connection cannot actually deliver.
+The API does not report a grid export limit either, and Predbat defaults `export_limit` to 99999W in its absence. If your site's grid connection is capped below the inverter's rating (a G98/G99 limitation notice), you **must** set `export_limit` by hand in `apps.yaml` - otherwise Predbat will plan exports your connection cannot actually deliver. With more than one inverter, give `export_limit` as a list with one entry per inverter adding up to your site's limit (see [export_limit](#export_limit)).
 
 With `alphaess_automatic` on, discovery sets `switch.predbat_inverter_hybrid` from what each system reports (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). A system is reported as AC-coupled (switch off) only on agreeing evidence - no DC PV strings reported alongside PV energy with no PV nameplate rating - and as a hybrid (switch on) when it reports DC PV strings. Until either has been seen it reports neither, since most AlphaESS units are DC-coupled hybrids; once decided, the answer is kept (across restarts too) rather than dropped each night or on a reading that leaves the strings out. If you have retrofitted an AC-coupled AlphaESS battery onto an existing PV system, check this switch by hand rather than relying on automatic detection.
 
@@ -538,6 +538,8 @@ AlphaESS also sells plug-in solar products with no battery (the VT1000 family, f
 Not every system serves live power data (`getLastPowerData`). If a system doesn't, Predbat automatically falls back to five-minute history data (`getOneDayPowerBySn`) instead, so it keeps working with slightly coarser timing. It's re-probed for live data on every config refresh, so it moves back to live data by itself if the system starts serving it again - no configuration change is needed either way.
 
 Unbinding a system (available via a per-serial `switch.predbat_alphaess_<serial>_unbind` entity) is **one-way** from Home Assistant: Predbat can ask AlphaESS to unbind a system, but it cannot bind one back. Re-binding needs a verification code emailed to the system's registered owner, and has to be done outside Predbat - either with the standalone CLI (`python3 alphaess.py --verify` to request the emailed code, then `python3 alphaess.py --bind` once you have it) or via the AlphaESS portal.
+
+With `alphaess_automatic` on, discovery drops an unbound system from the plan while your other systems remain. If `apps.yaml` itself configures the unbound system, remove it there, as its slot is kept otherwise. If it was your only system, Predbat's configuration is left as it was.
 
 When **alphaess_automatic** is set to `true`, Predbat will discover every battery system registered against your AppID and automatically create and configure all required sensors and schedule control entities for each one - no manual entity configuration is required.
 
@@ -819,6 +821,16 @@ approval was lower than your maximum inverter power (check your install informat
 
 If you do not set an export limit then it is assumed to be unlimited (and thus limited by your inverter or PV system).
 
+With more than one inverter, give every one of them an entry. Predbat adds the entries together, so for a limit on your whole grid connection they must add up to it. For 3680 W across two inverters that is 1840 W each, not 3680 W each:
+
+```yaml
+  export_limit:
+    - 1840
+    - 1840
+```
+
+When [discovery](discovery-catalogue.md#automatic-configuration) configures more than one inverter, do not give your whole site's limit as a single value. With Fox, GE Cloud, GivTCP, Growatt, Sigenergy, Solis, Teslemetry and the PredBat Hub it counts once for every inverter, so two inverters with `export_limit: 3680` are planned as 7360 W. With SolaX, Enphase, Deye, AlphaESS and Hanchu it applies to the first inverter only, and unless its integration reports a limit (see below), an inverter left without an entry counts as unlimited, so the total is too. Sunsynk uses the inverter's own export setting instead of your value when it reports one (otherwise it behaves like SolaX).
+
 When the limit is below the battery's export rate, the plan's explanation for an export slot shows both figures, for example "discharging at up to 10.00kW (grid export limited to 3.68kW)", so you can see that the grid export, not the battery, sets the pace.
 
 With **givtcp_rest**, **ge_cloud** and some other integrations, Predbat reads the limit from the inverter itself when you do not set one - see the section for your integration.
@@ -920,7 +932,7 @@ If this setting is `false` then the inverter will not charge the battery and the
 
 For Freeze Export specifically, this means that during a solar surplus the battery still holds its SoC flat while the export limit alone can absorb all that surplus - it only starts charging once solar genuinely exceeds what load and the export limit together can use.
 
-Freeze Export recapture also depends on your inverter type, not just this setting. Most inverters implement Freeze Export by simply disabling charging, so PV beyond the export limit really is clipped and lost; only inverters with a genuine "Feed-in First" mode - which prioritises house load, then export, then the battery - recapture it. Today that means FoxESS, plus the five cloud integrations that switch the inverter into an export-first work mode for the freeze: FoxCloud ("Feedin", written into the scheduler slots Predbat already programmes), SolisCloud ("Feed-in priority"), SolaxCloud ("Feed-in"), SunsynkCloud and DeyeCloud (both "Selling First"). Predbat knows which is which from your inverter type and models the two differently, so setting `inverter_can_charge_during_export` to `true` will not make a non-Feed-in-First inverter charge during Freeze Export. Force Export is unaffected and is still controlled by this setting alone.
+Freeze Export recapture also depends on your inverter type, not just this setting. Most inverters implement Freeze Export by simply disabling charging, so PV beyond the export limit really is clipped and lost; only inverters with a genuine "Feed-in First" mode - which prioritises house load, then export, then the battery - recapture it. Today that means FoxESS and the Solis FB00 local Modbus inverter (`GS_fb00`, which selects "Feed-in priority - No Grid Charging"), plus the five cloud integrations that switch the inverter into an export-first work mode for the freeze: FoxCloud ("Feedin", written into the scheduler slots Predbat already programmes), SolisCloud ("Feed-in priority"), SolaxCloud ("Feed-in"), SunsynkCloud and DeyeCloud (both "Selling First"). Predbat knows which is which from your inverter type and models the two differently, so setting `inverter_can_charge_during_export` to `true` will not make a non-Feed-in-First inverter charge during Freeze Export. Force Export is unaffected and is still controlled by this setting alone.
 
 ### **inverter_freeze_export_discharge_rate**
 
@@ -1153,8 +1165,8 @@ or
 - **pause_mode** - GivEnergy pause mode register (if present)
 - **pause_start_time** - scheduled pause start time (only if supported by your inverter)
 - **pause_end_time** - scheduled pause start time (only if supported by your inverter)
-- **idle_start_time** - start time for idle (Eco) mode, for an inverter with **has_idle_time** (no built-in inverter type uses it)
-- **idle_end_time** - end time for idle (Eco) mode, for an inverter with **has_idle_time** (no built-in inverter type uses it)
+- **idle_start_time** - start time for idle (Eco) mode, for an inverter with **has_idle_time** (no built-in inverter type uses it). For a GivEnergy EMS (**inverter_type** `GEE`) set up by hand, the start time of the EMS's discharge slot 1, which Predbat keeps at 00:00 while it is in control and not read only
+- **idle_end_time** - end time for idle (Eco) mode, for an inverter with **has_idle_time** (no built-in inverter type uses it). For a GivEnergy EMS (**inverter_type** `GEE`) set up by hand, the end time of the EMS's discharge slot 1, which Predbat keeps at 23:59 while it is in control and not read only
 
 If you are using REST control the configuration items should still be kept as not all controls work with REST.
 
@@ -1225,8 +1237,8 @@ If you get a bunch of inverter information back then it's working!
 
 With **givtcp_rest** set, Predbat reads the GivTCP REST API itself and publishes what it finds as its own
 entities (`sensor.predbat_givtcp_0_*` and friends), then points its own settings at them - including
-**inverter_type**, **num_inverters**, the control entities, and the daily energy totals **load_today**,
-**import_today**, **export_today** and **pv_today**. You do not need to configure any of those by hand.
+**inverter_type**, **num_inverters**, the control entities, and whichever of the daily energy totals **load_today**,
+**import_today**, **export_today** and **pv_today** your `apps.yaml` leaves out. You do not need to configure any of those by hand.
 
 If part of your fleet is not on GivTCP - another vendor's inverter, or one you configure by hand -
 keep **num_inverters** in `apps.yaml` set to the size of the whole fleet. Auto-configuration only ever
@@ -1235,7 +1247,8 @@ configured for the inverters after them is left as you wrote it.
 
 The four daily energy totals are the one exception to auto-configuration winning: if you name a sensor
 of your own for **load_today**, **import_today**, **export_today** or **pv_today** in `apps.yaml`,
-Predbat keeps yours. It reads days of recorded history back from these to build its load model, and
+Predbat uses your list exactly as written, as the whole total, and adds no inverter's own counter to it -
+so list every inverter you want counted (the shipped `apps.yaml` names none of the four, so Predbat sets them all). It reads days of recorded history back from these to build its load model, and
 repointing them at a sensor it has only just created would throw that history away and leave it
 planning with no load model until the days build back up. This applies per setting, so naming one of
 the four by hand leaves the other three auto-configured. Everything else Predbat auto-configures here
@@ -1282,15 +1295,68 @@ Cloud (see [Automatic configuration](discovery-catalogue.md#automatic-configurat
   not answered yet is not configured until it does, and Predbat says so once in the log.
 - An inverter you configured by hand with a `givtcp_rest` entry (for example from the GivTCP template) is taken over by the GivTCP
   inverter at that URL, so it is not configured twice. `givtcp_rest` itself is never changed.
-- `load_today`, `import_today`, `export_today`, `pv_today` and `export_limit` keep a value you set in `apps.yaml`.
+- `load_today`, `import_today`, `export_today`, `pv_today` and `export_limit` keep a value you set in `apps.yaml`. For the four
+  daily totals your list is used exactly as you wrote it, as the whole total: one whole-house sensor on a two-inverter plant is
+  not joined by the second inverter's own counter, so there is no need to pad the list with `0`. An inverter added later is not
+  counted in a total you named until you add it yourself. A total you leave out of `apps.yaml` is set for you: `load_today`,
+  `import_today` and `export_today` from the first inverter only, because inverters on one site share the grid CT and each
+  would report the same figures, and `pv_today` from every inverter. The first inverter is the first `givtcp_rest` endpoint
+  that reports the totals, so list the inverter on the grid CT first. If each inverter has its own CT (three phase, one
+  inverter per phase), list your load, import and export sensors yourself: Predbat's own `sensor.predbat_givtcp_N_load_today`
+  (and `_import_today`, `_export_today`) work for this, with N counting from 0 in `givtcp_rest` order.
 - A setting GivTCP does not configure for an inverter, such as `battery_min_soc`, `battery_size_power`, or a pause control your
   inverter does not have, keeps the value you set in `apps.yaml` for that inverter.
 - If you also use GivEnergy Cloud (`ge_cloud_automatic`) for the same inverter, Predbat configures it once, from GivTCP, and leaves
-  GE Cloud running for its own data. Behind a GivEnergy EMS, GE Cloud configures the inverters instead, because GivTCP cannot drive an
-  EMS yet; the log says so.
+  GE Cloud running for its own data. Behind a GivEnergy EMS, GE Cloud configures the inverters instead unless the EMS's own GivTCP
+  endpoint is in `givtcp_rest` (see below); the log then says `givtcp does not report the EMS itself`.
 - A GivEnergy Gateway in front of two or more AIOs is configured as one inverter, through the Gateway, and an AIO endpoint behind it
   is left alone. A Gateway in front of a single AIO cannot control it: the AIO's own endpoint is used, and if you have not listed one
   in `givtcp_rest` Predbat warns you to add it.
+- A GivEnergy EMS endpoint (GivTCP reports its `Invertor_Type` as `Ems`) is configured as one inverter of type `GEE` for the whole
+  plant, and the battery inverters' own endpoints, if you list them too, are left alone. See [GivEnergy EMS through GivTCP](#givenergy-ems-through-givtcp).
+
+#### GivEnergy EMS through GivTCP
+
+Put the EMS's GivTCP REST URL in `givtcp_rest` (with the GivTCP add-on, the `/REST1`-style URL of the EMS). You can list the battery
+inverters' own endpoints as well, or leave them out: either way Predbat drives the plant through the EMS, as one inverter, and the
+EMS shares the work between the batteries.
+
+- The charge window and **charge_limit** are the EMS's charge slot 1 and its target, and the export window is its export slot 1.
+  They are published as `select.predbat_givtcp_<n>_charge_start_time`/`_end_time`, `number.predbat_givtcp_<n>_charge_limit`
+  and `select.predbat_givtcp_<n>_export_start_time`/`_end_time`.
+- **reserve** is the target of the EMS's discharge slot 1, the level the EMS discharges the batteries down to, published as
+  `number.predbat_givtcp_<n>_reserve`, as GivEnergy Cloud does for an EMS. Writing it needs GivTCP 3.6.12 or later: with an older
+  GivTCP Predbat logs a warning and keeps the reserve in that entity without sending it, so reserve hold and Freeze Charge
+  have no effect until you upgrade.
+- The EMS only lets the batteries cover the house inside its discharge slot 1, so Predbat keeps that slot's times at 00:00 to
+  23:59.
+- Predbat uses only slot 1, and the EMS would run any other slot that is set on its own schedule, whatever the plan. So Predbat
+  turns off the EMS's charge, export and discharge slots 2 and 3 by setting their start and end times to 00:00. It logs the
+  times each slot had, so note them if you may want them back. GivTCP has no control for slot 4: if your EMS has one, turn it
+  off in the GivEnergy app or portal.
+- Predbat checks these slots each time it reads the EMS (every minute) and puts them right if they have changed, while it is
+  controlling the charge or export windows and is not read only. In Control charge mode it leaves the export slots to you. If
+  the EMS does not take a change, Predbat logs a warning and tries again after an hour, then less often, up to once a day; set
+  the slot by hand if the warning keeps coming back.
+- **soc_kw** is the charge left across all the batteries (GivTCP's `Remaining_Battery_Wh`), and **battery_power**, **pv_power**,
+  **grid_power** and **load_power** are the site's, from the EMS.
+- **import_today**, **export_today** and **pv_today** are the EMS's own counters. The EMS has no house load counter, so
+  `sensor.predbat_givtcp_<n>_load_today` is worked out from the others: import - export + solar + battery discharge - battery charge.
+  Around midnight it reads 0 until all of the EMS's counters have reset, so a counter that resets late is not counted as load.
+- An EMS does not report its battery size. Set **soc_max** in `apps.yaml` to the total of all the batteries behind it, and
+  **battery_rate_max** if you want it: Predbat keeps what you set for the EMS's inverter. If **soc_max** is one battery
+  inverter's own `battery_capacity_kwh` sensor, as in an `apps.yaml` made from an older GivTCP template, Predbat logs a
+  warning asking you to change it.
+- An EMS has no charge or discharge rate control. `number.predbat_givtcp_<n>_charge_rate` and `_discharge_rate` hold the
+  rates Predbat sets without sending them anywhere, so the EMS does not limit a rate on Predbat's behalf. They start at,
+  and are capped by, your **battery_rate_max**.
+- With `givtcp_automatic` on (the default), Predbat binds **reserve**, **charge_rate** and **discharge_rate** to those
+  entities and clears **charge_limit_enable** and **discharge_target_soc**, which the EMS does not have, so a value from an
+  older template cannot drive a battery inverter behind the EMS.
+- Leave each battery inverter's own slot 1 covering the whole day (00:00 to 23:59), as for GivEnergy Cloud, so that it never
+  overrides the EMS.
+
+This was built from one EMS's `/readData` capture and has not yet been tested on EMS hardware: please report how it behaves.
 
 Note that Predbat will always retrieve inverter information via REST, this configuration only applies to how Predbat controls the inverter.
 

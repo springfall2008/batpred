@@ -1,32 +1,33 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 function load(path) {
   const source = fs.readFileSync(new URL(path, import.meta.url), 'utf8')
-  const module = { exports: {} }
-  vm.runInNewContext(ts.transpileModule(source, {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-  }).outputText, {
-    module, exports: module.exports, URLSearchParams,
+  return runTs(source, {
+    URLSearchParams,
     window: { location: { pathname: '/ui', search: '' }, matchMedia: () => ({ matches: false }) },
     localStorage: { getItem: () => 'light' },
     require(specifier) {
       if (/\.(css|png)$/.test(specifier)) return {}
       if (specifier === '../utils/currency') return load('../src/utils/currency.ts')
       if (specifier === '../utils/plan') return load('../src/utils/plan.ts')
+      if (specifier === '../utils/defaultPage') return load('../src/utils/defaultPage.ts')
+      if (specifier === '../utils/planTime') return load('../src/utils/planTime.ts')
+      if (specifier === './RestartDialog') return { default: () => null }
+      if (specifier === '../utils/uiNavigation') return load('../src/utils/uiNavigation.ts')
+      if (specifier === './planActionIcon') return load('../src/components/planActionIcon.tsx')
       if (specifier === './theme') return { readThemePreference: value => value, resolveTheme: () => 'light', getNextThemePreference: () => 'dark' }
       if (specifier === 'react') return { ...React, useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}], useEffect: () => {} }
       return require(specifier)
     }
   })
-  return module.exports
 }
 
 const PlanSummary = load('../src/components/PlanSummary.tsx').default
@@ -73,4 +74,15 @@ test('custom SOC boundaries are used by the menu and plan summary', () => {
   const tree = Navigation({ collapsed: false, layout: 'horizontal', onCollapsedChange() {}, onLayoutChange() {}, planStatus: 'ready', batterySoc: 65, socBoundaries, chatEnabled: false, version: '' })
   const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
   assert.equal(nodes(tree).find(node => node.props?.className?.startsWith('navigation-battery-status')).props.className, 'navigation-battery-status is-medium')
+})
+
+test('summary shows the next import rate change in the plan time zone', () => {
+  const rows = ['23:00', '23:30'].map((time, index) => ({
+    ...plan.rows[0], time: `2099-01-01T${time}:00Z`, import_rate: 10 + index
+  }))
+  const render = timezone => renderToStaticMarkup(React.createElement(PlanSummary, {
+    plan: { ...plan, rows, timezone }, batterySoc: 42, batteryStale: false, socBoundaries: { low: 20, medium: 50 }
+  }))
+  assert.match(render('Europe/London'), / at 23:30/)
+  assert.match(render('Europe/Madrid'), / at 00:30/)
 })

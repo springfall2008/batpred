@@ -66,20 +66,20 @@ def test_teslemetry_sim_freeze_in_the_band_tops_up_below_the_threshold():
     """The top-up happens, and on the right edges: the freeze holds at 80, switches to 100 only once the SoC
     is more than 3% below the 86% hold, and back to 80 once it is at 86% again."""
     harness, _ = run_freeze(86)
-    # From 03:01, the first write after the cold-start one at 03:00
-    result = harness.result(FREEZE_START + 1, FREEZE_END)
+    result = harness.result(FREEZE_START, FREEZE_END)
     writes = []
     for when, reserve in result.reserve_writes:
         # The 2-hourly forced re-assert repeats the standing value; only the changes matter here
         if not writes or writes[-1][1] != reserve:
             writes.append((when, reserve))
+    # Both the cold-start reserve and the hold's go out at 03:00
     sequence = [reserve for _, reserve in writes]
-    assert sequence[:3] == [80, 100, 80], "reserve writes during the freeze were {}\n{}".format(sequence, describe(result))
-    for when, reserve in writes:
+    assert sequence[1:4] == [80, 100, 80], "reserve writes during the freeze were {}\n{}".format(sequence, describe(result))
+    for when, reserve in writes[2:]:
         soc = soc_at(result, when)
         if reserve == 100:
             assert soc < 83.0 + ESTIMATE_TOLERANCE_PERCENT, "top-up started at {} with the SoC at {:.2f}%".format(when.strftime("%H:%M"), soc)
-        elif writes.index((when, reserve)) > 0:
+        else:
             assert soc >= 86.0, "top-up stopped at {} with the SoC at {:.2f}%".format(when.strftime("%H:%M"), soc)
 
 

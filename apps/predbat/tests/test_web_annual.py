@@ -22,6 +22,7 @@ from aiohttp import web as aiohttp_web
 from annual import AnnualConfigError, config_warnings, validate_config
 from annual_store import list_runs, load_run, save_run
 from tariff_catalogue import BASELINE_DEFAULT_IMPORT_ID, CUSTOM_ID, EXPORT_TARIFFS, IMPORT_TARIFFS, NO_EXPORT_ID, PRICE_CAP_IMPORT_P
+from utils import SECRET_MASK
 from web import WebInterface
 from web_annual import DEFAULT_CONFIG, AnnualPage, _json_for_script
 
@@ -36,6 +37,12 @@ class FakeRequest:
 
     async def post(self):
         """Return the posted fields, mimicking aiohttp's async ``Request.post()``."""
+        return self._postdata
+
+    async def json(self):
+        """Return the posted body, mimicking aiohttp's async ``Request.json()``."""
+        if self._postdata == "not json":
+            raise ValueError("not json")
         return self._postdata
 
 
@@ -2664,6 +2671,10 @@ def test_web_annual_routes_registered(my_predbat):
         ("GET", "/annual_plan"),
         ("GET", "/annual_view"),
         ("GET", "/annual_compare"),
+        ("GET", "/api/annual"),
+        ("POST", "/api/annual"),
+        ("GET", "/api/annual_runs"),
+        ("GET", "/api/annual_results"),
     }
     missing = expected - registered
     if missing:
@@ -2678,6 +2689,93 @@ def test_web_annual_routes_registered(my_predbat):
     if modern_routes[("GET", "/annual")].__name__ != "html_annual":
         print("  ERROR: /annual should retain the classic page")
         failed = True
+
+    return failed
+
+
+def test_web_annual_api(my_predbat):
+    """Verify the JSON the modern What If page uses, and that it never carries an API key."""
+    failed = False
+    print("**** Testing web_annual API ****")
+
+    page = make_page(my_predbat)
+    storage = RaceStorage()
+    page._storage = lambda: storage
+    held = {"config": copy.deepcopy(DEFAULT_CONFIG)}
+    page.load_config = lambda: copy.deepcopy(held["config"])
+    page.save_config = lambda config: held.update(config=copy.deepcopy(config))
+
+    def check(label, condition, detail=""):
+        """Report one failed expectation."""
+        nonlocal failed
+        if not condition:
+            print("  ERROR: {} {}".format(label, detail))
+            failed = True
+
+    def post(body):
+        """Post a body and return (status, decoded response)."""
+        response = asyncio.run(page.html_api_annual_post(FakeRequest(body)))
+        return response.status, json.loads(response.body)
+
+    print("Test: saving keeps the key and only ever answers with the mask")
+    fields = dict(valid_postdata(), load_source="octopus", load_octopus_api_key="sk_live_what_if", load_octopus_account_id="A-1234")
+    status, saved = post({"action": "save", "fields": fields})
+    check("save should succeed", status == 200, saved)
+    check("the key should be saved", held["config"]["load"]["octopus"]["api_key"] == "sk_live_what_if")
+    loaded = asyncio.run(page.html_api_annual(FakeRequest()))
+    for text in (json.dumps(saved), loaded.text):
+        check("the key must not be sent to the page", "sk_live_what_if" not in text)
+        check("the page should see that a key is held", json.loads(text)["octopus"] == {"api_key": SECRET_MASK, "account_id": "A-1234"}, text[:300])
+    check("the custom tariff should be selected", json.loads(loaded.text)["selected"]["import"] == CUSTOM_ID)
+
+    print("Test: posting the mask back keeps the saved key")
+    status, _ = post({"action": "save", "fields": dict(fields, load_octopus_api_key=SECRET_MASK, battery_size_kwh="13.5")})
+    check("the key should survive a masked save", held["config"]["load"]["octopus"]["api_key"] == "sk_live_what_if" and held["config"]["battery"]["size_kwh"] == 13.5, held["config"])
+
+    print("Test: a bad configuration is refused and not saved")
+    before = copy.deepcopy(held["config"])
+    status, body = post({"action": "save", "fields": dict(fields, postcode="", battery_size_kwh="-1")})
+    check("an invalid save should be a 400 with a reason", status == 400 and body.get("error"), body)
+    check("an invalid save must not change what is saved", held["config"] == before)
+    for bad in ({}, {"action": "save"}, {"action": "nope", "fields": fields}, [], "not json"):
+        status, body = post(bad)
+        check("an unknown action should be a 400", status == 400 and body.get("error"), bad)
+
+    print("Test: a run starts once, and says why when it cannot")
+    started = []
+
+    async def start(command, *_args, **_kwargs):
+        """Record the command instead of running it."""
+        started.append(command)
+        return len(started) == 1
+
+    page.job.start = start
+    status, body = post({"action": "run", "fields": dict(fields, load_octopus_api_key=SECRET_MASK)})
+    check("the run should start with the real key", status == 200 and len(started) == 1 and held["config"]["load"]["octopus"]["api_key"] == "sk_live_what_if", body)
+    status, body = post({"action": "run", "fields": fields})
+    check("a run that does not start should be a 400 with a reason", status == 400 and body.get("error"), body)
+
+    print("Test: runs and results")
+    results = copy.deepcopy(sample_run_results())
+    results["months"][0]["plans"] = [{"day": "2025-01-08", "leg": "single", "scenarios": {"with_predbat": {"rows": []}}}]
+    asyncio.run(save_run(storage, results, held["config"], "20250108-api"))
+    runs = json.loads(asyncio.run(page.html_api_annual_runs(FakeRequest())).text)["runs"]
+    check("the stored run should be listed", [run["id"] for run in runs] == ["20250108-api"], runs)
+    check("tariffs belong beside the figures, not in them", "tariff" not in runs[0]["summary"] and "import" in runs[0]["tariffs"], runs)
+    response = asyncio.run(page.html_api_annual_results(FakeRequest(query={"run": "20250108-api"})))
+    body = json.loads(response.text)
+    check("the results should load", response.status == 200 and body["results"]["annual"] and body["details"], body)
+    check("the plan should be offered but not sent", body["plans"][0]["value"] == "1:0" and not any("plans" in month for month in body["results"]["months"]), body["plans"])
+    check("a run's results must not carry the key", "sk_live_what_if" not in response.text)
+    for run in ("missing", None, "../secrets"):
+        response = asyncio.run(page.html_api_annual_results(FakeRequest(query={"run": run})))
+        check("an unknown run should be a 404", response.status == 404 and json.loads(response.text).get("error"), run)
+
+    print("Test: delete and reset")
+    post({"action": "delete", "run": "20250108-api"})
+    check("the run should be gone", json.loads(asyncio.run(page.html_api_annual_runs(FakeRequest())).text)["runs"] == [])
+    status, body = post({"action": "reset"})
+    check("reset should save the prefilled configuration", status == 200 and held["config"] == page.prefill_config(), body)
 
     return failed
 
