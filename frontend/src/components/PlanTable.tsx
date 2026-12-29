@@ -10,6 +10,7 @@ import {
   faArrowsUpDown,
   faBatteryThreeQuarters,
   faBolt,
+  faCamera,
   faCar,
   faCircleInfo,
   faClock,
@@ -32,6 +33,7 @@ import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 
 import { PlanOptions } from './DisplayOptions'
 import Modal from './Modal'
+import PlanImageDialog from './PlanImageDialog'
 import NordPoolIcon from './NordPoolIcon'
 import SnailIcon from './SnailIcon'
 import { getRateSource } from './rateSource'
@@ -1280,7 +1282,7 @@ function DayInView({ first }: { first: string }) {
     }
   })
 
-  return <span ref={ref} className="plan-day-in-view" aria-hidden="true">{day}</span>
+  return <span ref={ref} className="plan-day-in-view" aria-hidden="true" data-first={first}>{day}</span>
 }
 
 export default function PlanTable({
@@ -1398,6 +1400,7 @@ export default function PlanTable({
   }
 
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [imageOpen, setImageOpen] = useState(false)
   // Read on every render, so a choice shows in every plan on the page straight away
   usePlanOptionsChange()
   const colourCells = storedPlanOption('predbat-plan-colours') === 'cells'
@@ -1614,15 +1617,28 @@ export default function PlanTable({
 
           <p>Forecast actions and energy use for each plan slot.{fitToWidth && touchScreen && ' Pinch the table to enlarge it.'}</p>
         </div>
-        <button type="button" className="plan-settings-button" aria-haspopup="dialog" aria-label="Plan settings" title="Plan settings" onClick={() => setSettingsOpen(true)}>
-          <FontAwesomeIcon icon={faGear} aria-hidden="true" />
-        </button>
+        <div className="plan-table-tools">
+          <button type="button" className="plan-settings-button" aria-haspopup="dialog" aria-label="Save plan as an image" title="Save plan as an image" onClick={() => setImageOpen(true)}>
+            <FontAwesomeIcon icon={faCamera} aria-hidden="true" />
+          </button>
+          <button type="button" className="plan-settings-button" aria-haspopup="dialog" aria-label="Plan settings" title="Plan settings" onClick={() => setSettingsOpen(true)}>
+            <FontAwesomeIcon icon={faGear} aria-hidden="true" />
+          </button>
+        </div>
       </header>
 
       {settingsOpen && (
         <Modal title="Plan settings" onClose={() => setSettingsOpen(false)}>
           <PlanOptions offerDebug={offerDebug} />
         </Modal>
+      )}
+
+      {imageOpen && (
+        <PlanImageDialog
+          getCard={() => tableRef.current?.closest<HTMLElement>('.plan-table-card')}
+          fileName={`predbat-plan-${planDateKey(rows[0].time, plan.timezone)}.png`}
+          onClose={() => setImageOpen(false)}
+        />
       )}
 
       {debugEnabled && (

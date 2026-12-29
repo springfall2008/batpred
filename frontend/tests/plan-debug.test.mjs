@@ -65,6 +65,7 @@ function loadPlanTable(globals = {}) {
       }
 
       if (specifier === './Modal') return { default: () => null }
+      if (specifier === './PlanImageDialog') return { default: () => null }
 
       if (specifier === './DisplayOptions') return { PlanOptions: () => null }
 
@@ -475,7 +476,7 @@ test('plan rows show local weekdays and slot times and mark only weather alerts'
   const html = render('Europe/London')
   assert.match(html, /class="plan-time"><span class="plan-weekday">Thu <\/span>23:30/)
   // The phone heading names the day in view, which starts as the first row's and follows these
-  assert.match(html, /class="plan-day-in-view" aria-hidden="true">Thu</)
+  assert.match(html, /class="plan-day-in-view" aria-hidden="true" data-first="Thu">Thu</)
   assert.deepEqual([...html.matchAll(/data-day="(\w+)"/g)].map(match => match[1]), ['Thu', 'Fri'])
   assert.match(render('Europe/Madrid'), /class="plan-time"><span class="plan-weekday">Fri <\/span>00:30/)
   assert.match(html, /class="plan-number plan-soc[^"]*"[^>]*>(?:(?!<\/td>).)*<span>\d+%<\/span><svg[^>]*data-icon="cloud-bolt"/)
@@ -587,6 +588,22 @@ test("the plan table's cog opens the plan options, and a choice there changes th
   assert.notDeepEqual(fitDeps, fittedWith, 'Fit to width measures the table again when its colours change')
   named(tree, 'Modal').props.onClose()
   assert.equal(named(render(), 'Modal'), undefined)
+})
+
+test('the camera opens the plan image, named after the first day of the plan', () => {
+  const hooks = fakeHooks()
+  const { default: PlanTable } = loadTs(new URL('../src/components/PlanTable.tsx', import.meta.url), {
+    mocks: { react: { ...React, ...hooks.react, useLayoutEffect() {} }, 'react-dom': { flushSync: run => run() } }
+  })
+  const render = () => { hooks.begin(); return nodes(PlanTable({ plan, overrides, debugEnabled: false, onOverrideSubmitted() {} })) }
+  const dialog = tree => tree.find(node => node.type?.name === 'PlanImageDialog')
+  let tree = render()
+  assert.equal(dialog(tree), undefined)
+  tree.find(node => node.props?.['aria-label'] === 'Save plan as an image').props.onClick()
+  tree = render()
+  assert.match(dialog(tree).props.fileName, /^predbat-plan-\d{4}-\d\d-\d\d\.png$/)
+  dialog(tree).props.onClose()
+  assert.equal(dialog(render()), undefined)
 })
 
 test('the target cell shows a maximum SOC override and clears it without touching the minimum', async () => {

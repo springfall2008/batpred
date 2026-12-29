@@ -1,0 +1,17 @@
+.plan-image p {
+  margin: 0 0 0.75rem;
+  color: var(--color-text-secondary);
+  font-size: 0.85rem;
+}
+
+.plan-image-preview {
+  display: block;
+  max-width: 100%;
+  margin: 0 auto;
+}
+
+@media not (pointer: coarse) {
+  .plan-image .plan-image-touch {
+    display: none;
+  }
+}
