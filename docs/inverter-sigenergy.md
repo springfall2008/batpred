@@ -7,6 +7,9 @@ Setting up a Sigenergy Sigenstor, locally or through Sigenergy's cloud. For the 
 To integrate your Sigenergy Sigenstor inverter with Predbat, you will need to follow the steps below:
 
 - make sure the inverter is already integrated into Home Assistant. The Predbat configuration has been developed with the [SigEnergy local modbus](https://github.com/TypQxQ/Sigenergy-Local-Modbus) integration (the Python version of the Sigenergy HA integration).
+- Turn off the integration's own **Read-only** option. Sigenergy Local Modbus installs with its controls read-only, and while it is on the integration refuses every write with "Writes are disabled in read-only mode".
+This is the integration's setting, not Predbat's **switch.predbat_set_read_only**, so Predbat still plans and sets **input_select.predbat_requested_mode** as normal, but the mode automation below can't change **select.sigen_plant_remote_ems_control_mode** and the plant ignores Predbat.
+Go to **Settings > Devices & Services > Sigenergy > Configure**, choose the **Plant** settings and untick **Read-only**. Then turn Remote EMS off and on again, so the mode automation runs.
 - Copy the template [sigenergy_sigenstor.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sigenergy_sigenstor.yaml) template over your `apps.yaml`, and edit for your system.
 
 - All the Sigenergy entities referenced in `apps.yaml` and in the automations below need to be enabled for Predbat to use them. The following are disabled by default and will need enabling:
