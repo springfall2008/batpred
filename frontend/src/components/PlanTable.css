@@ -321,6 +321,16 @@
   scroll-margin-top: calc((100dvh - var(--page-height)) / var(--plan-fit-zoom, 1) + 4rem);
 }
 
+/* Compact row height, chosen on the Theme & UI page (#7079). 24px is the smallest button WCAG allows. */
+.plan-table.is-compact .plan-row td {
+  padding-block: 0.15rem;
+}
+
+.plan-table.is-compact .plan-row :is(.plan-action, .plan-rate-button, .plan-load-button, .plan-target-button) {
+  min-height: 24px;
+  padding-block: 0;
+}
+
 @media (pointer: coarse) {
   .plan-action,
   .plan-rate-button,

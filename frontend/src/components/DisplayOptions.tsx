@@ -1,7 +1,7 @@
 import { useId, useState, type ReactNode } from 'react'
 import type { ThemePreference } from './theme'
 import { resolveStoredValue } from '../hooks/useStoredState'
-import { chosenPhoneLayout, PHONE_QUERY, type PhoneLayout, PLAN_COLUMNS, PLAN_COLUMNS_KEY, planColumnChoices } from '../utils/plan'
+import { chosenPhoneLayout, chosenRowHeight, PHONE_QUERY, type PhoneLayout, type RowHeight, PLAN_COLUMNS, PLAN_COLUMNS_KEY, planColumnChoices } from '../utils/plan'
 
 export type Appearance = {
   theme: ThemePreference
@@ -52,7 +52,7 @@ function saveChoice(key: string, value: string) {
 /** Tick the Detailed Plan columns to show. */
 function VisibleColumns() {
   const helpId = useId()
-  const [choices, setChoices] = useState(planColumnChoices)
+  const [choices, setChoices] = useState(() => planColumnChoices(window.matchMedia(PHONE_QUERY).matches))
 
   function show(key: string, shown: boolean) {
     const next = { ...choices, [key]: shown }
@@ -66,7 +66,7 @@ function VisibleColumns() {
       <div>
         {PLAN_COLUMNS.map(({ key, label }) => <label key={key}><input type="checkbox" checked={choices[key]} onChange={(event) => show(key, event.target.checked)} />{label}</label>)}
       </div>
-      <small id={helpId}>Time, Action, Import, Load, Target, SOC and Total always show, except that Compact leaves out Load and Target. Car, iBoost and CO₂ only appear when Predbat is set up for them. Battery kW and Grid kW are the average power in each slot, and only show for planned or simulated slots, not recorded ones.</small>
+      <small id={helpId}>Time, Action, Import, Load, Target, SOC and Total always show. Until you change a tick, phones leave out PV, Car, iBoost and CO₂ to keep the text large. Car, iBoost and CO₂ only appear when Predbat is set up for them. Battery kW and Grid kW are the average power in each slot, and only show for planned or simulated slots, not recorded ones.</small>
     </fieldset>
   )
 }
@@ -82,23 +82,28 @@ export function PlanOptions() {
       return 'cells'
     }
   })
-  const [chosenLayout, setChosenLayout] = useState(chosenPhoneLayout)
-  const phoneLayout = chosenLayout ?? (window.matchMedia(PHONE_QUERY).matches ? 'compact' : 'fit')
+  const [phoneLayout, setPhoneLayout] = useState(chosenPhoneLayout)
+  const [rowHeight, setRowHeight] = useState(chosenRowHeight)
   const chooseColours = (style: typeof colourStyle) => {
     setColourStyle(style)
     saveChoice('predbat-plan-colours', style)
   }
   const chooseLayout = (layout: PhoneLayout) => {
-    setChosenLayout(layout)
+    setPhoneLayout(layout)
     saveChoice('predbat-plan-small-screen-layout', layout)
+  }
+  const chooseRowHeight = (height: RowHeight) => {
+    setRowHeight(height)
+    saveChoice('predbat-plan-row-height', height)
   }
   return (
     <section id="plan-options" className="theme-section">
       <h2>Plan</h2>
       <p>Options for the Plan page. They apply straight away and are saved on this device only.</p>
       <Choice label="Plan colours" help="Show each slot's colours in the Detailed Plan by filling the whole cell, or as dots beside the values." value={colourStyle} options={[['cells', 'Cells'], ['dots', 'Dots']]} onChange={chooseColours} />
+      <Choice label="Row height" help="Compact makes the Detailed Plan's rows shorter, so more of the day fits on the screen." value={rowHeight} options={[['comfortable', 'Comfortable'], ['compact', 'Compact']]} onChange={chooseRowHeight} />
       <VisibleColumns />
-      <Choice label="Layout on phones and tablets" help={<>How the Detailed Plan fits screens up to 1024 px wide. <strong>Compact</strong> shows only Time, Action, Import, SOC and Total, plus Export and Cost if they are ticked above and Billed in History, <strong>Fit to width</strong> shrinks the whole table to fit, and you can pinch to enlarge it, and <strong>Scroll</strong> keeps full size and scrolls sideways. Until you choose, phones use Compact and wider screens use Fit to width.</>} value={phoneLayout} options={[['compact', 'Compact'], ['fit', 'Fit to width'], ['scroll', 'Scroll']]} onChange={chooseLayout} />
+      <Choice label="Layout on phones and tablets" help={<>How the Detailed Plan fits screens up to 1024 px wide. <strong>Fit to width</strong> shrinks the whole table to fit, and you can pinch to enlarge it. <strong>Scroll</strong> keeps full size and scrolls sideways.</>} value={phoneLayout} options={[['fit', 'Fit to width'], ['scroll', 'Scroll']]} onChange={chooseLayout} />
     </section>
   )
 }

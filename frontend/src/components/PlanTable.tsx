@@ -47,6 +47,7 @@ import {
   pastSlotClickOpensExplanation,
   debugSnapshotAt,
   chosenPhoneLayout,
+  chosenRowHeight,
   PHONE_QUERY,
   pinchToZoom,
   pickBatchSlot,
@@ -1433,13 +1434,12 @@ export default function PlanTable({
 
   const colourCells = colourStyle === 'cells'
 
-  // Also set on the Theme & UI page: show only the key columns (the default on phones), shrink the whole table to fit, or scroll
-  const [chosenLayout] = useState(chosenPhoneLayout)
-  const phoneLayout = chosenLayout ?? (actionSheetLayout ? 'compact' : 'fit')
+  // Also set on the Theme & UI page
+  const [phoneLayout] = useState(chosenPhoneLayout)
+  const [rowHeight] = useState(chosenRowHeight)
   const smallScreen = useMediaQuery(SMALL_SCREEN_QUERY)
   const fitToWidth = smallScreen && phoneLayout === 'fit'
   const touchScreen = useMediaQuery('(pointer: coarse)')
-  const compact = smallScreen && phoneLayout === 'compact'
   // Phones leave currency symbols and % out of the cells, as narrower columns mean bigger text, and give every unit under the table
   // Screen readers get the unit in the cell on phones too
   const withUnit = (full: string, short: string) => actionSheetLayout ? <><span aria-hidden="true">{short}</span><span className="visually-hidden">{full}</span></> : full
@@ -1459,10 +1459,9 @@ export default function PlanTable({
 
   // Columns in table order, so hidden ones can be found by position; the totals row's first cell spans Time to Export
   const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), ...(showPower ? ['battery-power', 'grid-power'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : []), ...(showSnapshots ? ['snapshot'] : [])]
-  const compactColumns = new Set(['time', 'action', 'import', 'export', 'soc', 'cost', 'billed', 'total'])
   // Visible columns, also set on the Theme & UI page
-  const [columnChoices] = useState(planColumnChoices)
-  const isHidden = (key: string) => columnChoices[key] === false || (compact && !compactColumns.has(key))
+  const columnChoices = planColumnChoices(actionSheetLayout)
+  const isHidden = (key: string) => columnChoices[key] === false
   const visibleCount = columnKeys.filter((key) => !isHidden(key)).length
   // The unit of each column shown, for the line under the table on phones
   const units = ([
@@ -1718,7 +1717,7 @@ export default function PlanTable({
 
       {hiddenCss && <style>{hiddenCss}</style>}
       <div ref={scrollRef} className="plan-table-scroll">
-        <table ref={tableRef} data-plan-table={tooltipIdPrefix} className={['plan-table', debugEnabled ? 'is-debug' : '', colourCells ? 'is-cell-colours' : '', compact ? 'is-compact' : '', fitToWidth ? 'is-fit' : ''].filter(Boolean).join(' ')}>
+        <table ref={tableRef} data-plan-table={tooltipIdPrefix} className={['plan-table', debugEnabled ? 'is-debug' : '', colourCells ? 'is-cell-colours' : '', rowHeight === 'compact' ? 'is-compact' : '', fitToWidth ? 'is-fit' : ''].filter(Boolean).join(' ')}>
           <colgroup>
             <col className="plan-time-column" />
             {/* One col per visible column, or fixed layout (phone landscape) shares the width with the hidden ones */}

@@ -172,17 +172,17 @@ test('phones leave the units out of the cells and list them under the table', ()
   const selected = { ...plan, num_cars: 1, carbon_enable: true }
   const cells = html => [...html.match(/<tr[^>]*class="[^"]*plan-row[\s\S]*?<\/tr>/)[0].matchAll(/<td[\s\S]*?<\/td>/g)].map(([cell]) => cell.replace(/<span class="visually-hidden">.*?<\/span>/g, '').replace(/<[^>]+>/g, ''))
   const units = html => html.match(/<p class="plan-units">(.*?)<\/p>/)?.[1].replace(/<\/strong>/g, '; ').replace(/<[^>]+>/g, '')
-  const fit = { window, localStorage: { getItem: key => key === 'predbat-plan-small-screen-layout' ? 'fit' : null, setItem() {}, removeItem() {} } }
+  const allColumns = { window, localStorage: { getItem: key => key === 'predbat-plan-columns' ? '{"pv":true,"car":true,"co2":true,"co2-total":true}' : null, setItem() {}, removeItem() {} } }
   const desktop = renderPlanTable(false, selected)
-  const phone = renderPlanTable(false, selected, fit)
+  const phone = renderPlanTable(false, selected, allColumns)
 
   assert.ok(cells(desktop).includes('+12c') && cells(desktop).includes('€1.23') && cells(desktop).includes('60%'))
   assert.equal(units(desktop), undefined)
   assert.ok(cells(phone).includes('+12') && cells(phone).includes('1.23') && cells(phone).includes('60'))
   assert.doesNotMatch(cells(phone).join('|'), /[€%]|\dc/)
   assert.equal(units(phone), 'Import, Export: c/kWh; PV, Load, Car: kWh; Target, SOC: %; Cost: c; Total: €; CO₂ intensity: g/kWh; CO₂ total: kg; ')
-  // Compact only lists the columns it shows
-  assert.equal(units(renderPlanTable(false, selected, { window })), 'Import, Export: c/kWh; SOC: %; Cost: c; Total: €; ')
+  // Phones start with fewer columns, to keep the text large
+  assert.equal(units(renderPlanTable(false, selected, { window })), 'Import, Export: c/kWh; Load: kWh; Target, SOC: %; Cost: c; Total: €; ')
   // The Time heading has an icon, so it gets no short label for the day to run into
   assert.doesNotMatch(phone.match(/<thead>.*?<\/th>/)[0], /plan-column-label-mobile/)
   // Screen readers still hear them, in the cells and on the buttons
@@ -880,33 +880,17 @@ test('Fit to width does not widen the table for its touch targets, which would s
   assert.ok(width && Number(width) <= 44)
 })
 
-test('the Compact phone layout hides every column but Time, Action, Import, Export, SOC, Cost and Total', () => {
-  const window = { matchMedia: query => ({ matches: query === '(max-width: 700px)' || query === '(max-width: 1024px)', addEventListener() {}, removeEventListener() {} }) }
-  const localStorage = { getItem: key => (key === 'predbat-plan-phone-layout' ? 'compact' : null), setItem() {} }
-  const html = renderPlanTable(false, plan, { window, localStorage })
-  assert.match(html, /class="plan-table[^"]*is-compact/)
-  const style = html.match(/<style>([^<]*)<\/style>/)?.[1] ?? ''
-  const hidden = [...style.matchAll(/:is\(thead, tbody\) > tr > :nth-child\((\d+)\)/g)].map(match => Number(match[1]))
-  assert.deepEqual(hidden, [5, 6, 7], 'PV, Load and Target are hidden in the base plan')
-  // One col per visible column, so a plan without billing columns has no empty cols sharing the width
-  assert.equal([...html.match(/<colgroup>(.*?)<\/colgroup>/)[1].matchAll(/<col/g)].length, 7)
-
-  // History with billing keeps Billed (column 10) and hides Diff (column 11), so the other hidden columns don't move
-  const billedStyle = renderPlanTable(false, { ...plan, rows: [{ ...row, billed: 0.1, billing_diff: 0 }] }, { window, localStorage }).match(/<style>([^<]*)<\/style>/)?.[1] ?? ''
-  assert.deepEqual([...billedStyle.matchAll(/:is\(thead, tbody\) > tr > :nth-child\((\d+)\)/g)].map(match => Number(match[1])), [5, 6, 7, 11])
-  assert.equal([...renderPlanTable(false, { ...plan, rows: [{ ...row, billed: 0.1, billing_diff: 0 }] }, { window, localStorage }).match(/<colgroup>(.*?)<\/colgroup>/)[1].matchAll(/<col/g)].length, 8)
-
-  // Compact is the default on phones and Fit to width on tablets, unless another layout was chosen
-  const storing = stored => ({ getItem: key => stored[key] ?? null, setItem() {} })
-  const layoutOf = (query, stored = {}) => renderPlanTable(false, plan, { window: { ...window, matchMedia: q => ({ ...window.matchMedia(q), matches: query.includes(q) }) }, localStorage: storing(stored) }).match(/class="plan-table (?:is-cell-colours )?(is-compact|is-fit)?/)?.[1]
-  const phone = ['(max-width: 700px)', '(max-width: 1024px)'], tablet = ['(max-width: 1024px)']
-  assert.equal(layoutOf(phone), 'is-compact')
-  assert.equal(layoutOf(tablet), 'is-fit')
-  assert.equal(layoutOf([]), undefined)
-  assert.equal(layoutOf(phone, { 'predbat-plan-small-screen-layout': 'fit' }), 'is-fit')
-  assert.equal(layoutOf(phone, { 'predbat-plan-phone-layout': 'fit' }), 'is-compact', 'the old default, saved without a choice, does not count')
-  assert.equal(layoutOf(tablet, { 'predbat-plan-phone-layout': 'compact' }), 'is-compact', 'an old choice is kept')
-  assert.equal(layoutOf(phone, { 'predbat-plan-phone-layout': 'scroll' }), undefined)
+test('phones and tablets use Fit to width unless Scroll was chosen, and rows are Comfortable unless Compact was', () => {
+  const classes = (small, stored = {}) => renderPlanTable(false, plan, {
+    window: { matchMedia: query => ({ matches: small && query === '(max-width: 1024px)', addEventListener() {}, removeEventListener() {} }) },
+    localStorage: { getItem: key => stored[key] ?? null, setItem() {} },
+  }).match(/class="(plan-table [^"]*)"/)[1].split(' ').filter(name => name === 'is-fit' || name === 'is-compact')
+  assert.deepEqual(classes(true), ['is-fit'])
+  assert.deepEqual(classes(false), [])
+  assert.deepEqual(classes(true, { 'predbat-plan-small-screen-layout': 'scroll' }), [])
+  assert.deepEqual(classes(true, { 'predbat-plan-phone-layout': 'scroll' }), [], 'an old choice is kept')
+  assert.deepEqual(classes(true, { 'predbat-plan-phone-layout': 'compact' }), ['is-fit'], 'the old Compact layout is gone')
+  assert.deepEqual(classes(false, { 'predbat-plan-row-height': 'compact' }), ['is-compact'])
 })
 
 test('Fit to width zooms the table into its scroll box, correcting text that shrinks less than the zoom', () => {
@@ -1130,14 +1114,13 @@ test('slow charge and export slots carry the snail (#5352)', () => {
 
 test('the units under the table on phones follow the Visible columns choices', () => {
   const window = { matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }) }
-  const units = (layout, choices) => {
-    const stored = { 'predbat-plan-small-screen-layout': layout, 'predbat-plan-columns': JSON.stringify(choices) }
+  const units = choices => {
+    const stored = { 'predbat-plan-columns': JSON.stringify(choices) }
     const html = renderPlanTable(false, { ...plan, rows: [{ ...row, battery_power: -2.6, grid_power: 3.15 }] }, { window, localStorage: { getItem: key => stored[key] ?? null, setItem() {} } })
     return html.match(/<p class="plan-units">(.*?)<\/p>/)[1].replace(/<\/strong>/g, '; ').replace(/<[^>]+>/g, '')
   }
-  assert.equal(units('fit', { 'battery-power': true, 'grid-power': true }), 'Import, Export: c/kWh; PV, Load: kWh; Battery, Grid: kW; Target, SOC: %; Cost: c; Total: €; ')
-  assert.equal(units('fit', { export: false, pv: false, cost: false, 'grid-power': true }), 'Import: c/kWh; Load: kWh; Grid: kW; Target, SOC: %; Total: €; ', 'a unit with no columns is left out')
-  assert.equal(units('compact', { export: false, 'grid-power': true }), 'Import: c/kWh; SOC: %; Cost: c; Total: €; ', 'Compact shows only its own columns')
+  assert.equal(units({ pv: true, 'battery-power': true, 'grid-power': true }), 'Import, Export: c/kWh; PV, Load: kWh; Battery, Grid: kW; Target, SOC: %; Cost: c; Total: €; ')
+  assert.equal(units({ export: false, pv: false, cost: false, 'grid-power': true }), 'Import: c/kWh; Load: kWh; Grid: kW; Target, SOC: %; Total: €; ', 'a unit with no columns is left out')
 })
 
 test('the Detailed Plan hides the columns unticked on the Theme & UI page (#6715)', () => {
@@ -1160,8 +1143,8 @@ test('the Detailed Plan hides the columns unticked on the Theme & UI page (#6715
   assert.deepEqual(hidden.hidden, [4, 5, 7, 8, 11], 'an always-on column cannot be hidden')
   assert.deepEqual(hidden.totals, [2, 4, 5, 8])
   assert.match(shown.html, /data-plan-table="([^"]+)"/)
-  // Compact hides its own columns as well
-  const window = { matchMedia: query => ({ matches: query === '(max-width: 1024px)', addEventListener() {}, removeEventListener() {} }) }
-  const localStorage = { getItem: key => ({ 'predbat-plan-columns': '{"cost":false}', 'predbat-plan-phone-layout': 'compact' })[key] ?? null, setItem() {} }
-  assert.deepEqual(render(null, { window, localStorage }).hidden, [5, 6, 7, 8, 9, 11])
+  // Phones start without PV, but a saved choice wins
+  const phone = { matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }) }
+  assert.deepEqual(render(null, { window: phone }).hidden, [5, 7, 8])
+  assert.deepEqual(render('{"pv":true}', { window: phone }).hidden, [7, 8])
 })

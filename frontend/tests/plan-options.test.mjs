@@ -23,17 +23,16 @@ function mount(phone, stored = {}) {
   }
 }
 
-test('the plan layout shows the default for the screen, and is saved only when chosen (#7044)', () => {
-  const tablet = mount(false)
-  assert.deepEqual(tablet.selected(), ['Fit to width'])
-  assert.deepEqual(tablet.stored, {})
-
+test('the plan layout and row height are saved only when chosen (#7044, #7079)', () => {
   const phone = mount(true)
-  assert.deepEqual(phone.selected(), ['Compact'])
-  assert.deepEqual(phone.stored, {}, 'opening the page does not save the default')
-  phone.choose('Fit to width')
   assert.deepEqual(phone.selected(), ['Fit to width'])
-  assert.deepEqual(phone.stored, { 'predbat-plan-small-screen-layout': 'fit' })
+  assert.deepEqual(phone.selected('Row height'), ['Comfortable'])
+  assert.deepEqual(phone.stored, {}, 'opening the page does not save the defaults')
+  phone.choose('Scroll')
+  phone.choose('Compact', 'Row height')
+  assert.deepEqual(phone.selected(), ['Scroll'])
+  assert.deepEqual(phone.selected('Row height'), ['Compact'])
+  assert.deepEqual(phone.stored, { 'predbat-plan-small-screen-layout': 'scroll', 'predbat-plan-row-height': 'compact' })
 })
 
 test('the plan colours show Cells until Dots is chosen, and are saved only when chosen (#7047)', () => {

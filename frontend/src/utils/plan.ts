@@ -173,17 +173,25 @@ function setTableZoom(table: Pick<HTMLElement, 'style'>, zoom: number) {
 /** Phones: PlanTable.css hides the action tooltip and shows the action menu as a bottom sheet. Keep the two in step. */
 export const PHONE_QUERY = '(max-width: 700px)'
 
-export type PhoneLayout = 'fit' | 'compact' | 'scroll'
+export type PhoneLayout = 'fit' | 'scroll'
 
-/** The phone and tablet layout chosen on the Theme & UI page, or null for the default: Compact on phones, Fit to width on tablets. */
-export function chosenPhoneLayout(): PhoneLayout | null {
+/** The phone and tablet layout chosen on the Theme & UI page. Fit to width unless Scroll was chosen, also for those who had the old Compact layout. */
+export function chosenPhoneLayout(): PhoneLayout {
   try {
-    // Opening Theme & UI used to save the old default, fit, under the old key, so a fit there may not be a choice
-    const old = localStorage.getItem('predbat-plan-phone-layout')
-    const chosen = localStorage.getItem('predbat-plan-small-screen-layout') ?? (old === 'fit' ? null : old)
-    return chosen === 'fit' || chosen === 'compact' || chosen === 'scroll' ? chosen : null
+    return (localStorage.getItem('predbat-plan-small-screen-layout') ?? localStorage.getItem('predbat-plan-phone-layout')) === 'scroll' ? 'scroll' : 'fit'
   } catch {
-    return null
+    return 'fit'
+  }
+}
+
+export type RowHeight = 'comfortable' | 'compact'
+
+/** The row height chosen on the Theme & UI page. */
+export function chosenRowHeight(): RowHeight {
+  try {
+    return localStorage.getItem('predbat-plan-row-height') === 'compact' ? 'compact' : 'comfortable'
+  } catch {
+    return 'comfortable'
   }
 }
 
@@ -286,30 +294,30 @@ export function debugSnapshotAt(snapshots: DebugSnapshot[], time: string): Debug
 
 /** The Detailed Plan columns that can be hidden, in table order, and whether each shows until the user chooses. */
 export const PLAN_COLUMNS = [
-  { key: 'export', label: 'Export', shown: true },
-  { key: 'pv', label: 'PV', shown: true },
-  { key: 'car', label: 'Car', shown: true },
-  { key: 'iboost', label: 'iBoost', shown: true },
-  { key: 'battery-power', label: 'Battery kW', shown: false },
-  { key: 'grid-power', label: 'Grid kW', shown: false },
-  { key: 'cost', label: 'Cost', shown: true },
-  { key: 'co2', label: 'CO₂ intensity', shown: true },
-  { key: 'co2-total', label: 'CO₂ total', shown: true }
+  { key: 'export', label: 'Export', shown: true, phone: true },
+  { key: 'pv', label: 'PV', shown: true, phone: false },
+  { key: 'car', label: 'Car', shown: true, phone: false },
+  { key: 'iboost', label: 'iBoost', shown: true, phone: false },
+  { key: 'battery-power', label: 'Battery kW', shown: false, phone: false },
+  { key: 'grid-power', label: 'Grid kW', shown: false, phone: false },
+  { key: 'cost', label: 'Cost', shown: true, phone: true },
+  { key: 'co2', label: 'CO₂ intensity', shown: true, phone: false },
+  { key: 'co2-total', label: 'CO₂ total', shown: true, phone: false }
 ] as const
 
 /** Local storage key for the choices, as JSON: { column key: shown }. */
 export const PLAN_COLUMNS_KEY = 'predbat-plan-columns'
 
-/** Whether each optional column shows: the stored choice, or its default. */
-export function planColumnChoices(): Record<string, boolean> {
+/** Whether each optional column shows: the stored choice, or its default, which is fewer columns on a phone to keep the text large. */
+export function planColumnChoices(onPhone: boolean): Record<string, boolean> {
   let saved: Record<string, unknown> | null = null
   try {
     saved = JSON.parse(localStorage.getItem(PLAN_COLUMNS_KEY) ?? 'null')
   } catch {
     // Storage is disabled, or the choices are damaged: use the defaults
   }
-  return Object.fromEntries(PLAN_COLUMNS.map(({ key, shown }) => {
+  return Object.fromEntries(PLAN_COLUMNS.map(({ key, shown, phone }) => {
     const choice = saved?.[key]
-    return [key, typeof choice === 'boolean' ? choice : shown]
+    return [key, typeof choice === 'boolean' ? choice : onPhone ? phone : shown]
   }))
 }
