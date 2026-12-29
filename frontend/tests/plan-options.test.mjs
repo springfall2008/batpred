@@ -63,14 +63,16 @@ test('only the column ticks that were changed are saved, so a wider screen keeps
   assert.deepEqual(mount(false, phone.stored).ticked(), ['PV', 'Car', 'iBoost', 'Battery kW', 'Cost', 'CO₂ intensity', 'CO₂ total'])
 })
 
-test('the plan colours show Cells until Corners is chosen, and are saved only when chosen (#7047)', () => {
+test('the plan colours show Cells until another choice is made, and are saved only when chosen (#7047)', () => {
   const options = mount(false)
   assert.deepEqual(options.selected('Plan colours'), ['Cells'])
   assert.deepEqual(options.stored, {}, 'opening the page does not save the default')
-  options.choose('Corners', 'Plan colours')
-  assert.deepEqual(options.selected('Plan colours'), ['Corners'])
-  assert.deepEqual(options.stored, { 'predbat-plan-colours': 'dots' })
-  assert.deepEqual(mount(false, options.stored).selected('Plan colours'), ['Corners'])
+  for (const [label, value] of [['Dots', 'dots'], ['Underline', 'underline']]) {
+    options.choose(label, 'Plan colours')
+    assert.deepEqual(options.selected('Plan colours'), [label])
+    assert.deepEqual(options.stored, { 'predbat-plan-colours': value })
+    assert.deepEqual(mount(false, options.stored).selected('Plan colours'), [label])
+  }
 })
 
 test('Show debug is off until chosen, and saved only when chosen (#7085)', () => {

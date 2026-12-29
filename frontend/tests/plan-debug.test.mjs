@@ -253,7 +253,7 @@ test('debug mode exposes the diagnostic plan values supplied by Predbat', () => 
   const html = renderPlanTable(true)
 
   assert.match(html, /Debug details are enabled/)
-  // The Cells / Corners choice lives on the Theme & UI page
+  // The Plan colours choice lives on the Theme & UI page
   assert.doesNotMatch(html, /Plan colour display/)
   assert.match(html, /PV \(10%\)/)
   assert.match(html, /Clip/)
@@ -398,7 +398,7 @@ test('normal mode keeps diagnostic plan values hidden', () => {
   const html = renderPlanTable(false)
 
   assert.doesNotMatch(html, /Debug details are enabled/)
-  // The Cells / Corners choice lives on the Theme & UI page
+  // The Plan colours choice lives on the Theme & UI page
   assert.doesNotMatch(html, /Plan colour display/)
   assert.doesNotMatch(html, /PV \(10%\)/)
   assert.doesNotMatch(html, /12\.34c with loss/)
@@ -479,7 +479,7 @@ test('plan rows show local weekdays and slot times and mark only weather alerts'
   assert.match(html, /class="plan-day-in-view" aria-hidden="true" data-first="Thu">Thu</)
   assert.deepEqual([...html.matchAll(/data-day="(\w+)"/g)].map(match => match[1]), ['Thu', 'Fri'])
   assert.match(render('Europe/Madrid'), /class="plan-time"><span class="plan-weekday">Fri <\/span>00:30/)
-  assert.match(html, /class="plan-number plan-soc[^"]*"[^>]*>(?:(?!<\/td>).)*<span>\d+%<\/span><svg[^>]*data-icon="cloud-bolt"/)
+  assert.match(html, /class="plan-number plan-soc[^"]*"[^>]*>(?:(?!<\/td>).)*<span class="plan-colour-value">\d+%<\/span><svg[^>]*data-icon="cloud-bolt"/)
   assert.equal(html.match(/data-icon="cloud-bolt"/g)?.length, 1)
 })
 
@@ -585,7 +585,7 @@ test("the plan table's cog opens the plan options, and a choice there changes th
   stored['predbat-plan-colours'] = 'dots'
   tree = render()
   assert.equal(isDots(tree), true)
-  assert.notDeepEqual(fitDeps, fittedWith, 'Fit to width measures the table again when its colours change')
+  assert.notDeepEqual(fitDeps, fittedWith, 'dots change the table width, so Fit to width measures it again')
   named(tree, 'Modal').props.onClose()
   assert.equal(named(render(), 'Modal'), undefined)
 })
@@ -672,8 +672,7 @@ test('history shows the car rate beside the house rate where they differ', () =>
 
   const [importCell, exportCell] = cells(render([split], true))
   assert.match(importCell, /aria-label="import rate 10\.00c, car rate 28\.00c per kWh"/)
-  assert.match(importCell, /has-plan-car-colour" style="[^"]*--plan-car-colour:#F18261".*data-icon="car".*28\.00c/)
-  assert.doesNotMatch(exportCell, /plan-car-colour/)
+  assert.match(importCell, /data-icon="car".*<span class="plan-colour-value" style="--plan-cell-colour:#F18261">28\.00c/)
   assert.doesNotMatch(exportCell, /plan-rate-car|car rate/)
 
   // The same rate for both, or the live plan, where the cell is an editor for the house rate
@@ -718,12 +717,14 @@ test('phone layout hides action labels by class, so layered icons and split badg
   assert.doesNotMatch(css, /\.plan-action > span:first-of-type/)
 })
 
-test('plan cells are filled with colour unless Corners was chosen', () => {
-  const stored = value => ({ localStorage: { getItem: key => key === 'predbat-plan-colours' ? value : null } })
-  assert.match(renderPlanTable(false, plan, stored(null)), /class="plan-table is-cell-colours/)
-  assert.doesNotMatch(renderPlanTable(false, plan, stored('dots')), /is-cell-colours/)
+test('plan cells are filled with colour unless Dots or Underline was chosen', () => {
+  const tableClass = value => renderPlanTable(false, plan, { localStorage: { getItem: key => key === 'predbat-plan-colours' ? value : null } }).match(/<table[^>]*class="([^"]*)"/)[1]
+  assert.equal(tableClass(null), 'plan-table is-cell-colours')
+  assert.equal(tableClass('dots'), 'plan-table is-dot-colours')
+  assert.equal(tableClass('underline'), 'plan-table is-underline-colours')
   const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
-  assert.match(css, /:not\(\.is-cell-colours\) td\.has-plan-cell-colour::after,[^}]*position: absolute;[^}]*background: var\(--plan-cell-colour\);/, 'a corner that takes no space beside the value')
+  assert.match(css, /\.is-dot-colours \.has-plan-cell-colour \.plan-colour-value::before \{[^}]*background: var\(--plan-cell-colour\);/)
+  assert.match(css, /\.is-underline-colours \.plan-colour-value \{[^}]*underline 3px var\(--plan-cell-colour, transparent\);/, 'values without a colour get no line')
 })
 
 test('the phone layout hides the weekday on each slot, and the words after a debug rate', () => {
@@ -1069,7 +1070,7 @@ test('a published rate carries no rate source marker', () => {
 test('a rate copied from the day before is italic with a question mark', () => {
   const html = renderRateRow({ import_rate_adjust_type: 'copy' })
 
-  assert.match(html, /class="plan-rate-value is-estimated">10\.00c</)
+  assert.match(html, /class="plan-colour-value plan-rate-value is-estimated">10\.00c</)
   assert.match(html, /class="plan-rate-source is-estimated plan-tooltip-trigger"[^>]*aria-hidden="true"[^>]*>\?</)
   assert.match(html, /aria-label="import rate 10\.00c per kWh, estimated rate"/)
   assert.match(html, /estimated from earlier rates, normally the same time the day before/)
@@ -1078,7 +1079,7 @@ test('a rate copied from the day before is italic with a question mark', () => {
 test('an offset estimate is italic with a question mark and its own label', () => {
   const html = renderRateRow({ export_rate_adjust_type: 'offset' })
 
-  assert.match(html, /class="plan-rate-value is-estimated">5\.00c</)
+  assert.match(html, /class="plan-colour-value plan-rate-value is-estimated">5\.00c</)
   assert.match(html, /class="plan-rate-source is-estimated plan-tooltip-trigger"[^>]*>\?</)
   assert.match(html, /aria-label="export rate 5\.00c per kWh, estimated rate with offset"/)
   assert.match(html, /plus the future rate offset/)
@@ -1087,7 +1088,7 @@ test('an offset estimate is italic with a question mark and its own label', () =
 test('a Nord Pool prediction is italic with its icon and no text marker', () => {
   const html = renderRateRow({ import_rate_adjust_type: 'future' })
 
-  assert.match(html, /class="plan-rate-value is-estimated">10\.00c</)
+  assert.match(html, /class="plan-colour-value plan-rate-value is-estimated">10\.00c</)
   assert.match(html, /data-icon="nord-pool"/)
   assert.match(html, /aria-label="import rate 10\.00c per kWh, predicted rate"/)
   assert.doesNotMatch(html, /plan-rate-source/)
@@ -1096,7 +1097,7 @@ test('a Nord Pool prediction is italic with its icon and no text marker', () => 
 test('an unknown adjust type falls back to the estimate marker', () => {
   const html = renderRateRow({ import_rate_adjust_type: 'something_new' })
 
-  assert.match(html, /class="plan-rate-value is-estimated">10\.00c</)
+  assert.match(html, /class="plan-colour-value plan-rate-value is-estimated">10\.00c</)
   assert.match(html, /class="plan-rate-source is-estimated plan-tooltip-trigger"[^>]*>\?</)
   assert.match(html, /aria-label="import rate 10\.00c per kWh, estimated rate"/)
 })
@@ -1104,7 +1105,7 @@ test('an unknown adjust type falls back to the estimate marker', () => {
 test('configured overrides and increments are upright with their own markers', () => {
   const userHtml = renderRateRow({ import_rate_adjust_type: 'user' })
 
-  assert.match(userHtml, /class="plan-rate-value is-adjusted">10\.00c</)
+  assert.match(userHtml, /class="plan-colour-value plan-rate-value is-adjusted">10\.00c</)
   assert.match(userHtml, /class="plan-rate-source is-adjusted plan-tooltip-trigger"[^>]*>=</)
   assert.match(userHtml, /aria-label="import rate 10\.00c per kWh, rate override"/)
 

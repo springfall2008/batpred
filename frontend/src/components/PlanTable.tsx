@@ -482,8 +482,8 @@ function RateCell({
 
   return (
     <td
-      className={['plan-number', 'plan-rate-cell', type === 'export' ? 'is-export' : '', rateColour ? 'has-plan-cell-colour' : '', carRate !== null && row.car_rate_color ? 'has-plan-car-colour' : ''].filter(Boolean).join(' ')}
-      style={{ ...cellColour(rateColour), ...(carRate !== null && row.car_rate_color && { '--plan-car-colour': row.car_rate_color }) } as CSSProperties}
+      className={['plan-number', 'plan-rate-cell', type === 'export' ? 'is-export' : '', rateColour ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
+      style={cellColour(rateColour)}
     >
       <div ref={controlRef} className="plan-rate-control">
         <button
@@ -504,7 +504,7 @@ function RateCell({
         >
           <span className="plan-rate-values">
             <span className="plan-value-with-indicator">
-              <span className={rateSource ? `plan-rate-value is-${rateSource.kind}` : 'plan-rate-value'}>{formatTwoDecimals(rate)}{shownUnit}</span>
+              <span className={rateSource ? `plan-colour-value plan-rate-value is-${rateSource.kind}` : 'plan-colour-value plan-rate-value'}>{formatTwoDecimals(rate)}{shownUnit}</span>
 
               {isPredicted && rateSource && (
                 <span
@@ -553,7 +553,7 @@ function RateCell({
             {carRate !== null && (
               <small className="plan-rate-car" title="Car rate (differs from the house rate above)">
                 <FontAwesomeIcon icon={faCar} aria-hidden="true" />
-                <span>{formatTwoDecimals(carRate)}{shownUnit}</span>
+                <span className="plan-colour-value" style={cellColour(row.car_rate_color ?? undefined)}>{formatTwoDecimals(carRate)}{shownUnit}</span>
               </small>
             )}
           </span>
@@ -684,7 +684,7 @@ function LoadCell({
           aria-disabled={isPast}
           aria-label={override ? `Load forecast ${row.load_forecast.toFixed(2)} kWh, manually overridden` : `Load forecast ${row.load_forecast.toFixed(2)} kWh`}
         >
-          <ScenarioValue tip={scenarioTip}><span>{row.load_forecast.toFixed(2)}</span></ScenarioValue>
+          <ScenarioValue tip={scenarioTip}><span className="plan-colour-value">{row.load_forecast.toFixed(2)}</span></ScenarioValue>
 
           {override && <span className="plan-rate-manual-dot" title="Manual load override" aria-hidden="true" />}
         </button>
@@ -1403,7 +1403,7 @@ export default function PlanTable({
   const [imageOpen, setImageOpen] = useState(false)
   // Read on every render, so a choice shows in every plan on the page straight away
   usePlanOptionsChange()
-  const colourCells = storedPlanOption('predbat-plan-colours') === 'cells'
+  const planColours = storedPlanOption('predbat-plan-colours')
   const phoneLayout = storedPlanOption('predbat-plan-phone-layout')
   const rowHeight = storedPlanOption('predbat-plan-row-height')
   const tableWidth = storedPlanOption('predbat-plan-table-width')
@@ -1483,7 +1483,7 @@ export default function PlanTable({
       stop()
     }
     // Refit on every plan or override refresh: new values and override badges can widen the table without changing the row count. So can the batch select ticks and the options picked in the settings dialog.
-  }, [fitToWidth, visibleCount, plan.rows, overrides, batching, colourCells, rowHeight, debugEnabled])
+  }, [fitToWidth, visibleCount, plan.rows, overrides, batching, planColours, rowHeight, debugEnabled])
 
   // On a phone the editor covers the top of the screen and the keyboard the bottom, so put the edited row just below the
   // editor. A layout effect, so it is in place before the input takes focus and iOS brings up the keyboard.
@@ -1710,7 +1710,7 @@ export default function PlanTable({
 
       {hiddenCss && <style>{hiddenCss}</style>}
       <div ref={scrollRef} className="plan-table-scroll">
-        <table ref={tableRef} data-plan-table={tooltipIdPrefix} className={['plan-table', debugEnabled ? 'is-debug' : '', colourCells ? 'is-cell-colours' : '', rowHeight === 'compact' ? 'is-compact' : '', tableWidth === 'page' ? 'is-page-width' : '', fitToWidth ? 'is-fit' : ''].filter(Boolean).join(' ')}>
+        <table ref={tableRef} data-plan-table={tooltipIdPrefix} className={['plan-table', debugEnabled ? 'is-debug' : '', { cells: 'is-cell-colours', dots: 'is-dot-colours', underline: 'is-underline-colours' }[planColours], rowHeight === 'compact' ? 'is-compact' : '', tableWidth === 'page' ? 'is-page-width' : '', fitToWidth ? 'is-fit' : ''].filter(Boolean).join(' ')}>
           <colgroup>
             <col className="plan-time-column" />
             {/* One col per visible column, or fixed layout (phone landscape) shares the width with the hidden ones */}
@@ -2277,7 +2277,7 @@ export default function PlanTable({
                       ].filter(Boolean).join(' ')}
                       style={pvColour}
                     >
-                      <ScenarioValue tip={scenarioText(plan, row, 'pv_forecast', row.pv_forecast, formatEnergy)}>{row.pv_forecast.toFixed(2)}</ScenarioValue>
+                      <ScenarioValue tip={scenarioText(plan, row, 'pv_forecast', row.pv_forecast, formatEnergy)}><span className="plan-colour-value">{row.pv_forecast.toFixed(2)}</span></ScenarioValue>
                       {debugEnabled && (row.pv_forecast10 ?? 0) > 0 && (
                         <small className="plan-debug-value">
                           ({row.pv_forecast10?.toFixed(2)})
@@ -2361,7 +2361,7 @@ export default function PlanTable({
                         style={cellColour((row.iboost_change ?? 0) > 0 ? row.iboost_color : undefined)}
                       >
                         {(row.iboost_change ?? 0) > 0 ? (
-                          <>{(row.iboost ?? 0).toFixed(2)} (+{(row.iboost_change ?? 0).toFixed(2)})</>
+                          <span className="plan-colour-value">{(row.iboost ?? 0).toFixed(2)} (+{(row.iboost_change ?? 0).toFixed(2)})</span>
                         ) : (row.iboost ?? 0) > 0 ? (
                           (row.iboost ?? 0).toFixed(2)
                         ) : (
@@ -2403,7 +2403,7 @@ export default function PlanTable({
                       style={cellColour(getSocColour(row.soc_percent, socBoundaries))}
                     >
                       <span className="plan-value-with-indicator">
-                        <ScenarioValue tip={scenarioText(plan, row, 'soc_percent', row.soc_percent, (value) => `${value}%`)}><span>{cellPercent(row.soc_percent)}</span></ScenarioValue>
+                        <ScenarioValue tip={scenarioText(plan, row, 'soc_percent', row.soc_percent, (value) => `${value}%`)}><span className="plan-colour-value">{cellPercent(row.soc_percent)}</span></ScenarioValue>
                         {row.alert && <FontAwesomeIcon icon={faCloudBolt} title="Weather alert" aria-label="Weather alert" />}
                       </span>
                     </td>
@@ -2412,7 +2412,7 @@ export default function PlanTable({
                       className={['plan-number', Math.abs(row.cost_change) >= 0.005 && row.cost_color ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
                       style={cellColour(Math.abs(row.cost_change) >= 0.005 ? row.cost_color : undefined)}
                     >
-                      <ScenarioValue tip={scenarioText(plan, row, 'cost_change', row.cost_change, formatCostChange)}><span>{Math.round(row.cost_change * 100) > 0 ? '+' : ''}{cellCost(row.cost_change)}</span></ScenarioValue>
+                      <ScenarioValue tip={scenarioText(plan, row, 'cost_change', row.cost_change, formatCostChange)}><span className="plan-colour-value">{Math.round(row.cost_change * 100) > 0 ? '+' : ''}{cellCost(row.cost_change)}</span></ScenarioValue>
                     </td>
 
                     {showBilling && (
@@ -2432,14 +2432,14 @@ export default function PlanTable({
                           className={['plan-number', row.carbon_intensity_color ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
                           style={cellColour(row.carbon_intensity_color)}
                         >
-                          {row.carbon_intensity?.toFixed(0) ?? '—'}
+                          <span className="plan-colour-value">{row.carbon_intensity?.toFixed(0) ?? '—'}</span>
                         </td>
 
                         <td
                           className={['plan-number', Math.abs(row.carbon_change ?? 0) >= 10 && row.carbon_color ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
                           style={cellColour(Math.abs(row.carbon_change ?? 0) >= 10 ? row.carbon_color : undefined)}
                         >
-                          {row.total_carbon?.toFixed(2) ?? '—'}
+                          <span className="plan-colour-value">{row.total_carbon?.toFixed(2) ?? '—'}</span>
                         </td>
                       </>
                     )}

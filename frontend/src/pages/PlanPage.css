@@ -479,6 +479,12 @@
     gap: 0.12rem;
   }
 
+  .plan-table.is-dot-colours .has-plan-cell-colour .plan-colour-value::before {
+    width: 0.3rem;
+    height: 0.3rem;
+    margin-right: 0.12rem;
+  }
+
   /* The icon or mark of an estimated rate goes under it: beside it, a few of them widen the whole column */
   .plan-table .plan-rate-values .plan-value-with-indicator:has(> .plan-tooltip-trigger) {
     display: inline-grid;
