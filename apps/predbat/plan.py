@@ -7325,6 +7325,7 @@ class Plan:
                 # Step on the plan interval grid, clipping only the first slot to now: minutes_now need not be on
                 # it, and a slot off the grid would overlap the next window's slots without sharing their start
                 pieces = []
+                gated = False
                 grid_start = slot_start - slot_start % self.plan_interval_minutes
                 for slot_key in range(grid_start, slot_end, self.plan_interval_minutes):
                     start = max(slot_key, slot_start)
@@ -7337,6 +7338,7 @@ class Plan:
 
                     # A rate gate that fails stops the rest of the window
                     if not boost_rate_okay(price, export_price, start):
+                        gated = True
                         break
                     pieces.append((slot_key, start, end))
 
@@ -7344,6 +7346,14 @@ class Plan:
                     continue
 
                 kwh = iboost_power * sum(end - start for _, start, end in pieces) / 60
+
+                # The gas rate is looked up at each slot, so its gate can fail partway through a window. The slots before
+                # that are only booked if they are at least the minimum long, hold the day's whole maximum or join a run
+                # already booked. From the start of the plan they may be a run under way, so they are left to finish
+                if gated and pieces[-1][2] - pieces[0][1] < self.iboost_smart_min_length and dp3(kwh) < iboost_max and pieces[0][1] > self.minutes_now:
+                    if not any(slot["end"] == start or slot["start"] == end for slot in plan for _, start, end in pieces):
+                        continue
+
                 iboost_left = max(iboost_max - iboost_soc[day], 0)
                 if kwh > iboost_left:
                     if iboost_left > 0 and day not in remainders:

@@ -197,19 +197,19 @@ def run_iboost_smart_remainder_test(my_predbat):
     4 kWh at 3 kW is 80 minutes, two 30 minute slots and 20 minutes over. The plan takes the cheapest way to place
     the remainder without a short run: book the window it did not fit and trim a run, or join a neighbouring slot,
     or run alone if the minimum allows. With none possible it is dropped. A maximum smaller than a window still runs.
+    The gas gates can fail partway through a window: what is left of the window must not be a short run either.
     """
     failed = False
     print("**** Running Test: iboost_smart_remainder ****")
     reset_inverter(my_predbat)
 
-    keys = ["minutes_now", "forecast_minutes", "plan_interval_minutes", "rate_import", "rate_export", "iboost_rate_threshold", "iboost_rate_threshold_export", "iboost_gas", "iboost_gas_export", "iboost_smart"]
+    keys = ["minutes_now", "forecast_minutes", "plan_interval_minutes", "rate_import", "rate_export", "iboost_rate_threshold", "iboost_rate_threshold_export", "iboost_gas", "iboost_gas_export", "iboost_gas_scale", "rate_gas", "iboost_smart"]
     orig = {key: getattr(my_predbat, key) for key in keys}
-    my_predbat.minutes_now = 0
-    my_predbat.forecast_minutes = 24 * 60
-    my_predbat.rate_export = {minute: 0 for minute in range(0, 48 * 60)}
+    my_predbat.rate_export = {minute: 10.0 for minute in range(0, 48 * 60)}
     my_predbat.iboost_rate_threshold_export = 9999
-    my_predbat.iboost_gas = False
-    my_predbat.iboost_gas_export = False
+    my_predbat.iboost_gas_scale = 1.0
+    # Gas is 14p until 23:00 then 5p: with 10p electricity only the first slot of the 22:30-23:30 window passes its gate
+    my_predbat.rate_gas = {minute: 14.0 if minute < 1380 else 5.0 for minute in range(0, 48 * 60)}
     my_predbat.iboost_smart = True
     my_predbat.iboost_slots = []
     my_predbat.iboost_today = 0
@@ -225,7 +225,14 @@ def run_iboost_smart_remainder_test(my_predbat):
     # A cheap hour, a slot over the threshold after it, then another cheap slot
     gap_after_hour = {(0, 60): 5.0, (60, 90): 50.0, (90, 120): 5.0}
 
-    # (label, plan interval, rates, maximum kWh, min length, import rate threshold, expected runs, expected kWh, used today, smart)
+    # 10p from 22:30 and from 22:00, for the gas gates
+    last_slot = {(1350, 1440): 10.0}
+    last_hour = {(1320, 1440): 10.0}
+    # Only the first slot of the 22:30 window passes, next to a cheaper run, and the 22:00 window is too dear on average
+    after_run = {(1290, 1320): 0.0, (1320, 1350): 25.0, (1350, 1380): 10.0, (1380, 1410): 16.0}
+
+    # (label, plan interval, rates, maximum kWh, min length, import rate threshold, expected runs, expected kWh, used today, smart),
+    # then for the gas gates (minutes now, gas gate on import, gas gate on export)
     cases = [
         ("books the cheaper free window and trims a run", 30, hour_then_slot, 4, 30, 9999, [(0, 50), (300, 330)], 4.0, 0, True),
         ("the #6528 settings: 15 minute slots, 30 minute minimum", 15, hour_then_slot, 4, 30, 9999, [(0, 50), (300, 330)], 4.0, 0, True),
@@ -238,9 +245,22 @@ def run_iboost_smart_remainder_test(my_predbat):
         ("energy used today: the leftover is placed as usual", 15, hour_then_slot, 4.6, 30, 9999, [(0, 50), (300, 330)], 4.0, 0.6, True),
         ("without smart the earliest choice is taken", 30, hour_then_slot, 4, 30, 9999, [(0, 80)], 4.0, 0, False),
         ("without smart a leftover that keeps no minimum is dropped", 30, gap_after_hour, 3.5, 30, 10, [(0, 60)], 3.0, 0, False),
+        ("gas gate fails partway: no short run", 30, last_slot, 10, 60, 9999, [], 0, 0, True, 0, True, False),
+        ("gas gate fails partway, smart off: no short run", 30, last_slot, 10, 60, 9999, [], 0, 0, False, 0, True, False),
+        ("gas gate on export fails partway: no short run", 30, last_slot, 10, 60, 10, [], 0, 0, True, 0, False, True),
+        ("gas gate fails partway: the whole windows before it are booked", 30, last_hour, 10, 60, 9999, [(1320, 1380)], 3.0, 0, True, 0, True, False),
+        ("gas gate fails partway: a run of the minimum is booked", 30, last_slot, 10, 30, 9999, [(1350, 1380)], 1.5, 0, True, 0, True, False),
+        ("gas gate fails partway: a short part joins a run already booked", 30, after_run, 10, 60, 9999, [(1260, 1380)], 6.0, 0, True, 0, True, False),
+        ("gas gate fails partway: a maximum that fits still runs", 30, last_slot, 1.5, 60, 9999, [(1350, 1380)], 1.5, 0, True, 0, True, False),
+        ("gas gate fails partway: a run under way is left to finish", 30, last_hour, 10, 60, 9999, [(1355, 1380)], 1.25, 0, True, 1355, True, False),
     ]
     try:
-        for label, interval, rates, max_energy, min_length, threshold, expect_runs, expect_kwh, used_today, smart in cases:
+        for label, interval, rates, max_energy, min_length, threshold, expect_runs, expect_kwh, used_today, smart, *gas in cases:
+            minutes_now, gas_import, gas_export = gas or (0, False, False)
+            my_predbat.minutes_now = minutes_now
+            my_predbat.forecast_minutes = 24 * 60 - minutes_now
+            my_predbat.iboost_gas = gas_import
+            my_predbat.iboost_gas_export = gas_export
             my_predbat.iboost_today = used_today
             my_predbat.iboost_smart = smart
             my_predbat.plan_interval_minutes = interval
