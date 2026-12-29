@@ -264,11 +264,13 @@ FETCH_DICT_SERIES = ("rate_import", "rate_export")
 FETCH_RATE_SOURCES = (
     "rates_import_octopus_url",
     "metric_octopus_import",
+    "metric_spot_import",
     "metric_energidataservice_import",
     "metric_stromligning_import_today",
     "metric_stromligning_import_tomorrow",
     "rates_export_octopus_url",
     "metric_octopus_export",
+    "metric_spot_export",
     "metric_energidataservice_export",
     "metric_stromligning_export_today",
     "metric_stromligning_export_tomorrow",

@@ -177,7 +177,7 @@ pred_bat:
   # Stop: resume the Powerwall's normal operation.
   # Each dispatch lasts 600 seconds and repeat: True re-sends it every Predbat cycle (5 minutes), so the
   # Powerwall follows the plan continuously and returns to its normal operation on its own within 10 minutes
-  # if Predbat stops. The hold power must be the string "0": Predbat drops a hook value that is 0 or empty.
+  # if Predbat stops.
   charge_start_service:
     - service: teslemetry.dispatch_battery_power
       device_id: "{device_id}"
@@ -187,7 +187,7 @@ pred_bat:
   charge_freeze_service:
     - service: teslemetry.dispatch_battery_power
       device_id: "{device_id}"
-      power: "0"
+      power: 0
       duration: 600
       repeat: True
   charge_stop_service:
@@ -202,7 +202,7 @@ pred_bat:
   discharge_freeze_service:
     - service: teslemetry.dispatch_battery_power
       device_id: "{device_id}"
-      power: "0"
+      power: 0
       duration: 600
       repeat: True
   discharge_stop_service:

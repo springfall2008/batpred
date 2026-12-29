@@ -106,9 +106,10 @@ class MockHanchu(HanchuAPI):
         """The real set_arg_auto, which honours base.args_from_apps_yaml and delegates to set_arg."""
         return ComponentBase.set_arg_auto(self, arg, value, overwrite=overwrite)
 
-    def refresh_discovery(self):
-        """No-op: the discovery record has its own tests and needs no coordinator here."""
-        pass
+    @property
+    def args(self):
+        """The base's args, as ComponentBase.__init__ takes them, following a base a test replaces."""
+        return self.base.args
 
     @property
     def storage(self):

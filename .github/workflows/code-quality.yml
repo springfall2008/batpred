@@ -38,6 +38,10 @@ jobs:
     - name: Run unit tests (quick mode)
       env:
         PREDBAT_KERNEL_REQUIRED: "1"
+        # Each worker measures itself under coverage run --parallel-mode, and the runner combines the data
+        # and fails the job when a measured module sits below the 90% floor, as the nightly job does for
+        # the whole suite. The quick suite alone clears the floor since #6868 and #6870
+        PREDBAT_COVERAGE: "1"
       # In 4 worker processes, one per CPU of the runner. They run inside this job, rather than as a matrix of jobs,
       # so pre-commit stays the required check that covers the tests, and the setup above isn't repeated per job.
       # A failed worker prints its whole log at the end, then the command that repeats its run locally

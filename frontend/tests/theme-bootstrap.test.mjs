@@ -39,3 +39,10 @@ test('a previously saved Coastal selection falls back to Predbat', () => {
   assert.equal(result.root.dataset.preset, 'predbat')
   assert.equal(result.window.__predbatTheme.socBoundaries.low, 25)
 })
+
+test('applies the larger text size before the app starts', () => {
+  const root = { dataset: {}, style: { setProperty() {} } }
+  const localStorage = { getItem: key => key === 'predbat-text-size' ? 'large' : null }
+  vm.runInNewContext(script, { document: { documentElement: root }, window: { location: { pathname: '/ui/' }, matchMedia: () => ({ matches: false }) }, localStorage })
+  assert.equal(root.dataset.textSize, 'large')
+})

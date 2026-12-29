@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useThemeRevision } from '../hooks/useThemeRevision'
+import { useEffect, useRef } from 'react'
 import {
   ArcElement,
   BarController,
@@ -27,13 +28,8 @@ export default function MetricsCharts({ metrics, socBoundaries }: { metrics: Das
   const socRef = useRef<HTMLCanvasElement>(null)
   const powerRef = useRef<HTMLCanvasElement>(null)
   const energyRef = useRef<HTMLCanvasElement>(null)
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!socRef.current || !powerRef.current || !energyRef.current) return
