@@ -696,6 +696,12 @@ test('on a wide screen the plan is only as wide as its contents, unless Fit page
   assert.doesNotMatch(read('../src/pages/PlanPage.css'), /^\.plan-table \{[^}]*width:/m)
 })
 
+test('plan columns are centred except Time and Action, and their editors are not', () => {
+  const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
+  assert.match(css, /:is\(thead th, \.plan-row td\):nth-child\(n \+ 3\),[^{]*\{\s*text-align: center;/)
+  assert.match(css, /^\.plan-cell-popover \{[^}]*text-align: left;/m)
+})
+
 test('a past slot is described by its explanation instead of being disabled', () => {
   const html = renderPlanTable(false, {
     ...plan,

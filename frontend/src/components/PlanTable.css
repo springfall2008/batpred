@@ -159,6 +159,12 @@
   vertical-align: middle;
 }
 
+/* Every column but Time and Action is short values of much the same length. The totals row's first cell covers Time to Export. */
+.plan-table :is(thead th, .plan-row td):nth-child(n + 3),
+.plan-table .plan-totals-row td:nth-child(n + 2) {
+  text-align: center;
+}
+
 .plan-row:hover {
   background: color-mix(in srgb, var(--color-text) 4%, transparent);
 }
@@ -1110,6 +1116,8 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
 
 .plan-cell-popover {
   position: absolute;
+  /* Not centred like its cell */
+  text-align: left;
   top: calc(100% + 0.4rem);
   left: 0;
   z-index: 100;
@@ -1403,6 +1411,7 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
 .plan-billing-note {
   display: block;
   max-width: 6rem;
+  margin-inline: auto;
   font-size: 0.7rem;
   line-height: 1.3;
   color: var(--color-text-muted);
