@@ -62,6 +62,10 @@ function loadPlanTable(globals = {}) {
         return loadPopup()
       }
 
+      if (specifier === './Modal') return { default: () => null }
+
+      if (specifier === './DisplayOptions') return { PlanOptions: () => null }
+
       if (specifier === './planActionIcon') {
         const iconSource = fs.readFileSync(new URL('../src/components/planActionIcon.tsx', import.meta.url), 'utf8')
         return runTs(iconSource, { require })
@@ -551,6 +555,35 @@ for (const [cell, action, expected, blankMessage, subject, box = 0] of [
   })
 }
 
+test("the plan table's cog opens the plan options, and a choice there changes the plan behind it", () => {
+  const hooks = fakeHooks()
+  const stored = {}
+  let told = 0
+  const { default: PlanTable } = loadTs(new URL('../src/components/PlanTable.tsx', import.meta.url), {
+    mocks: { react: { ...React, ...hooks.react }, 'react-dom': { flushSync: run => run() } },
+    localStorage: { getItem: key => stored[key] ?? null }
+  })
+  // The table isn't in a document here, so its layout effects are left out
+  const render = () => {
+    hooks.begin()
+    return nodes(PlanTable({ plan, overrides, debugEnabled: false, onOverrideSubmitted() {}, onOptionsChanged: () => { told++ } }))
+  }
+  const named = (tree, name) => tree.find(node => node.type?.name === name)
+  const isDots = tree => !tree.find(node => node.type === 'table').props.className.includes('is-cell-colours')
+  let tree = render()
+  assert.equal(named(tree, 'Modal'), undefined)
+  tree.find(node => node.props?.['aria-label'] === 'Plan settings').props.onClick()
+  tree = render()
+  assert.equal(isDots(tree), false)
+  stored['predbat-plan-colours'] = 'dots'
+  named(tree, 'PlanOptions').props.onChanged()
+  tree = render()
+  assert.equal(told, 1)
+  assert.equal(isDots(tree), true)
+  named(tree, 'Modal').props.onClose()
+  assert.equal(named(render(), 'Modal'), undefined)
+})
+
 test('the target cell shows a maximum SOC override and clears it without touching the minimum', async () => {
   const limited = { ...overrides, manual_soc_max: [{ minutes: 720, target: 80 }] }
   const cellOf = html => html.match(/<td class="[^"]*plan-target.*?<\/td>/)[0]
@@ -726,7 +759,7 @@ test('a past slot is described by its explanation instead of being disabled', ()
   assert.doesNotMatch(pastButton[0], /aria-haspopup|aria-expanded/)
   assert.match(html, new RegExp(`id="${pastButton[1]}"[^>]*popover="manual" role="tooltip" class="popup plan-action-tooltip"[^>]*>[^<]*Error: Inverter offline`))
   // A later slot's box is a group of ordinary buttons, so it must not promise a menu's arrow keys
-  assert.doesNotMatch(html, /aria-haspopup/)
+  assert.doesNotMatch(html.slice(html.indexOf('<tbody')), /aria-haspopup/)
   assert.match(html, /class="plan-action [^>]*aria-expanded="false"/)
   assert.doesNotMatch(html, /aria-disabled="true"[^>]*plan-action|plan-action[^>]*aria-disabled="true"/)
 })

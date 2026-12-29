@@ -27,7 +27,7 @@
   color: var(--color-text-muted);
 }
 
-.plan-settings-link {
+.plan-settings-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -36,20 +36,23 @@
   height: 2.25rem;
   border: 1px solid var(--color-border);
   border-radius: 999px;
+  background: none;
   color: var(--color-text-secondary);
+  font-size: inherit;
+  cursor: pointer;
 }
 
-.plan-settings-link:hover {
+.plan-settings-button:hover {
   color: var(--color-text);
 }
 
-.plan-settings-link:focus-visible {
+.plan-settings-button:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
 @media (pointer: coarse) {
-  .plan-settings-link {
+  .plan-settings-button {
     width: 44px;
     height: 44px;
   }

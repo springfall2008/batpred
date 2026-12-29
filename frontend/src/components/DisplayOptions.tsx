@@ -2,6 +2,7 @@ import { useId, useState, type ReactNode } from 'react'
 import type { ThemePreference } from './theme'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { PHONE_QUERY, PLAN_COLUMNS, PLAN_COLUMNS_KEY, planColumnChoices, savedPlanColumns, storedPlanOption, type PlanOption, type PlanOptionKey } from '../utils/plan'
+import './DisplayOptions.css'
 
 export type Appearance = {
   theme: ThemePreference
@@ -48,7 +49,7 @@ function saveChoice(key: string, value: string) {
 }
 
 /** Tick the Detailed Plan columns to show. */
-function VisibleColumns() {
+function VisibleColumns({ onChanged }: { onChanged?: () => void }) {
   const helpId = useId()
   const [saved, setSaved] = useState(savedPlanColumns)
   const choices = planColumnChoices(useMediaQuery(PHONE_QUERY), saved)
@@ -57,6 +58,7 @@ function VisibleColumns() {
     const next = { ...saved, [key]: shown }
     setSaved(next)
     saveChoice(PLAN_COLUMNS_KEY, JSON.stringify(next))
+    onChanged?.()
   }
 
   return (
@@ -71,32 +73,32 @@ function VisibleColumns() {
 }
 
 /** The value and change handler of a plan option, for its Choice. */
-function usePlanOption<K extends PlanOptionKey>(key: K) {
+function usePlanOption<K extends PlanOptionKey>(key: K, onChanged?: () => void) {
   const [value, setValue] = useState(() => storedPlanOption(key))
   const onChange = (next: PlanOption<K>) => {
     setValue(next)
     saveChoice(key, next)
+    onChanged?.()
   }
   return { value, onChange }
 }
 
-/** Plan page display options. The plan tables read them when they mount. */
-export function PlanOptions() {
-  const colours = usePlanOption('predbat-plan-colours')
-  const rowHeight = usePlanOption('predbat-plan-row-height')
-  const tableWidth = usePlanOption('predbat-plan-table-width')
-  const phoneLayout = usePlanOption('predbat-plan-phone-layout')
-  const debug = usePlanOption('predbat-plan-debug')
+/** The Detailed Plan's display options, on the Theme & UI page and in the plan's settings dialog. `onChanged` runs after each choice is saved. */
+export function PlanOptions({ onChanged }: { onChanged?: () => void }) {
+  const debug = usePlanOption('predbat-plan-debug', onChanged)
+  const colours = usePlanOption('predbat-plan-colours', onChanged)
+  const rowHeight = usePlanOption('predbat-plan-row-height', onChanged)
+  const tableWidth = usePlanOption('predbat-plan-table-width', onChanged)
+  const phoneLayout = usePlanOption('predbat-plan-phone-layout', onChanged)
   return (
-    <section id="plan-options" className="theme-section">
-      <h2>Plan</h2>
+    <div className="plan-options">
       <p>Options for the Plan page. They apply straight away and are saved on this device only.</p>
+      <Choice label="Show debug" help={<>Adds the figures behind Predbat's decisions to the live plan: import and export rates after losses, the 10% PV and load forecasts, and, except on phones using Fit to width, the Clip and XLoad columns. They always show while the <strong>HTML Plan Debug</strong> setting is on.</>} {...debug} options={[['off', 'Off'], ['on', 'On']]} />
       <Choice label="Plan colours" help="Show each slot's colours in the Detailed Plan by filling the whole cell, or as dots beside the values." {...colours} options={[['cells', 'Cells'], ['dots', 'Dots']]} />
-      <VisibleColumns />
+      <VisibleColumns onChanged={onChanged} />
       <Choice label="Row height" help="Compact makes the Detailed Plan's rows shorter, so more of the day fits on the screen." {...rowHeight} options={[['comfortable', 'Comfortable'], ['compact', 'Compact']]} />
       <Choice label="Table width on desktop" help={<>For screens wider than 1024 px. <strong>Fit content</strong> makes the Detailed Plan only as wide as its columns need, and <strong>Fit page</strong> stretches it across the page.</>} {...tableWidth} options={[['content', 'Fit content'], ['page', 'Fit page']]} />
       <Choice label="Layout on phones and tablets" help={<>How the Detailed Plan fits screens up to 1024 px wide. <strong>Fit to width</strong> shrinks the whole table to fit, and you can pinch to enlarge it. <strong>Scroll</strong> keeps full size and scrolls sideways.</>} {...phoneLayout} options={[['fit', 'Fit to width'], ['scroll', 'Scroll']]} />
-      <Choice label="Show debug" help={<>Adds the figures behind Predbat's decisions to the live plan: import and export rates after losses, the 10% PV and load forecasts, and, except on phones using Fit to width, the Clip and XLoad columns. They always show while the <strong>HTML Plan Debug</strong> setting is on.</>} {...debug} options={[['off', 'Off'], ['on', 'On']]} />
-    </section>
+    </div>
   )
 }

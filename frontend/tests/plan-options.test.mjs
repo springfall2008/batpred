@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
 import test from 'node:test'
 import { fakeHooks, loadTs, nodes, text } from './load-ts.mjs'
 
 /** The Theme & UI page's plan options, on a phone or a wider screen, with some choices already saved. */
-function mount(phone, stored = {}) {
+function mount(phone, stored = {}, onChanged) {
   const hooks = fakeHooks()
   const turned = []
   const { PlanOptions } = loadTs(new URL('../src/components/DisplayOptions.tsx', import.meta.url), {
@@ -14,13 +13,13 @@ function mount(phone, stored = {}) {
   })
   const buttons = label => {
     hooks.begin()
-    const choice = nodes(PlanOptions()).find(node => node.props?.label === label)
+    const choice = nodes(PlanOptions({ onChanged })).find(node => node.props?.label === label)
     hooks.flush()
     return nodes(choice.type(choice.props)).filter(node => node.type === 'button')
   }
   const columns = () => {
     hooks.begin()
-    const picker = nodes(PlanOptions()).find(node => node.type?.name === 'VisibleColumns')
+    const picker = nodes(PlanOptions({ onChanged })).find(node => node.type?.name === 'VisibleColumns')
     const labels = nodes(picker.type(picker.props)).filter(node => node.type === 'label')
     hooks.flush()
     return Object.fromEntries(labels.map(label => [text(label), nodes(label).find(node => node.type === 'input').props]))
@@ -82,8 +81,11 @@ test('Show debug is off until chosen, and saved only when chosen (#7085)', () =>
   assert.deepEqual(options.stored, { 'predbat-plan-debug': 'on' })
 })
 
-test("the plan table's cog links to the Plan options", () => {
-  const read = name => fs.readFileSync(new URL(`../src/components/${name}.tsx`, import.meta.url), 'utf8')
-  assert.match(read('PlanTable'), /href="\.\/theme#plan-options" aria-label="Plan display options"/)
-  assert.match(read('DisplayOptions'), /<section id="plan-options"/)
+test('each choice tells the plan it changed, after it is saved', () => {
+  const seen = []
+  const stored = {}
+  const options = mount(false, stored, () => seen.push({ ...stored }))
+  options.choose('On', 'Show debug')
+  options.tick('Export', false)
+  assert.deepEqual(seen, [{ 'predbat-plan-debug': 'on' }, { 'predbat-plan-debug': 'on', 'predbat-plan-columns': '{"export":false}' }])
 })

@@ -30,6 +30,8 @@ import {
 
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 
+import { PlanOptions } from './DisplayOptions'
+import Modal from './Modal'
 import NordPoolIcon from './NordPoolIcon'
 import SnailIcon from './SnailIcon'
 import { getRateSource } from './rateSource'
@@ -74,6 +76,8 @@ type PlanTableProps = {
   onOverrideSubmitted: () => void
   /** Battery colour boundaries from UI Settings; the theme defaults when absent. */
   socBoundaries?: SocBoundaries
+  /** Runs after a choice in the settings dialog, for a page whose own props depend on one (Show debug). */
+  onOptionsChanged?: () => void
   /** Retained debug history, linked from the slots it was taken in (the History view) */
   debugSnapshots?: DebugSnapshot[]
 }
@@ -1298,7 +1302,8 @@ export default function PlanTable({
   readOnly = false,
   onOverrideSubmitted,
   socBoundaries = DEFAULT_SOC_BOUNDARIES,
-  debugSnapshots = []
+  debugSnapshots = [],
+  onOptionsChanged
 }: PlanTableProps) {
   const rows = plan.rows ?? []
   // The row each day's cost counts from: its midnight, or none on the first day
@@ -1404,11 +1409,13 @@ export default function PlanTable({
     setOpenCellEditor((current) => (current === key ? null : key))
   }
 
-  // Set on the Theme & UI page (Plan section)
-  const [colourCells] = useState(() => storedPlanOption('predbat-plan-colours') === 'cells')
-  const [phoneLayout] = useState(() => storedPlanOption('predbat-plan-phone-layout'))
-  const [rowHeight] = useState(() => storedPlanOption('predbat-plan-row-height'))
-  const [tableWidth] = useState(() => storedPlanOption('predbat-plan-table-width'))
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [, refreshOptions] = useState(0)
+  // Read on every render, so a choice made in the settings dialog shows behind it straight away
+  const colourCells = storedPlanOption('predbat-plan-colours') === 'cells'
+  const phoneLayout = storedPlanOption('predbat-plan-phone-layout')
+  const rowHeight = storedPlanOption('predbat-plan-row-height')
+  const tableWidth = storedPlanOption('predbat-plan-table-width')
   const smallScreen = useMediaQuery(SMALL_SCREEN_QUERY)
   const fitToWidth = smallScreen && phoneLayout === 'fit'
   const touchScreen = useMediaQuery('(pointer: coarse)')
@@ -1431,7 +1438,7 @@ export default function PlanTable({
 
   // Columns in table order, so hidden ones can be found by position; the totals row's first cell spans Time to Export
   const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), ...(showPower ? ['battery-power', 'grid-power'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : []), ...(showSnapshots ? ['snapshot'] : [])]
-  // Visible columns, also set on the Theme & UI page
+  // Visible columns, also a plan option
   const columnChoices = planColumnChoices(actionSheetLayout)
   // These have no tick, and in Fit to width on a phone they would shrink the text of all the others (#7044)
   const isHidden = (key: string) => columnChoices[key] === false || (actionSheetLayout && fitToWidth && ['clip', 'xload', 'billing-diff', 'snapshot'].includes(key))
@@ -1619,10 +1626,16 @@ export default function PlanTable({
 
           <p>Forecast actions and energy use for each plan slot.{fitToWidth && touchScreen && ' Pinch the table to enlarge it.'}</p>
         </div>
-        <a className="plan-settings-link" href="./theme#plan-options" aria-label="Plan display options" title="Plan display options">
+        <button type="button" className="plan-settings-button" aria-haspopup="dialog" aria-label="Plan settings" title="Plan settings" onClick={() => setSettingsOpen(true)}>
           <FontAwesomeIcon icon={faGear} aria-hidden="true" />
-        </a>
+        </button>
       </header>
+
+      {settingsOpen && (
+        <Modal title="Plan settings" onClose={() => setSettingsOpen(false)}>
+          <PlanOptions onChanged={() => { refreshOptions((count) => count + 1); onOptionsChanged?.() }} />
+        </Modal>
+      )}
 
       {debugEnabled && (
         <div className="plan-debug-notice" role="status">

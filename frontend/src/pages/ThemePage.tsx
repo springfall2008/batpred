@@ -142,7 +142,7 @@ export default function ThemePage({ saved, draft, setDraft, dirty, error, confli
         <button type="button" className="button" disabled={saving} onClick={() => setDraft({ ...draft, socBoundaries: DEFAULT_THEME.socBoundaries })}>Reset battery levels</button>
       </section>
     </>}
-    <PlanOptions />
+    <section className="theme-section"><h2>Plan</h2><PlanOptions /></section>
     <OverviewOptions hasCar={hasCar} hasHeatPump={hasHeatPump} />
   </section>
 }
