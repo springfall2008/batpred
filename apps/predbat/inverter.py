@@ -3748,12 +3748,16 @@ class Inverter(BatteryCurve):
         # offers no Feed-in priority with the Battery Reserve bit, so the inverter's own minimum SoC is the floor), and
         # Backup/Reserve for a real export. The idle call (target 100) comes on the same cycle as adjust_charge_immediate,
         # which owns it then.
-        if self.inv_has_target_soc and self.inv_has_solis_energy_control and target_soc < 100:
+        # A freeze is sent with the current SoC as its target, so at 100% only the freeze flag tells it from the idle call.
+        # Treated as idle it sent no charge stop, and execute_plan makes no charge-off call while exporting, so an inverter
+        # that had just charged to 100% was left in its charge mode for the whole freeze export (#6698, #5302).
+        exporting = freeze or target_soc < 100
+        if self.inv_has_target_soc and self.inv_has_solis_energy_control and exporting:
             self.write_solis_energy_control(64 if freeze else 49, SOLAX_SOLIS_MODES_FB00, "freeze export" if freeze else "export")
 
         service_data_stop = {"device_id": self.base.get_arg("device_id", index=self.id, default="")}
         extra_data = {"discharge_start_time": self.base.get_arg("discharge_start_time", index=self.id, default="00:00:00"), "discharge_end_time": self.base.get_arg("discharge_end_time", index=self.id, default="00:00:00")}
-        if target_soc < 100:
+        if exporting:
             # Mirrors adjust_charge_immediate()'s charge_start_service payload just above - the
             # actual (possibly low-power-scaled) rate already set via adjust_discharge_rate(), not
             # always the inverter's maximum, which produced a full-power discharge_start_service

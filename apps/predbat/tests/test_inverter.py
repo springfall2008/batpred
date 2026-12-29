@@ -3665,6 +3665,84 @@ def test_call_adjust_export_immediate(test_name, my_predbat, ha, inv, dummy_item
     return failed
 
 
+def test_freeze_export_at_full_ends_charge(my_predbat, ha, inv, dummy_items):
+    """
+    A freeze export that starts with the battery at 100% must end the charge that filled it (#6698).
+
+    Every service writes the same work mode select, as on FoxESS over Modbus. The charge window's cycles each end with the
+    idle-export stop execute_plan() queues, which the "previously called" record must keep skipping: sent after the charge
+    start it would put the inverter back to Self Use. The freeze export used to send only that same stop, so it was skipped
+    too and the inverter stayed in Force Charge.
+    """
+    failed = False
+    print("**** Running Test: freeze_export_at_full_ends_charge ****")
+    options = {
+        "charge_start_service": "Force Charge",
+        "charge_freeze_service": "Back-up",
+        "charge_stop_service": "Self Use",
+        "discharge_start_service": "Force Discharge",
+        "discharge_stop_service": "Self Use",
+        "discharge_freeze_service": "Feed-in First",
+    }
+    original_args = dict(my_predbat.args)
+    original_soc = inv.soc_percent
+    original_solis_control = inv.inv_has_solis_energy_control
+    original_enable = ha.service_store_enable
+    original_rates = {entity: dummy_items.get(entity) for entity in ("number.charge_rate", "number.discharge_rate")}
+
+    def charge_cycle():
+        """The immediate calls execute_plan() makes on a charging cycle."""
+        inv.adjust_charge_immediate(100)
+        inv.adjust_export_immediate(100)
+
+    def freeze_export_cycle():
+        """The immediate call execute_plan() makes on a freeze export cycle; it makes no charge-off call then."""
+        inv.adjust_export_immediate(inv.soc_percent, freeze=True)
+
+    try:
+        ha.service_store_enable = True
+        inv.inv_has_solis_energy_control = False
+        inv.soc_percent = 100
+        for has_freeze_service in [True, False]:
+            my_predbat.args.clear()
+            my_predbat.args.update(original_args)
+            my_predbat.args.update({service: {"service": "select.select_option", "entity_id": "select.work_mode", "option": option} for service, option in options.items()})
+            my_predbat.args.update({"charge_rate": "number.charge_rate", "discharge_rate": "number.discharge_rate", "device_id": "DID0"})
+            my_predbat.args.pop("charge_rate_percent", None)
+            my_predbat.args.pop("discharge_rate_percent", None)
+            dummy_items["number.charge_rate"] = 1101
+            dummy_items["number.discharge_rate"] = 1802
+            if not has_freeze_service:
+                my_predbat.args["discharge_freeze_service"] = None
+            freeze_modes = ["Self Use", "Feed-in First"] if has_freeze_service else ["Self Use"]
+            my_predbat.last_service_hash = {}
+            ha.service_store = []
+            steps = [
+                ("charge", charge_cycle, ["Self Use", "Force Charge"]),
+                ("charge repeated", charge_cycle, []),
+                ("freeze export", freeze_export_cycle, freeze_modes),
+                ("freeze export repeated", freeze_export_cycle, []),
+                # The freeze export also has to replace the charge start's record, or the next charge is skipped as a repeat
+                ("next charge", charge_cycle, ["Self Use", "Force Charge"] if has_freeze_service else ["Force Charge"]),
+            ]
+            for name, cycle, expected in steps:
+                cycle()
+                modes = [data.get("option") for _, data in ha.get_service_store()]
+                if modes != expected:
+                    print("ERROR: freeze_export_at_full_ends_charge (freeze service {}): {} should write work modes {} got {}".format(has_freeze_service, name, expected, modes))
+                    failed = True
+    finally:
+        my_predbat.args.clear()
+        my_predbat.args.update(original_args)
+        my_predbat.last_service_hash = {}
+        inv.soc_percent = original_soc
+        inv.inv_has_solis_energy_control = original_solis_control
+        dummy_items.update(original_rates)
+        ha.service_store = []
+        ha.service_store_enable = original_enable
+    return failed
+
+
 def test_press_and_poll_button_side_scoping(my_predbat, inv):
     """
     Tests;
@@ -7404,6 +7482,7 @@ def run_inverter_tests(my_predbat_dummy):
     target = lambda inv: inv.adjust_battery_target(100, isCharging=True, isExporting=False)
     export = lambda inv: inv.adjust_export_immediate(10)
     export_freeze = lambda inv: inv.adjust_export_immediate(50, freeze=True)
+    export_freeze_full = lambda inv: inv.adjust_export_immediate(100, freeze=True)
     export_idle = lambda inv: inv.adjust_export_immediate(100)
     failed |= test_solis_energy_control("solis_fb00_charge_allows_grid", my_predbat, ha, "GS_fb00", "Self-Use - No Grid Charging", charge, "Backup/Reserve")
     failed |= test_solis_energy_control("solis_fb00_charge_from_self_use", my_predbat, ha, "GS_fb00", "Self-Use", charge, "Backup/Reserve")
@@ -7415,6 +7494,7 @@ def run_inverter_tests(my_predbat_dummy):
     failed |= test_solis_energy_control("solis_fb00_freeze_blocks_grid", my_predbat, ha, "GS_fb00", "Backup/Reserve", freeze, "Backup/Reserve - No Grid Charging")
     failed |= test_solis_energy_control("solis_fb00_freeze_already_blocked", my_predbat, ha, "GS_fb00", "Backup/Reserve - No Grid Charging", freeze, "Backup/Reserve - No Grid Charging")
     failed |= test_solis_energy_control("solis_fb00_freeze_export_feed_in", my_predbat, ha, "GS_fb00", "Backup/Reserve", export_freeze, "Feed-in priority - No Grid Charging")
+    failed |= test_solis_energy_control("solis_fb00_freeze_export_full_feed_in", my_predbat, ha, "GS_fb00", "Backup/Reserve", export_freeze_full, "Feed-in priority - No Grid Charging")
     failed |= test_solis_energy_control("solis_fb00_export_restores_backup_reserve", my_predbat, ha, "GS_fb00", "Feed-in priority - No Grid Charging", export, "Backup/Reserve")
     failed |= test_solis_energy_control("solis_fb00_export_idle_leaves_switch", my_predbat, ha, "GS_fb00", "Backup/Reserve - No Grid Charging", export_idle, "Backup/Reserve - No Grid Charging")
     failed |= test_solis_energy_control("solis_fb00_battery_target_leaves_switch", my_predbat, ha, "GS_fb00", "Self-Use - No Grid Charging", target, "Self-Use - No Grid Charging")
@@ -7948,6 +8028,10 @@ charge_start_service:
     failed |= test_call_adjust_charge_immediate("charge_immediate_freeze_no_service_repeat", my_predbat, ha, inv, dummy_items, 75, freeze=True, no_freeze=True, repeat=True)
     failed |= test_call_adjust_export_immediate("export_immediate_freeze_no_service", my_predbat, ha, inv, dummy_items, 50, freeze=True, no_freeze=True, clear=True)
     failed |= test_call_adjust_export_immediate("export_immediate_freeze_no_service_repeat", my_predbat, ha, inv, dummy_items, 30, freeze=True, no_freeze=True, repeat=True)
+    if failed:
+        return failed
+
+    failed |= test_freeze_export_at_full_ends_charge(my_predbat, ha, inv, dummy_items)
     if failed:
         return failed
 
