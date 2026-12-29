@@ -110,6 +110,7 @@ Timed hot water and anything else that happens at the same time each day are kep
 After you change your schedule, the shape follows within a few weeks as days with the new schedule build up.
 
 **Colder and milder hours.** Half of each forecast day's energy follows that learned shape, and the other half follows each hour's forecast temperature: the colder the hour, the more of the day's energy goes into it.
+A peak that comes at the same time on most days, such as a hot water cycle, stays in its own hour and isn't spread. The forecast is an average of similar days, so if the cycle is sometimes skipped because the cylinder is already hot, the forecast peak is lower than on a day when it runs.
 This only applies to the hours your heat pump normally runs, so overnight setbacks are kept.
 On a mild afternoon followed by a cold evening, more of the day's energy goes into the evening, when the heat pump will actually need it, so Predbat is less likely to export energy you'll need before the next cheap period.
 It doesn't change how much energy is forecast for each day.

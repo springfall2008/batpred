@@ -312,6 +312,23 @@ def _test_temperature_spread():
     assert np.allclose(temperature_spread(shape, 12.0, [15.0] * HOURS_PER_DAY), shape), "no heating need in any hour leaves the shape as it is"
 
 
+def _test_temperature_spread_keeps_regular_peak():
+    """A hot water peak at the same hour most days stays in that hour, while the heating around it still follows the temperature."""
+    shape = np.zeros(HOURS_PER_DAY)
+    shape[HEATING_HOURS] = 1.0
+    shape[14] = 3.0
+    shape /= shape.sum()
+    usual = shape[13]
+    spread = temperature_spread(shape, 12.0, [6.0] * HOURS_PER_DAY)
+    assert abs(spread.sum() - 1.0) < 1e-9
+    assert spread[14] - spread[13] > 1.7 * usual, "at an even temperature the peak should keep nearly all of its height, got {:.2f} of a usual hour".format((spread[14] - spread[13]) / usual)
+    spread = temperature_spread(shape, 12.0, [10.0] * 16 + [2.0] * 8)
+    assert abs(spread.sum() - 1.0) < 1e-9
+    assert spread[14] > 2.0 * usual, "a cold evening should not take the hot water peak away, got {:.2f} of a usual hour".format(spread[14] / usual)
+    assert spread[18] > shape[18] and spread[10] < shape[10], "the heating should still move to the cold evening"
+    assert spread[3] == 0.0, "no energy goes into an hour the heat pump does not run"
+
+
 def _test_forecast_spreads_by_hourly_temperature():
     """With hourly temperatures the day's total is unchanged but more of it falls in the cold evening."""
     days = _synthetic_days()
@@ -447,6 +464,7 @@ def run_heat_pump_forecast_tests(my_predbat=None):
         _test_mild_days_level_off_while_heating_is_on,
         _test_yesterdays_temperature_counts,
         _test_temperature_spread,
+        _test_temperature_spread_keeps_regular_peak,
         _test_forecast_spreads_by_hourly_temperature,
         _test_hourly_to_steps_skips_elapsed,
         _test_hourly_to_steps_missing_day_zero,

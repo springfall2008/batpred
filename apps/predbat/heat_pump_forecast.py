@@ -116,6 +116,9 @@ OUTLIER_FRACTION = 0.5
 # On a mild afternoon followed by a cold evening this puts more of the day into the evening, where it is used.
 TEMP_SPREAD = 0.5
 TEMP_SPREAD_ON_FRACTION = 0.25  # an hour counts as a heating hour when its learned share is above this fraction of the average
+# What an hour has above this many times the usual (median) heating hour is not spread. A peak that comes at the same time
+# most days, such as hot water, follows the clock and not the temperature, and spreading it took it out of the forecast
+TEMP_SPREAD_PEAK = 1.5
 
 
 @dataclass
@@ -388,7 +391,8 @@ def temperature_spread(shape, base, hourly_temps, weight=TEMP_SPREAD, on_fractio
     """The hourly share (24 values summing to 1) with part of it moved by each hour's forecast temperature.
 
     weight of the day follows max(0, base - temperature) in the hours where the learned shape is above on_fraction of its
-    average; the rest keeps the learned shape. Returns shape unchanged without 24 usable temperatures or any heating need.
+    average; the rest keeps the learned shape. A regular peak such as hot water stays in its own hour: only the shape up to
+    TEMP_SPREAD_PEAK times the median heating hour is spread. Returns shape unchanged without 24 usable temperatures or any heating need.
     """
     shape = np.asarray(shape, dtype=float)
     if hourly_temps is None or len(hourly_temps) != HOURS_PER_DAY or weight <= 0:
@@ -396,11 +400,16 @@ def temperature_spread(shape, base, hourly_temps, weight=TEMP_SPREAD, on_fractio
     temps = np.array([np.nan if t is None else float(t) for t in hourly_temps], dtype=float)
     if not np.all(np.isfinite(temps)):
         return shape
-    heating_hours = shape > on_fraction * float(shape.mean())
+    running = shape > on_fraction * float(shape.mean())
+    if not running.any():
+        return shape
+    level = np.minimum(shape, TEMP_SPREAD_PEAK * float(np.median(shape[running])))
+    peaks = shape - level
+    heating_hours = level > on_fraction * float(level.mean())
     need = np.maximum(0.0, base - temps) * heating_hours
     if need.sum() <= 1e-9:
         return shape
-    return (1.0 - weight) * shape + weight * need / need.sum()
+    return peaks + (1.0 - weight) * level + weight * level.sum() * need / need.sum()
 
 
 def recent_profile(days, today, fallback_days=FALLBACK_DAYS):
