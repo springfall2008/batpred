@@ -261,11 +261,11 @@
 .plan-table:not(.is-cell-colours) td.has-plan-car-colour::before {
   position: absolute;
   top: 0;
-  right: 0;
-  width: 0.7rem;
-  height: 0.7rem;
+  left: 0;
+  width: 1.05rem;
+  height: 1.05rem;
   background: var(--plan-cell-colour);
-  clip-path: polygon(0 0, 100% 0, 100% 100%);
+  clip-path: polygon(0 0, 100% 0, 0 100%);
   content: '';
   pointer-events: none;
 }
@@ -275,6 +275,15 @@
   top: auto;
   bottom: 0;
   transform: scaleY(-1);
+}
+
+/* Any bigger and it runs into the first digit in a phone's narrow cells */
+@media (max-width: 700px) {
+  .plan-table:not(.is-cell-colours) td.has-plan-cell-colour::after,
+  .plan-table:not(.is-cell-colours) td.has-plan-car-colour::before {
+    width: 0.7rem;
+    height: 0.7rem;
+  }
 }
 
 /* Near the classic plan's solid blocks, as far as the text stays readable */
