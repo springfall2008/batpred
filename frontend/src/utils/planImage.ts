@@ -10,6 +10,8 @@ export async function planImage(card: HTMLElement): Promise<Blob> {
   const width = scroll.scrollWidth
   const height = Math.ceil(scroll.querySelector('.plan-table')!.getBoundingClientRect().height) + (units?.offsetHeight ?? 0)
   const context = await createContext(card, {
+    // Otherwise the library leaves its hidden iframe on the page
+    autoDestruct: true,
     width,
     height,
     scale: Math.min(3, Math.sqrt(MAX_PIXELS / (width * height))),

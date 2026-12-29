@@ -83,6 +83,7 @@ test('the picture covers the whole table, leaves out tips and other parts of the
   assert.equal(await planImage(card), 'png')
   assert.deepEqual([options.width, options.height], [1400, 9040])
   assert.equal(options.drawImageCount, 2)
+  assert.equal(options.autoDestruct, true)
   assert.ok(options.width * options.height * options.scale ** 2 <= 4096 * 4096 + 1)
   assert.deepEqual([...options.includeStyleProperties], ['color', 'width'])
   assert.equal(options.filter({}), true)
