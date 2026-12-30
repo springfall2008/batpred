@@ -229,40 +229,46 @@ async def test_octopus_refresh_token(my_predbat):
 
     token_body = {"data": {"obtainKrakenToken": {"token": new_token}}}
 
-    # KT-CT-1138: three concurrent callers and a later one post once between them
-    api = OctopusAPI(my_predbat, key="rejected-test-key", account_id="test-account-5b", automatic=False)
-    api.api_started = True
-    api.account_data = {"account": "test-account-5b"}
-    api.graphql_token = None
-    api.save_octopus_cache = AsyncMock()
-    session = create_graphql_session([graphql_error("Invalid data.", "KT-CT-1138"), token_body])
-    api.api.async_create_client_session = AsyncMock(return_value=session)
-    results = await asyncio.gather(*(api.async_refresh_token() for _ in range(3)))
-    later = await api.async_refresh_token()
-    if results != [None, None, None] or later is not None:
-        print(f"ERROR: Expected every caller to get None after KT-CT-1138, got {results} then {later}")
-        failed = True
-    elif session.post.call_count != 1:
-        print(f"ERROR: Expected one mint post for a rejected key, got {session.post.call_count}")
-        failed = True
-    elif api.rejected_token_mint_key != "rejected-test-key" or api.token_mint_backoff.active():
-        print("ERROR: KT-CT-1138 should latch the key without starting the rate-limit/edge backoff")
-        failed = True
-    elif api.is_alive() or api.health_message() != "API key rejected by Octopus. Update the Octopus API key":
-        print("ERROR: A rejected key should make the component unhealthy and explain how to recover, even with cached account data")
-        failed = True
-    else:
-        # A replacement key is allowed to mint straight away
-        api.api_key = "replacement-test-key"
-        result = await api.async_refresh_token()
-        if result != new_token or session.post.call_count != 2:
-            print(f"ERROR: Expected the replacement key to mint, got {result} after {session.post.call_count} posts")
+    # A rejected mint can carry a null field, a null data object, or no data key.
+    rejected_mint = graphql_error("Invalid data.", "KT-CT-1138")
+    for shape, rejection in (
+        ("null mint field", rejected_mint),
+        ("null data", {**rejected_mint, "data": None}),
+        ("absent data", {"errors": rejected_mint["errors"]}),
+    ):
+        api = OctopusAPI(my_predbat, key="rejected-test-key", account_id="test-account-5b", automatic=False)
+        api.api_started = True
+        api.account_data = {"account": "test-account-5b"}
+        api.graphql_token = None
+        api.save_octopus_cache = AsyncMock()
+        session = create_graphql_session([rejection, token_body])
+        api.api.async_create_client_session = AsyncMock(return_value=session)
+        results = await asyncio.gather(*(api.async_refresh_token() for _ in range(3)))
+        later = await api.async_refresh_token()
+        if results != [None, None, None] or later is not None:
+            print(f"ERROR: Expected every caller to get None after KT-CT-1138, got {results} then {later}")
             failed = True
-        elif not api.is_alive() or api.health_message() is not None:
-            print("ERROR: A replacement key should restore component health")
+        elif session.post.call_count != 1:
+            print(f"ERROR: Expected one mint post for a rejected key, got {session.post.call_count}")
+            failed = True
+        elif api.rejected_token_mint_key != "rejected-test-key" or api.token_mint_backoff.active():
+            print("ERROR: KT-CT-1138 should latch the key without starting the rate-limit/edge backoff")
+            failed = True
+        elif api.is_alive() or api.health_message() != "API key rejected by Octopus. Update the Octopus API key, then restart Predbat or the Octopus component":
+            print("ERROR: A rejected key should make the component unhealthy and explain how to recover, even with cached account data")
             failed = True
         else:
-            print("PASS: KT-CT-1138 latches the rejected key, reports it as unhealthy, and clears the warning for a replacement key")
+            # A replacement key is allowed to mint straight away
+            api.api_key = "replacement-test-key"
+            result = await api.async_refresh_token()
+            if result != new_token or session.post.call_count != 2:
+                print(f"ERROR: Expected the replacement key to mint, got {result} after {session.post.call_count} posts")
+                failed = True
+            elif not api.is_alive() or api.health_message() is not None:
+                print("ERROR: A replacement key should restore component health")
+                failed = True
+            else:
+                print(f"PASS: KT-CT-1138 with {shape} latches the rejected key, reports it as unhealthy, and clears the warning for a replacement key")
 
     # KT-CT-1139 (bad/expired JWT), an unknown GraphQL error, and an error with no code: each posts again next time
     for label, body in (

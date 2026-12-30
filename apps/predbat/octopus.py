@@ -1186,7 +1186,7 @@ class OctopusAPI(ComponentBase):
     def health_message(self):
         """Say why Octopus is unhealthy, so the run status names the refused sign-in rather than just the component."""
         if self.token_mint_key_rejected():
-            return "API key rejected by Octopus. Update the Octopus API key"
+            return "API key rejected by Octopus. Update the Octopus API key, then restart Predbat or the Octopus component"
         if not self.token_mint_failing():
             return None
         hours = (datetime.now(timezone.utc) - self.token_mint_backoff.started_at).total_seconds() / 3600
@@ -3066,14 +3066,10 @@ class OctopusAPI(ComponentBase):
                     if expiry and expiry > datetime.now():
                         return self.graphql_token
                     return None
-                if (
-                    token_response_body is not None
-                    and "data" in token_response_body
-                    and "obtainKrakenToken" in token_response_body["data"]
-                    and token_response_body["data"]["obtainKrakenToken"] is not None
-                    and "token" in token_response_body["data"]["obtainKrakenToken"]
-                ):
-                    self.graphql_token = token_response_body["data"]["obtainKrakenToken"]["token"]
+                data = token_response_body.get("data") if isinstance(token_response_body, dict) else None
+                mint = data.get("obtainKrakenToken") if isinstance(data, dict) else None
+                if isinstance(mint, dict) and "token" in mint:
+                    self.graphql_token = mint["token"]
                     outcome = "success" if self.graphql_token else "missing_token"
                     self.clear_token_mint_backoff()
                     # Save token to cache immediately
@@ -3091,7 +3087,7 @@ class OctopusAPI(ComponentBase):
                                 error_code = code
                                 outcome = "credential_rejected"
                                 record_api_call("octopus", False, "auth_error")
-                                self.log("Warn: OctopusAPI: API key rejected by Octopus, token minting suspended until the key is updated")
+                                self.log("Warn: OctopusAPI: API key rejected. Update the Octopus API key, then restart Predbat or the Octopus component")
                                 return None
                             if error_code == "none" and isinstance(code, str) and re.fullmatch(r"KT-[A-Z]{2}-[0-9]{1,6}", code):
                                 error_code = code
