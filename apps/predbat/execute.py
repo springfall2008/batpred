@@ -1143,7 +1143,7 @@ class Execute:
                                             resetReserve = False
                                     elif self.set_discharge_during_charge and (inverter.inv_hold_in_charge_window or not inverter.inv_has_target_soc) and inverter.soc_percent > inv_target_soc_percent + 1.0:
                                         # Neither the reserve nor a pause can floor the battery at the target, and nor can the window, as the inverter has
-                                        # no target SoC - or it does not discharge at all inside a window (hold_in_charge_window). It would be frozen at
+                                        # no target SoC - or it does not supply the house inside a window (hold_in_charge_window). It would be frozen at
                                         # the current SoC (#5937), but the plan has the battery cover the house until it
                                         # is within 1% of the target (see prediction.py), so run in demand mode with no charge window until the target is reached.
                                         self.request_charge_window(charge_window_requests, inverter)

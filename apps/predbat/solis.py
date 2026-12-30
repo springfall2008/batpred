@@ -1462,6 +1462,47 @@ class SolisAPI(ComponentBase, OAuthMixin):
             slot_data["charge_enable"] = 0
             slot_data["discharge_enable"] = 0
 
+    def usable_recovery_soc(self, inverter_sn):
+        """The battery recovery SOC (CID 7229) an inverter is taken to hold, or None if it cannot be told.
+
+        A reading at or below the over-discharge SOC, or above 100, cannot be right, yet most inverters report
+        one - 0, 1, the over-discharge SOC itself or 65521 (issue #5187). Such a reading is replaced by
+        over-discharge + 1, where the inverter holds the recovery SOC.
+
+        Cache only - the infrequent poll runs before the first control write, so a missing value means we cannot
+        tell what it is.
+
+        Args:
+            inverter_sn: Inverter serial number
+        """
+        values = self.cached_values.get(inverter_sn, {})
+        recovery_soc = parse_cid_int(values.get(SOLIS_CID_BATTERY_RECOVERY_SOC))
+        # The inverter will not accept a recovery SOC at or below the over-discharge SOC
+        over_discharge_soc = parse_cid_int(values.get(SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC))
+        if recovery_soc is not None and (recovery_soc > 100 or (over_discharge_soc is not None and recovery_soc <= over_discharge_soc)):
+            return (over_discharge_soc + 1) if over_discharge_soc is not None else None
+        return recovery_soc
+
+    def charge_slot_soc(self, inverter_sn, slot, slot_data, mode):
+        """The target SOC to write to a TOU V2 charge slot: the planned one, or for a hold never below the recovery SOC.
+
+        The inverter keeps a charge slot's SOC at or above its recovery SOC, so a hold below that wrote a refused value and
+        logged a warning every cycle (#7061). A hold's slot is at 0A, so its target changes nothing. A slot that really
+        charges keeps its target, and the recovery SOC is never lowered for a hold.
+
+        Args:
+            inverter_sn: Inverter serial number
+            slot: Slot number, 1-6. Predbat only holds in slot 1
+            slot_data: That slot of the schedule being written
+            mode: One of INVERTER_MODES
+        """
+        target_soc = int(slot_data["charge_soc"])
+        if slot == 1 and mode in (INVERTER_MODE_HOLD, INVERTER_MODE_FREEZE_EXPORT):
+            recovery_soc = self.usable_recovery_soc(inverter_sn)
+            if recovery_soc is not None:
+                return max(target_soc, recovery_soc)
+        return target_soc
+
     @writes
     async def resolve_discharge_soc_floor(self, inverter_sn, target_soc):
         """Return the lowest discharge slot cut-off SOC the inverter will actually accept.
@@ -1477,10 +1518,8 @@ class SolisAPI(ComponentBase, OAuthMixin):
         over-discharge SOC is never written here, leaving the battery protection floor
         where the user set it.
 
-        A recovery SOC reading at or below the over-discharge SOC, or above 100, cannot be
-        right, yet most inverters report one - 0, 1, the over-discharge SOC itself or 65521
-        (issue #5187). Such a reading is replaced by over-discharge + 1, where the inverter
-        holds the recovery SOC, and is never written back.
+        A recovery SOC reading that cannot be right is replaced, see usable_recovery_soc(), and
+        is never written back.
 
         Args:
             inverter_sn: Inverter serial number
@@ -1488,19 +1527,13 @@ class SolisAPI(ComponentBase, OAuthMixin):
 
         Returns: The cut-off SOC to write, which is target_soc or the lowest value above it the inverter will take
         """
-        values = self.cached_values.get(inverter_sn, {})
-
-        # Cache only - the infrequent poll runs before the first control write, so a missing
-        # value means we cannot tell where the floor is and the target is left alone
-        recovery_soc = parse_cid_int(values.get(SOLIS_CID_BATTERY_RECOVERY_SOC))
-        # The inverter will not accept a recovery SOC at or below the over-discharge SOC
-        over_discharge_soc = parse_cid_int(values.get(SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC))
-
-        recovery_reading = recovery_soc
-        if recovery_soc is not None and (recovery_soc > 100 or (over_discharge_soc is not None and recovery_soc <= over_discharge_soc)):
-            recovery_soc = (over_discharge_soc + 1) if over_discharge_soc is not None else None
+        recovery_soc = self.usable_recovery_soc(inverter_sn)
         if recovery_soc is None or target_soc >= recovery_soc:
             return target_soc
+
+        values = self.cached_values.get(inverter_sn, {})
+        recovery_reading = parse_cid_int(values.get(SOLIS_CID_BATTERY_RECOVERY_SOC))
+        over_discharge_soc = parse_cid_int(values.get(SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC))
         if recovery_soc != recovery_reading:
             self.log(f"Solis API: Recovery SOC on {inverter_sn} reads {recovery_reading}%, which cannot be right with over-discharge SOC at {over_discharge_soc}%, so taking it as {recovery_soc}%")
 
@@ -1704,8 +1737,10 @@ class SolisAPI(ComponentBase, OAuthMixin):
         """The storage mode that delivers one of Predbat's modes.
 
         Hold is Self-Use with the grid charging bit off, and an open charge slot at 0A. The slot keeps the battery from
-        discharging, and its 0A keeps it from charging. The bit does not: with timed charging on and the bit off, a slot at
-        10A charged from the grid on a real inverter with V1 firmware (#6333). Freeze Export is Feed-in priority whatever
+        supplying the house, and its 0A keeps it from charging. The bit does not: with timed charging on and the bit off, a
+        slot at 10A charged from the grid on a real inverter with V1 firmware (#6333). The slot does not stop everything: on
+        TOU V2 firmware the inverter's own standby draw, about 70-80W, still came from the battery (#7061), so a long hold
+        slowly loses charge and can pass the Battery Reserve SOC. On V1 the battery read 0W. Freeze Export is Feed-in priority whatever
         slot is open, as that is all that makes solar export rather than charge. The rest are Self-Use, with timed charging
         and discharging on only when there is a slot.
 
@@ -2247,7 +2282,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
                         # Check and write charge SOC if changed
                         if "charge_soc" in slot_data:
                             soc_cid = SOLIS_CID_CHARGE_SOC_BASE + (slot - 1)
-                            new_soc_str = str(int(slot_data['charge_soc']))
+                            new_soc_str = str(self.charge_slot_soc(inverter_sn, slot, slot_data, mode))
                             cached_soc = self.cached_values.get(inverter_sn, {}).get(soc_cid)
                             if cached_soc != new_soc_str:
                                 result = await self.read_and_write_cid(inverter_sn, soc_cid, new_soc_str, field_description=f"charge slot {slot} SOC")

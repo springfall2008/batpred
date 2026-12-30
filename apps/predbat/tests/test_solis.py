@@ -2486,6 +2486,7 @@ def run_solis_tests(my_predbat):
         failed |= asyncio.run(test_recovery_soc_polled_outside_batch())
         failed |= asyncio.run(test_write_time_windows_zero_charge_current())
         failed |= asyncio.run(test_write_time_windows_follows_predbat_mode())
+        failed |= asyncio.run(test_hold_slot_soc_not_below_recovery_soc())
         failed |= asyncio.run(test_write_time_windows_export_over_open_charge())
         failed |= asyncio.run(test_inverter_mode_select())
         failed |= asyncio.run(test_bind_inverter_mode())
@@ -5603,7 +5604,7 @@ def _wire_slot1(api, inverter_sn, v2):
 async def test_write_time_windows_follows_predbat_mode():
     """The storage mode and slot 1 follow the mode Predbat asked for, never the charge current or the target SOC (#6333).
 
-    Hold is the open charge slot at 0A: the slot keeps the battery from discharging, and the 0A keeps it from importing to
+    Hold is the open charge slot at 0A: the slot keeps the battery from supplying the house, and the 0A keeps it from importing to
     top up. The storage mode does not, as a slot at 10A charged from the grid with grid charging off. Freeze Export is
     Feed-in priority whatever slot is open, so a car or iBoost hold during a freeze export still exports the solar.
     Everything else is Self-Use.
@@ -5669,6 +5670,59 @@ async def test_write_time_windows_follows_predbat_mode():
             assert modes == [expected], "v2={} {} with no slot: expected [{}], got {}".format(v2, mode, expected, modes)
 
     print("PASSED: storage mode and slot follow Predbat's mode")
+    return False
+
+
+async def test_hold_slot_soc_not_below_recovery_soc():
+    """A hold's charge slot SOC is written no lower than the recovery SOC, which the inverter refuses, and a real charge's is left alone (#7061).
+
+    On a real TOU V2 inverter with the recovery SOC at 16, a hold at 15% wrote 15, read back 16 and logged a warning every cycle.
+    """
+    print("\n=== Test: hold slot SOC not below the recovery SOC ===")
+    cases = [
+        # (description, mode, target, recovery reading, over-discharge, expected SOC write)
+        ("hold below the recovery SOC", INVERTER_MODE_HOLD, 15, 16, 15, "16"),
+        ("hold at the recovery SOC", INVERTER_MODE_HOLD, 16, 16, 15, "16"),
+        ("hold above the recovery SOC", INVERTER_MODE_HOLD, 60, 16, 15, "60"),
+        ("car hold during a freeze export", INVERTER_MODE_FREEZE_EXPORT, 13, 16, 15, "16"),
+        ("recovery reading that cannot be right", INVERTER_MODE_HOLD, 13, 0, 15, "16"),
+        ("recovery reads 65521 and over-discharge is unknown", INVERTER_MODE_HOLD, 13, 65521, None, "13"),
+        ("recovery unknown", INVERTER_MODE_HOLD, 13, None, 15, "13"),
+        ("real charge", INVERTER_MODE_CHARGING, 15, 16, 15, "15"),
+        ("charge slot set ahead in demand", INVERTER_MODE_DEMAND, 15, 16, 15, "15"),
+    ]
+    for what, mode, target, recovery, over_discharge, expected in cases:
+        api, inverter_sn = _hold_slot_api(True, target, target, 0 if mode in (INVERTER_MODE_HOLD, INVERTER_MODE_FREEZE_EXPORT) else 50)
+        api.predbat_mode[inverter_sn] = mode
+        cached = api.cached_values[inverter_sn]
+        if recovery is not None:
+            cached[SOLIS_CID_BATTERY_RECOVERY_SOC] = str(recovery)
+        if over_discharge is not None:
+            cached[SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC] = str(over_discharge)
+        schedule = copy.deepcopy(api.charge_discharge_time_windows[inverter_sn])
+
+        assert await api.write_time_windows_if_changed(inverter_sn) is True, what
+        written = [call["value"] for call in api.read_and_write_cid_calls if call["cid"] == SOLIS_CID_CHARGE_SOC_BASE]
+        assert written == [expected], "{}: expected charge slot SOC [{}], got {}".format(what, expected, written)
+        assert _written_recovery(api) is None, "{}: the recovery SOC must not be written".format(what)
+        assert api.charge_discharge_time_windows[inverter_sn] == schedule, "{}: Predbat's own schedule must not change".format(what)
+
+        # The register now holds what was wanted, so the next cycle writes nothing
+        api.read_and_write_cid_calls.clear()
+        assert await api.write_time_windows_if_changed(inverter_sn) is True, what
+        assert not api.read_and_write_cid_calls, "{}: the next cycle should write nothing, got {}".format(what, api.read_and_write_cid_calls)
+
+    # Charging on from a hold goes back to the planned target
+    api, inverter_sn = _hold_slot_api(True, 13, 13, 0)
+    api.cached_values[inverter_sn].update({SOLIS_CID_BATTERY_RECOVERY_SOC: "16", SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC: "15"})
+    api.predbat_mode[inverter_sn] = INVERTER_MODE_HOLD
+    await api.write_time_windows_if_changed(inverter_sn)
+    api.predbat_mode[inverter_sn] = INVERTER_MODE_CHARGING
+    api.charge_discharge_time_windows[inverter_sn][1].update({"charge_soc": 40, "charge_current": 50})
+    await api.write_time_windows_if_changed(inverter_sn)
+    assert api.cached_values[inverter_sn][SOLIS_CID_CHARGE_SOC_BASE] == "40", api.cached_values[inverter_sn]
+
+    print("PASSED: a hold's slot SOC stops at the recovery SOC, a real charge's does not")
     return False
 
 
