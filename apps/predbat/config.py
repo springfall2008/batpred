@@ -3376,6 +3376,10 @@ APPS_SCHEMA = {
     "solis_nominal_voltage": {"type": "float", "description": "Nominal battery voltage used to convert Solis Cloud current limits into power."},
     "solis_parallel_slaves": {"type": "dict", "description": "For Solis inverters in parallel on one battery bank: each master's serial number mapped to its slave serial number or numbers. Quote serial numbers that are all digits."},
     "solis_parallel_slot_current_max": {"type": "float", "description": "The most, in amps, a parallel Solis master's slot current may be set to for the whole group, from the battery bank's rating."},
+    "solis_keep_grid_charging": {
+        "type": "boolean",
+        "description": "Keeps Solis Allow Grid Charging set while Predbat is idle or holding, so the inverter's Battery Reserve can still import if standby drain takes the battery to it. On by default; set false if the inverter must never import outside Predbat's plan.",
+    },
     "solis_auth_method": {"type": "string", "allowed": ["api_key", "oauth"], "empty": False, "description": "Authentication method currently used for Solis Cloud. This is normally managed automatically after sign-in."},
     "solis_access_token": {"type": "string", "empty": False, "description": "Saved Solis Cloud access token. Predbat normally creates and refreshes this automatically."},
     "solis_token_expires_at": {"type": "string", "empty": False, "description": "Expiry time of the saved Solis Cloud access token. Predbat maintains this value automatically."},

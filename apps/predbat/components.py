@@ -873,6 +873,7 @@ COMPONENT_LIST = {
             "nominal_voltage": {"required": False, "config": "solis_nominal_voltage"},
             "parallel_slaves": {"required": False, "config": "solis_parallel_slaves"},
             "parallel_slot_current_max": {"required": False, "config": "solis_parallel_slot_current_max"},
+            "keep_grid_charging": {"required": False, "config": "solis_keep_grid_charging", "default": True},
         },
         # Gate activation on having at least one auth path — HMAC (api_key) OR OAuth
         # (access_token). Without this the component would start for every instance
