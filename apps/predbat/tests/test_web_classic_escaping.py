@@ -316,6 +316,17 @@ global.document = {
     check("number min/max", (inputs.get("value", {}).get("min"), inputs.get("value", {}).get("max")), ("0", '9"><img src=x onerror=injected()>'))
     check("number unit text", HOSTILE_UNIT in page.text_joined(), True)
 
+    # A number entity without a unit has no <span> after the input, so nothing
+    # else can close the tag: this fails if the input's own ">" goes away,
+    # because the unterminated tag swallows the submit button as attributes.
+    plain_web = WebInterface.__new__(WebInterface)
+    plain_attrs = {"min": 0, "max": 10, "step": 0.1}
+    plain_web.get_state_wrapper = lambda entity_id=None, attribute=None, default=None, **kwargs: 4 if attribute is None else plain_attrs.get(attribute, default)
+    plain_web.is_entity_writable = lambda entity_id: (True, "number", None)
+    plain_html = plain_web.get_entity_control_html("input_number.no_unit", 7)
+    page = FragmentParser(plain_html)
+    check("number without unit keeps its submit button", "button" in page.tags(), True)
+
     select_web = WebInterface.__new__(WebInterface)
     select_options = ["one", '"><img src=x onerror=injected()>', "O'Brien"]
     select_web.get_state_wrapper = lambda entity_id=None, attribute=None, default=None, **kwargs: "one" if attribute is None else default
