@@ -30,6 +30,7 @@ class _PollBase:
         self.control_ledger = None
         self.prefix = "predbat"
         self.dashboard_index_app = {entity_id: published_by} if published_by else {}
+        self.components = None
 
     def log(self, message):
         """Swallow the log output."""

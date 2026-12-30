@@ -8837,6 +8837,16 @@ class TestCommandAck:
 
     def test_missing_telemetry_does_not_confirm_a_stop(self):
         """A missing rate is not evidence that the inverter is holding zero watts."""
+        from tests.test_inverter_write_poll import _PollBase, _gateway_stub
+
+        # The gateway still owns the entity when its optional wait hook is unavailable.
+        for name in ("charge_rate", "discharge_rate"):
+            base = _PollBase("number.predbat_gateway_" + name, "unavailable", 0, published_by="gateway")
+            inv, sends = _gateway_stub(base)
+            inv.inv_write_max_retry = 1
+            assert not inv.write_and_poll_value(name, base.entity_id, 0)
+            assert len(sends) == 1 and sum(inv.slept) == inv.inv_write_and_poll_sleep
+
         for missing in (None, "unknown", "unavailable"):
             for attempts in (1, 3):
                 assert self._rate_readback("discharge_rate", ack_at=8, target=0, stale=missing, attempts=attempts) == (False, 35)

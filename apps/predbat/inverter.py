@@ -2731,7 +2731,7 @@ class Inverter(BatteryCurve):
             """
             A read coerced into the shape new_value is compared in - a float, or a plain string.
 
-            A failed read defaults to 0.0 (except when verifying a tracked rate), a
+            A failed read defaults to 0.0 (except when matching a gateway charge or discharge rate), a
             real-looking number that passes every suppression rung. Reported to a customer that
             reads as "a third party set your charge rate to 0 W", produced by nothing more than a
             routine integration dropout - which is why the control ledger below is handed the raw
@@ -2749,16 +2749,18 @@ class Inverter(BatteryCurve):
 
         # Only the component that publishes this entity can extend the last poll.
         rate_wait = None
+        gateway_rate = False
         if domain == "number" and name in ("charge_rate", "discharge_rate"):
-            owner = getattr(self.base, "dashboard_index_app", {}).get(entity_id)
-            components = getattr(self.base, "components", None)
-            if owner and components:
-                rate_wait = getattr(components.get_component(owner), "rate_readback_remaining", None)
+            owner = self.base.dashboard_index_app.get(entity_id)
+            gateway_rate = owner == "gateway"
+            if owner and self.base.components:
+                rate_wait = getattr(self.base.components.get_component(owner), "rate_readback_remaining", None)
 
         def value_matched(state):
             """Whether a read is the value being written, within the fuzzy tolerance."""
-            # Missing telemetry must not confirm a command to stop charging or discharging.
-            state = value_state(state, invalid=None if rate_wait else 0.0)
+            # A missing gateway rate cannot confirm a stop, even without the optional wait hook.
+            # Keep the existing numeric fallback for other publishers until their stop handling is reviewed.
+            state = value_state(state, invalid=None if gateway_rate else 0.0)
             if state is None:
                 return False
             if isinstance(new_value, str):
