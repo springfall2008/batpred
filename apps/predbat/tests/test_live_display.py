@@ -413,6 +413,27 @@ def test_site_display_refresh():
     assert capture_site_readings(base) is None
 
 
+def test_site_display_prices():
+    from live_display import site_display_body
+
+    rows = [{"time": datetime.datetime.fromtimestamp(NOW + n * 1800, datetime.timezone.utc).isoformat(), "state": "HoldChrg", "soc_percent": 20 + n} for n in range(24)]
+    values = {"plan_html": {"rows": rows}, "rates": -1.2, "cost_today": 234, "ppkwh_today": 0, "savings_yesterday_predbat": 110}
+
+    def read(entity, attribute=None):
+        return values.get(entity.split(".")[-1])
+
+    base = SimpleNamespace(args={"user_id": "site", "gateway_site_display_version": 1}, prefix="predbat", hub_site_sample={"observed_at": NOW}, get_state_wrapper=read)
+    body = site_display_body(base, NOW)
+    assert (body["current_price"], body["avg_price"], body["total_cost"], body["savings_yesterday"]) == (-1.2, 0, 2.34, 1.1)
+    assert body["block_soc"] == list(range(20, 44)) and body["block_state"] == "HoldChrg"
+    assert body["timestamp"] == NOW
+    for invalid in [None, float("nan"), "unavailable"]:
+        values["rates"] = invalid
+        body = site_display_body(base, NOW)
+        assert "current_price" not in body and len(body["timeline"]) == 12
+    assert "timeline" not in site_display_body(base, NOW + 301)
+
+
 def test_site_display_timer():
     """Use a fake service and a synchronous worker to verify heartbeats, plan and failure isolation."""
     from unittest.mock import Mock, patch
@@ -452,6 +473,7 @@ def run_live_display_tests():
     """Run the same contract assertions through the existing CLI test registry."""
     test_site_display_refresh()
     test_site_display_timer()
+    test_site_display_prices()
     test_zero_is_a_complete_actual_reading()
     test_incomplete_or_invalid_raw_sample_is_unavailable()
     test_source_time_is_bounded()

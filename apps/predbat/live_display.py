@@ -195,11 +195,12 @@ def site_display_body(base, now):
         return body
     body.update(sample, available=True)
     try:
-        from gateway import timeline_slot_codes
+        from gateway import gateway_display_summary, timeline_slot_codes, truncate_utf8
         from utils import strptime_aware
 
         rows = base.get_state_wrapper(base.prefix + ".plan_html", attribute="raw")["rows"]
         slots = []
+        forecast = []
         previous = None
         for row in rows:
             stamp = strptime_aware(row["time"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
@@ -209,9 +210,31 @@ def site_display_body(base, now):
                 break
             previous = stamp
             slots.append(timeline_slot_codes(row.get("state", ""), row.get("pv_forecast", 0)))
+            if len(slots) == 1:
+                state = row.get("state", "")
             if len(slots) == 12:
                 body.update(timeline=[s[0] for s in slots], timeline_sub=[s[1] for s in slots])
+                if isinstance(state, str):
+                    body["block_state"] = truncate_utf8(state, 15)
+            if len(forecast) == len(slots) - 1:
+                try:
+                    soc = float(row.get("soc_percent"))
+                    if 0 <= soc <= 100:
+                        forecast.append(int(soc))
+                except (ValueError, TypeError, OverflowError):
+                    pass
+            if len(slots) == 24:
                 break
+        if "timeline" in body:
+            if len(forecast) >= 2:
+                body["block_soc"] = forecast
+            summary = gateway_display_summary(base, require_prices=True)
+            if summary:
+                summary.pop("marginal_time_labels", None)
+                summary["predbat_status"] = truncate_utf8(summary["predbat_status"], 31)
+                summary["predbat_status_detail"] = truncate_utf8(summary["predbat_status_detail"], 63)
+                json.dumps(summary, allow_nan=False)
+                body.update(summary, timestamp=int(now))
     except (AttributeError, ImportError, KeyError, TypeError, ValueError, OverflowError, OSError):
         # A plan is optional and a missing forecast is not an idle programme.
         pass

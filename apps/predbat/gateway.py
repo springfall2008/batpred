@@ -383,6 +383,114 @@ def parse_display_preference(name, value, default):
         return default, str(error)
 
 
+def gateway_display_summary(source, require_prices=False):
+    """Use the same units and rate calculations for controller and whole-home displays."""
+    # Current price from rates entity (current half-hour import rate)
+    rate = source.get_state_wrapper(source.prefix + ".rates")
+    if require_prices and (rate is None or rate == ""):
+        return {}
+    current_price = float(rate or 0)
+    cost_today = source.get_state_wrapper(source.prefix + ".cost_today")
+    avg_price = source.get_state_wrapper(source.prefix + ".ppkwh_today")
+    if require_prices and (cost_today in (None, "") or avg_price in (None, "")):
+        return {}
+
+    # Build payload
+    saving_start_date = source.get_state_wrapper(source.prefix + ".savings_total_predbat", attribute="start_date")
+    saving_total = source.get_state_wrapper(source.prefix + ".savings_total_predbat") or 0
+    saving_yesterday = source.get_state_wrapper(source.prefix + ".savings_yesterday_predbat") or 0
+    predbat_status = source.get_state_wrapper(source.prefix + ".status") or "Unknown"
+    predbat_status_detail = source.get_state_wrapper(source.prefix + ".status", attribute="detail") or ""
+    if "error" in predbat_status.lower():
+        # Remove long complex text
+        predbat_status_detail = predbat_status
+        predbat_status = "Server Error"
+    if "warn" in predbat_status.lower():
+        predbat_status_detail = predbat_status
+        predbat_status = "Server warning"
+
+    try:
+        saving_total = float(saving_total) / 100.0  # pence → pounds
+        saving_yesterday = float(saving_yesterday) / 100.0  # pence → pounds
+    except ValueError:
+        saving_total = 0
+        saving_yesterday = 0
+    total_days_of_savings = 1
+    if saving_start_date:
+        try:
+            start_date = datetime.datetime.strptime(saving_start_date, "%Y-%m-%d").date()
+            total_days_of_savings = max((datetime.date.today() - start_date).days, 1)
+        except ValueError:
+            pass
+    saving_month_average = round(float(saving_total) * 365 / 12 / total_days_of_savings, 2)
+
+    # Marginal cost matrix — "what does an extra 1/2/4/8 kWh of load cost
+    # me right now and in each of the next 6 two-hour windows?". Computed
+    # by the Marginal mixin via what-if prediction runs. Used by the
+    # gateway's appliance RAG to pick a colour that actually reflects the
+    # cost of running the dryer/EV/etc, rather than inferring from slot
+    # categories alone.
+    rate_anchors = extract_rate_anchors(
+        source.get_state_wrapper("sensor." + source.prefix + "_marginal_energy_costs", attribute="rate_min"),
+        source.get_state_wrapper("sensor." + source.prefix + "_marginal_energy_costs", attribute="rate_max"),
+        source.get_state_wrapper("sensor." + source.prefix + "_marginal_energy_costs", attribute="import_rate_base"),
+        source.get_state_wrapper("sensor." + source.prefix + "_marginal_energy_costs", attribute="export_rate_base"),
+    )
+    marginal_costs = []
+    marginal_time_labels = []
+    try:
+        matrix = source.get_state_wrapper("sensor." + source.prefix + "_marginal_energy_costs", attribute="matrix")
+        if isinstance(matrix, dict) and matrix:
+            # Canonical level order matches MARGINAL_EXTRA_KWH_LEVELS in marginal.py.
+            # Keys are integers when the HA state cache holds the dict directly;
+            # defensive fallback to the string form covers any JSON-round-tripped path.
+            levels = [1, 2, 4, 8]
+            # Determine the column shape first from the first non-empty row, then
+            # build all rows against that fixed set of labels so the matrix stays
+            # rectangular even when lower levels are missing.
+            time_labels = []
+            for lvl in levels:
+                row = matrix.get(lvl) or matrix.get(str(lvl)) or {}
+                if isinstance(row, dict) and row:
+                    time_labels = list(row.keys())
+                    break
+
+            # Only publish once we have something meaningful.
+            if time_labels:
+                tmp_costs = []
+                for lvl in levels:
+                    row = matrix.get(lvl) or matrix.get(str(lvl)) or {}
+                    if not isinstance(row, dict):
+                        row = {}
+                    # Missing rows or columns are padded with 0 rather than dropped.
+                    tmp_costs.append([round(float(row.get(tl, 0) or 0), 2) for tl in time_labels])
+
+                marginal_time_labels = time_labels
+                marginal_costs = tmp_costs
+    except (TypeError, ValueError, AttributeError, KeyError) as exc:
+        source.log(f"Warn: GatewayMQTT: failed to read marginal costs: {exc}")
+        marginal_costs = []
+        marginal_time_labels = []
+
+    return {
+        "current_price": round(float(current_price), 1),
+        "avg_price": round(float(avg_price or 0), 1),
+        "total_cost": round(float(cost_today or 0) / 100.0, 2),  # pence → pounds
+        "savings_yesterday": saving_yesterday,
+        "savings_total": saving_total,
+        "savings_total_days": total_days_of_savings,
+        "savings_month_average": saving_month_average,
+        "predbat_status": predbat_status,
+        "predbat_status_detail": predbat_status_detail,
+        "marginal_costs": marginal_costs,
+        "marginal_time_labels": marginal_time_labels,
+        "rate_min": (rate_anchors or {}).get("rate_min"),
+        "rate_max": (rate_anchors or {}).get("rate_max"),
+        "import_rate": (rate_anchors or {}).get("import_rate"),
+        "export_rate": (rate_anchors or {}).get("export_rate"),
+    }
+
+
 def truncate_utf8(text, max_bytes):
     """Cut text to at most max_bytes of UTF-8 without splitting a character.
 
@@ -3111,11 +3219,6 @@ class GatewayMQTT(ComponentBase):
         and publishes JSON to predbat/devices/{device_id}/predbat_data.
         """
         try:
-            # Current price from rates entity (current half-hour import rate)
-            current_price = float(self.get_state_wrapper(self.prefix + ".rates") or 0)
-            cost_today = self.get_state_wrapper(self.prefix + ".cost_today")
-            avg_price = self.get_state_wrapper(self.prefix + ".ppkwh_today")
-
             timeline = [TIMELINE_IDLE] * 12  # 12 x 30-min slots, default idle
             timeline_sub = [TIMELINE_SUB_NONE] * 12  # Per-slot hold/freeze modifier for timeline
             block_soc = []  # SOC % values for current plan block only
@@ -3160,103 +3263,12 @@ class GatewayMQTT(ComponentBase):
                 if len(block_soc) == 1:
                     block_soc.append(block_soc[0])
 
-            # Build payload
-            saving_start_date = self.get_state_wrapper(self.prefix + ".savings_total_predbat", attribute="start_date")
-            saving_total = self.get_state_wrapper(self.prefix + ".savings_total_predbat") or 0
-            saving_yesterday = self.get_state_wrapper(self.prefix + ".savings_yesterday_predbat") or 0
-            predbat_status = self.get_state_wrapper(self.prefix + ".status") or "Unknown"
-            predbat_status_detail = self.get_state_wrapper(self.prefix + ".status", attribute="detail") or ""
-            if "error" in predbat_status.lower():
-                # Remove long complex text
-                predbat_status_detail = predbat_status
-                predbat_status = "Server Error"
-            if "warn" in predbat_status.lower():
-                predbat_status_detail = predbat_status
-                predbat_status = "Server warning"
-
-            try:
-                saving_total = float(saving_total) / 100.0  # pence → pounds
-                saving_yesterday = float(saving_yesterday) / 100.0  # pence → pounds
-            except ValueError:
-                saving_total = 0
-                saving_yesterday = 0
-            total_days_of_savings = 1
-            if saving_start_date:
-                try:
-                    start_date = datetime.datetime.strptime(saving_start_date, "%Y-%m-%d").date()
-                    total_days_of_savings = max((datetime.date.today() - start_date).days, 1)
-                except ValueError:
-                    pass
-            saving_month_average = round(float(saving_total) * 365 / 12 / total_days_of_savings, 2)
-
-            # Marginal cost matrix — "what does an extra 1/2/4/8 kWh of load cost
-            # me right now and in each of the next 6 two-hour windows?". Computed
-            # by the Marginal mixin via what-if prediction runs. Used by the
-            # gateway's appliance RAG to pick a colour that actually reflects the
-            # cost of running the dryer/EV/etc, rather than inferring from slot
-            # categories alone.
-            rate_anchors = extract_rate_anchors(
-                self.get_state_wrapper("sensor." + self.prefix + "_marginal_energy_costs", attribute="rate_min"),
-                self.get_state_wrapper("sensor." + self.prefix + "_marginal_energy_costs", attribute="rate_max"),
-                self.get_state_wrapper("sensor." + self.prefix + "_marginal_energy_costs", attribute="import_rate_base"),
-                self.get_state_wrapper("sensor." + self.prefix + "_marginal_energy_costs", attribute="export_rate_base"),
-            )
-            marginal_costs = []
-            marginal_time_labels = []
-            try:
-                matrix = self.get_state_wrapper("sensor." + self.prefix + "_marginal_energy_costs", attribute="matrix")
-                if isinstance(matrix, dict) and matrix:
-                    # Canonical level order matches MARGINAL_EXTRA_KWH_LEVELS in marginal.py.
-                    # Keys are integers when the HA state cache holds the dict directly;
-                    # defensive fallback to the string form covers any JSON-round-tripped path.
-                    levels = [1, 2, 4, 8]
-                    # Determine the column shape first from the first non-empty row, then
-                    # build all rows against that fixed set of labels so the matrix stays
-                    # rectangular even when lower levels are missing.
-                    time_labels = []
-                    for lvl in levels:
-                        row = matrix.get(lvl) or matrix.get(str(lvl)) or {}
-                        if isinstance(row, dict) and row:
-                            time_labels = list(row.keys())
-                            break
-
-                    # Only publish once we have something meaningful.
-                    if time_labels:
-                        tmp_costs = []
-                        for lvl in levels:
-                            row = matrix.get(lvl) or matrix.get(str(lvl)) or {}
-                            if not isinstance(row, dict):
-                                row = {}
-                            # Missing rows or columns are padded with 0 rather than dropped.
-                            tmp_costs.append([round(float(row.get(tl, 0) or 0), 2) for tl in time_labels])
-
-                        marginal_time_labels = time_labels
-                        marginal_costs = tmp_costs
-            except (TypeError, ValueError, AttributeError, KeyError) as exc:
-                self.log(f"Warn: GatewayMQTT: failed to read marginal costs: {exc}")
-                marginal_costs = []
-                marginal_time_labels = []
-
             payload = {
-                "current_price": round(float(current_price), 1),
-                "avg_price": round(float(avg_price or 0), 1),
-                "total_cost": round(float(cost_today or 0) / 100.0, 2),  # pence → pounds
+                **gateway_display_summary(self),
                 "timeline": timeline,
                 "timeline_sub": timeline_sub,
                 "block_soc": block_soc,
                 "block_state": block_state_name,
-                "savings_yesterday": saving_yesterday,
-                "savings_total": saving_total,
-                "savings_total_days": total_days_of_savings,
-                "savings_month_average": saving_month_average,
-                "predbat_status": predbat_status,
-                "predbat_status_detail": predbat_status_detail,
-                "marginal_costs": marginal_costs,
-                "marginal_time_labels": marginal_time_labels,
-                "rate_min": (rate_anchors or {}).get("rate_min"),
-                "rate_max": (rate_anchors or {}).get("rate_max"),
-                "import_rate": (rate_anchors or {}).get("import_rate"),
-                "export_rate": (rate_anchors or {}).get("export_rate"),
             }
 
             live_enabled = self.gateway_display_only and self.gateway_live_display
