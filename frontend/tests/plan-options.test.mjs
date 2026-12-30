@@ -92,3 +92,11 @@ test('each choice tells the plans it changed, after it is saved', () => {
   options.tick('Export', false)
   assert.deepEqual(seen, [{ 'predbat-plan-debug': 'on' }, { 'predbat-plan-debug': 'on', 'predbat-plan-columns': '{"export":false}' }])
 })
+
+test('the plan stays a table until Cards is chosen', () => {
+  const options = mount(true)
+  assert.deepEqual(options.selected('View'), ['Table'])
+  options.choose('Cards', 'View')
+  assert.deepEqual(options.selected('View'), ['Cards'])
+  assert.deepEqual(options.stored, { 'predbat-plan-view': 'cards' })
+})

@@ -696,7 +696,7 @@ test('phone layout hides action labels by class, so layered icons and split badg
   assert.match(html, /<span class="plan-action-label">Export<\/span>/)
 
   const css = fs.readFileSync(fileURLToPath(new URL('../src/pages/PlanPage.css', import.meta.url)), 'utf8')
-  assert.match(css, /\.plan-table \.plan-action-label \{[^}]*clip: rect\(0, 0, 0, 0\)/)
+  assert.match(css, /\.plan-table:not\(\.is-cards\) \.plan-action-label \{[^}]*clip: rect\(0, 0, 0, 0\)/)
   assert.doesNotMatch(css, /\.plan-action > span:first-of-type/)
 })
 
@@ -945,6 +945,20 @@ test('phones and tablets use Fit to width unless Scroll was chosen, and rows are
   assert.deepEqual(classes(true, { 'predbat-plan-phone-layout': 'compact' }), ['is-fit'], 'the old Compact layout is gone')
   assert.deepEqual(classes(false, { 'predbat-plan-row-height': 'compact' }), ['is-compact'])
   assert.deepEqual(classes(false, { 'predbat-plan-table-width': 'page' }), ['is-page-width'])
+})
+
+test('Cards name each value on a small screen and are never shrunk to fit', () => {
+  const render = small => renderPlanTable(false, plan, {
+    window: { matchMedia: query => ({ matches: small && query === '(max-width: 1024px)', addEventListener() {}, removeEventListener() {} }) },
+    localStorage: { getItem: key => ({ 'predbat-plan-view': 'cards', 'predbat-plan-columns': '{"export":false}' })[key] ?? null, setItem() {} },
+  })
+  const small = render(true)
+  assert.match(small, /class="plan-table is-cards/)
+  assert.doesNotMatch(small, /is-fit/)
+  const labels = [...small.matchAll(/\.plan-row > :nth-child\((\d+)\)::before \{ content: (?:'|&#x27;)(.*?)(?:'|&#x27;)/g)].map(match => [Number(match[1]), match[2]])
+  assert.deepEqual(labels.slice(0, 4), [[3, 'Import'], [4, 'Export'], [5, 'PV'], [6, 'Load']])
+  assert.match(small, /display: none !important/, 'a hidden column stays hidden, although cards lay out their cells')
+  assert.doesNotMatch(render(false), /::before/, 'a wide screen keeps the column names above')
 })
 
 test('Fit to width zooms the table into its scroll box, correcting text that shrinks less than the zoom', () => {

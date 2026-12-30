@@ -1440,3 +1440,252 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
 .plan-table td.plan-billed-diff.is-less {
   color: var(--color-success-text);
 }
+
+/*
+ * Cards view: the same table with a gap between its slots and larger text, so the values still line up for comparing.
+ */
+.plan-table-card.has-cards {
+  background: var(--color-bg);
+}
+
+.has-cards .plan-table-header {
+  border-radius: 10px 10px 0 0;
+  background: var(--color-surface);
+}
+
+.has-cards .plan-table-scroll {
+  box-sizing: border-box;
+  padding: 0 0.5rem;
+}
+
+.plan-table.is-cards {
+  --plan-card-border: var(--color-border);
+  border-collapse: separate;
+  border-spacing: 0 5px;
+  font-size: 1.05rem;
+}
+
+.plan-table.is-cards :is(.plan-action, .plan-action-badge) {
+  font-size: 0.9rem;
+}
+
+.plan-table.is-cards thead th {
+  font-size: 0.8rem;
+}
+
+.plan-table.is-cards .plan-row td {
+  padding: 0.5rem 0.75rem;
+  border: 0 solid var(--plan-card-border);
+  border-block-width: 1px;
+}
+
+/* The gap tells the slots apart, so no stripes */
+.plan-table.is-cards .plan-row:nth-child(n of .plan-row) td {
+  background-image: none;
+}
+
+.plan-table.is-cards .plan-row:not(.is-past, .is-current, .is-batch-selected) td:not(.has-plan-cell-colour) {
+  background-color: var(--color-surface);
+}
+
+.plan-table.is-cards.is-compact .plan-row td {
+  padding-block: 0.2rem;
+}
+
+.plan-table.is-cards .plan-row td.plan-time {
+  border-left-width: 1px;
+  border-radius: 10px 0 0 10px;
+}
+
+.plan-table.is-cards .plan-row.is-current {
+  --plan-card-border: var(--color-current);
+  box-shadow: none;
+}
+
+.plan-table.is-cards .plan-day-row td {
+  padding-block: 0.6rem 0.3rem;
+  border: 0;
+  background: var(--color-bg);
+  font-size: 0.95rem;
+}
+
+.plan-table.is-cards .plan-totals-row td {
+  border-top: 0;
+}
+
+/* Too narrow for one line of large text: each card holds the time and action beside a grid of named values */
+@media (max-width: 1024px) {
+  .has-cards .plan-table-scroll {
+    padding: 0.375rem;
+  }
+
+  .plan-table.is-cards,
+  .plan-table.is-cards :is(tbody, tfoot) {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .plan-table.is-cards :is(thead, colgroup) {
+    display: none;
+  }
+
+  .plan-table.is-cards .plan-day-row,
+  .plan-table.is-cards .plan-day-row td {
+    display: block;
+  }
+
+  /* There are no column names to stick, so the day does */
+  .plan-table.is-cards .plan-day-row {
+    position: sticky;
+    top: calc(100dvh - var(--page-height));
+    z-index: 20;
+  }
+
+  .plan-table.is-cards :is(.plan-row, .plan-totals-row) {
+    display: grid;
+    grid-template-columns: 5.4rem repeat(auto-fit, minmax(3.7rem, 1fr));
+    gap: 3px;
+    margin-bottom: 5px;
+    padding: 4px;
+    border: 1px solid var(--plan-card-border);
+    border-radius: 10px;
+    background: var(--color-surface);
+  }
+
+  .plan-table.is-cards .plan-row.is-past {
+    background: color-mix(in srgb, var(--color-bg) 80%, var(--color-surface));
+  }
+
+  .plan-table.is-cards .plan-row.is-current {
+    background: color-mix(in srgb, var(--color-row-tint) 10%, var(--color-surface));
+  }
+
+  .plan-table.is-cards .plan-row.is-batch-selected {
+    background: color-mix(in srgb, var(--color-row-tint) 16%, var(--color-surface));
+  }
+
+  /* The card has the colour of the row; only the coloured values are filled */
+  .plan-table.is-cards .plan-row td:not(.has-plan-cell-colour, :has(> .plan-action-control)) {
+    background-color: transparent;
+  }
+
+  .plan-table.is-cards :is(.plan-row, .plan-totals-row) td {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    padding: 0.1rem;
+    border: 0;
+    border-radius: 6px;
+    box-shadow: none;
+    line-height: 1.25;
+  }
+
+  .plan-table.is-cards :is(.plan-row, .plan-totals-row) td::before {
+    font-size: 0.7rem;
+    font-weight: 500;
+    line-height: 1.2;
+    opacity: 0.85;
+  }
+
+  /* The time over the action, down the left of every line of values */
+  .plan-table.is-cards .plan-row td:is(.plan-time, :nth-child(2)) {
+    grid-column: 1;
+  }
+
+  .plan-table.is-cards .plan-row td.plan-time {
+    position: static;
+    z-index: auto;
+    grid-row: 1;
+    width: auto !important;
+    background: none;
+  }
+
+  .plan-table.is-cards .plan-row td:nth-child(2) {
+    grid-row: 2;
+    white-space: normal;
+  }
+
+  .plan-table.is-cards .plan-totals-row td:first-child {
+    grid-row: 1 / span 2;
+  }
+
+  /* The whole cell is the button, as in Fit to width */
+  .plan-table.is-cards td:has(> :is(.plan-action-control, .plan-rate-control, .plan-load-control, .plan-target-control)) {
+    position: relative;
+  }
+
+  .plan-table.is-cards :is(.plan-action-control, .plan-rate-control, .plan-load-control, .plan-target-control) {
+    position: static;
+  }
+
+  .plan-table.is-cards :is(.plan-action, .plan-rate-button, .plan-load-button, .plan-target-button) {
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+  }
+
+  .plan-table.is-cards :is(.plan-action, .plan-rate-button, .plan-load-button, .plan-target-button)::after {
+    position: absolute;
+    inset: 0;
+    content: '';
+  }
+
+  .plan-table.is-cards .plan-rate-button .plan-tooltip-trigger {
+    position: relative;
+    z-index: 1;
+  }
+
+  .plan-table.is-cards .plan-action {
+    flex-direction: row;
+    font-size: 0.8rem;
+    white-space: normal;
+  }
+}
+
+/* The day sticks above the cards, the border marks the current slot and the whole cell is the button, so these only take room */
+@media (max-width: 1024px) {
+  .plan-table.is-cards :is(.plan-weekday, .plan-now-label, .plan-action-chevron) {
+    display: none;
+  }
+
+  .plan-table.is-cards .plan-action-badges {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+/* Room for the action beside the time */
+@media (min-width: 701px) and (max-width: 1024px) {
+  .plan-table.is-cards :is(.plan-row, .plan-totals-row) {
+    grid-template-columns: 4rem 6.5rem repeat(auto-fit, minmax(3.9rem, 1fr));
+  }
+
+  .plan-table.is-cards .plan-row td:is(.plan-time, :nth-child(2)) {
+    grid-row: 1 / span 2;
+  }
+
+  .plan-table.is-cards .plan-row td:nth-child(2) {
+    grid-column: 2;
+  }
+
+  .plan-table.is-cards .plan-totals-row td:first-child {
+    grid-column: 1 / span 2;
+  }
+}
+
+/* The white ring of the phone table is for its icon alone; a picked card has its own border */
+@media (max-width: 1024px) {
+  .plan-table.is-cards .plan-row.is-batch-selected {
+    --plan-card-border: var(--color-primary);
+  }
+
+  .plan-table.is-cards .is-batch-selected .plan-action {
+    background: none;
+    box-shadow: none;
+  }
+}

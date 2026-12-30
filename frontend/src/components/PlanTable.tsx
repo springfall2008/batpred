@@ -69,6 +69,12 @@ import './PlanTable.css'
 
 const SMALL_SCREEN_QUERY = '(max-width: 1024px)'
 
+/** Names of the values on a small screen's cards, by column. */
+const CARD_LABELS: Record<string, string> = {
+  import: 'Import', export: 'Export', pv: 'PV', load: 'Load', clip: 'Clip', xload: 'XLoad', car: 'Car', iboost: 'iBoost', 'battery-power': 'Batt kW', 'grid-power': 'Grid kW',
+  target: 'Target', soc: 'SOC', cost: 'Cost', billed: 'Billed', 'billing-diff': 'Diff', total: 'Total', co2: 'CO₂ g', 'co2-total': 'CO₂ kg', snapshot: 'Debug'
+}
+
 type PlanTableProps = {
   plan: Plan
   overrides: PlanOverrides
@@ -1405,11 +1411,14 @@ export default function PlanTable({
   const rowHeight = storedPlanOption('predbat-plan-row-height')
   const tableWidth = storedPlanOption('predbat-plan-table-width')
   const smallScreen = useMediaQuery(SMALL_SCREEN_QUERY)
-  const fitToWidth = smallScreen && phoneLayout === 'fit'
+  const cards = storedPlanOption('predbat-plan-view') === 'cards'
+  const fitToWidth = smallScreen && phoneLayout === 'fit' && !cards
+  // Cards have room for the units on phones too
+  const shortValues = actionSheetLayout && !cards
   const touchScreen = useMediaQuery('(pointer: coarse)')
   // Phones leave currency symbols and % out of the cells, as narrower columns mean bigger text, and give every unit under the table
   // Screen readers get the unit in the cell on phones too
-  const withUnit = (full: string, short: string) => actionSheetLayout ? <><span aria-hidden="true">{short}</span><span className="visually-hidden">{full}</span></> : full
+  const withUnit = (full: string, short: string) => shortValues ? <><span aria-hidden="true">{short}</span><span className="visually-hidden">{full}</span></> : full
   const cellTotal = (value: number) => withUnit(formatCost(value), formatMajorNumber(value, currencyMajor, plan.currency_code))
   const cellCost = (value: number) => withUnit(minorAmount(value), String(Math.round(value * 100)))
   const cellPercent = (value: number) => withUnit(`${value}%`, String(value))
@@ -1449,7 +1458,18 @@ export default function PlanTable({
     // The totals row's first cell narrows instead when Export is hidden
     ...(key === 'export' ? [] : [`${tableSelector} > tfoot > tr > :nth-child(${index - 2})`]),
   ])
-  const hiddenCss = hiddenSelectors.length ? `${hiddenSelectors.join(',\n')} { display: none; }` : ''
+  const hiddenCss = hiddenSelectors.length ? `${hiddenSelectors.join(',\n')} { display: none${cards ? ' !important' : ''}; }` : ''
+
+  // Cards on a small screen have no column names above them, so each value gets its own
+  const cardCss = !cards ? '' : [
+    ...(smallScreen ? columnKeys.slice(2).flatMap((key, index) => [
+      `${tableSelector} .plan-row > :nth-child(${index + 3})::before { content: '${CARD_LABELS[key]}'; }`,
+      ...(index < 2 ? [] : [`${tableSelector} .plan-totals-row > :nth-child(${index})::before { content: '${CARD_LABELS[key]}'; }`]),
+    ]) : [
+      // The last column shown closes the card; CSS can't find it, as hidden columns stay in the row
+      `${tableSelector}.is-cards.plan-table .plan-row > :nth-child(${columnKeys.findLastIndex((key) => !isHidden(key)) + 1}) { border-right-width: 1px; border-radius: 0 10px 10px 0; }`,
+    ]),
+  ].join('\n')
 
   // Fit to width: zoom the table down until its full width fits the screen, as the classic view does
   useLayoutEffect(() => {
@@ -1607,7 +1627,7 @@ export default function PlanTable({
   }
 
   return (
-    <section className="plan-table-card">
+    <section className={cards ? 'plan-table-card has-cards' : 'plan-table-card'}>
       <header className="plan-table-header">
         <div>
           <h2 tabIndex={-1}>Detailed Plan</h2>
@@ -1692,9 +1712,9 @@ export default function PlanTable({
         </div>
       )}
 
-      {hiddenCss && <style>{hiddenCss}</style>}
+      {(cardCss || hiddenCss) && <style>{`${cardCss}\n${hiddenCss}`}</style>}
       <div ref={scrollRef} className="plan-table-scroll">
-        <table ref={tableRef} data-plan-table={tooltipIdPrefix} className={['plan-table', debugEnabled ? 'is-debug' : '', { cells: 'is-cell-colours', dots: 'is-dot-colours', underline: 'is-underline-colours' }[planColours], rowHeight === 'compact' ? 'is-compact' : '', tableWidth === 'page' ? 'is-page-width' : '', fitToWidth ? 'is-fit' : ''].filter(Boolean).join(' ')}>
+        <table ref={tableRef} data-plan-table={tooltipIdPrefix} className={['plan-table', cards ? 'is-cards' : '', debugEnabled ? 'is-debug' : '', { cells: 'is-cell-colours', dots: 'is-dot-colours', underline: 'is-underline-colours' }[planColours], rowHeight === 'compact' ? 'is-compact' : '', tableWidth === 'page' ? 'is-page-width' : '', fitToWidth ? 'is-fit' : ''].filter(Boolean).join(' ')}>
           <colgroup>
             <col className="plan-time-column" />
             {/* One col per visible column, or fixed layout (phone landscape) shares the width with the hidden ones */}
@@ -2215,7 +2235,7 @@ export default function PlanTable({
                       batching={batching}
                       debugEnabled={debugEnabled}
                       currencyMinor={currencyMinor}
-                      showUnit={!actionSheetLayout}
+                      showUnit={!shortValues}
                       onOverrideSubmitted={onOverrideSubmitted}
                       onSaveFailed={(text) => setOverrideError({ slot: row.time, text })}
                       open={openCellEditor === `rate:${row.time}:import`}
@@ -2238,7 +2258,7 @@ export default function PlanTable({
                       batching={batching}
                       debugEnabled={debugEnabled}
                       currencyMinor={currencyMinor}
-                      showUnit={!actionSheetLayout}
+                      showUnit={!shortValues}
                       onOverrideSubmitted={onOverrideSubmitted}
                       onSaveFailed={(text) => setOverrideError({ slot: row.time, text })}
                       open={openCellEditor === `rate:${row.time}:export`}
@@ -2362,7 +2382,7 @@ export default function PlanTable({
                     )}
 
                     <TargetCell
-                      showUnit={!actionSheetLayout}
+                      showUnit={!shortValues}
                       row={row}
                       timezone={plan.timezone}
                       overrides={overrides}
@@ -2478,7 +2498,7 @@ export default function PlanTable({
           )}
         </table>
       </div>
-      {actionSheetLayout && (
+      {shortValues && (
         <p className="plan-units">
           {units.map(({ names, unit }) => <span key={unit}>{names}: <strong>{unit}</strong></span>)}
         </p>
