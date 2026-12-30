@@ -372,6 +372,11 @@ sensors are what the [Compare tab](compare.md) builds its day-by-day history fro
 calibration, the PV chart and the PV accuracy chart compare against their history. An entity named under `include` is
 always recorded, whether it is excluded by *domain* (here `predbat`), by `entity_globs` or by name in `exclude.entities`,
 which is how the `predbat.*` entities above are kept
+- If you exclude Predbat's `sensor.` entities as well, for example with an `entity_globs` entry of `sensor.predbat_*` (not in the example above),
+add the battery charge and discharge rate sensors that `charge_rate` and `discharge_rate` point to under `include: entities:`.
+On many inverter types these are Predbat's own sensors, such as `sensor.predbat_sk_0_charge_rate` and `sensor.predbat_sk_0_discharge_rate`
+(in Developer Tools / States, filter on `sensor.predbat_` and `_rate`), and the [battery rate grids](apps-yaml-advanced.md#battery-rate-grids) are learned
+from their history. Without it Predbat logs "Cannot find battery charge rate grid (missing history)" every hour and plans with your `apps.yaml` or default curves
 - Do not be tempted to use a `domains` or an `entity_globs` configuration on the `include` list as this will flip the whole config into allowlist mode.
   All sensors that are not explicitly listed in the recorder configuration (e.g. inverter data) then won't match any include rule, so they're excluded, along with nearly everything else.
 
