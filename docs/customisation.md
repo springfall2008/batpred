@@ -496,7 +496,7 @@ where a battery that was already charged would have to export it.<BR>
 The earlier slots become a freeze charge: the house runs from the grid, the battery holds its level and still stores surplus solar. A charge is only moved when all of these are true:
 
 - The battery ends the period at the same level in the forecast, and gets there at least 10 minutes early.
-- The plan scores no more than 0.25p worse. The PV10 (dull day) scenario counts towards that, so a charge that may need the whole period is not put off.
+- The plan scores no more than 0.25p worse, or whatever loss **input_number.predbat_metric_min_improvement_swap** allows (0 or above allows none). The PV10 (dull day) scenario counts towards that, so a charge that may need the whole period is not put off.
 - It has not already started. Once the battery is charging it carries on.
 
 Manual slots, alerts and Octopus Intelligent dispatches are never moved. The switch has no effect when **switch.predbat_set_charge_low_power** is On, as that spreads the charge over the period instead,
@@ -531,6 +531,7 @@ The value is in pence per slot of export time.
 
 **input_number.predbat_metric_min_improvement_swap** (_expert mode_) Sets the minimum improvement in cost to swap an export slot to a later time in the day.
 The default for this setting is -0.25p, meaning that export will be moved later even if it costs up to an extra 0.25p on the plan.
+A negative value also sets how much a charge moved later by **switch.predbat_calculate_charge_late** may cost.
 The advantage of having late exports means that you are less likely to run out of battery earlier in the day.
 Values of between -1p and 0p would be recommended.
 

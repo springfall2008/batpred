@@ -85,9 +85,6 @@ PLAN_PASS_WINDOW_BUDGET = 8
 CHARGE_LATE_MARGIN_MINUTES = 10
 # How far the SoC at the end of the period may move (kWh) for the later charge to count as reaching the same target
 CHARGE_LATE_SOC_TOLERANCE = 0.05
-# How much worse the plan metric may be (pence) for a charge to be moved later, the same as the export swap allows by
-# default (metric_min_improvement_swap) for moving an export later
-CHARGE_LATE_METRIC_TOLERANCE = 0.25
 
 
 def resolve_batch_threads(threads, cpu_count_value):
@@ -2862,8 +2859,8 @@ class Plan:
 
         A move is kept only if it is as good as the same plan by the optimiser's own measure: the battery ends the period at
         the same level in the central forecast, gets there CHARGE_LATE_MARGIN_MINUTES early, and the metric is worse by no more
-        than CHARGE_LATE_METRIC_TOLERANCE. The metric includes the PV10 scenario, so a charge that a dull day needs the whole
-        period for is not put off.
+        than metric_min_improvement_swap allows for moving an export later. The metric includes the PV10 scenario, so a charge
+        that a dull day needs the whole period for is not put off.
 
         A charge that is already running is left alone, or it would stop and start as each plan found it could wait again.
         Low power charging is the opposite choice, spreading a charge over the period, so the two are not combined.
@@ -2871,6 +2868,9 @@ class Plan:
         if not self.calculate_charge_late or not self.calculate_best_charge or not self.set_charge_window or not self.set_charge_freeze or self.set_charge_freeze_only or self.set_charge_low_power:
             return
         charging_now = self.isCharging and not self.is_freeze_charge(self.isCharging_Target)
+        # The setting is negative for the loss a move may make. Zero or above allows none, but asks for no gain: the charges
+        # cost the same by definition, so a required gain would only turn the switch off
+        metric_tolerance = max(-self.metric_min_improvement_swap, 0)
 
         for run in self.charge_late_runs():
             run_start = run[0][0]
@@ -2901,7 +2901,7 @@ class Plan:
                 try_metric = self.run_prediction_metric(try_limit, try_window, self.export_window_best, self.export_limits_best, end_record=self.end_record)[0]
                 try_soc_end = self.predict_soc.get(end_minute, 0)
                 try_soc_margin = self.predict_soc.get(margin_minute, 0)
-                keep = abs(try_soc_end - soc_end) <= CHARGE_LATE_SOC_TOLERANCE and try_soc_margin >= soc_end - CHARGE_LATE_SOC_TOLERANCE and try_metric <= metric + CHARGE_LATE_METRIC_TOLERANCE
+                keep = abs(try_soc_end - soc_end) <= CHARGE_LATE_SOC_TOLERANCE and try_soc_margin >= soc_end - CHARGE_LATE_SOC_TOLERANCE and try_metric <= metric + metric_tolerance
                 if self.debug_enable or keep:
                     self.log(
                         "{} charge in {}-{} later to start at {}: metric {} (was {}), SoC at the end {}kWh (was {}kWh)".format(

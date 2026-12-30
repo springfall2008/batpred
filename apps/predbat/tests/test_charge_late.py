@@ -154,12 +154,12 @@ def test_plan_charges_late():
     return failed
 
 
-def test_unforecast_solar():
-    """Lived through with replans, unforecast solar replaces the grid charge with the switch on, and is exported with it off."""
+def test_solar_beats_forecast():
+    """Lived through with replans, solar that was not forecast replaces the grid charge with the switch on, and is exported with it off."""
     failed = 0
     early_import, early_export, early_soc = live_afternoon(False, pv_kw=2.5)
     late_import, late_export, late_soc = live_afternoon(True, pv_kw=2.5)
-    print("Unforecast solar: imported {:.2f}kWh exported {:.2f}kWh ending at {:.2f}kWh early, {:.2f}kWh {:.2f}kWh {:.2f}kWh late".format(early_import, early_export, early_soc, late_import, late_export, late_soc))
+    print("Solar beats the forecast: imported {:.2f}kWh exported {:.2f}kWh ending at {:.2f}kWh early, {:.2f}kWh {:.2f}kWh {:.2f}kWh late".format(early_import, early_export, early_soc, late_import, late_export, late_soc))
     failed = check(failed, late_soc >= early_soc - 0.1, "the battery should end the cheap period as full either way, got {} against {}".format(late_soc, early_soc))
     # Not all of it: the charge starts on a whole slot and is not stopped once running, so the last of the solar still finds the battery full
     failed = check(failed, late_import < early_import - 0.8, "charging late should import less, got {} against {}".format(late_import, early_import))
@@ -295,15 +295,46 @@ def test_not_moved(predbat):
     return failed
 
 
+def test_follows_swap_setting(predbat):
+    """How much worse a move may be comes from metric_min_improvement_swap, as it does for an export moved later."""
+    failed = 0
+    whole = [(CHEAP_START, CHEAP_END, SOC_MAX)]
+    # Rises by a fraction of a penny per slot: still one price once rounded, but charging later costs slightly more
+    rising = {minute: CHEAP_RATE - 0.004 + ((minute - CHEAP_START) // 30) * 0.0016 for minute in range(CHEAP_START, CHEAP_END)}
+    flat_rates, saved_swap, saved_prediction = predbat.rate_import, predbat.metric_min_improvement_swap, predbat.prediction
+    failed = check(failed, saved_swap == -0.25, "the tests should run with the default setting, got {}".format(saved_swap))
+    cases = [
+        # The latest start costs 0.2p more, all of it the PV10 scenario's, and the slot before it costs nothing
+        ("flat", {}, -0.25, CHEAP_END - 90),
+        ("flat", {}, -0.1, CHEAP_END - 120),
+        ("flat", {}, 0.0, CHEAP_END - 120),
+        ("flat", {}, 0.5, CHEAP_END - 120),
+        ("rising", rising, -0.25, CHEAP_END - 90),
+        ("rising", rising, 0.0, CHEAP_START),
+        ("rising", rising, 0.5, CHEAP_START),
+    ]
+    for name, rates, swap, expected in cases:
+        predbat.rate_import = {**flat_rates, **rates}
+        predbat.metric_min_improvement_swap = swap
+        # The prediction takes its rates when it is built
+        predbat.prediction = Prediction(predbat, predbat.pv_forecast_minute_step, predbat.pv_forecast_minute10_step, predbat.load_minutes_step, predbat.load_minutes_step10, predbat.pv_forecast_minute90_step, predbat.load_minutes_step90)
+        set_plan(predbat, whole)
+        predbat.optimise_charge_late()
+        failed = check(failed, first_charge_start(predbat) == expected, "with {} rates and metric_min_improvement_swap {} the charge should start at {}, got {}".format(name, swap, expected, get_plan(predbat)))
+    predbat.rate_import, predbat.metric_min_improvement_swap, predbat.prediction = flat_rates, saved_swap, saved_prediction
+    return failed
+
+
 def run_charge_late_tests(my_predbat):
     """Run the calculate_charge_late tests. Returns True on failure."""
     print("**** Running charge late tests ****")
     failed = test_plan_charges_late()
-    failed += test_unforecast_solar()
+    failed += test_solar_beats_forecast()
     predbat = make_predbat()
     make_plan(predbat)
     failed += test_moves(predbat)
     failed += test_not_moved(predbat)
+    failed += test_follows_swap_setting(predbat)
     predbat = make_predbat()
     make_plan(predbat)
     failed += test_replan_starts_from_the_optimised_plan(predbat)
