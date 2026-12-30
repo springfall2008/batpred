@@ -1985,8 +1985,18 @@ class SolaxAPI(ComponentBase):
         for key, item in zip(batteries, samples):
             if item.get("deviceSn") == key:
                 continue
-            inverter = self.device_info.get(key.removesuffix("_battery"), {}) if key.endswith("_battery") else {}
-            if not inverter.get("registerNo") or item.get("registerNo") != inverter["registerNo"]:
+            # A synthetic battery was fetched by its plant's inverter SN (requestSnType=1).
+            # The returned pack has its own serial and may have a different registerNo.
+            if not key.endswith("_battery"):
+                return
+            parent = key.removesuffix("_battery")
+            inverter = self.device_info.get(parent, {})
+            serial = item.get("deviceSn")
+            if inverter.get("deviceType") != 1 or inverter.get("plantId") != plant:
+                return
+            if not isinstance(serial, str) or not serial.strip() or serial == parent:
+                return
+            if item.get("plantId", plant) != plant or self.device_info.get(serial, {}).get("plantId", plant) != plant:
                 return
         socs = [telemetry_number(item.get("batterySOC")) for item in samples]
         remaining = [telemetry_number(item.get("batteryRemainings")) for item in samples]

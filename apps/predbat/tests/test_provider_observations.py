@@ -112,15 +112,23 @@ async def _provider_checks():
 
     # Exercise the real fetch/apply path for a synthetic battery and an empty response.
     solax.query_device_realtime_data = SolaxAPI.query_device_realtime_data.__get__(solax)
-    solax.device_info = {"INV": {"deviceType": 1, "registerNo": "REG"}, "INV_battery": {"deviceType": 2}}
+    solax.device_info = {"INV": {"deviceType": 1, "plantId": "PLANT", "registerNo": "REG"}, "INV_battery": {"deviceType": 2, "plantId": "PLANT"}}
     solax.plant_batteries = {"PLANT": ["INV_battery"]}
     solax.realtime_device_failed = set()
     solax.log = lambda message: None
-    battery = {"deviceSn": "PACK", "registerNo": "REG", "batterySOC": 50, "batteryRemainings": 5, "batteryVoltage": 400, "dataTime": at.isoformat()}
+    battery = {"deviceSn": "PACK", "registerNo": "PACK_REG", "batterySOC": 50, "batteryRemainings": 5, "batteryVoltage": 400, "dataTime": at.isoformat()}
     solax.fetch_single_result = AsyncMock(side_effect=[([{}], None), ([battery], None)])
     await solax.query_device_realtime_data_all("PLANT")
     assert len(events) == 2 and events[-1]["sample_time"] == at
-    solax.fetch_single_result.side_effect = [([{}], None), ([], None)]
+    params = solax.fetch_single_result.await_args.kwargs["params"]
+    assert params["snList"] == ["INV"] and params["requestSnType"] == 1
+    solax.device_info["FOREIGN"] = {"plantId": "OTHER", "deviceType": 2}
+    for invalid in (dict(battery, deviceSn=""), dict(battery, plantId="OTHER"), dict(battery, deviceSn="INV"), dict(battery, deviceSn="FOREIGN")):
+        solax.fetch_single_result.side_effect = [([{}], None), ([invalid], None), ([{}], None)]
+        await solax.query_device_realtime_data_all("PLANT")
+        assert len(events) == 2
+
+    solax.fetch_single_result.side_effect = [([{}], None), ([], None), ([{}], None)]
     await solax.query_device_realtime_data_all("PLANT")
     assert len(events) == 2 and "INV_battery" in solax.realtime_device_failed
 
