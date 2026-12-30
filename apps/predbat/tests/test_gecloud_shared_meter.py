@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 from gecloud import GECloudDirect, GE_API_INVERTER_STATUS, SharedMeterLoad
-from tests.test_ge_cloud import MockGECloudDirect, _discovery_component
+from tests.test_ge_cloud import MockGECloudData, MockGECloudDirect, _discovery_component
 
 
 def packet(stamp, ac, grid, consumption=0):
@@ -103,6 +103,15 @@ async def configuration_and_restart():
     ge.devices_dict["battery"].reverse()
     await ge.async_automatic_config(ge.devices_dict)
     assert ge.config_args["import_today"] == ["sensor.predbat_gecloud_inverter_a_grid_import_total"]
+    assert ge.config_args["ge_cloud_serial"] == "inverter_a"
+
+    history = MockGECloudData()
+    history.config_args = ge.config_args
+    history.max_days_previous = 0
+    history.get_ge_url = AsyncMock(return_value=([], None))
+    history._mock_storage = SimpleNamespace(load=AsyncMock(return_value=None), save=AsyncMock())
+    assert await history.download_ge_data(ge.now_utc_exact)
+    assert "/inverter/inverter_a/" in history.get_ge_url.await_args.args[0]
     ge._mock_storage = SimpleNamespace(load=AsyncMock(), save=AsyncMock())
     assert await ge.publish_shared_meter_load()
     assert ge.dashboard_items["sensor.predbat_gecloud_shared_load_power"]["state"] == 7000
@@ -116,9 +125,14 @@ async def configuration_and_restart():
     restarted.live_display_samples["inverter_b"].pop("inverter")
     assert not await restarted.publish_shared_meter_load()
     assert restarted.dashboard_items["sensor.predbat_gecloud_shared_load_power"]["state"] == "unavailable"
+    # Reinitialisation must discard the previous sample and error, even on the same instance.
+    assert restarted._shared_meter_error
+    restarted.initialize(True, "test_key", True)
+    assert restarted._shared_meter_load is None and restarted._shared_meter_error is None
     ge.config_args["ge_cloud_automatic_split_ct"] = True
     await ge.async_automatic_config(ge.devices_dict)
     assert ge.config_args["ge_cloud_data"] is True
+    assert ge.config_args["ge_cloud_serial"] == "inverter_b"
     assert await ge.publish_shared_meter_load() and ge._shared_meter_load is None
     for download in [False, True]:
         custom = configured(config={"ge_cloud_load_today_ignore": True, "load_today": ["sensor.own_load_total"], "ge_cloud_data": download})
@@ -139,7 +153,8 @@ async def phase_and_coordinator_scope():
             await ge.publish_status("three_phase", {"grid": {"power": values["grid_power"]}, "inverter": {"power": values["inverter_power"]}, "consumption": values["consumption_power"]})
             assert ge.dashboard_items["sensor.predbat_gecloud_three_phase_grid_power"]["state"] == values["grid_power"]
             assert ge.dashboard_items["sensor.predbat_gecloud_three_phase_consumption_power"]["state"] == values["consumption_power"]
-        assert await ge.publish_shared_meter_load() and not hasattr(ge, "_shared_meter_error")
+        assert await ge.publish_shared_meter_load() and ge._shared_meter_error is None
+        assert "sensor.predbat_gecloud_shared_load_power" not in ge.dashboard_items
     # Synthetic independent phase topology: no live per-phase fixture was collected.
     devices = {"battery": ["phase_a", "phase_b", "phase_c"], "pv": [], "ems": None, "gateway": None, "battery_meters": {"phase_a": [1], "phase_b": [2], "phase_c": [3]}}
     ge = configured(devices, {"ge_cloud_automatic_shared_ct": False})

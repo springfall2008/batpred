@@ -52,6 +52,9 @@ class MockGECloudDirect(GECloudDirect):
         self.settings = {}
         self.status = {}
         self.live_display_samples = {}
+        self.raw_meter_samples = {}
+        self._shared_meter_load = None
+        self._shared_meter_error = None
         self.meter = {}
         self.info = {}
         self.device_list = []
@@ -165,19 +168,9 @@ class MockGECloudData(GECloudData):
     """Mock GECloudData class for testing without ComponentBase dependencies"""
 
     def __init__(self, config_root="/tmp"):
-        # Don't call parent initialise
-        self.ge_cloud_key = "test_api_key"
-        self.ge_cloud_serial_config_item = "ge_cloud_serial"
+        self.initialize(True, "test_api_key", "ge_cloud_serial", [7, 30])
         self.ge_cloud_serial = "test123"
-        self.days_previous = [7, 30]
         self.max_days_previous = 31
-        self.api_fatal = False
-        self.ge_url_cache = {}
-        self.ge_cloud_data = True
-        self.mdata = []
-        self.requests_total = 0
-        self.failures_total = 0
-        self.oldest_data_time = None
         self._config_root = config_root
         self.log_messages = []
         self.config_args = {}

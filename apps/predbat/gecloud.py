@@ -699,6 +699,8 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         self.status = {}
         self.live_display_samples = {}  # unmerged measured samples, never sensor defaults
         self.raw_meter_samples = {}  # per-poll counter provenance, before null fallback
+        self._shared_meter_load = None
+        self._shared_meter_error = None
         self.meter = {}
         self.info = {}
         self.register_entity_map = {}
@@ -1801,14 +1803,15 @@ class GECloudDirect(ComponentBase, CarChargerControl):
 
         self.set_arg("givtcp_rest", None)
 
-        # Use the first battery serial for the ge_cloud_serial (for status)
-        self.set_arg("ge_cloud_serial", devices["battery"][0])
+        # Native history must follow the same stable source as the shared grid counters.
+        shared_ct = self._shared_ct(devices, batteries)
+        anchor = min(batteries) if shared_ct else devices["battery"][0]
+        self.set_arg("ge_cloud_serial", anchor)
 
         # A shared GRID meter says nothing about the scope of native consumption: each
         # inverter combines that meter with its own AC flow, and may clip consumption at zero.
         if num_inverters > 1 and not devices.get("ems"):
-            if self._shared_ct(devices, batteries):
-                anchor = min(batteries)  # A source-order change must not swap lifetime counters.
+            if shared_ct:
                 self.log("GECloud: Shared grid meter: using {} for grid/energy and complete inverter AC flows for site load".format(anchor))
                 self.set_arg("grid_power", [f"sensor.{self.prefix}_gecloud_{anchor}_grid_power"] + [0 for _ in range(num_inverters - 1)])
                 self.set_arg("load_power", [f"sensor.{self.prefix}_gecloud_shared_load_power"] + [0 for _ in range(num_inverters - 1)])
@@ -1915,7 +1918,7 @@ class GECloudDirect(ComponentBase, CarChargerControl):
             self._shared_meter_load = None
             return True
         members = sorted(set(batteries + [serial.lower() for serial in devices.get("pv", [])]))
-        meter = getattr(self, "_shared_meter_load", None)
+        meter = self._shared_meter_load
         if meter is None or meter.members != tuple(members):
             meter = self._shared_meter_load = SharedMeterLoad(members, grid_member=min(batteries))
         # An excluded PV-only contribution leaves the site balance incomplete.
@@ -1924,7 +1927,7 @@ class GECloudDirect(ComponentBase, CarChargerControl):
             power, error = None, "PV-only sources require ge_cloud_automatic_split_pv or an independent load sensor"
         else:
             power, error = meter.sample(self.live_display_samples, self.now_utc_exact)
-        if error != getattr(self, "_shared_meter_error", None):
+        if error != self._shared_meter_error:
             self.log("Warn: GECloud shared meter load unavailable: {}".format(error) if error else "GECloud: Shared meter load is available again")
             self._shared_meter_error = error
         attrs = {"source": "sum(inverter AC output) - shared grid export", "complete": error is None, "unknown_reason": error}
@@ -3350,8 +3353,6 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         if previous is None:
             previous = {}
         meter = await self.async_get_inverter_data_retry(GE_API_INVERTER_METER, serial)
-        if not hasattr(self, "raw_meter_samples"):
-            self.raw_meter_samples = {}
         self.raw_meter_samples[serial.lower()] = copy.deepcopy(meter)
         if meter is None:
             return previous
@@ -3504,6 +3505,11 @@ class SharedMeterHistory:
     between source packets; it does not turn gaps into measured minute-resolution energy.
     """
 
+    # The observed lifetime counters advance in 0.1 kWh steps. Allow two
+    # steps for alignment and rounding across the site, regardless of fleet size.
+    COUNTER_STEP_KWH = 0.1
+    TOLERANCE_KWH = 2 * COUNTER_STEP_KWH
+
     @staticmethod
     def combine(sources, now):
         """Return a common-window cumulative history and explicit interpolation provenance."""
@@ -3546,6 +3552,8 @@ class SharedMeterHistory:
         result = []
         peak = None
         origin = None
+        previous_consumption = None
+        export_at_change = None
         for stamp in timeline:
             aligned = {}
             spans = []
@@ -3559,10 +3567,18 @@ class SharedMeterHistory:
                     weight = (stamp - times[index - 1]).total_seconds() / span
                     aligned[serial] = tuple(a + (b - a) * weight for a, b in zip(values[index - 1], values[index]))
                     spans.append(span)
+            # Clipped cumulative counters can turn export into fictitious load.
+            # Accumulate small export ticks across the whole unchanged interval.
+            counters = tuple(values[0] for values in aligned.values())
+            if counters != previous_consumption:
+                previous_consumption = counters
+                export_at_change = aligned[anchor][2]
+            elif aligned[anchor][2] - export_at_change > SharedMeterHistory.TOLERANCE_KWH + 1e-6:
+                raise ValueError("All consumption counters stalled during shared grid export")
             # Anchor's own net AC plus its grid cancels to its native consumption.
             # Other members contribute their signed AC energy, not another grid total.
             consumption = aligned[anchor][0] + sum(c - imp + exp for serial, (c, imp, exp, _) in aligned.items() if serial != anchor)
-            if peak is not None and consumption < peak - 0.3 * len(series):
+            if peak is not None and peak - consumption > SharedMeterHistory.TOLERANCE_KWH + 1e-6:
                 raise ValueError("Shared consumption falls beyond counter rounding tolerance")
             # Keep small rounding dips as a plateau, not a reset or extra energy.
             peak = consumption if peak is None else max(peak, consumption)
@@ -3598,6 +3614,15 @@ class GECloudData(ComponentBase):
         self.ge_url_cache = {}
         self.ge_cloud_data = ge_cloud_data
         self.mdata = []
+        self.shared_history_attempt_key = ()
+        self.shared_history_snapshot = None
+        self.shared_history_error = None
+        self.shared_history_retry_at = None
+        self.shared_history_failures = 0
+        self.shared_history_live_rows = {}
+        self.shared_history_live_key = ()
+        self.shared_history_tail_age_seconds = None
+        self.shared_history_tail_delayed = False
 
         # API request metrics for monitoring
         self.requests_total = 0
@@ -3627,9 +3652,9 @@ class GECloudData(ComponentBase):
             expected = self.shared_meter_members()
         except ValueError:
             expected = None
-        changed = expected != getattr(self, "shared_history_attempt_key", ())
-        due = self.now_utc_exact >= getattr(self, "shared_history_retry_at", self.now_utc_exact)
-        retry = changed or (due and (expected != self.shared_history_key or bool(getattr(self, "shared_history_error", None))))
+        changed = expected != self.shared_history_attempt_key
+        due = self.shared_history_retry_at is None or self.now_utc_exact >= self.shared_history_retry_at
+        retry = changed or (due and (expected != self.shared_history_key or bool(self.shared_history_error)))
         if seconds % (10 * 60) == 0 or (retry and seconds % 60 == 0):
             now_utc = self.now_utc_exact
             await self.download_ge_data(now_utc)
@@ -3745,6 +3770,8 @@ class GECloudData(ComponentBase):
         if members:
             return await self.download_shared_meter_data(members, now_utc)
         self.shared_history_attempt_key = ()
+        # Automatic configuration can finish after the history component starts.
+        self.ge_cloud_serial = self.get_arg(self.ge_cloud_serial_config_item, default=self.ge_cloud_serial)
         geserial = self.ge_cloud_serial
         gekey = self.ge_cloud_key
 
@@ -3819,7 +3846,7 @@ class GECloudData(ComponentBase):
             return ()
         if not self.get_arg("ge_cloud_automatic_shared_ct", False) or self.get_arg("ge_cloud_automatic_split_ct", False) or self.get_arg("ge_cloud_load_today_ignore", False):
             return ()
-        components = getattr(getattr(self, "base", None), "components", None)
+        components = self.base.components
         direct = components.get_component("gecloud") if components else None
         if direct is None or not direct.devices_dict:
             raise ValueError("Shared history is waiting for Cloud inverter discovery")
@@ -3834,7 +3861,7 @@ class GECloudData(ComponentBase):
     @property
     def shared_history_key(self):
         """Expose the membership of the last atomically completed history download."""
-        snapshot = getattr(self, "shared_history_snapshot", None)
+        snapshot = self.shared_history_snapshot
         return snapshot["members"] if snapshot else ()
 
     def shared_load_power(self):
@@ -3891,7 +3918,7 @@ class GECloudData(ComponentBase):
             return True
         except ValueError as exc:
             self.shared_history_error = str(exc)
-            self.shared_history_failures = min(getattr(self, "shared_history_failures", 0) + 1, 5)
+            self.shared_history_failures = min(self.shared_history_failures + 1, 5)
             self.shared_history_retry_at = now_utc + timedelta(seconds=min(600, 60 * 2 ** (self.shared_history_failures - 1)))
             self.log("Warn: GECloud shared-meter history unavailable: {}".format(exc))
             return False
@@ -3931,7 +3958,7 @@ class GECloudData(ComponentBase):
         Get the GECloudData data
         """
         members = self.shared_meter_members()
-        snapshot = getattr(self, "shared_history_snapshot", None)
+        snapshot = self.shared_history_snapshot
         if members or snapshot:
             if not snapshot or members != snapshot["members"]:
                 raise ValueError("Shared-meter history is unavailable or its topology changed")
@@ -3940,10 +3967,10 @@ class GECloudData(ComponentBase):
                 raise ValueError("Shared-meter historical cohort has expired")
             direct = self.base.components.get_component("gecloud")
             sources = {serial: list(rows) for serial, rows in snapshot["sources"].items()}
-            previous = getattr(self, "shared_history_live_rows", {})
-            retained = dict(previous) if getattr(self, "shared_history_live_key", ()) == members else {}
+            previous = self.shared_history_live_rows
+            retained = dict(previous) if self.shared_history_live_key == members else {}
             for serial in members:
-                meter = getattr(direct, "raw_meter_samples", {}).get(serial.lower()) or {}
+                meter = direct.raw_meter_samples.get(serial.lower()) or {}
                 try:
                     stamp = datetime.fromisoformat(meter["time"].replace("Z", "+00:00"))
                     if stamp.tzinfo is None or stamp > now:
@@ -3964,7 +3991,7 @@ class GECloudData(ComponentBase):
             if self.shared_history_tail_age_seconds > 30 * 60:
                 raise ValueError("Shared-meter common source watermark is stale")
             delayed = self.shared_history_tail_age_seconds > 300
-            if delayed != getattr(self, "shared_history_tail_delayed", False):
+            if delayed != self.shared_history_tail_delayed:
                 self.log("GECloud: Shared-meter history tail {} (source age {} seconds)".format("is delayed; using observed counters" if delayed else "has recovered", int(self.shared_history_tail_age_seconds)))
             self.shared_history_tail_delayed = delayed
             self.shared_history_live_rows = retained

@@ -68,6 +68,24 @@ def counter_cases():
     smoothed = SharedMeterHistory.combine(rounding, START + timedelta(days=1))
     assert math.isclose(smoothed[-1]["consumption"] - smoothed[0]["consumption"], 0.2)
     assert smoothed[1]["consumption"] == smoothed[0]["consumption"]
+    # The measured counter step is 0.1 kWh. A larger rollback cannot hide in a bigger fleet.
+    for count in (2, 10):
+        rollback = {str(i): [record(0, 100, 50, 10), record(10, 100, 50, 10)] for i in range(count)}
+        rollback["0"][1]["consumption"] -= 0.3
+        expect_invalid(rollback)
+        rollback["0"][1]["consumption"] += 0.1
+        assert SharedMeterHistory.combine(rollback, START + timedelta(days=1))[-1]["consumption"] == 0
+    # Several individually small export ticks can conceal clipped counters.
+    clipped = {serial: [record(i, 100, 50, 10 + i / 10) for i in range(5)] for serial in ("a", "b")}
+    try:
+        SharedMeterHistory.combine(clipped, START + timedelta(days=1))
+        raise AssertionError("Export counted as consumption while every counter was flat")
+    except ValueError as exc:
+        assert "stalled" in str(exc)
+    # A signed counter can fall while another stays level, with no change in site load.
+    for i, row in enumerate(clipped["b"]):
+        row["consumption"] -= i / 10
+    assert math.isclose(SharedMeterHistory.combine(clipped, START + timedelta(days=1))[-1]["consumption"], 0, abs_tol=1e-9)
     # Lifetime offsets and local midnight do not reset the combined series.
     shifted = copy.deepcopy(sources)
     for rows in shifted.values():
@@ -191,6 +209,35 @@ def fetch_case():
     assert math.isclose(base.load_minutes_now, 4, abs_tol=0.1)
     assert math.isclose(base.import_today_now, 6, abs_tol=0.1)
     assert math.isclose(base.export_today_now, 3, abs_tol=0.1)
+    # Exercise the actual plan and fetch boundaries. An invalid cohort must neither
+    # escape the scheduled update nor drive execution with missing or native data.
+    base.args["ge_cloud_data"] = True
+    base.args.pop("template", None)
+    base.update_time = Mock()
+    base.save_current_config = Mock()
+    base.download_predbat_releases = Mock()
+    base.fetch_config_options = Mock()
+    base.expose_config = Mock()
+    base.record_status = Mock()
+    base.execute_once = Mock()
+    base.fetch_inverter_data = Mock(side_effect=AssertionError("Planning continued without valid history"))
+    snapshot = data.shared_history_snapshot
+    reset = copy.deepcopy(snapshot)
+    reset["sources"]["inverter_a"][1]["import"] = 0
+    for invalid, reason in ((None, "unavailable"), (dict(snapshot, downloaded_at=base.now_utc - timedelta(minutes=31)), "expired"), (reset, "reset")):
+        data.shared_history_snapshot = invalid
+        base.record_status.reset_mock()
+        base.update_pred()
+        assert reason in base.record_status.call_args.args[0]
+        assert base.record_status.call_args.kwargs["had_errors"]
+        base.execute_once.assert_not_called()
+    data.shared_history_snapshot = snapshot
+    with patch.object(base, "fetch_sensor_data", side_effect=ValueError("unrelated")):
+        try:
+            base.plan_once()
+            raise AssertionError("Unrelated fetch exception was swallowed")
+        except ValueError as exc:
+            assert str(exc) == "unrelated"
     # A two-minute source lag must use the last observed period, not the held-flat tail.
     base.now_utc += timedelta(minutes=2)
     base.minutes_now += 2
