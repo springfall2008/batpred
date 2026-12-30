@@ -115,13 +115,21 @@ class PriceTariff:
 
     @staticmethod
     async def state(api, device):
-        """Read live SmartFlex status before taking or releasing control."""
+        """Return the SmartFlex state, False for a missing or suspended device, or None for a failed poll."""
         query = "query { devices(accountNumber: %s, deviceId: %s) { id status { currentState isSuspended } } }" % (json.dumps(api.account_id), json.dumps(device))
-        data = await api.on_component_loop(api.async_graphql_query(query, "price-boost-state"), timeout=12, what="Price Boost state")
-        for row in (data or {}).get("devices") or []:
-            if row["id"] == device and row["status"].get("isSuspended") is False:
-                return row["status"]["currentState"]
-        return None
+        try:
+            data = await api.on_component_loop(api.async_graphql_query(query, "price-boost-state"), timeout=12, what="Price Boost state")
+        except (TimeoutError, OSError):
+            return None
+        if not data or data.get("devices") is None:
+            return None
+        for row in data["devices"]:
+            if row["id"] == device:
+                status = row.get("status") or {}
+                if status.get("isSuspended") is True:
+                    return False
+                return status.get("currentState") if status.get("isSuspended") is False else None
+        return False
 
 
 class DirectPriceCharge(PriceTariff):
@@ -243,8 +251,9 @@ class DirectPriceCharge(PriceTariff):
             if self.owner["supplier"]:
                 if state and state != "BOOSTING":
                     self.owner["finished"] = True
-                return self.owner if state == "BOOSTING" else None
-            return self.owner if state == "SMART_CONTROL_NOT_AVAILABLE" and prior["active"] else None
+                return self.owner if state in (None, "BOOSTING") else None
+            # A missed poll can preserve a charge, but cannot authorise a new one.
+            return self.owner if state in (None, "SMART_CONTROL_NOT_AVAILABLE") and prior["active"] else None
         if state not in ("SMART_CONTROL_CAPABLE", "SMART_CONTROL_NOT_AVAILABLE"):
             return None
         if state == "SMART_CONTROL_NOT_AVAILABLE" and not prior["start"]:

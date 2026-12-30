@@ -568,10 +568,7 @@ class PriceBoost(PriceTariff):
         if owned["boost"]:
             # Octopus suppresses polls during rate-limit backoff. Its command
             # path remains available, so an unknown state must not block CANCEL.
-            try:
-                state = await self.state(api, owned["device"])
-            except (TimeoutError, OSError):
-                state = None
+            state = await self.state(api, owned["device"])
             if hub._ev_control_read_only():
                 return
             if not state or state == "BOOSTING":
@@ -621,12 +618,9 @@ class PriceBoost(PriceTariff):
         device, ev, amps = plan
         local = False
         if not self.owner or not self.owner["boost"]:
-            try:
-                state = await self.state(api, device)
-            except (TimeoutError, OSError):
-                state = None
-            # A failed poll, a suspended account or an unknown state never authorises local control.
-            local = state == "SMART_CONTROL_NOT_AVAILABLE"
+            state = await self.state(api, device)
+            # Backoff may preserve a running transaction, never start or restart one.
+            local = state == "SMART_CONTROL_NOT_AVAILABLE" or (state is None and self.owner is not None and self.owner.get("local") == "started")
             eligible = local or (state == "SMART_CONTROL_CAPABLE" and ev.session_active and ev.status == "SuspendedEV" and ev.power_w == 0)
             if self.owner and local != bool(self.owner.get("local")):
                 eligible = False
@@ -654,7 +648,7 @@ class PriceBoost(PriceTariff):
             return
         if owned["boost"] and now - owned["started"] > 120:
             state = await self.state(api, device)
-            if state != "BOOSTING":
+            if state is not None and state != "BOOSTING":
                 # Respect a cancellation through Octopus until this cheap period ends.
                 if state:
                     self.user_stopped = True

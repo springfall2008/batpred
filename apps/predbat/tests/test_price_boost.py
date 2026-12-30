@@ -285,12 +285,134 @@ class PriceTests(unittest.IsolatedAsyncioTestCase):
 
         component = self.direct("gecloud", GECloudDirect, "id")
         component.evc_status_polled_at = {"id": component.now_utc_exact}
+        component.status_poll_seconds = 300
         component.evc_status_current = lambda uuid: True
         component.evc_device = {"id": {"status": "Preparing"}}
         component.charger_control_send = AsyncMock()
         await self.direct_ctrl.tick(component, component.now_utc_exact, 4)
         component.charger_control_send.assert_awaited_once_with("id", True, 0)
         component.evc_device["id"]["status"] = "Charging"
+        await self.direct_ctrl.tick(component, component.now_utc_exact, None)
+        component.charger_control_send.assert_awaited_with("id", False, 0)
+
+    async def test_gecloud_slow_poll(self):
+        """A pre-start reading is inconclusive until the next scheduled GE Cloud poll."""
+        from gecloud import GECloudDirect
+
+        component = self.direct("gecloud", GECloudDirect, "id")
+        component.price_poll_seconds = GECloudDirect.price_poll_seconds.__get__(component)
+        component.evc_status_current = GECloudDirect.evc_status_current.__get__(component)
+        component.status_poll_seconds = 1800
+        start = component.now_utc_exact
+        component.evc_status_polled_at = {"id": start - timedelta(minutes=10)}
+        component.evc_command_at = {}
+        component.evc_device = {"id": {"status": "Preparing"}}
+        component.charger_control_send = AsyncMock()
+        await self.direct_ctrl.tick(component, start, 4)
+        component.charger_control_send.assert_awaited_once_with("id", True, 0)
+        component.evc_command_at["id"] = start
+        for minutes in (5, 10, 15, 20):
+            component.now_utc_exact = start + timedelta(minutes=minutes)
+            if minutes == 20:
+                component.evc_status_polled_at["id"] = component.now_utc_exact
+                component.evc_device["id"]["status"] = "Charging"
+            await self.direct_ctrl.tick(component, component.now_utc_exact, 4)
+            self.assertIsNotNone(self.direct_ctrl.owner)
+            component.charger_control_send.assert_awaited_once_with("id", True, 0)
+        component.now_utc_exact += timedelta(minutes=5)
+        self.rate["value_inc_vat"] = 5
+        await self.direct_ctrl.tick(component, component.now_utc_exact, 4)
+        component.charger_control_send.assert_awaited_with("id", False, 0)
+        self.assertIsNone(self.direct_ctrl.owner)
+
+    async def test_local_poll_failure(self):
+        """A missing supplier poll cannot start a charge or interrupt an owned Wallbox."""
+        from wallbox import WallboxAPI
+
+        ev = SimpleNamespace(paused=True, charging=False, power_w=0)
+        component = self.direct("wallbox", WallboxAPI, ev)
+        component.charger_control_unplugged = lambda obj: False
+        component.api_id = lambda obj: "w"
+        component.transport = SimpleNamespace(resume=AsyncMock(), pause=AsyncMock())
+        now = component.now_utc_exact
+        await self.direct_ctrl.tick(component, now, 4)
+        ev.charging = True
+        self.api.async_graphql_query = AsyncMock(side_effect=[None, TimeoutError(), False])
+        for minute in (1, 2, 3):
+            await self.direct_ctrl.tick(component, now + timedelta(minutes=minute), 4)
+            self.assertIsNotNone(self.direct_ctrl.owner)
+            component.transport.pause.assert_not_awaited()
+        self.api.async_graphql_query = self.query
+        self.state = "SMART_CONTROL_CAPABLE"
+        await self.direct_ctrl.tick(component, now + timedelta(minutes=4), 4)
+        component.transport.resume.assert_awaited_once_with("w")
+        component.transport.pause.assert_awaited_once_with("w")
+
+    async def test_hub_poll_failure(self):
+        """Keep a running local transaction during backoff, but still stop at the price boundary."""
+        self.ev.session_active = False
+        self.ev.status = "Preparing"
+        self.state = "SMART_CONTROL_NOT_AVAILABLE"
+        await self.tick()
+        self.ev.session_active = True
+        self.ev.status = "Charging"
+        self.ev.power_w = 7000
+        self.api.async_graphql_query = AsyncMock(side_effect=[TimeoutError(), None])
+        for seconds in (60, 120):
+            self.ev.session_secs = seconds
+            await self.tick(seconds=60)
+            self.assertFalse(self.ctrl.owner["ending"])
+            self.hub._send_ev_command.assert_awaited_once_with("c", {"action": "RemoteStartTransaction", "id_tag": "predbat"})
+        self.rate["value_inc_vat"] = 5
+        self.ev.session_secs += 60
+        await self.tick(seconds=60)
+        self.hub._send_ev_command.assert_awaited_with("c", {"action": "RemoteStopTransaction"})
+
+    async def test_hub_suspended_during_charge(self):
+        """A definite suspension must end a local charge even if the cached device is still live."""
+        self.ev.session_active = False
+        self.ev.status = "Preparing"
+        self.state = "SMART_CONTROL_NOT_AVAILABLE"
+        await self.tick()
+        self.ev.session_active = True
+        self.ev.session_secs = 60
+        self.ev.power_w = 7000
+        self.ev.status = "Charging"
+        self.api.async_graphql_query = AsyncMock(return_value={"devices": [{"id": "id", "status": {"isSuspended": True, "currentState": self.state}}]})
+        await self.tick(seconds=60)
+        self.hub._send_ev_command.assert_awaited_with("c", {"action": "RemoteStopTransaction"})
+
+    async def test_supplier_poll_failure(self):
+        """An owned Boost survives a missing poll but is still cancelled when the price rises."""
+        await self.tick()
+        self.api.async_graphql_query = AsyncMock(side_effect=[None, TimeoutError(), {"updateBoostCharge": {"id": "id"}}])
+        await self.tick(seconds=180)
+        self.assertTrue(self.ctrl.owner["boost"])
+        self.assertFalse(self.ctrl.owner["ending"])
+        self.rate["value_inc_vat"] = 5
+        await self.tick(seconds=60)
+        self.assertIn("action: CANCEL", self.api.async_graphql_query.await_args.args[0])
+        self.assertIsNone(self.ctrl.owner)
+
+    async def test_gecloud_pending_stop(self):
+        """Pre-command readings cannot start another charge or prevent a timely stop."""
+        from gecloud import GECloudDirect
+
+        component = self.direct("gecloud", GECloudDirect, "id")
+        component.status_poll_seconds = 1800
+        now = component.now_utc_exact
+        component.evc_status_polled_at = {"id": now - timedelta(minutes=31)}
+        component.evc_status_current = lambda uuid: True
+        component.evc_device = {"id": {"status": "Preparing"}}
+        component.charger_control_send = AsyncMock()
+        await self.direct_ctrl.tick(component, now, 4)
+        component.charger_control_send.assert_not_awaited()
+        component.evc_status_polled_at["id"] = now
+        await self.direct_ctrl.tick(component, now, 4)
+        component.charger_control_send.assert_awaited_once_with("id", True, 0)
+        component.evc_status_current = lambda uuid: False
+        component.now_utc_exact += timedelta(minutes=5)
+        self.assertFalse(component.price_snapshot("id")["start"])
         await self.direct_ctrl.tick(component, component.now_utc_exact, None)
         component.charger_control_send.assert_awaited_with("id", False, 0)
 

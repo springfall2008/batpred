@@ -3476,11 +3476,15 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin, EMSLoadReset):
     def price_snapshot(self, uuid):
         """Require recent charger telemetry and a state accepting start-charge."""
         polled = self.evc_status_polled_at.get(uuid)
-        if not polled or (self.now_utc_exact - polled).total_seconds() > self.price_poll_seconds() or not self.evc_status_current(uuid):
+        if not polled or not 0 <= (self.now_utc_exact - polled).total_seconds() <= self.status_poll_seconds:
             return None
         status = evc_status_key(self.evc_device[uuid].get("status"))
         if status not in ("preparing", "connected", "plugged_in", "suspendedev", "charging"):
             return None
+        if not self.evc_status_current(uuid):
+            # A reading before our command cannot confirm a stop or justify another start.
+            # Keep checking the price and household budget every charger tick.
+            return dict(start=False, active=True, busy=True)
         return dict(start=status in ("preparing", "connected", "plugged_in"), active=status in ("charging", "suspendedev"), busy=status == "charging")
 
     @writes
