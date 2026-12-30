@@ -1934,7 +1934,14 @@ class Execute:
                     self.log("Note: Inverter does not support reserve - disabling reserve functions")
                     self.set_reserve_enable = False
                     self.set_reserve_hold = False
-                    self.set_discharge_during_charge = True
+                    # Without a reserve, the switch can only be turned Off if the inverter has another way to hold above the slot's
+                    # target: a timed pause, or a charge freeze that works by a zero discharge rate or the freeze service (Huawei, #6362).
+                    # With a target SoC the freeze may only be that target set to the current SoC, which does not hold above a lower
+                    # one (SIGCLOUD, Victron), so the switch stays forced On there.
+                    can_hold_discharge = inverter.inv_has_timed_pause or (inverter.inv_support_charge_freeze and not inverter.inv_has_target_soc)
+                    if not self.set_discharge_during_charge and not can_hold_discharge:
+                        self.log("Note: Inverter can not hold its discharge during a charge slot - set_discharge_during_charge forced On")
+                        self.set_discharge_during_charge = True
             # Fleet-wide like the capability below, and for the same reason: the prediction models one
             # combined battery, so a single inverter that keeps charging from solar through a Freeze
             # Export means the plan's hold does not happen (#5082).
