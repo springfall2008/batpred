@@ -78,7 +78,7 @@ test('Show debug reaches the plan straight away, and is offered only on the live
   assert.equal(table().offerDebug, false)
 })
 
-test('the Plan Summary and Plan Timeline can each be hidden from the Plan page', () => {
+test('the Plan Summary and Plan Timeline can each be hidden from the Plan page, and the link past them goes with both', () => {
   const stored = {}
   const hooks = fakeHooks()
   const { default: PlanPage } = loadTs(new URL('../src/pages/PlanPage.tsx', import.meta.url), {
@@ -90,11 +90,11 @@ test('the Plan Summary and Plan Timeline can each be hidden from the Plan page',
     hooks.begin()
     const tree = nodes(PlanPage({ plan, yesterday: plan, historyDays: [], historyDayEvents: {}, overrides: {} }))
     hooks.flush()
-    return tree.map(node => node.type?.name).filter(name => ['PlanSummary', 'PlanVisual', 'PlanTable'].includes(name))
+    return tree.map(node => node.props?.children === 'Detailed Plan' ? 'link' : node.type?.name).filter(name => ['link', 'PlanSummary', 'PlanVisual', 'PlanTable'].includes(name))
   }
-  assert.deepEqual(sections(), ['PlanSummary', 'PlanVisual', 'PlanTable'])
+  assert.deepEqual(sections(), ['link', 'PlanSummary', 'PlanVisual', 'PlanTable'])
   stored['predbat-plan-summary'] = 'off'
-  assert.deepEqual(sections(), ['PlanVisual', 'PlanTable'])
+  assert.deepEqual(sections(), ['link', 'PlanVisual', 'PlanTable'])
   stored['predbat-plan-timeline'] = 'off'
   assert.deepEqual(sections(), ['PlanTable'])
 })

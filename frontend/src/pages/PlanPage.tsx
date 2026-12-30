@@ -60,6 +60,8 @@ export default function PlanPage({
   const [retry, setRetry] = useState(0)
   // Show debug and Visible sections are among them
   usePlanOptionsChange()
+  const showSummary = storedPlanOption('predbat-plan-summary') === 'on'
+  const showTimeline = storedPlanOption('predbat-plan-timeline') === 'on'
   const historyDayAvailable = historyDay === 'yesterday' || historyDays.includes(historyDay)
   // The days list is a new array on every plan refresh; its joined value only changes when Predbat rebuilds the days
   const historyDaysKey = historyDays.join()
@@ -99,7 +101,7 @@ export default function PlanPage({
           <p>Predbat's planned battery and energy behaviour.</p>
         </div>
 
-        {selectedPlan && (
+        {selectedPlan && (showSummary || showTimeline) && (
           <button type="button" className="button" onClick={() => {
             const heading = document.querySelector<HTMLElement>('.plan-table-header h2')
             heading?.scrollIntoView()
@@ -110,7 +112,7 @@ export default function PlanPage({
         )}
       </header>
 
-      {storedPlanOption('predbat-plan-summary') === 'on' && <PlanSummary plan={plan} mode={mode} batterySoc={batterySoc} batteryStale={batteryStale} socBoundaries={socBoundaries} showPlanLink={false} />}
+      {showSummary && <PlanSummary plan={plan} mode={mode} batterySoc={batterySoc} batteryStale={batteryStale} socBoundaries={socBoundaries} showPlanLink={false} />}
 
       <div className="plan-view-tabs" role="group" aria-label="Plan view">
         {([
@@ -157,7 +159,7 @@ export default function PlanPage({
         </section>
       ) : selectedPlan ? (
         <>
-          {storedPlanOption('predbat-plan-timeline') === 'on' && <PlanVisual plan={selectedPlan} socBoundaries={socBoundaries} />}
+          {showTimeline && <PlanVisual plan={selectedPlan} socBoundaries={socBoundaries} />}
 
           {view === 'yesterday' && <PlanBillingSummary plan={selectedPlan} />}
 
