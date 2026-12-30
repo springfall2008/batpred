@@ -339,6 +339,21 @@ def _test_forecast_check():
     failed = _check(failed, component.forecast_log[today.isoformat()] == 24.0 and component.forecast_log_hourly[today.isoformat()] == [3.0] * 24, "today's hours should be filled in without changing its total")
     hourly = component.forecast_hourly(tomorrow)
     failed = _check(failed, list(hourly) == [today.isoformat(), tomorrow.isoformat()] and hourly[tomorrow.isoformat()] == [0.75] * 24, "yesterday's and today's day-ahead hourly forecasts should be kept, got {}".format(hourly))
+    # Two days ago, yesterday, today and tomorrow are published, and pruning keeps them
+    third, fourth, fifth = (today + timedelta(days=n) for n in (2, 3, 4))
+    component.log_forecast({tomorrow: [9.0] * 24, third: [0.1] * 24, fourth: [0.4] * 24}, tomorrow)
+    component.log_forecast({third: [9.0] * 24, fourth: [0.2] * 24}, third)
+    component.prune_table(third)
+    hourly = component.forecast_hourly(third)
+    failed = _check(failed, list(hourly) == [day.isoformat() for day in (today, tomorrow, third, fourth)], "two days ago to tomorrow should be published, got {}".format(list(hourly)))
+    failed = _check(failed, hourly[tomorrow.isoformat()] == [0.75] * 24 and hourly[third.isoformat()] == [0.1] * 24, "past days and today should stay as forecast the day before, got {}".format(hourly))
+    component.log_forecast({third: [9.0] * 24, fourth: [0.3] * 24}, third)
+    hourly = component.forecast_hourly(third)
+    failed = _check(failed, hourly[fourth.isoformat()] == [0.3] * 24 and hourly[third.isoformat()] == [0.1] * 24, "tomorrow should follow the latest run while today does not change, got {}".format(hourly))
+    component.prune_table(fourth)
+    failed = _check(failed, today.isoformat() not in component.forecast_log_hourly and tomorrow.isoformat() in component.forecast_log_hourly, "hours older than two days should be dropped")
+    for day in (third, fourth, fifth):
+        component.forecast_log.pop(day.isoformat(), None)
 
     # A day later, yesterday is complete with 20 kWh used
     component.set_day(tomorrow, hourly=[20.0 / 24] * 24)

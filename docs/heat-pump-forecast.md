@@ -174,7 +174,7 @@ If one meter covers both, that's fine: the hot water becomes part of the curve's
 | `results` | Cumulative forecast from now, in the format the load forecast reads |
 | `mode` | `curve`, or `fallback` while the curve is not ready |
 | `applied` | false in read-only mode |
-| `forecast_days_kwh` | Forecast energy for today and the next two days |
+| `forecast_days_kwh` | The latest forecast energy for the whole of today and the next two days |
 | `forecast_check` | Each recent day's day-ahead forecast against the actual |
 | `forecast_check_mae` | The average error of those days, in kWh |
 | `curve_base`, `curve_a`, `curve_b`, `curve_c` | The fitted balance point (°C) and curve |
@@ -183,12 +183,30 @@ If one meter covers both, that's fine: the hot water becomes part of the curve's
 | `curve_outliers` | Days left out of the fit as unusual |
 | `points` | The last 120 days as [date, temperature, kWh, status, curve kWh]; status is `used`, or one of those left out of the fit: `stuck` (a meter outage), `outlier` or `off` (heating switched off for the season) |
 | `curve_points` | The curve as [temperature, kWh], for charting |
-| `forecast_hourly` | Yesterday's and today's day-ahead forecast, kWh in each hour from midnight |
+| `forecast_hourly` | The forecast for two days ago, yesterday, today and tomorrow, kWh in each hour from midnight. Up to today it is the day-ahead forecast, fixed at midnight; tomorrow's is updated until then |
 | `days_in_table` | Days of history kept |
 | `temperature_source` | `forecast`, or the local outdoor sensor once its offset is known |
 | `local_offset`, `local_offset_spread`, `local_offset_days` | The local sensor's mean offset from the forecast temperature, its day-to-day spread (°C) and the days it is based on |
 
 The sensor's attributes are larger than Home Assistant's recorder stores, so you will see an "exceed maximum size" warning for it. Its history isn't needed: add it to the recorder `exclude` list as shown in the [FAQ](faq.md#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log).
+
+### What changes during the day
+
+The forecast is remade every 30 minutes with the latest weather forecast, and the plan always uses the newest one.
+A copy of each day's forecast is also fixed at midnight, so you can see how good the forecast made the day before was. If that copy kept updating, it would look better than it was.
+
+| Figure | Changes as time passes | Changes with the weather forecast |
+| ------ | ---------------------- | --------------------------------- |
+| The sensor's state (rest of today) and `results` | Yes | Yes |
+| The heat pump forecast in the plan (unless read-only) | Yes | Yes |
+| `forecast_days_kwh` (whole days) | No | Yes |
+| `forecast_hourly` for tomorrow | No | Yes, until midnight |
+| `forecast_hourly` for today and earlier days | No | No, fixed at midnight |
+| `forecast_check` | No | No, it uses the forecast fixed at midnight |
+| **Forecast so far** on the chart below | Yes | No, it adds up today's fixed forecast to the current time |
+
+The energy your heat pump has used so far today does not change today's forecast. In testing on five homes, scaling the evening by how the day was going made the forecast worse in four of them and no better in the fifth.
+Today's use counts from tomorrow, when the curve is fitted with today as a complete day.
 
 ## Charting the curve
 
@@ -253,6 +271,8 @@ The card editor reports that it can't show this card in the visual editor; edit 
 ## Charting the forecast against what was used
 
 With the [ApexCharts card](https://github.com/RomRider/apexcharts-card) you can compare yesterday's and today's day-ahead forecast, hour by hour, with what the heat pump used, and the outdoor temperature on a second axis.
+The forecast line and **Forecast so far** are fixed at midnight, as explained in [What changes during the day](#what-changes-during-the-day).
+To show two days ago to tomorrow instead, change `graph_span` to `4d` and `offset` to `-2d`. Tomorrow's part of the line can still change until midnight.
 The header shows today's energy so far, used against forecast, up to now.
 Used today is added up from Home Assistant's 5-minute statistics rather than read from the sensor, so like the hourly bars it is unaffected by the recorder purging the sensor's history.
 The catch is that it can be up to 5 minutes behind the sensor's own reading, which is around 0.1 kWh while the heat pump is running hard.
@@ -381,5 +401,5 @@ series:
 
 - **`mode` stays `fallback`.** The curve needs 14 days covering a 5 °C spread with some heating days. In mild weather this can take a few weeks without long-term statistics.
 - **The log says there are no long-term statistics.** The meter needs a `state_class` of `total` or `total_increasing` for Home Assistant to keep statistics. History then builds up from the last 8 days.
-- **The forecast is well out after a change.** After a big change (a new flow temperature, weather compensation on or off) the 7-day correction covers most of it within a few days, and the curve catches up over the following weeks.
+- **The forecast is well out after a change.** After a big change (a new flow temperature, weather compensation on or off) the 7-day correction covers part of it within a week, and the curve catches up over the following weeks. The curve can only learn the change at temperatures it has seen since, so one made in mild weather reaches the cold end once there have been some cold days.
 - **The forecast seems low on a much colder day than any before.** Below 5 °C colder than the coldest day seen, the forecast is held flat until colder days are recorded.

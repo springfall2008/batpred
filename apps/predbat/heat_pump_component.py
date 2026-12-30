@@ -53,6 +53,8 @@ RUN_EVERY_SECONDS = 30 * 60
 # Forecast against actual is published for this many days, the points for a chart for this many
 CHECK_DAYS = 14
 POINT_DAYS = 120
+# Day-ahead hourly forecasts are kept and published for this many days before today
+HOURLY_DAYS = 2
 
 
 def daily_means_from_hourly(hourly_temps, midnight_utc, min_hours=MIN_HOURS_FOR_MEAN):
@@ -262,7 +264,7 @@ class HeatPumpForecast(ComponentBase):
         oldest_check = (today - timedelta(days=CHECK_DAYS)).strftime("%Y-%m-%d")
         for key in [key for key in self.forecast_log if key < oldest_check]:
             del self.forecast_log[key]
-        oldest_hourly = (today - timedelta(days=1)).isoformat()
+        oldest_hourly = (today - timedelta(days=HOURLY_DAYS)).isoformat()
         for key in [key for key in self.forecast_log_hourly if key < oldest_hourly]:
             del self.forecast_log_hourly[key]
 
@@ -283,9 +285,12 @@ class HeatPumpForecast(ComponentBase):
                 self.forecast_log_hourly[key] = [round(float(value), 3) for value in hourly]
 
     def forecast_hourly(self, today):
-        """The day-ahead hourly forecasts (kWh in each hour from local midnight) kept for yesterday and today, by date."""
-        wanted = {(today - timedelta(days=1)).isoformat(), today.isoformat()}
-        return {key: value for key, value in sorted(self.forecast_log_hourly.items()) if key in wanted}
+        """
+        The hourly forecasts (kWh in each hour from local midnight) by date, for HOURLY_DAYS days before today, today and
+        tomorrow. Up to today they are the day-ahead ones, which no longer change; tomorrow's is updated on every run until midnight.
+        """
+        oldest, newest = (today - timedelta(days=HOURLY_DAYS)).isoformat(), (today + timedelta(days=1)).isoformat()
+        return {key: value for key, value in sorted(self.forecast_log_hourly.items()) if oldest <= key <= newest}
 
     def forecast_check(self, today):
         """[{date, forecast, actual}] for the complete days with a logged forecast, oldest first, and their mean absolute error."""
