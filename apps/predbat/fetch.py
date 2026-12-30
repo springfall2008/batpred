@@ -5695,6 +5695,7 @@ class Fetch:
         self.combine_rate_threshold = self.get_arg("combine_rate_threshold")
         self.combine_export_slots = self.get_arg("combine_export_slots")
         self.combine_charge_slots = self.get_arg("combine_charge_slots")
+        self.calculate_charge_late = self.get_arg("calculate_charge_late")
         self.charge_slot_split = self.plan_interval_minutes
         self.export_slot_split = self.plan_interval_minutes
         self.calculate_best = True

@@ -1160,6 +1160,13 @@ CONFIG_ITEMS = [
         "default": False,
     },
     {
+        "name": "calculate_charge_late",
+        "friendly_name": "Charge late in equal price periods",
+        "description": "Where several charge slots cost the same, charges in the last ones that still reach the target on time, leaving room for solar that beats the forecast.",
+        "type": "switch",
+        "default": False,
+    },
+    {
         "name": "combine_export_slots",
         "oldname": "combine_discharge_slots",
         "friendly_name": "Combine Export Slots",
