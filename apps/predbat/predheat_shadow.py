@@ -74,21 +74,32 @@ def _preview_attributes(summary):
     """Bound chart attributes without changing the full trajectory or planner precision."""
     attributes = dict(summary)
     points = list(summary.get("results", {}).items())
-    if not points:
-        return attributes
     stride = 1
     while True:
         selected = points[::stride]
-        if selected[-1][0] != points[-1][0]:
-            selected.append(points[-1])
-        attributes["results"] = {stamp: {key: round(value, 3) for key, value in values.items()} for stamp, values in selected}
-        attributes["forecast_interval_minutes"] = PREDICT_STEP
-        attributes["plot_interval_minutes"] = PREDICT_STEP * stride
+        if selected:
+            if selected[-1][0] != points[-1][0]:
+                selected.append(points[-1])
+            attributes["results"] = {stamp: {key: round(value, 3) for key, value in values.items()} for stamp, values in selected}
+            attributes["forecast_interval_minutes"] = PREDICT_STEP
+            attributes["plot_interval_minutes"] = PREDICT_STEP * stride
         if len(json.dumps(attributes, allow_nan=False).encode()) <= 12000:
             return attributes
-        if len(selected) <= 2:
+        if len(selected) > 2:
+            stride *= 2
+            continue
+
+        # A dense schedule alone can exhaust the attribute budget. Never
+        # publish partial windows or unmatched limits. Retry the full chart
+        # with just the window counts, leaving the in-process plan untouched.
+        if "charge_windows" not in attributes and "export_windows" not in attributes:
             raise ValueError("PredHeat preview metadata exceeds its publication budget")
-        stride *= 2
+        attributes["battery_windows_omitted"] = True
+        attributes["charge_window_count"] = len(attributes.pop("charge_windows", ()))
+        attributes["export_window_count"] = len(attributes.pop("export_windows", ()))
+        attributes.pop("charge_limits_kwh", None)
+        attributes.pop("export_limits", None)
+        stride = 1
 
 
 def clear_joint_heating_shadow(base, reason):

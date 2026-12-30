@@ -863,7 +863,8 @@ def _battery_native_seed(base):
 def _runtime_preview_attribute_size(base):
     """Keep the published preview bounded while retaining its full internal trajectory."""
     import json
-    from predheat_shadow import prepare_joint_heating_shadow
+    from const import TIME_FORMAT
+    from predheat_shadow import _preview_attributes, prepare_joint_heating_shadow
 
     base = _engine(base)
     loads, solar = _runtime_series(base)
@@ -872,8 +873,31 @@ def _runtime_preview_attribute_size(base):
         prepare_joint_heating_shadow(base, loads, solar)
         assert len(base.joint_heating_plan["results"]) == 288
         published = base.ha_interface.dummy_items[adapter.prefix + ".joint_plan"]
-        assert len(json.dumps(published).encode()) <= 16000
+        assert len(json.dumps(published).encode()) <= 12000
         assert published["shadow_only"] is True
+        assert "battery_windows_omitted" not in published
+        assert published["charge_windows"] == base.joint_heating_plan["charge_windows"]
+
+        # Even two chart points cannot fit alongside two dense 48-hour schedules.
+        summary = deepcopy(base.joint_heating_plan)
+        first_day = list(summary["results"].items())
+        for stamp, values in first_day:
+            summary["results"][(datetime.fromisoformat(stamp) + timedelta(days=1)).strftime(TIME_FORMAT)] = values
+        assert len(summary["results"]) == 576
+        windows = [{"start": minute, "end": minute + 30, "average": 11.123456789} for minute in range(0, 2880, 30)]
+        summary.update(charge_windows=windows, charge_limits_kwh=[10.0] * 96, export_windows=windows.copy(), export_limits=[99] * 96)
+        original = deepcopy(summary)
+        published = _preview_attributes(summary)
+        assert summary == original
+        assert len(json.dumps(published).encode()) <= 12000
+        assert published["state"] == "planned"
+        assert published["metric"] == summary["metric"]
+        assert published["battery_windows_omitted"] is True
+        assert published["charge_window_count"] == published["export_window_count"] == 96
+        assert not {"charge_windows", "charge_limits_kwh", "export_windows", "export_limits"}.intersection(published)
+        assert next(iter(published["results"])) == next(iter(summary["results"]))
+        assert next(reversed(published["results"])) == next(reversed(summary["results"]))
+        assert len(published["results"]) > 2
 
 
 def _runtime_timer_completion_race(base):

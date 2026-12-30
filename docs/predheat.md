@@ -208,6 +208,13 @@ To resolve this you need to use **car_charging_energy** to [exclude heat pump lo
     - 'sensor.ashp_energy_today'
 ```
 
+### Underfloor heating and thermal storage
+
+PredHeat models the building as one thermal store. For underfloor heating,
+measured cooling rates can capture some of the effect of a heavy concrete
+floor. The model has no separate slab temperature or delayed heat release
+from the slab. Floor thickness alone cannot configure that delay.
+
 ## Joint heat and battery planning preview
 
 PredHeat can now simulate heating targets inside PredBat's battery optimiser. Each
@@ -291,7 +298,15 @@ battery plan. Monitor the unavailable preview state and qualify the inputs
 before enabling this mode.
 
 Published chart values are rounded to three decimal places and sampled to keep
-the attributes below 12 KB, always retaining the final point. The attributes
+the attributes within 12,000 bytes, always retaining the first and final points.
+If even those two points cannot fit alongside the proposed battery schedules,
+the preview omits both window lists and their limits together. It sets
+`battery_windows_omitted: true`, reports `charge_window_count` and
+`export_window_count`, and samples the chart again. Missing lists in this case
+do not mean that no charging or export is planned. The complete windows and
+limits remain available in the in-process plan.
+
+The attributes
 report `plot_interval_minutes` and `forecast_interval_minutes`. Heating energy
 at a plotted point still describes the original five-minute interval, so sampled
 points must not be summed as a full energy forecast. The in-process
