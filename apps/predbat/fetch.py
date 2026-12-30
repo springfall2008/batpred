@@ -336,6 +336,10 @@ class Fetch:
 
         scale_today_carry is the part of scale_today that came from yesterday, which fades through today
         """
+        # A replay of yesterday or an earlier day needs the recorded meter.
+        # Forecast-only history has no matching historical cost or PV readings.
+        if base_offset is not None:
+            item = getattr(item, "recorded_load", item)
         if load_baseline is None:
             load_baseline = {}
         if load_adjust is None:
@@ -973,7 +977,12 @@ class Fetch:
             component.cancel_load_history()
             if meter and self.get_arg("load_history_fill_enable", True):
                 entity_id, oldest = meter
-                self.load_minutes_age = component.extend_load_history(entity_id, self.load_minutes, self.now_utc, oldest, self.load_minutes_age, self.max_days_previous, measured)
+                forecast_load = self.load_minutes.copy()
+                age = component.extend_load_history(entity_id, forecast_load, self.now_utc, oldest, self.load_minutes_age, self.max_days_previous, measured)
+                if age > self.load_minutes_age:
+                    forecast_load.recorded_load = self.load_minutes
+                    self.load_minutes = forecast_load
+                    self.load_minutes_age = age
 
     def previous_days_modal_filter(self, data):
         """

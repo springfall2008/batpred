@@ -435,8 +435,12 @@ Predbat then requests access again on its next start, the sensor reads `pending_
 
 ### Load history on a new installation
 
-Once Predbat receives the first readings from a single Sigenergy lifetime load meter, it requests up to 14 previous complete days of household load, newest first.
-It fetches one day every five minutes up to the configured lookback and caches the result across restarts. This fills the standard load forecast. Load ML still trains on recorded history alone.
+Once Predbat receives the first readings from a single Sigenergy lifetime load meter, it can fill missing history before the first day of local readings.
+The Sigenergy Cloud template sets `days_previous: [14]` so a new meter can import up to 14 complete days. Existing configurations keep their settings.
+If you omit `days_previous` or use `[7]`, the standard forecast looks back seven days and the import can fetch up to eight days, including one extra day for the forecast boundary.
+Local history reduces the number of days needed. Once it covers the window, no import is needed.
+
+Predbat fetches the newest missing day first, at most one day every five minutes, and caches the result across restarts. This fills the standard load forecast. Load ML still trains on recorded history alone.
 The imported readings exclude separate Sigenergy car chargers and leave the live meter and today's consumption unchanged.
 
 Predbat waits until 01:00 local time for yesterday's chart. It keeps the newer days if it reaches a clock change or a gap that is still present after three attempts over seven hours.

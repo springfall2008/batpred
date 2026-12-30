@@ -8566,25 +8566,33 @@ def test_sigenergy_load_day(my_predbat):
     points = chart["chartData"]["dataSeries"][1]["points"]
     points[0]["value"] = 2.4
     points.reverse()
-    assert api._load_day(chart, day) == [2.4] + [1.2] * 287
-    assert api._load_day(chart, day + timedelta(days=1)) is None
-    assert api._load_day(_sigenergy_day(day, 0), day) is None
-    for invalid in [None, {}, {"chartData": {}}, {"chartData": {"unit": "kW", "dataSeries": []}}]:
-        assert api._load_day(invalid, day) is None
+    assert api._load_day(chart, day) == ([2.4] + [1.2] * 287, None)
+    assert api._load_day(chart, day + timedelta(days=1)) == (None, "missing or duplicate five-minute interval")
+    assert api._load_day(_sigenergy_day(day, 0), day) == (None, "all power samples zero")
+    assert api._load_day(None, day) == (None, "no history response")
+    assert api._load_day({}, day) == (None, "missing or invalid chartData")
+    assert api._load_day({"chartData": {}}, day) == (None, "expected kW chart")
+    assert api._load_day({"chartData": {"unit": "kW"}}, day) == (None, "missing or invalid dataSeries")
+    for count in (0, 2):
+        series = [{"id": "TO_LOAD", "points": points}] * count
+        assert api._load_day({"chartData": {"unit": "kW", "dataSeries": series}}, day) == (None, "expected one TO_LOAD series, found {}".format(count))
     for invalid in [float("nan"), float("inf"), None, True, "unknown"]:
         points[1]["value"] = invalid
-        assert api._load_day(chart, day) is None
+        assert api._load_day(chart, day) == (None, "invalid power sample")
     points[1] = points[0]
-    assert api._load_day(chart, day) is None
+    assert api._load_day(chart, day) == (None, "missing or duplicate five-minute interval")
     points.pop()
-    assert api._load_day(chart, day) is None
+    assert api._load_day(chart, day) == (None, "expected 288 points, found 287")
     for change in (datetime(2026, 3, 29).date(), datetime(2026, 10, 25).date()):
-        assert api._load_day(_sigenergy_day(change), change) is None
+        assert api._load_day(_sigenergy_day(change), change) == (None, "local clock change")
     return False
 
 
 def test_sigenergy_load_backfill(my_predbat):
     """Read through the planner, populate fourteen days and restart without repeated GETs."""
+    from pathlib import Path
+
+    import yaml
     from fetch import Fetch
     from utils import get_now_from_cumulative
 
@@ -8604,7 +8612,11 @@ def test_sigenergy_load_backfill(my_predbat):
             return [[{"state": "1000", "last_updated": now.isoformat(), "attributes": {"unit_of_measurement": "W"}}]]
         return [[{"state": str(100 + i), "last_updated": (now - timedelta(minutes=60 - 60 * i)).isoformat(), "attributes": {"unit_of_measurement": "kWh"}} for i in range(2)]]
 
-    def read(entity=sensor, enabled=True):
+    template = Path(__file__).resolve().parents[3] / "templates" / "sigenergy_cloud.yaml"
+    lookback = yaml.safe_load(template.read_text())["pred_bat"]["days_previous"]
+    assert lookback == [14]
+
+    def read(entity=sensor, enabled=True, days_previous=lookback):
         """Use the production load sensor path with a fresh history for each plan."""
         import threading
 
@@ -8617,7 +8629,7 @@ def test_sigenergy_load_backfill(my_predbat):
         base.now_utc = now
         base.local_tz = timezone.utc
         base.minutes_now = 720
-        base.max_days_previous = 15
+        base.max_days_previous = max(days_previous) + 1
         base.plan_interval_minutes = 30
         base.load_power_warned = {}
         base.load_power_warn_lock = threading.Lock()
@@ -8629,6 +8641,8 @@ def test_sigenergy_load_backfill(my_predbat):
     read("sensor.predbat_sigenergy_s2_load_lifetime")
     read([sensor, "sensor.other"])
     assert api._load_request is None
+    read(days_previous=[7])
+    assert len(api._load_request[1]) == 8
     original, age = read()
     assert age == 0 and len(api._load_request[1]) == 14
     api._request = AsyncMock()
@@ -8643,6 +8657,15 @@ def test_sigenergy_load_backfill(my_predbat):
     run_async(api._fetch_load_day(now))
     filled, age = read()
     assert age == 14 and api._request.call_count == 14
+    # The forecast can use the import but replay must still see the original
+    # meter, both for yesterday's savings and the earlier History views.
+    replay = Fetch()
+    replay.forecast_minutes = 1440 + 720
+    replay.plan_interval_minutes = 30
+    for offset in (1440 + 720, 2 * 1440 + 720):
+        recorded = replay.step_data_history(original, 0, forward=False, base_offset=offset)
+        assert replay.step_data_history(filled, 0, forward=False, base_offset=offset) == recorded
+        assert replay.step_data_history(filled.copy(), 0, forward=False, base_offset=offset) != recorded
     assert abs(filled[720] - filled[720 + 14 * 1440] - 14 * 28.8) < 0.00001
     assert abs(filled[60] - filled[720]) < 0.00001
     assert abs(filled[720] - filled[725] - 0.2) < 0.00001
@@ -8680,12 +8703,14 @@ def test_sigenergy_load_backoff(my_predbat):
     assert api._load_cache_snapshot["retry"] > now.timestamp()
     api._load_cache_snapshot["retry"] = 0
     api._request.reset_mock()
-    api._request.return_value = {"chartData": {}}
+    api._request.return_value = {"chartData": {"unit": "private-response-value"}}
     for attempt in range(3):
         run_async(api._fetch_load_day(now))
         api._load_cache_snapshot = {}
         run_async(api._fetch_load_day(now))
         assert api._request.call_count == attempt + 1 and not api._load_cache_snapshot["days"]
+        assert any("2026-08-23 (attempt {}/3): expected kW chart".format(attempt + 1) in line for line in api.log_messages)
+        assert not any("private-response-value" in line for line in api.log_messages)
         api._load_cache_snapshot["retry"] = 0
     run_async(api._fetch_load_day(now))
     assert api._request.call_count == 3
@@ -8712,6 +8737,15 @@ def test_sigenergy_load_local_window(my_predbat):
     api.cancel_load_history()
     assert api.extend_load_history(sensor, data, now, now, 1, 2, data) == 1
     assert api._load_request is None
+
+    # Skip the autumn clock change before the GET, with one diagnostic per gap.
+    now = datetime(2026, 10, 26, 12, tzinfo=timezone.utc)
+    api._load_request = ("S1", (now.date() - timedelta(days=1),))
+    api._request = AsyncMock()
+    run_async(api._fetch_load_day(now))
+    run_async(api._fetch_load_day(now + timedelta(minutes=5)))
+    api._request.assert_not_called()
+    assert sum("2026-10-25 (local clock change)" in line for line in api.log_messages) == 1
     return False
 
 

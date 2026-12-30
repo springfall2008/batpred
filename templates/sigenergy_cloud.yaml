@@ -307,8 +307,9 @@ pred_bat:
   # By default this uses a weighted-bucket forecast that automatically accounts for day-of-week, holiday mode
   # and recency (days_previous_auto) - see the documentation for other options, such as picking specific
   # days/weights instead, or using Load ML.
+  # Allow the full two weeks of Sigenergy Cloud history when the meter is new.
   days_previous:
-    - 7
+    - 14
 
   # Number of hours forward to forecast, best left as-is unless you have specific reason
   forecast_hours: 48

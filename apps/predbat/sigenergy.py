@@ -1350,31 +1350,45 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         return midnight.replace(tzinfo=self.local_tz).timestamp()
 
     def _load_day(self, data, day):
-        """Read a complete local day of five-minute house power, oldest first."""
+        """Return five-minute house power, oldest first, or a reason safe to log."""
+        if data is None:
+            return None, "no history response"
         chart = data.get("chartData") if isinstance(data, dict) else None
-        if not isinstance(chart, dict) or chart.get("unit") != "kW":
-            return None
+        if not isinstance(chart, dict):
+            return None, "missing or invalid chartData"
+        if chart.get("unit") != "kW":
+            return None, "expected kW chart"
         series = chart.get("dataSeries")
         if not isinstance(series, list):
-            return None
+            return None, "missing or invalid dataSeries"
         loads = [item.get("points") for item in series if isinstance(item, dict) and item.get("id") == "TO_LOAD"]
+        if len(loads) != 1:
+            return None, "expected one TO_LOAD series, found {}".format(len(loads))
         # The API labels points in local time without an offset. Never guess which
         # occurrence of a repeated hour it means, or fill a missing hour with zeros.
-        if len(loads) != 1 or not isinstance(loads[0], list) or len(loads[0]) != 288 or self._local_midnight(day + timedelta(days=1)) - self._local_midnight(day) != 86400:
-            return None
+        if self._local_midnight(day + timedelta(days=1)) - self._local_midnight(day) != 86400:
+            return None, "local clock change"
+        if not isinstance(loads[0], list):
+            return None, "missing or invalid TO_LOAD points"
+        if len(loads[0]) != 288:
+            return None, "expected 288 points, found {}".format(len(loads[0]))
         by_time = {}
         for point in loads[0]:
             if not isinstance(point, dict) or not isinstance(point.get("time"), str):
-                return None
+                return None, "missing or invalid sample time"
             value = point.get("value")
             if type(value) not in (int, float) or not math.isfinite(value):
-                return None
+                return None, "invalid power sample"
             # The directed flow into the house can be negative. Separate charger
             # flows are deliberately excluded as there is no historic car trace.
             by_time[point["time"]] = abs(value)
         prefix = day.strftime("%Y%m%d ")
         values = [by_time.get(prefix + "{:02d}:{:02d}".format(i // 12, i % 12 * 5)) for i in range(288)]
-        return values if None not in values and any(values) else None
+        if None in values:
+            return None, "missing or duplicate five-minute interval"
+        if not any(values):
+            return None, "all power samples zero"
+        return values, None
 
     def _load_source(self, sid):
         """Only use the authorised single system that supplies the lifetime meter."""
@@ -1458,9 +1472,14 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
             return
         # Give yesterday's chart time to settle. A clock change cannot be
         # represented by 288 equally spaced samples with local labels.
-        if (now.hour == 0 and missing == now.date() - timedelta(days=1)) or self._local_midnight(missing + timedelta(days=1)) - self._local_midnight(missing) != 86400:
+        if now.hour == 0 and missing == now.date() - timedelta(days=1):
             return
         date = missing.isoformat()
+        if self._local_midnight(missing + timedelta(days=1)) - self._local_midnight(missing) != 86400:
+            if cache.get("clock_change") != date:
+                self.log("SigenergyAPI: Stopped load history at {} (local clock change)".format(date))
+                self._load_cache_snapshot = dict(cache, clock_change=date)
+            return
         failures = cache["failures"] if cache.get("gap") == date else 0
         if failures >= 3 or now.timestamp() < cache["retry"]:
             return
@@ -1468,7 +1487,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         self._last_http_status = None
         params = {"systemId": sid, "date": date, "level": "Day"}
         result = await self._request("GET", "/openapi/systems/{}/v1/history".format(sid), params=params, retries=1, log_response=False)
-        profile = self._load_day(result, missing)
+        profile, reason = self._load_day(result, missing)
         temporary = self._last_api_code in (None, SIGENERGY_CODE_ACCESS_RESTRICTION, SIGENERGY_CODE_INTERFACE_CURRENT_LIMITED, SIGENERGY_CODE_INTERNAL_ERROR)
         if result is None and temporary and self._last_http_status not in (400, 403, 404):
             # Transport, token and rate limit failures say nothing about the day.
@@ -1479,7 +1498,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
             # would depress the forecast and make the older data misleading.
             failures += 1
             cache = dict(cache, gap=date, failures=failures, retry=now.timestamp() + (3600 if failures == 1 else 21600))
-            self.log("SigenergyAPI: No complete load history for {} (attempt {}/3)".format(date, failures))
+            self.log("SigenergyAPI: No complete load history for {} (attempt {}/3): {}".format(date, failures, reason))
         else:
             days = {day.isoformat(): cache["days"][day.isoformat()] for day in dates if day.isoformat() in cache["days"]}
             days[date] = profile
