@@ -8568,6 +8568,7 @@ def test_sigenergy_load_day(my_predbat):
     points.reverse()
     assert api._load_day(chart, day) == [2.4] + [1.2] * 287
     assert api._load_day(chart, day + timedelta(days=1)) is None
+    assert api._load_day(_sigenergy_day(day, 0), day) is None
     for invalid in [None, {}, {"chartData": {}}, {"chartData": {"unit": "kW", "dataSeries": []}}]:
         assert api._load_day(invalid, day) is None
     for invalid in [float("nan"), float("inf"), None, True, "unknown"]:
@@ -8592,7 +8593,7 @@ def test_sigenergy_load_backfill(my_predbat):
     api.history_totals = {"S1": {"TO_LOAD": 100}}
     api.request_replan = MagicMock()
     api._mock_storage = FakeStorage()
-    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    now = datetime(2026, 8, 24, 12, tzinfo=timezone.utc)
     sensor = "sensor.predbat_sigenergy_s1_load_lifetime"
 
     def history(entity_id, **kwargs):
@@ -8637,9 +8638,9 @@ def test_sigenergy_load_backfill(my_predbat):
         if n == 1:
             points = api._request.return_value["chartData"]["dataSeries"][1]["points"]
             points[-1]["value"], points[-2]["value"] = -2.4, 0
-        run_async(api._fetch_load_day())
+        run_async(api._fetch_load_day(now))
         api._request.assert_called_with("GET", "/openapi/systems/S1/v1/history", params={"systemId": "S1", "date": day.isoformat(), "level": "Day"}, retries=1, log_response=False)
-    run_async(api._fetch_load_day())
+    run_async(api._fetch_load_day(now))
     filled, age = read()
     assert age == 14 and api._request.call_count == 14
     assert abs(filled[720] - filled[720 + 14 * 1440] - 14 * 28.8) < 0.00001
@@ -8650,14 +8651,14 @@ def test_sigenergy_load_backfill(my_predbat):
     assert api.history_totals == {"S1": {"TO_LOAD": 100}}
     assert api.request_replan.call_count == 3
     api._load_cache_snapshot = {}
-    run_async(api._fetch_load_day())
+    run_async(api._fetch_load_day(now))
     assert read()[1] == 14 and api._request.call_count == 14
     read(enabled=False)
     assert api._load_request is None
     read()
     api.dashboard_item("switch.predbat_sigenergy_s1_offboard", "on")
     assert read()[1] == 0
-    run_async(api._fetch_load_day())
+    run_async(api._fetch_load_day(now))
     assert api._load_request is None
     return False
 
@@ -8669,24 +8670,24 @@ def test_sigenergy_load_backoff(my_predbat):
     api.history_totals = {"S1": {"TO_LOAD": 100}}
     api._mock_storage = FakeStorage()
     api._request = AsyncMock(return_value=None)
-    now = datetime.now(timezone.utc)
+    now = datetime(2026, 8, 24, 12, tzinfo=timezone.utc)
     sensor = "sensor.predbat_sigenergy_s1_load_lifetime"
-    assert api.extend_load_history(sensor, {}, now, now - timedelta(days=14), 14, 15) == 14
+    assert api.extend_load_history(sensor, {}, now, now - timedelta(days=14), 14, 15, {}) == 14
     assert api._load_request is None
     api._load_request = ("S1", (now.date() - timedelta(days=1),))
-    run_async(api._fetch_load_day())
+    run_async(api._fetch_load_day(now))
     assert api._load_cache_snapshot["failures"] == 0
     assert api._load_cache_snapshot["retry"] > now.timestamp()
     api._load_cache_snapshot["retry"] = 0
     api._request.reset_mock()
     api._request.return_value = {"chartData": {}}
     for attempt in range(3):
-        run_async(api._fetch_load_day())
+        run_async(api._fetch_load_day(now))
         api._load_cache_snapshot = {}
-        run_async(api._fetch_load_day())
+        run_async(api._fetch_load_day(now))
         assert api._request.call_count == attempt + 1 and not api._load_cache_snapshot["days"]
         api._load_cache_snapshot["retry"] = 0
-    run_async(api._fetch_load_day())
+    run_async(api._fetch_load_day(now))
     assert api._request.call_count == 3
     return False
 
@@ -8703,14 +8704,46 @@ def test_sigenergy_load_local_window(my_predbat):
     now = datetime(2026, 7, 5, 23, 10, tzinfo=timezone.utc)
     data = {n: 100 for n in range(2881)}
     api._load_cache_snapshot = {"key": ["S1", "Europe/London"], "days": {"2026-07-05": [1.2] * 288}}
-    assert api.extend_load_history(sensor, data, now, now, 0, 2) == 1
+    assert api.extend_load_history(sensor, data, now, now, 0, 2, data) == 1
     assert len(api._load_request[1]) == 2
     assert abs(data[10] - data[1450] - 28.8) < 0.00001
     assert data[0] == data[10]
     # The same range already contains measured energy. Never add the day twice.
     api.cancel_load_history()
-    assert api.extend_load_history(sensor, data, now, now, 1, 2) == 1
+    assert api.extend_load_history(sensor, data, now, now, 1, 2, data) == 1
     assert api._load_request is None
+    return False
+
+
+def test_sigenergy_load_late_chart(my_predbat):
+    """Leave midnight alone, retry late data and keep the live totals poll available."""
+    api = MockSigenergyAPI()
+    api.systems = {"S1": {}}
+    api.history_totals = {"S1": {"TO_LOAD": 100}}
+    api.request_replan = MagicMock()
+    api.access_token = "fake_token"
+    api.token_expires_at = 9_999_999_999
+    now = datetime(2026, 8, 24, 0, 15, tzinfo=timezone.utc)
+    yesterday = now.date() - timedelta(days=1)
+    api._load_request = ("S1", (yesterday,))
+    session = _make_mock_session(_make_mock_response(status=200, json_data={"code": 1201}))
+    with patch("sigenergy.aiohttp.ClientSession", return_value=session):
+        run_async(api._fetch_load_day(now))
+        assert not session.get.called
+        run_async(api._fetch_load_day(now + timedelta(hours=1)))
+        run_async(api._fetch_load_day(now + timedelta(hours=1, minutes=5)))
+        assert session.get.call_count == 1 and not api._load_cache_snapshot["failures"]
+    totals = {"sankeyData": {"nodes": [{"id": "TO_LOAD", "value": 102}]}}
+    session = _make_mock_session(_make_mock_response(status=200, json_data={"code": 0, "data": totals}))
+    with patch("sigenergy.aiohttp.ClientSession", return_value=session):
+        assert run_async(api.fetch_history_totals("S1"))
+        assert api.history_totals["S1"]["TO_LOAD"] == 102
+    api._request = AsyncMock(side_effect=[{}, _sigenergy_day(yesterday)])
+    run_async(api._fetch_load_day(now + timedelta(hours=2)))
+    run_async(api._fetch_load_day(now + timedelta(hours=2, minutes=15)))
+    assert api._request.call_count == 1 and api._load_cache_snapshot["failures"] == 1
+    run_async(api._fetch_load_day(now + timedelta(hours=3)))
+    assert api._load_cache_snapshot["days"][yesterday.isoformat()] == [1.2] * 288
     return False
 
 
@@ -8739,6 +8772,7 @@ def run_sigenergy_tests(my_predbat):
     failed = False
     tests = [
         ("load_local_window", test_sigenergy_load_local_window),
+        ("load_late_chart", test_sigenergy_load_late_chart),
         ("load_poll", test_sigenergy_load_poll),
         ("load_day", test_sigenergy_load_day),
         ("load_backfill", test_sigenergy_load_backfill),

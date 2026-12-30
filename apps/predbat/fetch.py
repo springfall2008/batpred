@@ -956,6 +956,7 @@ class Fetch:
     def fetch_meter_load(self):
         """Fill the measured meter first, then extend the older history at its original resolution."""
         meter = self.fetch_load_today()
+        measured = self.load_minutes  # Power filling returns a copy and can spread a rise across midnight.
         if ("load_power" in self.args) and self.get_arg("load_power_fill_enable", True):
             # Use power data to make load data more accurate.
             # clean_increment=False: power sensors report instantaneous W, not cumulative kWh.
@@ -972,7 +973,7 @@ class Fetch:
             component.cancel_load_history()
             if meter and self.get_arg("load_history_fill_enable", True):
                 entity_id, oldest = meter
-                self.load_minutes_age = component.extend_load_history(entity_id, self.load_minutes, self.now_utc, oldest, self.load_minutes_age, self.max_days_previous)
+                self.load_minutes_age = component.extend_load_history(entity_id, self.load_minutes, self.now_utc, oldest, self.load_minutes_age, self.max_days_previous, measured)
 
     def previous_days_modal_filter(self, data):
         """

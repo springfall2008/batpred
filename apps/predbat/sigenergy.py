@@ -1374,7 +1374,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
             by_time[point["time"]] = abs(value)
         prefix = day.strftime("%Y%m%d ")
         values = [by_time.get(prefix + "{:02d}:{:02d}".format(i // 12, i % 12 * 5)) for i in range(288)]
-        return values if None not in values else None
+        return values if None not in values and any(values) else None
 
     def _load_source(self, sid):
         """Only use the authorised single system that supplies the lifetime meter."""
@@ -1384,7 +1384,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         """Withdraw a planner request when the meter or history setting changes."""
         self._load_request = None
 
-    def extend_load_history(self, entity_id, data, now, oldest, age, window):
+    def extend_load_history(self, entity_id, data, now, oldest, age, window, measured):
         """Queue missing days for the component and fold cached energy into this plan only."""
         sid = next(iter(self.systems), None)
         if sid is None or entity_id != "sensor.{}_sigenergy_{}_load_lifetime".format(self.prefix, self._system_slug(sid)) or not self._load_source(sid):
@@ -1396,7 +1396,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
 
         # Respect any earlier meter history already recovered from load_energy_h0.
         # Only the flat padding before measured usage can take a full day.
-        if data.get(boundary) != data.get(window * 1440 - 1):
+        if measured.get(boundary) != measured.get(window * 1440 - 1):
             return age
 
         # The planning thread never calls the API or reads storage. The component
@@ -1436,13 +1436,12 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
                 return cache
         return {"key": key, "days": {}, "failures": 0, "retry": 0}
 
-    async def _fetch_load_day(self):
+    async def _fetch_load_day(self, now):
         """Fetch at most one missing day per poll interval, newest first."""
         request = self._load_request
         if not request:
             return
         sid, dates = request
-        now = datetime.now(self.local_tz)
         if not self._load_source(sid) or not 1 <= (now.date() - dates[0]).days <= SIGENERGY_LOAD_DAYS:
             self._load_request = None
             return
@@ -1457,22 +1456,29 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         missing = next((day for day in dates if day.isoformat() not in cache["days"]), None)
         if not missing or self._load_request != (sid, dates):
             return
+        # Give yesterday's chart time to settle. A clock change cannot be
+        # represented by 288 equally spaced samples with local labels.
+        if (now.hour == 0 and missing == now.date() - timedelta(days=1)) or self._local_midnight(missing + timedelta(days=1)) - self._local_midnight(missing) != 86400:
+            return
         date = missing.isoformat()
         failures = cache["failures"] if cache.get("gap") == date else 0
         if failures >= 3 or now.timestamp() < cache["retry"]:
             return
+        self._last_api_code = None
+        self._last_http_status = None
         params = {"systemId": sid, "date": date, "level": "Day"}
         result = await self._request("GET", "/openapi/systems/{}/v1/history".format(sid), params=params, retries=1, log_response=False)
         profile = self._load_day(result, missing)
-        if result is None:
+        temporary = self._last_api_code in (None, SIGENERGY_CODE_ACCESS_RESTRICTION, SIGENERGY_CODE_INTERFACE_CURRENT_LIMITED, SIGENERGY_CODE_INTERNAL_ERROR)
+        if result is None and temporary and self._last_http_status not in (400, 403, 404):
             # Transport, token and rate limit failures say nothing about the day.
             # Defer the retry instead of making the live poll wait for another GET.
-            cache = dict(cache, retry=now.timestamp() + 1800)
+            cache = dict(cache, retry=now.timestamp() + 3600)
         elif profile is None:
             # Stop at the first persistent gap. An invented day of zero usage
             # would depress the forecast and make the older data misleading.
             failures += 1
-            cache = dict(cache, gap=date, failures=failures, retry=now.timestamp() + 300 * failures)
+            cache = dict(cache, gap=date, failures=failures, retry=now.timestamp() + (3600 if failures == 1 else 21600))
             self.log("SigenergyAPI: No complete load history for {} (attempt {}/3)".format(date, failures))
         else:
             days = {day.isoformat(): cache["days"][day.isoformat()] for day in dates if day.isoformat() in cache["days"]}
@@ -4496,7 +4502,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         # Leave the five-minute lifetime totals poll and dispatch cycle clear.
         if self._load_request and not first and seconds % SIGENERGY_POLL_INTERVAL == 120:
             try:
-                await self._fetch_load_day()
+                await self._fetch_load_day(datetime.now(self.local_tz))
             except Exception as error:
                 # A failure in the optional history path must not fail the live poll.
                 self.log("Warn: SigenergyAPI: Load history unavailable ({})".format(type(error).__name__))

@@ -439,7 +439,7 @@ Once Predbat receives the first readings from a single Sigenergy lifetime load m
 It fetches one day every five minutes up to the configured lookback and caches the result across restarts. This fills the standard load forecast. Load ML still trains on recorded history alone.
 The imported readings exclude separate Sigenergy car chargers and leave the live meter and today's consumption unchanged.
 
-If a day is incomplete or crosses a clock change, Predbat keeps the newer days and stops after three attempts at the gap.
+Predbat waits until 01:00 local time for yesterday's chart. It keeps the newer days if it reaches a clock change or a gap that is still present after three attempts over seven hours.
 Set `load_history_fill_enable: false` to disable history filling, including this import.
 
 ### Temporarily returning control to the Sigenergy app
