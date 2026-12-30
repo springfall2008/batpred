@@ -1495,7 +1495,8 @@ class Inverter(BatteryCurve):
         Create dummy entities required by non GE inverters to mimic GE behaviour
         """
         prefix = self.base.prefix
-        # Home Assistant stores entity ids in lower case and a history read must use that form, or it finds nothing (#7094)
+        # Lower case, as Home Assistant stores it. Predbat's own database also reads states back by the lower-case id, so with
+        # db_primary on a dummy written with capitals was never restored after a restart
         entity_id = f"sensor.{prefix}_{self.inverter_type}_{self.id}_{entity_name}".lower()
 
         attributes = {
