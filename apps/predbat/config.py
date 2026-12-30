@@ -3608,6 +3608,8 @@ APPS_SCHEMA = {
     "gateway_display_enabled": {"type": "boolean", "description": "Sends display data to the Gateway in display-only mode; false turns its screen off (default true)."},
     "gateway_display_visibility": {"type": "dict", "description": "Display preference set by Predbat.com. Leave it unset."},
     "gateway_display_only": {"type": "boolean", "description": "Only sends prices, costs and the plan to the Gateway's display, while another integration controls the battery."},
+    "gateway_site_display_version": {"type": "integer", "description": "Predbat.com site display revision. Leave unset outside the service."},
+    "gateway_hub_preferences": {"type": "dict_list", "description": "Device preferences managed by Predbat.com."},
     "gateway_live_display": {"type": "boolean", "description": "Shows live power on the Gateway's display. Needs gateway_display_only and gateway_display_enabled."},
     "gateway_live_display_binding": {"type": "dict", "description": "Live display link issued by Predbat.com. Leave it unset."},
     "gateway_evc_automatic": {"type": "boolean", "description": "Adds an EV charger connected to the Predbat Gateway as a car."},
