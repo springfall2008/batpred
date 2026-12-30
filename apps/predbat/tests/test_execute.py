@@ -2624,21 +2624,29 @@ def test_discharge_during_charge_without_reserve(my_predbat):
 
         # A mixed fleet: the switch is read for every inverter and the plan models one combined battery, so one inverter
         # that can not hold forces it on, wherever it is in the list. Flags are (reserve, timed pause, charge freeze, target SoC)
-        huawei, no_hold, reserve = (False, False, True, False), (False, False, False, False), (True, False, False, True)
-        my_predbat.args["num_inverters"] = 2
-        for name, fleet, expected in (
-            ("fleet_hold_then_no_hold", (huawei, no_hold), True),
-            ("fleet_no_hold_then_hold", (no_hold, huawei), True),
-            ("fleet_reserve_then_no_hold", (reserve, no_hold), True),
-            ("fleet_all_hold", (huawei, huawei), False),
-            ("fleet_reserve_then_hold", (reserve, huawei), False),
+        # A first inverter with no reserve turns the reserve hold off for the fleet, so a later one can not rely on its reserve.
+        # The user's own set_reserve_enable off does not force the switch on: Off still writes a zero discharge rate there
+        huawei, no_hold, reserve, pause = (False, False, True, False), (False, False, False, False), (True, False, False, True), (True, True, True, True)
+        for name, fleet, reserve_enable, expected in (
+            ("fleet_hold_then_no_hold", (huawei, no_hold), True, True),
+            ("fleet_no_hold_then_hold", (no_hold, huawei), True, True),
+            ("fleet_reserve_then_no_hold", (reserve, no_hold), True, True),
+            ("fleet_all_hold", (huawei, huawei), True, False),
+            ("fleet_reserve_then_hold", (reserve, huawei), True, False),
+            ("fleet_hold_then_reserve", (huawei, reserve), True, True),
+            ("fleet_hold_then_pause", (huawei, pause), True, False),
+            ("fleet_all_reserve", (reserve, reserve), True, False),
+            ("reserve_enable_off", (reserve,), False, False),
         ):
+            my_predbat.args["num_inverters"] = len(fleet)
             my_predbat.inverters = []
             for id, flags in enumerate(fleet):
                 inverter = ActiveTestInverter(id, 0, 10.0, my_predbat.now_utc)
                 inverter.inv_has_reserve_soc, inverter.inv_has_timed_pause, inverter.inv_support_charge_freeze, inverter.inv_has_target_soc = flags
                 my_predbat.inverters.append(inverter)
             my_predbat.set_discharge_during_charge = False
+            my_predbat.set_reserve_enable = reserve_enable
+            my_predbat.set_reserve_hold = True
             my_predbat.fetch_inverter_data()
             if my_predbat.set_discharge_during_charge != expected:
                 print("ERROR: {}: set_discharge_during_charge should be {} got {}".format(name, expected, my_predbat.set_discharge_during_charge))

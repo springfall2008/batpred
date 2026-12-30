@@ -1939,7 +1939,8 @@ class Execute:
             # With a target SoC the freeze may only be that target set to the current SoC, which does not hold above a lower
             # one (SIGCLOUD, Victron), so the switch is forced On there. Fleet-wide like the capabilities below: the switch
             # applies to every inverter, so a single one that keeps discharging means the plan's hold does not happen.
-            can_hold_discharge = inverter.inv_has_reserve_soc or inverter.inv_has_timed_pause or (inverter.inv_support_charge_freeze and not inverter.inv_has_target_soc)
+            # A reserve only counts while set_reserve_hold is on: a first inverter without one has just turned it off for all.
+            can_hold_discharge = (inverter.inv_has_reserve_soc and self.set_reserve_hold) or inverter.inv_has_timed_pause or (inverter.inv_support_charge_freeze and not inverter.inv_has_target_soc)
             if not self.set_discharge_during_charge and not can_hold_discharge:
                 self.log("Note: Inverter {} can not hold its discharge during a charge slot - set_discharge_during_charge forced On".format(inverter.id))
                 self.set_discharge_during_charge = True
