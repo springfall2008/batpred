@@ -211,6 +211,8 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         # has been pressed at least once. run() only re-applies a schedule for these, so a
         # startup cycle can never clobber an inverter before there is a plan to apply.
         self.control_active = set()
+        # Serials whose write button has been pressed since their schedule was last applied; the next tick writes them
+        self.write_pending = set()
         self._tier_refreshed = {}
         self._cache_restored = False
         self._soc_floor_warned = set()
@@ -1409,8 +1411,9 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         """Track how many config-tier polls the inverter has disagreed with the last write for.
 
         Counted in CONFIG-TIER POLLS, not in run() cycles: this is only called from
-        refresh_config, which runs on SUNSYNK_TTL_CONFIG (15 minutes), so
-        SUNSYNK_SETTLE_POLLS = 3 is about 45 minutes of divergence before the warning.
+        refresh_config, which runs on SUNSYNK_TTL_CONFIG (15 minutes), so with
+        SUNSYNK_SETTLE_POLLS = 1 the warning comes on the second diverging poll, 15 to 30
+        minutes after the write - soon enough to recover inside an hour-long export slot (#6607).
         A write is acknowledged by the cloud long before the dongle collects it, so
         divergence within that bound is normal latency, not a failure.
         Both sides are decoded through encode_setting before comparing: Sunsynk is known to
@@ -1473,7 +1476,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         owned = {SUNSYNK_SERIAL_FIELD, SUNSYNK_WORKMODE_FIELD, SUNSYNK_SOLAR_SELL_FIELD, SUNSYNK_TOU_ENABLE_FIELD}
         owned.update(SUNSYNK_DAY_FIELDS)
         for n in range(1, TOU_SLOT_COUNT + 1):
-            owned.update(TOU_FIELD[concept].format(n=n) for concept in ("time", "power", "soc", "grid_charge"))
+            owned.update(field.format(n=n) for field in TOU_FIELD.values())
         return owned
 
     def note_external_change(self, sn, before, after):
@@ -1718,9 +1721,15 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         top-level work mode is time-aware, so a window transition changes the payload even
         with no plan change, and without this guard that transition would write to the
         inverter regardless of read-only.
+
+        A write-button press still waiting in ``write_pending`` skips both gates: Predbat asked
+        for that write. Turning read-only on presses the button for its safe-mode reset with the
+        switch already on, so holding the press back would leave the last charge or export running.
         """
-        if sn not in self.control_active or self._is_read_only():
+        if sn not in self.write_pending and (sn not in self.control_active or self._is_read_only()):
             return
+        # Cleared before the apply, so a press that arrives while it is in flight is kept for the next tick.
+        self.write_pending.discard(sn)
         try:
             if await self.apply_schedule(sn):
                 await self.save_control()
@@ -1729,20 +1738,20 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
 
     @writes
     async def _handle_control_event(self, entity_id, value):
-        """Route one control-entity event to the right inverter and apply it."""
+        """Route one control-entity event to the right inverter's local schedule, or mark it for a write."""
         sn = self._sn_from_entity(entity_id)
         if not sn:
             self.log(f"Warn: Sunsynk could not resolve an inverter for {entity_id}")
             return
-        # The write button is NOT forced. Predbat presses this on every cycle as its
-        # normal "apply the schedule" action (INVERTER_DEF time_button_press), not only
-        # when the plan actually changed, so force=True here would bypass the
-        # applied-payload change-detection gate on every single cycle. deye.py hit this
-        # exact bug first: PR #4371 (commit 3e1de759) measured 40 button presses
-        # producing 36 byte-identical control orders over two hours on a live site once
-        # the button forced the write. Unforced, the applied-payload cache in
-        # apply_settings is the single source of truth for whether a write is needed;
-        # do not reintroduce force=True here.
+        # The write button only MARKS the inverter; run()'s next tick writes the schedule as
+        # it then stands (see _reconcile_control). Predbat can press it twice in one cycle - a
+        # safe-mode reset, then the plan - and writing on each press sent the cloud two
+        # opposing settings objects 0.5s apart, of which it kept the reset's slots (#6607).
+        #
+        # The write that follows is NOT forced: the applied-payload cache in apply_settings
+        # is the single source of truth for whether one is needed. deye.py forced it on the
+        # press and PR #4371 (commit 3e1de759) measured 40 presses producing 36
+        # byte-identical control orders over two hours on a live site.
         if str(entity_id).endswith("battery_schedule_charge_write"):
             if self._to_bool(value):
                 # Predbat is now actively driving this inverter, so run() may re-apply its
@@ -1750,7 +1759,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
                 # press itself rather than on a successful write: a write that failed still
                 # means Predbat owns this inverter and the next tick should retry.
                 self.control_active.add(sn)
-                await self.apply_schedule(sn)
+                self.write_pending.add(sn)
             return
         self.update_local_schedule(sn, entity_id, value)
         await self.publish_schedule_settings_ha(sn)
@@ -2656,7 +2665,9 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         return True
 
     async def final(self):
-        """Persist state on shutdown so a restart resumes without re-polling."""
+        """Send any write still waiting for a tick, then persist state so a restart resumes without re-polling."""
+        for sn in sorted(self.write_pending):
+            await self._reconcile_control(sn)
         await self.save_static()
         await self.save_config()
         await self.save_ratings()
