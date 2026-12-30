@@ -384,6 +384,58 @@ def test_load_free_slot(my_predbat):
     else:
         print("Test 11 passed - slots with None start/end ignored")
 
+    # Test 12: an overnight session keeps its rate when the plan is remade after midnight (#7098)
+    print("*** Test 12: Overnight free session, planned before and after midnight")
+
+    test_ok = True
+    overnight_slot = [{"start": "2025-01-15T23:00:00+00:00", "end": "2025-01-16T06:00:00+00:00", "rate": 0.0}]
+    # Today's midnight, minutes now, and the minutes of that day the session should cover
+    for midnight, minutes_now, free_start, free_end in (
+        ("2025-01-15T00:00:00+00:00", 23 * 60 + 50, 23 * 60, 30 * 60),
+        ("2025-01-16T00:00:00+00:00", 2 * 60 + 50, 0, 6 * 60),
+    ):
+        my_predbat.midnight_utc = datetime.strptime(midnight, "%Y-%m-%dT%H:%M:%S%z")
+        my_predbat.minutes_now = minutes_now
+        my_predbat.rate_import = {n: 14.033 for n in range(0, window_end + 24 * 60)}
+        my_predbat.load_scaling_dynamic = {n: 1.0 for n in range(0, window_end + 24 * 60)}
+
+        rate_replicate = {}
+        my_predbat.load_free_slot(overnight_slot, my_predbat.rate_import, export=False, rate_replicate=rate_replicate)
+
+        expected = set(range(free_start, free_end))
+        # Compared as whole sets, so a stray minute before midnight or after the end fails too
+        for name, actual in (
+            ("rate_import", {n for n, rate in my_predbat.rate_import.items() if rate == 0.0}),
+            ("load_scaling_dynamic", {n for n, scale in my_predbat.load_scaling_dynamic.items() if scale == 0.5}),
+            ("rate_replicate", {n for n, tag in rate_replicate.items() if tag == "saving"}),
+        ):
+            if actual != expected:
+                print("ERROR: At minute {} from {} {} should be set for minutes {} - {}, got {} minutes from {}".format(minutes_now, midnight, name, free_start, free_end, len(actual), min(actual, default=None)))
+                test_ok = False
+
+    if test_ok:
+        print("Test 12 passed - overnight session applied before and after midnight")
+    else:
+        failed = True
+
+    # Test 13: a session that was over by midnight has nothing left to apply
+    print("*** Test 13: Free session that ended before or at midnight")
+
+    test_ok = True
+    for end in ("2025-01-15T23:30:00+00:00", "2025-01-16T00:00:00+00:00"):
+        my_predbat.rate_import = {n: 14.033 for n in range(0, window_end + 24 * 60)}
+        expected_rates = my_predbat.rate_import.copy()
+        rate_replicate = {}
+        my_predbat.load_free_slot([{"start": "2025-01-15T22:00:00+00:00", "end": end, "rate": 0.0}], my_predbat.rate_import, export=False, rate_replicate=rate_replicate)
+        if my_predbat.rate_import != expected_rates or rate_replicate:
+            print("ERROR: A session ending at {} should not change the next day's rates".format(end))
+            test_ok = False
+
+    if test_ok:
+        print("Test 13 passed - session over by midnight ignored")
+    else:
+        failed = True
+
     # Restore original values
     my_predbat.forecast_minutes = old_forecast_minutes
     my_predbat.midnight_utc = old_midnight_utc
