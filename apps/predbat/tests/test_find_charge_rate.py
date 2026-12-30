@@ -69,6 +69,53 @@ def test_find_charge_rate(my_predbat):
     if best_rate_real * MINUTE_WATT != 1225:
         print("**** ERROR: Best real rate should be 1225 ****")
         failed = 1
+    # A late target increase must still use the real time left when the margin has expired.
+    # Check the energy delivered, including an end that falls between prediction steps.
+    for remaining, margin, target in [(5, 10, 12.11), (10, 10, 12.11), (4, 10, 12.01)]:
+        rate, real = find_charge_rate(
+            minutes_now,
+            11.517,
+            {"start": minutes_now - 60, "end": minutes_now + remaining},
+            target,
+            8800 / MINUTE_WATT,
+            18.08,
+            (),
+            True,
+            margin,
+            0,
+            1,
+            0.95,
+            print,
+            current_charge_rate=2200 / MINUTE_WATT,
+        )
+        if round(11.517 + real * remaining * 0.95, 2) < target or not 2200 < round(rate * MINUTE_WATT) < 8800:
+            print("**** ERROR: {} minutes left, margin {}: expected a sufficient low power rate, got {}W ****".format(remaining, margin, rate * MINUTE_WATT))
+            failed = 1
+
+    # Outside the margin low-power charging can slow down. At the boundary, retain an
+    # already sufficient rate rather than spending the remaining headroom.
+    for remaining in (11, 10, 5):
+        rate, _ = find_charge_rate(
+            minutes_now,
+            11.9,
+            {"start": minutes_now - 60, "end": minutes_now + remaining},
+            12.0,
+            8800 / MINUTE_WATT,
+            18.08,
+            (),
+            True,
+            10,
+            0,
+            1,
+            0.95,
+            print,
+            current_charge_rate=3000 / MINUTE_WATT,
+        )
+        watts = round(rate * MINUTE_WATT)
+        if (remaining > 10 and watts >= 3000) or (remaining <= 10 and watts != 3000):
+            print("**** ERROR: unexpected rate {}W with {} minutes left near the completion margin ****".format(watts, remaining))
+            failed = 1
+
     return failed
 
 
