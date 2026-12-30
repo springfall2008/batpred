@@ -433,6 +433,15 @@ Until the request is approved, `sensor.predbat_sigenergy_<slug>_onboard_status` 
 If the system is ever offboarded, for example with the offboard switch below or by removing and re-adding the Sigenergy connection, Sigenergy removes Predbat's access.
 Predbat then requests access again on its next start, the sensor reads `pending_approval`, and the account holder must approve the new request before Predbat can read or control the system.
 
+### Load history on a new installation
+
+Once Predbat receives the first readings from a single Sigenergy lifetime load meter, it requests up to 14 previous complete days of household load, newest first.
+It fetches one day every five minutes up to the configured lookback and caches the result across restarts. This fills the standard load forecast. Load ML still trains on recorded history alone.
+The imported readings exclude separate Sigenergy car chargers and leave the live meter and today's consumption unchanged.
+
+If a day is incomplete or crosses a clock change, Predbat keeps the newer days and stops after three attempts at the gap.
+Set `load_history_fill_enable: false` to disable history filling, including this import.
+
 ### Temporarily returning control to the Sigenergy app
 
 While your system is in VPP mode, the native Sigenergy app cannot send its own schedule or mode commands.
