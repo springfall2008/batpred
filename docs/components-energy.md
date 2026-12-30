@@ -19,10 +19,10 @@ Connects to your Octopus Energy account to automatically download your tariff ra
 
 ### Important notes (octopus)
 
+- If Octopus rejects the configured API key, Predbat marks the component unhealthy and stops trying that key. Update `octopus_api_key`, then restart Predbat or the Octopus component
 - Works with all Octopus tariffs including Agile and Intelligent Octopus
 - Automatically manages Intelligent Octopus smart charging slots
 - Updates rates automatically, no manual intervention needed
-- If Octopus rejects the configured API key, Predbat marks the component unhealthy and stops trying that key. Update `octopus_api_key`, then restart Predbat or the Octopus component
 - With `octopus_automatic` on (the default), the component sets `metric_octopus_import` and `metric_standing_charge` in Predbat, and also `metric_octopus_export` and `metric_octopus_gas` when it finds an export or gas tariff on your account. If an export or gas agreement later ends, it clears that setting again, so the plan stops using the old rates. It replaces any `apps.yaml` lines for those settings (such as the Octopus Energy integration's `re:` patterns from a template), so you can delete them. Remove any `rates_import_octopus_url` / `rates_export_octopus_url` lines too, as they take precedence. With `octopus_automatic` off, set them yourself
 
 ### Configuration Options (octopus)
