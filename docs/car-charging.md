@@ -42,6 +42,8 @@ high battery charge levels when the car was charged previously (e.g. last week).
 
 - **switch.predbat_car_energy_reported_load** - A switch (default On) that tells Predbat whether your EV charger is on the **house-load side of the CT clamp** (i.e. the inverter 'sees' the car charging as part of house load).
 
+    This setting applies to **all chargers at the site**. If the inverter's CT clamp sees one charger but another is wired outside it, neither setting describes both correctly. Predbat cannot split the two when calculating house load.
+
     - **On (default)** - The car charger is inside the CT clamp and its energy is reported as part of the house load. Predbat will attempt to strip car charging energy from historical load data (via **switch.predbat_car_charging_hold**) and will prevent the battery from discharging into the car when **switch.predbat_car_charging_from_battery** is Off.
     - **Off** - The car charger is wired outside the CT clamp (e.g. directly to the grid connection). The inverter cannot see the car charging load directly. In this case Predbat will:
         - Automatically disable **switch.predbat_car_charging_hold** (no need to strip car data from house load, as it was never included).
