@@ -460,6 +460,108 @@ template:
 - For an AC-coupled FoxESS inverter you will need a method to measure Solar Generation power and energy today for Predbat to use. The author of this configuration used an ESPHome flashed Emporia Vue 2, or you can use a Shelly EM or similar energy monitor.
   Replace the **pv_today** and **pv_power** entries in `apps.yaml` with the appropriate sensor names.
 
+### Fox H1-G2 over RS485 (local Modbus)
+
+The H1-G2 (tested on an H1-3.7-E-G2, running on firmware master 1.64,
+slave 1.04, manager 1.47) works with Predbat over local Modbus using the
+[foxess_modbus](https://github.com/nathanmarlor/foxess_modbus) integration
+and the FoxESS template above (`inverter_type: FoxESS`), through an RS485 to
+Ethernet adapter. Charging, freeze charging, hold and export were all driven
+from `select.<inverter>_work_mode` with no Fox Cloud involvement.
+
+The Mode Scheduler table (holding registers 48000-48069) is read-only over
+RS485: writes were rejected with Illegal Address on firmware 1.59/1.04/1.45,
+and the table stays all zero while a cloud schedule runs. The
+scheduler can only be set from Fox Cloud, so the local route uses the work
+mode select and the force charge/discharge power entities, as the template
+already does. Predbat's built-in Fox Cloud component and the local template
+should not both be active.
+
+!!! warning "Turn off the Fox Cloud Mode Scheduler first"
+    Before switching from Fox Cloud to the local template, open the Fox app,
+    go to Work Mode and turn **Mode Scheduler off**, so that no slot set by
+    Predbat's Fox Cloud control (or by a VPP) is left behind.
+
+    On the H1-G2 the cloud scheduler runs as a long remote-control command
+    sent by the datalogger. A local command overrides it, but when the local
+    command lapses the inverter goes back to the **cloud slot**, not to Self
+    Use, while the cloud slot's countdown has kept running underneath. With
+    the scheduler on, a stale cloud charge or export slot can therefore take
+    over whenever Predbat stops refreshing the local command.
+
+Work modes used by the template on this inverter:
+
+| Predbat state          | Work mode set     | What the H1-G2 does                                 |
+| ---------------------- | ----------------- | --------------------------------------------------- |
+| Charging               | `Force Charge`    | Grid charges at `force_charge_power`                |
+| Freeze charging / Hold | `Back-up`         | Battery idle, **house load imported from the grid** |
+| Demand                 | `Self Use`        | Normal self-consumption                             |
+| Exporting              | `Force Discharge` | Discharges at `force_discharge_power`               |
+| Export freeze          | `Feed-in First`   | PV to grid first, battery not charged               |
+
+!!! warning "A forced mode outlives Predbat while Home Assistant is up"
+    Freeze charging maps to `Back-up`, so during a freeze the house runs
+    from the grid. That is intended in a cheap-rate slot, but costly if it
+    carries on into peak rate.
+
+    The inverter itself is fail-safe: a remote-control command it is not
+    refreshed for about 60 seconds lapses back to Self Use. But
+    foxess_modbus keeps re-sending the forced work mode on every poll for as
+    long as the select holds it. If Predbat stops (crash, app stopped,
+    config error) while Home Assistant keeps running, the last mode
+    (`Force Charge`, `Back-up` or `Force Discharge`) carries on indefinitely.
+    The same mode is also replayed when foxess_modbus reconnects after a
+    Modbus or network drop.
+
+    Predbat only calls the work-mode services when its plan changes (the log
+    shows `Skipped service charge_freeze_service ... as it was previously
+    called`), so after anything else changes the mode, Predbat will not set
+    it back until the next plan change or a restart.
+
+A simple guard is to release the forced mode when Predbat's heartbeat goes
+stale, using the age of `predbat.status`, as the freshness check in
+[Charging from solar surplus](car-charging-solar.md#check-these-before-driving-a-load-from-it)
+does for its sensor. Allow a startup grace: after a Home Assistant restart
+`predbat.status` is missing for a minute or two and the select comes back
+from unavailable (compare the LuxPower
+[Home Assistant restart recovery](inverter-luxpower.md#home-assistant-restart-recovery)). Change the entity names to
+match your inverter.
+
+```yaml
+alias: Fox - release forced mode if Predbat stops
+mode: single
+triggers:
+  - trigger: time_pattern
+    minutes: /2
+conditions:
+  # Forced for 15 min: startup grace after an HA restart
+  - condition: state
+    entity_id: select.foxess_work_mode
+    state: ["Force Charge", "Force Discharge", "Back-up", "Feed-in First"]
+    for:
+      minutes: 15
+  # Predbat normally updates predbat.status every ~5 minutes
+  - condition: template
+    value_template: >-
+      {% set lu = state_attr('predbat.status', 'last_updated') %}
+      {{ lu is none or as_datetime(lu) is none
+         or (now() - as_datetime(lu)).total_seconds() > 900 }}
+actions:
+  - action: select.select_option
+    target:
+      entity_id: select.foxess_work_mode
+    data:
+      option: "Self Use"
+  - action: persistent_notification.create
+    data:
+      title: "Predbat stopped"
+      message: "Fox was left in a forced mode; set back to Self Use."
+```
+
+If you also restart Predbat from the guard (for example with
+`hassio.app_restart`), it re-applies the current plan straight away;
+otherwise it re-applies at the next plan change.
+
 ## Fox Cloud
 
 - Predbat now has a built-in Fox cloud integration. Today it requires a battery that supports the scheduler mode to function.
