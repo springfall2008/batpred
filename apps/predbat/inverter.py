@@ -96,6 +96,38 @@ def calibration_reported(value):
     return value in ("on", "On", "true", "True", True)
 
 
+def read_load_power(base, inverter_n, num_load_entities=None, *, require_all=False):
+    """
+    Read one inverter's live load in watts, including any extra sensors such as the Solis bypass.
+
+    The inverter scan supplies its sensor count and defaults each missing reading to zero.
+    Before the first scan, look up the count by type. With require_all, skip unconfigured
+    sensors but return None if any configured reading is missing or invalid.
+    """
+    if num_load_entities is None:
+        inverter_type = base.get_arg("inverter_type", None, indirect=False, index=inverter_n)
+        num_load_entities = INVERTER_DEF.get(inverter_type, {}).get("num_load_entities", 1)
+
+    power = 0.0
+    for arg in ["load_power"] + [f"load_power_{i}" for i in range(1, num_load_entities)]:
+        if require_all:
+            value = base.args.get(arg)
+            if isinstance(value, list):
+                value = value[inverter_n] if inverter_n < len(value) else None
+            if not value:
+                continue
+            try:
+                value = float(base.resolve_arg(arg, value, default=None, quiet=True, required_unit="W"))
+            except (ValueError, TypeError):
+                return None
+        else:
+            value = base.get_arg(arg, default=0.0, index=inverter_n, required_unit="W")
+        power += value
+    if base.get_arg("load_power_invert", default=False, index=inverter_n):
+        power = -power
+    return power
+
+
 class Inverter(BatteryCurve):
     """Unified inverter control abstraction for multiple brands.
 
@@ -1610,12 +1642,7 @@ class Inverter(BatteryCurve):
             self.grid_power = -self.grid_power
 
         # Load Power
-        self.load_power = self.base.get_arg("load_power", default=0.0, index=self.id, required_unit="W")
-        for i in range(1, self.inv_num_load_entities):
-            self.load_power += self.base.get_arg(f"load_power_{i}", default=0.0, index=self.id, required_unit="W")
-        if self.base.get_arg("load_power_invert", default=False, index=self.id):
-            # If load power is inverted then invert it
-            self.load_power = -self.load_power
+        self.load_power = read_load_power(self.base, self.id, self.inv_num_load_entities)
 
         # Battery Voltage
         self.battery_voltage = self.base.get_arg("battery_voltage", default=52.0, index=self.id, required_unit="V")
