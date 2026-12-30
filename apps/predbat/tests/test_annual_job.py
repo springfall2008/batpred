@@ -251,3 +251,253 @@ def test_annual_job(my_predbat):
         failed = True
 
     return failed
+
+
+class FakeProcess:
+    """Stand-in for asyncio.subprocess.Process whose terminate/kill/wait behaviour a test controls."""
+
+    def __init__(self, terminate_error=None, kill_error=None, hangs=True):
+        """Configure which calls raise and whether wait() blocks until killed."""
+        self.terminate_error = terminate_error
+        self.kill_error = kill_error
+        self.hangs = hangs
+        self.terminate_calls = 0
+        self.kill_calls = 0
+        self.wait_calls = 0
+        self.returncode = None
+        self.killed = False
+
+    def terminate(self):
+        """Record the call and raise the configured error, if any."""
+        self.terminate_calls += 1
+        if self.terminate_error is not None:
+            raise self.terminate_error
+
+    def kill(self):
+        """Record the call, raise the configured error, or mark the process killed."""
+        self.kill_calls += 1
+        if self.kill_error is not None:
+            raise self.kill_error
+        self.killed = True
+
+    async def wait(self):
+        """Block while the process is meant to hang, otherwise report the post-kill exit code."""
+        self.wait_calls += 1
+        if self.killed or not self.hangs:
+            self.returncode = -9
+            return -9
+        await asyncio.sleep(30)
+        self.returncode = -9
+        return -9
+
+
+class FakeStream:
+    """Stand-in for the child's stderr pipe, handing out canned lines then EOF."""
+
+    def __init__(self, lines):
+        """Take the lines readline() should return, in order, before EOF."""
+        self._lines = list(lines)
+
+    async def readline(self):
+        """Return the next canned line, or empty bytes once they run out."""
+        if self._lines:
+            return self._lines.pop(0)
+        return b""
+
+
+def test_annual_job_error_paths(my_predbat):
+    """Verify the cancel, supervisor-callback and progress-reading error branches."""
+    failed = False
+    print("**** Testing annual_job error paths ****")
+    messages = []
+
+    print("Test: cancel() tolerates the child having died before terminate() lands")
+    job = AnnualJob(log=messages.append)
+    job.state = "running"
+    process = FakeProcess(terminate_error=ProcessLookupError("no such process"))
+    job._process = process
+    cancelled = asyncio.run(job.cancel())
+    if not cancelled:
+        print("  ERROR: cancel() should report it acted even when the child was already gone")
+        failed = True
+    if job.state != "cancelled":
+        print("  ERROR: expected state 'cancelled', got {}".format(job.state))
+        failed = True
+    if process.terminate_calls != 1:
+        print("  ERROR: terminate should have been attempted once, got {}".format(process.terminate_calls))
+        failed = True
+
+    print("Test: cancel() kills a child that ignores the termination request, then reaps it")
+
+    async def kill_after_grace():
+        """Cancel a process whose wait() outlasts the grace period."""
+        job = AnnualJob(log=messages.append)
+        job.state = "running"
+        process = FakeProcess(hangs=True)
+        job._process = process
+        with patch("annual_job.CANCEL_GRACE_SECONDS", 0.05):
+            cancelled = await job.cancel()
+        return cancelled, process
+
+    cancelled, process = asyncio.run(kill_after_grace())
+    if not cancelled:
+        print("  ERROR: cancel() should report it acted")
+        failed = True
+    if process.kill_calls != 1:
+        print("  ERROR: an unresponsive child must be killed once, got {} kill calls".format(process.kill_calls))
+        failed = True
+    if process.wait_calls != 2:
+        print("  ERROR: the killed child must be reaped (wait called twice), got {} wait calls".format(process.wait_calls))
+        failed = True
+    if process.returncode != -9:
+        print("  ERROR: the reaped child should report exit code -9, got {}".format(process.returncode))
+        failed = True
+    if not any("killing it" in message for message in messages):
+        print("  ERROR: the kill should be logged, got {}".format(messages))
+        failed = True
+
+    print("Test: cancel() survives the kill raising ProcessLookupError too")
+
+    async def kill_races_death():
+        """Cancel a process that dies between the grace timeout and the kill."""
+        job = AnnualJob(log=messages.append)
+        job.state = "running"
+        process = FakeProcess(hangs=True, kill_error=ProcessLookupError("already gone"))
+        job._process = process
+        with patch("annual_job.CANCEL_GRACE_SECONDS", 0.05):
+            cancelled = await job.cancel()
+        return cancelled, process
+
+    cancelled, process = asyncio.run(kill_races_death())
+    if not cancelled:
+        print("  ERROR: cancel() should still report it acted when the kill races the child's death")
+        failed = True
+    if process.kill_calls != 1:
+        print("  ERROR: the kill should have been attempted once, got {}".format(process.kill_calls))
+        failed = True
+
+    print("Test: the supervisor done-callback is silent for a cancelled task")
+    task_messages = []
+
+    async def cancelled_task():
+        """Run _on_task_done against a genuinely cancelled task."""
+        job = AnnualJob(log=task_messages.append)
+        task = asyncio.ensure_future(asyncio.sleep(30))
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        job._on_task_done(task)
+        return job
+
+    asyncio.run(cancelled_task())
+    if task_messages:
+        print("  ERROR: a cancelled supervisor task must not be logged as unexpected, got {}".format(task_messages))
+        failed = True
+
+    print("Test: the supervisor done-callback logs a task that ended by raising")
+
+    async def failing_task():
+        """Run _on_task_done against a task whose coroutine raised."""
+        job = AnnualJob(log=messages.append)
+
+        async def boom():
+            """Raise immediately, standing in for an unexpected supervisor crash."""
+            raise RuntimeError("supervisor exploded")
+
+        task = asyncio.ensure_future(boom())
+        try:
+            await task
+        except RuntimeError:
+            pass
+        job._on_task_done(task)
+        return job
+
+    asyncio.run(failing_task())
+    if not any("supervisor task ended unexpectedly" in message for message in messages):
+        print("  ERROR: an escaping supervisor exception must be logged, got {}".format(messages))
+        failed = True
+
+    print("Test: a stale-generation progress stream is drained without touching the newer run's progress")
+
+    async def stale_stream():
+        """Feed _read_progress lines from an old generation into a job that has moved on."""
+        job = AnnualJob(log=messages.append)
+        job._generation = 5
+        stream = FakeStream([b'{"completed": 2, "total": 3, "message": "old"}\n', b"\n", b"not json\n"])
+        await job._read_progress(4, stream)
+        return job, stream
+
+    stale_job, stale_stream_obj = asyncio.run(stale_stream())
+    if stale_job.completed != 0 or stale_job.total != 0:
+        print("  ERROR: stale-generation progress must not overwrite the current run, got {}/{}".format(stale_job.completed, stale_job.total))
+        failed = True
+    if stale_stream_obj._lines:
+        print("  ERROR: stale lines must still be consumed so the pipe drains, {} left".format(len(stale_stream_obj._lines)))
+        failed = True
+    if stale_job._stderr_tail:
+        print("  ERROR: stale lines must not enter the error tail, got {}".format(stale_job._stderr_tail))
+        failed = True
+
+    print("Test: blank stderr lines are skipped while real progress lines still apply")
+
+    async def blank_lines():
+        """Feed _read_progress a stream mixing blank lines with valid progress records."""
+        job = AnnualJob(log=messages.append)
+        stream = FakeStream([b"\n", b"   \n", b'{"completed": 1, "total": 2, "message": "working"}\n', b"plain warning\n"])
+        await job._read_progress(job._generation, stream)
+        return job
+
+    blank_job = asyncio.run(blank_lines())
+    if blank_job.completed != 1 or blank_job.total != 2:
+        print("  ERROR: the valid progress line should have been applied, got {}/{}".format(blank_job.completed, blank_job.total))
+        failed = True
+    # Every non-blank line reaches the tail before the JSON parse is attempted, so the
+    # progress record is kept too; what must NOT be there is any blank line.
+    if any(not line.strip() for line in blank_job._stderr_tail):
+        print("  ERROR: blank lines must be skipped, tail got {}".format(blank_job._stderr_tail))
+        failed = True
+    if "plain warning" not in blank_job._stderr_tail:
+        print("  ERROR: the plain warning line should reach the tail, got {}".format(blank_job._stderr_tail))
+        failed = True
+
+    print("Test: _supervise turns a stream read failure into a failed state, but ignores it once superseded")
+
+    async def exploding_read():
+        """Raise as the supervisor tries to read the results stream."""
+        raise RuntimeError("pipe broken")
+
+    class ExplodingProcess:
+        """Stands in for a child whose stdout pipe raises mid-read."""
+
+        def __init__(self):
+            """Build a process whose stdout.read() always raises."""
+            self.stdout = SimpleNamespace(read=exploding_read)
+            self.stderr = FakeStream([])
+            self.returncode = None
+
+    async def supervise_exception():
+        """Run _supervise against the exploding process, once current and once stale."""
+        job = AnnualJob(log=messages.append)
+        await job._supervise(job._generation, ExplodingProcess())
+        current_state = job.state
+        current_error = job.error
+
+        stale_job = AnnualJob(log=messages.append)
+        stale_job._generation = 9
+        await stale_job._supervise(8, ExplodingProcess())
+        return current_state, current_error, stale_job
+
+    current_state, current_error, stale_job = asyncio.run(supervise_exception())
+    if current_state != "failed":
+        print("  ERROR: a read failure should fail the current run, got {}".format(current_state))
+        failed = True
+    if current_error is None or "could not be read" not in current_error:
+        print("  ERROR: the read failure should be recorded in the error, got {!r}".format(current_error))
+        failed = True
+    if stale_job.state != "idle":
+        print("  ERROR: a superseded supervisor must not touch state, got {}".format(stale_job.state))
+        failed = True
+
+    return failed

@@ -33,7 +33,7 @@ from typing import Callable, Optional, Union
 
 import aiohttp
 
-from car_charger_control import CarChargerControl, parse_control_setting
+from car_charger_control import CarChargerControl, ChargerControlDeferred, parse_control_setting
 from component_base import ComponentBase, new_http_session, writes
 from coordinator import charger_with_stub_car
 from predbat_metrics import record_api_call
@@ -887,7 +887,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         self.hypervolt_control = parse_control_setting(hypervolt_control)
         # The control switch is saved by save_control_state(), alongside the released list
         self.charger_control_setup("hypervolt", "Hypervolt", control=self.hypervolt_control, switch_prefix="hypervolt", control_setting="hypervolt_control")
-        # Charger ids in car order: entry N is car N. Append-only, so a car never changes number while Predbat runs
+        # Charger ids in the order they are reported to discovery, which numbers the cars by it. Append-only, so the order holds
         self.car_order = []
         self.listed = False
         self.queued_events = []
@@ -898,10 +898,13 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         self.auth_backoff_seconds = 0
         self.auth_retry_at = 0
         self._auto_configured_order = None
+        self.no_coordinator_warned = False
         self.api_2_noted = set()
         # Chargers Predbat stopped and still owes a release
         self.released_by_predbat = set()
         self.control_state_loaded = False
+        # The force hold part of the last document saved, so charger_control_save() only writes when it changes
+        self.force_state_saved = {}
         self.control_state_dirty = False
         self.release_announced = False
         self.refusal_warned = False
@@ -911,12 +914,12 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             return
         self.transport = HypervoltTransport(self.log, username, password, self.http_session)
 
-    def entity_prefix(self, charger):
-        """Return the entity name prefix for a charger, e.g. predbat_hypervolt_12345."""
-        return "{}_hypervolt_{}".format(self.prefix, charger.charger_id)
+    def entity_prefix(self, charger_id):
+        """Return the entity name prefix for a charger id, e.g. predbat_hypervolt_12345 - by id, as discovery also names a charger not read yet."""
+        return "{}_hypervolt_{}".format(self.prefix, charger_id)
 
     def update_car_order(self, listed_ids):
-        """Give every listed charger a car number, keeping the numbers already handed out; new chargers are appended in id order."""
+        """Give every listed charger a place in the car order, keeping the places already handed out; new chargers are appended in id order."""
         for charger_id in sorted((str(listed_id) for listed_id in listed_ids), key=charger_sort_key):
             if charger_id not in self.car_order:
                 self.car_order.append(charger_id)
@@ -925,15 +928,21 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         """The chargers with a state record, in car order."""
         return [self.transport.chargers[charger_id] for charger_id in self.car_order if charger_id in self.transport.chargers]
 
+    def discovery_device_id(self, charger_id):
+        """A charger's device_id in the discovery report."""
+        return "hypervolt:{}".format(charger_id)
+
     def build_discovery(self):
         """Describe each charger, and the car it charges, for the discovery catalogue.
 
-        One charger record per charger in car order (ordered_chargers()), keyed "hypervolt:{id}". The
-        Hypervolt charger id is the device's own hardware id - its length even encodes the generation,
-        see charger_major_version() - so it is reported as the serial. Hypervolt knows nothing about the
-        vehicle, so each car is a stub. The entities are the four automatic_config() binds, filtered to
-        those Home Assistant has seen; car_charging_now is left out because it only re-binds the power
-        sensor. Neither the 32A maximum nor the live current setting is a device-reported rating, so no
+        One charger record per charger in car_order, read or not, so that a charger not heard from cannot
+        move the cars after it, keyed "hypervolt:{id}". The Hypervolt charger id is the device's own
+        hardware id - its length even encodes the generation, see charger_major_version() - so it is
+        reported as the serial. Hypervolt knows nothing about the vehicle, so each car is a stub. The
+        entities are the four the coordinator writes the car settings from (car_charging_now follows the
+        power sensor). Their names are fixed by the charger id, so none is left out for not having been
+        published yet. car_charging_soc is not among them: the charger cannot know the car's state of
+        charge. Neither the 32A maximum nor the live current setting is a device-reported rating, so no
         ratings are reported.
 
         Never reported: the charger's name, which the user chooses.
@@ -942,30 +951,32 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         """
         chargers = []
         cars = []
-        for charger in self.ordered_chargers():
-            prefix = self.entity_prefix(charger)
-            descriptors = {
+        for charger_id in self.car_order:
+            charger = self.transport.chargers.get(charger_id)
+            prefix = self.entity_prefix(charger_id)
+            entities = {
                 "car_charging_planned": {"entity_id": "binary_sensor.{}_connected".format(prefix), "domain": "binary_sensor", "access": "r"},
                 "car_charging_plugged": {"entity_id": "binary_sensor.{}_plugged".format(prefix), "domain": "binary_sensor", "access": "r"},
                 "car_charging_energy": {"entity_id": "sensor.{}_session_energy".format(prefix), "domain": "sensor", "access": "r"},
                 "car_charging_power": {"entity_id": "sensor.{}_power".format(prefix), "domain": "sensor", "access": "r"},
             }
             info = {"vendor": "Hypervolt"}
-            if charger.model:
+            if charger and charger.model:
                 info["model"] = charger.model
-            if charger.firmware_version:
+            if charger and charger.firmware_version:
                 info["firmware"] = charger.firmware_version
             record, car = charger_with_stub_car(
-                "hypervolt:{}".format(charger.charger_id),
-                hardware_ids={"serial": str(charger.charger_id)},
+                self.discovery_device_id(charger_id),
+                hardware_ids={"serial": charger_id},
                 info=info,
-                entities=self.discovery_entities(descriptors),
+                entities=entities,
+                connection="cloud",
             )
             chargers.append(record)
             cars.append(car)
         if not chargers:
             return None
-        return {"automatic": self.automatic, "chargers": chargers, "cars": cars}
+        return {"automatic": self.automatic, "automatic_chargers": False, "chargers": chargers, "cars": cars}
 
     def fresh_chargers(self, now):
         """The chargers that have sent something within STALE_SECONDS."""
@@ -1009,6 +1020,8 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
                 # Once per car order: at start-up, and again only when a charger is added
                 self.automatic_config()
                 self._auto_configured_order = list(self.car_order)
+            # Before control, which asks about each charger in the report
+            self.refresh_discovery()
             await self.control_tick(self.now_utc_exact)
         except HypervoltAuthError as exc:
             self.log("Error: hypervolt: sign in failed, check hypervolt_username and hypervolt_password: {}".format(exc))
@@ -1030,38 +1043,21 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         return True
 
     def automatic_config(self):
-        """Wire the charger entities into Predbat's car charging inputs, as per-car lists in car order.
+        """Hand the chargers to the discovery coordinator, which writes the car settings and num_cars from every integration's chargers.
 
-        car_charging_now takes the power sensors, which count as charging from
-        CAR_CHARGING_NOW_POWER_W; a value the user set in apps.yaml is kept. car_charging_soc is
-        not set: the charger cannot know the car's state of charge.
+        The report is filed first, so the coordinator has the chargers when it opts them in. A
+        car_charging_now the user set in apps.yaml is kept. Charge control then follows the car
+        numbers the coordinator gives.
         """
-        prefixes = ["{}_hypervolt_{}".format(self.prefix, charger_id) for charger_id in self.car_order]
-        energy_entities = ["sensor.{}_session_energy".format(prefix) for prefix in prefixes]
-        planned_entities = ["binary_sensor.{}_connected".format(prefix) for prefix in prefixes]
-        plugged_entities = ["binary_sensor.{}_plugged".format(prefix) for prefix in prefixes]
-        power_entities = ["sensor.{}_power".format(prefix) for prefix in prefixes]
-
-        self.log("Info: hypervolt: setting car_charging_energy to {}".format(energy_entities))
-        self.set_arg_auto("car_charging_energy", energy_entities)
-        self.log("Info: hypervolt: setting car_charging_planned to {}".format(planned_entities))
-        self.set_arg_auto("car_charging_planned", planned_entities)
-        self.log("Info: hypervolt: setting car_charging_plugged to {}".format(plugged_entities))
-        self.set_arg_auto("car_charging_plugged", plugged_entities)
-        self.log("Info: hypervolt: setting car_charging_power and car_charging_now to {}".format(power_entities))
-        self.set_arg_auto("car_charging_power", power_entities)
-        self.set_arg_auto("car_charging_now", power_entities, overwrite=False)
-        try:
-            num_cars = int(self.get_arg("num_cars", 0) or 0)
-        except (TypeError, ValueError):
-            num_cars = 0
-        if num_cars < len(self.car_order):
-            self.log("Info: hypervolt: setting num_cars to {}".format(len(self.car_order)))
-            self.set_arg("num_cars", len(self.car_order))
+        self.refresh_discovery()
+        self.charger_control_discovery = self.allow_automatic_charger_config(keep_user_settings=("car_charging_now",))
+        if not self.charger_control_discovery and not self.no_coordinator_warned:
+            self.no_coordinator_warned = True
+            self.log("Warn: hypervolt: automatic configuration needs the discovery coordinator, which is not available - no charger is configured")
         for charger in self.ordered_chargers():
             if charger.api_version < 3 and charger.charger_id not in self.api_2_noted:
                 self.api_2_noted.add(charger.charger_id)
-                self.log("Info: hypervolt: charger {} uses the V2 API, which only shows a car as connected while it charges; see the Hypervolt section of docs/car-charging.md".format(charger.charger_id))
+                self.log("Info: hypervolt: charger {} uses the V2 API, which only shows a car as connected while it charges; see the Hypervolt section of docs/ev-chargers.md".format(charger.charger_id))
 
     async def refresh_charger_list(self, seconds, first):
         """Read the account's chargers on the first run and every CHARGER_LIST_SECONDS, connecting any new one."""
@@ -1126,7 +1122,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
     def charger_for_entity(self, entity_id):
         """Find the charger an entity belongs to, or None. The trailing underscore anchors the match to a whole id."""
         for charger in self.ordered_chargers():
-            if "{}_".format(self.entity_prefix(charger)) in entity_id:
+            if "{}_".format(self.entity_prefix(charger.charger_id)) in entity_id:
                 return charger
         return None
 
@@ -1208,7 +1204,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             self.charger_control_publish_guest("hypervolt")
         now = time.time()
         for charger in self.ordered_chargers():
-            prefix = self.entity_prefix(charger)
+            prefix = self.entity_prefix(charger.charger_id)
             status_attributes = self.charger_attributes(charger, "status")
             status_attributes.update(
                 {
@@ -1245,7 +1241,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
     def enable_control(self):
         """Decide whether Predbat-led charging can run, and say why when it cannot.
 
-        Control needs automatic configuration, because it is that which makes charger N car N.
+        Control needs automatic configuration, because it is that which gives each charger its car.
         """
         self.charger_control_active = False
         if not self.hypervolt_control:
@@ -1276,6 +1272,9 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             self.charger_control_enabled = bool(saved["control_enabled"])
         if isinstance(saved.get("released"), list):
             self.released_by_predbat.update(str(charger_id) for charger_id in saved["released"])
+        # Holds for a slot cancelled for an export, so one under way at a restart is still handed back
+        self.charger_control_restore_force_holds(saved.get("force_holds"))
+        self.charger_control_restore_force_hold_ended(saved.get("force_hold_ended"))
 
     async def save_control_state(self):
         """Persist the control switch and the released list. A failed write leaves control_state_dirty set, so the next cycle tries again."""
@@ -1283,6 +1282,9 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             self.control_state_dirty = False
             return True
         state = {"control_enabled": self.charger_control_enabled, "released": sorted(self.released_by_predbat)}
+        # As charger_control_save() writes them, and only while there is one, so the document is unchanged otherwise
+        force_state = self.force_hold_state()
+        state.update(force_state)
         try:
             saved = await self.storage.save(HYPERVOLT_STORAGE_MODULE, HYPERVOLT_CONTROL_STATE, state)
         except Exception as exc:  # pylint: disable=broad-except
@@ -1290,12 +1292,35 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             self.log("Warn: hypervolt: could not save the charge control state: {}".format(exc))
         self.control_state_dirty = saved is False
         if not self.control_state_dirty:
+            self.force_state_saved = force_state
             # What is on disk is now this session's state, so there is nothing older left to read
             self.control_state_loaded = True
         return not self.control_state_dirty
 
     async def charger_control_save_enabled(self):
         """Save the control switch together with the released list, which share one stored document."""
+        await self.save_control_state()
+
+    def force_hold_state(self):
+        """The force holds and the holds the user ended, as charger_control_save() would write them - each only while there is one."""
+        state = {}
+        if self.charger_control_force_holds:
+            state["force_holds"] = {key: dict(hold) for key, hold in self.charger_control_force_holds.items()}
+        ended = {key: end.isoformat() for key, end in self.charger_control_force_hold_ended.items() if end is not None}
+        if ended:
+            state["force_hold_ended"] = ended
+        return state
+
+    async def charger_control_save(self):
+        """Save the force holds in Hypervolt's own document, as it has no charger_control_storage.
+
+        Only when they have changed since the last save: the rest of the shared loop's state is Hypervolt's own to save
+        (released_by_predbat), so its other saves stay no-ops as they were. A failed write leaves control_state_dirty
+        set, and run() tries again each cycle.
+        """
+        if self.force_hold_state() == self.force_state_saved:
+            return
+        self.control_state_dirty = True
         await self.save_control_state()
 
     def charger_control_read_only_now(self):
@@ -1309,12 +1334,16 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         return bool(self.get_arg("set_read_only", False)) or bool(getattr(self.base, "set_read_only_axle", False))
 
     def charger_control_chargers(self):
-        """The chargers in car order, keyed by charger id, so charger N follows car N."""
+        """The chargers in car order, keyed by charger id."""
         return [(charger.charger_id, charger) for charger in self.ordered_chargers()]
 
     def charger_control_car_count(self):
-        """One car per charger: automatic configuration raises num_cars to match."""
+        """One car per charger, used only when discovery is not giving the chargers their cars."""
         return len(self.car_order)
+
+    def charger_control_device_id(self, key, handle):
+        """The charger's device_id as build_discovery() reports it."""
+        return self.discovery_device_id(key)
 
     def charger_control_connected(self, charger):
         """Can Predbat act on this charger now: fresh, not unplugged, and with a car known to be there.
@@ -1388,6 +1417,54 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         """
         await self.charger_control_release_one(charger, charge)
 
+    def charger_control_can_force_hold(self, charger):
+        """Can a Hypervolt be force-held off for a slot cancelled for an export: stopped, with automatic configuration on.
+
+        Automatic configuration is what makes charger N car N, as for Predbat-led control, so without it a slot
+        cancelled for one car could hold off a charger another car is on.
+        """
+        return bool(self.automatic) and bool(self.car_order)
+
+    @writes
+    async def charger_control_force_pause(self, charger, saved):
+        """Take one step towards stopping a force-held Hypervolt: record its release state, then stop it.
+
+        The first call only records that, so it is saved before the stop goes out and the hand-back lets the charger
+        charge again only if the hold stopped it - one the user had stopped stays stopped. The hold keeps that record
+        itself, apart from released_by_predbat, which is Predbat-led control's. A charger not heard from recently is
+        left for the next cycle.
+        """
+        if is_stale(charger, time.time()) or charger.release_state not in RELEASE_STATES:
+            # Fresh from session messages but no snapshot yet: what the hold would have to undo is not known
+            raise ChargerControlDeferred()
+        if not isinstance(saved, dict) or "release_state" not in saved:
+            return {"release_state": charger.release_state}
+        if charger.release_state != "released":
+            self.log("Info: hypervolt: stopping {} for a hold for an export".format(charger.name or charger.charger_id))
+            await self.send_command(charger, release_command(False))
+        return saved
+
+    def charger_control_force_stopped(self, charger, saved):
+        """Is a force-held Hypervolt confirmed stopped: heard from recently and released."""
+        return not is_stale(charger, time.time()) and charger.release_state == "released"
+
+    @writes
+    async def charger_control_force_resume(self, charger, saved):
+        """Take one step towards handing back a force-held Hypervolt: let it charge again, only if the hold stopped it."""
+        if saved.get("release_state") != "default":
+            return
+        if is_stale(charger, time.time()):
+            raise ChargerControlDeferred()
+        if charger.release_state == "released":
+            self.log("Info: hypervolt: letting {} charge again after its hold for an export".format(charger.name or charger.charger_id))
+            await self.send_command(charger, release_command(True))
+
+    async def charger_control_force_handed_back(self, charger, saved):
+        """Is the hand-back confirmed: nothing of the hold's to undo, or heard from recently and back in default."""
+        if saved.get("release_state") != "default":
+            return True
+        return not is_stale(charger, time.time()) and charger.release_state == "default"
+
     def forget(self, charger):
         """Drop a charger from the released list."""
         if charger.charger_id in self.released_by_predbat:
@@ -1457,6 +1534,9 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
                         self.log("Info: hypervolt: releasing the chargers because charge control is not enabled")
                         self.release_announced = True
                     await self.guarded(self.charger_control_release())
+                # An Octopus-led car's charger: only a hold for a slot cancelled for an export runs
+                if self.charger_control_force_tick_wanted():
+                    await self.guarded(self.charger_control_force_tick(now))
                 return
             await self.guarded(self.charger_control_tick(now))
             if self.charger_control_released is not None and self.released_by_predbat:

@@ -12,6 +12,7 @@ import tempfile
 import shutil
 from datetime import datetime, timedelta
 from alertfeed import AlertFeed
+import aiohttp
 import json
 from unittest.mock import patch
 from storage import StorageComponent, StorageLocalFiles
@@ -38,6 +39,158 @@ def _attach_storage(api, temp_dir):
     storage.backend = StorageLocalFiles(temp_dir, api.base.log)
     api.base.components = _MockComponents(storage)
     return storage
+
+
+def _test_alert_feed_error_paths(my_predbat):
+    """The AlertFeed failure surface: download errors, run-loop failures, config guards, filter mismatches and unparseable feed content."""
+    failed = 0
+    url = "https://feeds.meteoalarm.org/feeds/meteoalarm-legacy-atom-united-kingdom"
+
+    print("- Test download failures")
+    # A non-200 response is reported and returns None
+    feed = AlertFeed(my_predbat, alert_config={"url": url})
+    logs = []
+    feed.log = logs.append
+    error_session = create_aiohttp_mock_session(create_aiohttp_mock_response(status=503))
+    with patch("alertfeed.aiohttp.ClientSession") as mock_session_class:
+        mock_session_class.return_value = error_session
+        result = run_async(feed.download_alert_data(url))
+    if result is not None:
+        print("ERROR: a 503 download should return None")
+        failed += 1
+    if not any("error code 503" in message for message in logs):
+        print("ERROR: the 503 download failure should be logged: {}".format(logs))
+        failed += 1
+
+    # A connection error is reported and returns None
+    logs = []
+    feed.log = logs.append
+    failing_session = create_aiohttp_mock_session(exception=aiohttp.ClientError("connection refused"))
+    with patch("alertfeed.aiohttp.ClientSession") as mock_session_class:
+        mock_session_class.return_value = failing_session
+        result = run_async(feed.download_alert_data(url))
+    if result is not None:
+        print("ERROR: a connection-error download should return None")
+        failed += 1
+    if not any("Exception downloading weather alert data" in message for message in logs):
+        print("ERROR: the connection error should be logged: {}".format(logs))
+        failed += 1
+
+    print("- Test run failures")
+    # A download that never arrives leaves nothing to publish, and run() reports False
+    feed = AlertFeed(my_predbat, alert_config={"url": url})
+
+    async def no_download(_url):
+        """Return nothing, as a dead feed does."""
+        return None
+
+    feed.download_alert_data = no_download
+    if run_async(feed.run(seconds=0, first=True)) is not False:
+        print("ERROR: run() should return False when the feed never arrives")
+        failed += 1
+
+    # An exception in the loop is contained and reported
+    logs = []
+    feed.log = logs.append
+
+    async def exploding_download(_url):
+        """Blow up the way a broken feed would."""
+        raise RuntimeError("boom")
+
+    feed.download_alert_data = exploding_download
+    if run_async(feed.run(seconds=0, first=True)) is not False:
+        print("ERROR: run() should return False when the loop raises")
+        failed += 1
+    if not any("Exception in run loop" in message for message in logs):
+        print("ERROR: the run-loop exception should be logged: {}".format(logs))
+        failed += 1
+
+    print("- Test process_alerts config guards")
+    # An empty config processes to nothing
+    empty_config = AlertFeed(my_predbat, alert_config={})
+    alerts, keep = empty_config.process_alerts(my_predbat.minutes_now, my_predbat.midnight_utc)
+    if alerts or keep:
+        print("ERROR: an empty config should process to nothing")
+        failed += 1
+
+    # A config without any coordinates warns and processes nothing
+    logs = []
+    no_location = AlertFeed(my_predbat, alert_config={"url": url})
+    no_location.log = logs.append
+    alerts, keep = no_location.process_alerts(my_predbat.minutes_now, my_predbat.midnight_utc, testing=False)
+    if alerts or keep or not any("No latitude or longitude found" in message for message in logs):
+        print("ERROR: a config without coordinates should warn and process nothing: {}".format(logs))
+        failed += 1
+
+    # A configured location is logged as the processing position
+    logs = []
+    located = AlertFeed(my_predbat, alert_config={"url": url, "latitude": 52.0, "longitude": -1.0})
+    located.log = logs.append
+    alerts, keep = located.process_alerts(my_predbat.minutes_now, my_predbat.midnight_utc)
+    if alerts or keep or not any("Processing weather alerts for approx position" in message for message in logs):
+        print("ERROR: a configured location should be logged as the processing position: {}".format(logs))
+        failed += 1
+
+    print("- Test filter_alerts mismatches and malformed polygons")
+    alerts = [
+        {
+            "areaDesc": "North West England",
+            "event": "Yellow wind warning",
+            "severity": "Moderate",
+            "certainty": "Possible",
+            "urgency": "Immediate",
+            "polygon": "52.0,-1.0 52.0,-3.0 not-a-point 54.0,-2.0",
+        }
+    ]
+    filterer = AlertFeed(my_predbat, alert_config={})
+    if filterer.filter_alerts(alerts, event="Amber"):
+        print("ERROR: the event filter should reject a mismatched event")
+        failed += 1
+    if filterer.filter_alerts(alerts, severity="Severe"):
+        print("ERROR: the severity filter should reject a mismatched severity")
+        failed += 1
+    if filterer.filter_alerts(alerts, urgency="Future"):
+        print("ERROR: the urgency filter should reject a mismatched urgency")
+        failed += 1
+    if len(filterer.filter_alerts(alerts, latitude=53.0, longitude=-2.0)) != 1:
+        print("ERROR: a malformed polygon point must not discard the alert")
+        failed += 1
+
+    # A point exactly on a polygon vertex counts as inside
+    polygon = [(52.0, -1.0), (52.0, -3.0), (54.0, -2.0)]
+    if not filterer.is_point_in_polygon(52.0, -1.0, polygon):
+        print("ERROR: a point on a polygon vertex must count as inside")
+        failed += 1
+
+    print("- Test parse_alert_data failure content")
+    # Malformed XML is reported and parses to no alerts
+    logs = []
+    parser = AlertFeed(my_predbat, alert_config={})
+    parser.log = logs.append
+    if parser.parse_alert_data("this is not xml at all"):
+        print("ERROR: malformed XML should parse to no alerts")
+        failed += 1
+    if not any("Failed to extract weather alerts" in message for message in logs):
+        print("ERROR: the XML parse failure should be logged: {}".format(logs))
+        failed += 1
+
+    # An unparseable time tag becomes None while the rest of the entry survives
+    bad_time_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<feed xmlns="http://www.w3.org/2005/Atom" xmlns:cap="urn:oasis:names:tc:emergency:cap:1.2">'
+        "<entry>"
+        "<cap:event>Test warning</cap:event>"
+        "<cap:expires>not-a-timestamp</cap:expires>"
+        "<cap:onset>2026-12-05T00:00:00+00:00</cap:onset>"
+        "</entry>"
+        "</feed>"
+    )
+    parsed = parser.parse_alert_data(bad_time_xml)
+    if len(parsed) != 1 or parsed[0].get("expires") is not None or parsed[0].get("event") != "Test warning":
+        print("ERROR: an unparseable time tag should become None while the entry survives: {}".format(parsed))
+        failed += 1
+
+    return failed
 
 
 def test_alert_feed(my_predbat):
@@ -711,4 +864,5 @@ def test_alert_feed(my_predbat):
         print("ERROR: Expecting alert text to be '{}' got '{}'".format(expect_text, alert_text))
         failed = 1
 
+    failed += _test_alert_feed_error_paths(my_predbat)
     return failed

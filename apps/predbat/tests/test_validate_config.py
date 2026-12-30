@@ -76,6 +76,26 @@ def test_validate_config(my_predbat):
     print("  [string] plain hostname passes")
     _run(my_predbat, {"gateway_mqtt_host": "mqtt.predbat.com"}, expect_clean=["gateway_mqtt_host"])
 
+    print("  [blank] a setting with no value counts as not set")
+    blanks = {"kraken_mpan": None, "temperature_latitude": None, "gateway_inverter_serial": None, "gateway_live_display_binding": None, "solax_region": "", "fox_auth_method": ""}
+    _run(my_predbat, blanks, expect_clean=list(blanks))
+
+    print("  [blank] a required setting with no value still fails")
+    _run(my_predbat, {"load_today": None}, expect_errors=["load_today"])
+
+    print("  [string_list|integer_list] serial numbers pass quoted or not, alone or in a list")
+    for serials in ("SA123", 12345, ["SA123", 12345]):
+        _run(my_predbat, {"gateway_inverter_serial": serials}, expect_clean=["gateway_inverter_serial"])
+    _run(my_predbat, {"gateway_inverter_serial": [{"serial": 12345}]}, expect_errors=["gateway_inverter_serial"])
+
+    print("  [dict|boolean] dummy_inverter takes its settings or just true")
+    for block in ({"battery_size": 10}, True):
+        _run(my_predbat, {"dummy_inverter": block}, expect_clean=["dummy_inverter"])
+
+    print("  [allowed] a value that is not one of the choices fails, and case only matters where the setting reads it")
+    _run(my_predbat, {"solax_region": "uk", "fox_auth_method": "OAuth", "myenergi_auth_method": "cloud"}, expect_errors=["solax_region", "fox_auth_method", "myenergi_auth_method"])
+    _run(my_predbat, {"solax_region": "us", "myenergi_auth_method": "OAuth"}, expect_clean=["solax_region", "myenergi_auth_method"])
+
     print("  [string] bare hostname without dots passes")
     _run(my_predbat, {"gateway_mqtt_host": "localhost"}, expect_clean=["gateway_mqtt_host"])
 
@@ -421,6 +441,22 @@ def test_validate_config(my_predbat):
         {"charge_rate": ["select.test_charge_rate"], "num_inverters": 1},
         extra_states={"select.test_charge_rate": 2.5},
         expect_clean=["charge_rate"],
+    )
+
+    print("  [sensor_list modify] input_select. prefix is allowed for modification (#5885)")
+    _run(
+        my_predbat,
+        {"inverter_mode": ["input_select.test_inverter_mode"], "num_inverters": 1},
+        extra_states={"input_select.test_inverter_mode": "Eco"},
+        expect_clean=["inverter_mode"],
+    )
+
+    print("  [sensor_list modify] input_boolean. prefix is allowed for modification (#5885)")
+    _run(
+        my_predbat,
+        {"scheduled_charge_enable": ["input_boolean.test_charge_enable"], "num_inverters": 1},
+        extra_states={"input_boolean.test_charge_enable": "on"},
+        expect_clean=["scheduled_charge_enable"],
     )
 
     # ==========================================================================
@@ -775,6 +811,7 @@ def test_validate_config_retry(my_predbat):
     saved_args = my_predbat.args.copy()
     saved_retries_remaining = my_predbat.validate_config_retries_remaining
     saved_next_retry_time = my_predbat.validate_config_next_retry_time
+    saved_slow_retries_done = getattr(my_predbat, "validate_config_slow_retries_done", 0)
     saved_now_utc = my_predbat.now_utc
     saved_validate_config = my_predbat.validate_config
 
@@ -808,17 +845,52 @@ def test_validate_config_retry(my_predbat):
         assert my_predbat.validate_config_retries_remaining == 1, f"Expected 1 retry remaining, got {my_predbat.validate_config_retries_remaining}"
         assert my_predbat.validate_config_next_retry_time == my_predbat.now_utc + timedelta(minutes=1)
 
-        # Exhausting the final retry while still failing stops the sequence cleanly
+        # Exhausting the final quick retry while still failing moves to the slow re-check (#6881):
+        # every 15 minutes for the first hour, then hourly, rather than giving up until a restart
         my_predbat.now_utc = my_predbat.now_utc + timedelta(minutes=1)
         my_predbat.validate_config_check_retry()
-        assert my_predbat.validate_config_retries_remaining == 0, "Should give up after the last retry"
-        assert my_predbat.validate_config_next_retry_time is None
+        assert my_predbat.validate_config_retries_remaining == 0, "Quick retries should be used up after the last one"
+        assert my_predbat.validate_config_next_retry_time == my_predbat.now_utc + timedelta(minutes=15), f"Expected a slow re-check in 15 minutes, got {my_predbat.validate_config_next_retry_time}"
+        assert my_predbat.validate_config_slow_retries_done == 0
 
-        # No further retries happen once the sequence has stopped, however much time passes
-        my_predbat.now_utc = my_predbat.now_utc + timedelta(minutes=10)
+        # Nothing happens before the slow re-check is due
+        my_predbat.now_utc = my_predbat.now_utc + timedelta(minutes=14)
         my_predbat.validate_config = _should_not_be_called
         my_predbat.validate_config_check_retry()
+        my_predbat.now_utc = my_predbat.now_utc + timedelta(minutes=1)
+
+        # Four 15-minute re-checks cover the first hour, then it drops to hourly
+        validate_calls = []
+
+        def _still_failing():
+            """Record the call and report validation still failing."""
+            validate_calls.append(my_predbat.now_utc)
+            return 1
+
+        my_predbat.validate_config = _still_failing
+        for expected_gap in [15, 15, 15, 60, 60, 60]:
+            my_predbat.validate_config_check_retry()
+            assert my_predbat.validate_config_next_retry_time == my_predbat.now_utc + timedelta(
+                minutes=expected_gap
+            ), f"Expected next re-check in {expected_gap} minutes after {len(validate_calls)} slow checks, got {my_predbat.validate_config_next_retry_time}"
+            my_predbat.now_utc = my_predbat.validate_config_next_retry_time
+        assert len(validate_calls) == 6, f"Expected 6 slow re-checks, got {len(validate_calls)}"
         assert my_predbat.validate_config_retries_remaining == 0
+
+        # A slow re-check that passes - the sensor recovered hours later - clears the warning and stops re-checking
+        my_predbat.validate_config = lambda: 0
+        my_predbat.validate_config_check_retry()
+        assert my_predbat.validate_config_next_retry_time is None, "A passing slow re-check should stop the sequence"
+        assert my_predbat.validate_config_slow_retries_done == 0
+        my_predbat.now_utc = my_predbat.now_utc + timedelta(hours=10)
+        my_predbat.validate_config = _should_not_be_called
+        my_predbat.validate_config_check_retry()
+
+        # A fresh failure (e.g. on the 8-hour config refresh) re-arms the quick retries and restarts the slow schedule from 15 minutes
+        my_predbat.validate_config_slow_retries_done = 7
+        my_predbat.validate_config_schedule_retry(1)
+        assert my_predbat.validate_config_retries_remaining == 2
+        assert my_predbat.validate_config_slow_retries_done == 0
 
         # A retry that succeeds clears the sequence immediately, not just decrements it
         my_predbat.validate_config = lambda: 1
@@ -851,4 +923,5 @@ def test_validate_config_retry(my_predbat):
         my_predbat.validate_config = saved_validate_config
         my_predbat.validate_config_retries_remaining = saved_retries_remaining
         my_predbat.validate_config_next_retry_time = saved_next_retry_time
+        my_predbat.validate_config_slow_retries_done = saved_slow_retries_done
         my_predbat.now_utc = saved_now_utc

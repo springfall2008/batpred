@@ -756,6 +756,9 @@ def saving_session_events(joined_events, octopoints_per_penny, default_rate_penc
     is waiting for it; a feed that can't report awards, such as Octopus's flexibility API, leaves the key out. Whether the session
     reports a points rate says nothing about this: sessions with none are awarded too. A Weekend Happy Hour is free import, not a
     saving session, and an event Predbat priced at nothing added nothing, so both are left out, as are events that can't be read.
+    A Power Up (event_type TURN_UP) pays for importing more, so Predbat takes its price off both rates rather than adding it
+    (load_saving_slot()); its pence_per_kwh and octopoints_per_kwh are negative to match, so the History view gives back what
+    Predbat priced in, and counts the points as earned on import, the same way round as the planner (#6470).
     """
     events = []
     per_penny = _to_float(octopoints_per_penny) or 0.0
@@ -767,12 +770,13 @@ def saving_session_events(joined_events, octopoints_per_penny, default_rate_penc
         pence = saving_session_rate(event.get("octopoints_per_kwh"), octopoints_per_penny, default_rate_pence)
         if start and end and start < end and pence is not None:
             points = _to_float(event.get("octopoints_per_kwh"))
+            sign = -1 if event.get("event_type") == "TURN_UP" else 1
             events.append(
                 {
                     "start": event.get("start"),
                     "end": event.get("end"),
-                    "pence_per_kwh": pence,
-                    "octopoints_per_kwh": points if points is not None else pence * per_penny,
+                    "pence_per_kwh": sign * pence,
+                    "octopoints_per_kwh": sign * (points if points is not None else pence * per_penny),
                     "on_export": bool(on_export),
                     "rewarded_octopoints": _to_float(event.get("rewarded_octopoints")),
                     "award_expected": "rewarded_octopoints" in event,
@@ -856,7 +860,7 @@ def attach_billing(plan_json, billing, view_midnight_utc, plan_interval_minutes,
     takes an import event's off its import rate, while the bill carries the supplier's rates alone.
     A fully billed row inside one of saving_events (saving_session_events(): joined Octopus saving sessions, rewarded in Octopoints
     rather than money) is flagged billing_saving with the Octopoints Predbat priced in there. Predbat adds the session's pence/kWh to both
-    rates, so that value is put back on Predbat's cost, which the row's Diff and the summary then compare at the tariff's rates alone;
+    rates (takes it off both for a Power Up), so that value is put back on Predbat's cost, which the row's Diff and the summary then compare at the tariff's rates alone;
     the points are reported apart, with what Octopus has awarded for the sessions once it posts it, and each with roughly what it
     is worth at that price (billing_saving_value, saving_value and saving_awarded_value; saving_points_valued is false, and the
     row and award values None, when the prices come to no points to value).
@@ -882,12 +886,14 @@ def attach_billing(plan_json, billing, view_midnight_utc, plan_interval_minutes,
     axle = parse_axle_events(axle_events)
     saving = parse_saving_events(saving_events)
     # Predbat adds a session's price to its import rate, and to its export rate when its export tariff pays; in pence and in points
+    # (a Power Up's price is negative: Predbat takes it off)
     saving_import = [(start, end, pence) for start, end, pence, _, _, _, _, _ in saving]
     saving_export = [(start, end, pence) for start, end, pence, _, on_export, _, _, _ in saving if on_export]
     saving_import_points = [(start, end, points) for start, end, _, points, _, _, _, _ in saving]
     # Points can be given a money value only when the sessions' prices come to some (not with octopus_saving_session_octopoints_per_penny
     # 0, which leaves every session priced at the default rate with none, and drops the rest)
-    points_valued = all(points > 0 for _, _, _, points, _, _, _, _ in saving)
+    # (a Power Up's are negative, as Predbat takes its price off - see saving_session_events())
+    points_valued = all(points != 0 for _, _, _, points, _, _, _, _ in saving)
     saving_export_points = [(start, end, points) for start, end, _, points, on_export, _, _, _ in saving if on_export]
     # Each session's seconds inside rows whose figures were compared, so its award is only set against a whole session
     saving_covered = {}

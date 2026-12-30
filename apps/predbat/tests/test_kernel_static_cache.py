@@ -9,8 +9,8 @@
 # pylint: disable=attribute-defined-outside-init
 """Tests for the load-independent context cache shared by the marginal cost matrix.
 
-calculate_marginal_costs builds 28 Predictions that differ only in their load forecast, and each
-one used to rebuild the whole kernel context - 576 steps of rate, PV, carbon, temperature and car
+calculate_marginal_costs builds one Prediction per matrix cell (28 by default, more with a longer
+marginal_forecast_hours) that differ only in their load forecast, and each one used to rebuild the whole kernel context - 576 steps of rate, PV, carbon, temperature and car
 lookups that are identical every time. create_kernel_context now takes a static_cache the caller
 reuses across those builds.
 

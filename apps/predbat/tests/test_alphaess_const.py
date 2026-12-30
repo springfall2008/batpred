@@ -112,7 +112,7 @@ def test_window_is_empty_detects_disabled_and_collapsed():
 
 
 def test_field_maps_cover_the_predbat_args():
-    """Telemetry, energy and history maps name every arg automatic_config binds."""
+    """Telemetry, energy and history maps name every arg the discovery record binds."""
     failed = False
     for leaf in ("soc", "battery_power", "grid_power", "pv_power", "load_power"):
         if leaf not in ALPHAESS_TELEMETRY:

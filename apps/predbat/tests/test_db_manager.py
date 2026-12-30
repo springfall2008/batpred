@@ -359,6 +359,29 @@ def _test_db_manager_set_get_state(my_predbat=None):
             assert parsed_ts.day == expected_gmt0_time.day, f"Timezone conversion failed: expected day {expected_gmt0_time.day}, got {parsed_ts.day}"
             print(f"✓ Timezone conversion verified: GMT+2 10:00 -> GMT+0 {parsed_ts.strftime('%H:%M:%S')}")
 
+            # Test 3b: Negative, half-hour and quarter-hour offsets must convert exactly (issue #5693)
+            offset_cases = [
+                ("sensor.test_tz_minus5", datetime(2025, 12, 25, 10, 0, 0, tzinfo=timezone(timedelta(hours=-5))), datetime(2025, 12, 25, 15, 0, 0)),
+                ("sensor.test_tz_plus0530", datetime(2025, 12, 25, 10, 0, 0, tzinfo=timezone(timedelta(hours=5, minutes=30))), datetime(2025, 12, 25, 4, 30, 0)),
+                ("sensor.test_tz_minus0330", datetime(2025, 12, 25, 22, 0, 0, tzinfo=timezone(timedelta(hours=-3, minutes=-30))), datetime(2025, 12, 26, 1, 30, 0)),
+                ("sensor.test_tz_plus0545", datetime(2025, 12, 25, 0, 30, 0, tzinfo=timezone(timedelta(hours=5, minutes=45))), datetime(2025, 12, 24, 18, 45, 0)),
+            ]
+            for case_entity, case_timestamp, expected_utc in offset_cases:
+                result_case = await loop.run_in_executor(None, db_mgr.set_state_db, case_entity, "1", {}, case_timestamp)
+                assert result_case["last_changed"] == expected_utc.strftime(TIME_FORMAT_DB), f"{case_timestamp.isoformat()} returned last_changed {result_case['last_changed']}, expected {expected_utc.strftime(TIME_FORMAT_DB)}"
+                retrieved_case = await loop.run_in_executor(None, db_mgr.get_state_db, case_entity)
+                assert retrieved_case is not None, f"get_state_db returned None for {case_entity}"
+                stored_ts = datetime.strptime(retrieved_case[timestamp_field].rstrip("Z"), TIME_FORMAT_DB)
+                assert stored_ts == expected_utc, f"{case_timestamp.isoformat()} stored as {stored_ts}, expected {expected_utc}"
+            print("✓ Negative and fractional-hour offsets convert to the exact UTC time")
+
+            # Test 3c: A naive timestamp is refused rather than silently assumed to be host-local time
+            try:
+                await loop.run_in_executor(None, db_mgr.set_state_db, "sensor.test_tz_naive", "1", {}, datetime(2025, 12, 25, 10, 0, 0))
+                assert False, "set_state_db accepted a naive timestamp"
+            except ValueError:
+                print("✓ Naive timestamp rejected")
+
             # Test 4: Update existing entity with new state
             state3 = "50.0"
             await loop.run_in_executor(None, db_mgr.set_state_db, entity_id, state3, attributes)
@@ -741,10 +764,18 @@ def _test_db_manager_persistence(my_predbat=None):
             for entity_id, state, attributes in test_data:
                 await loop.run_in_executor(None, db_mgr1.set_state_db, entity_id, state, attributes)
 
-            # Verify data is stored
+            # Verify data is stored, then delete one current state before restart
             all_entities = await loop.run_in_executor(None, db_mgr1.get_all_entities_db)
             assert len(all_entities) >= 3, f"Expected at least 3 entities before restart, got {len(all_entities)}"
             print(f"✓ Stored {len(all_entities)} entities: {all_entities}")
+
+            deleted_entity = test_data[0][0]
+            deleted = await loop.run_in_executor(None, db_mgr1.delete_state_db, deleted_entity.upper())
+            assert deleted, f"Expected {deleted_entity} current state to be deleted"
+            assert await loop.run_in_executor(None, db_mgr1.get_state_db, deleted_entity) is None, f"Deleted entity {deleted_entity} should have no current state"
+            remaining_entities = await loop.run_in_executor(None, db_mgr1.get_all_entities_db)
+            assert deleted_entity not in remaining_entities, f"Deleted entity {deleted_entity} should not be enumerated"
+            print(f"✓ Deleted {deleted_entity} current state before restart")
 
             # Stop the first instance and verify thread exits
             await db_mgr1.stop()
@@ -782,17 +813,19 @@ def _test_db_manager_persistence(my_predbat=None):
             assert db_mgr2.api_started, "DatabaseManager failed to start (second instance)"
             print("✓ DatabaseManager restarted successfully (second instance)")
 
-            # Verify all entities are still present
+            # Verify remaining current states are present and deletion persisted
             all_entities_after = await loop.run_in_executor(None, db_mgr2.get_all_entities_db)
-            assert len(all_entities_after) == len(all_entities), f"Entity count mismatch: {len(all_entities_after)} after restart vs {len(all_entities)} before"
+            assert len(all_entities_after) == len(remaining_entities), f"Entity count mismatch: {len(all_entities_after)} after restart vs {len(remaining_entities)} before"
+            assert deleted_entity not in all_entities_after, f"Deleted entity {deleted_entity} returned after restart"
+            assert await loop.run_in_executor(None, db_mgr2.get_state_db, deleted_entity) is None, f"Deleted entity {deleted_entity} state returned after restart"
 
-            for entity_id, _, _ in test_data:
+            for entity_id, _, _ in test_data[1:]:
                 assert entity_id in all_entities_after, f"Entity {entity_id} not found after restart"
 
             print(f"✓ All {len(all_entities_after)} entities persisted after restart")
 
             # Verify state and attributes are preserved
-            for entity_id, expected_state, expected_attributes in test_data:
+            for entity_id, expected_state, expected_attributes in test_data[1:]:
                 retrieved = await loop.run_in_executor(None, db_mgr2.get_state_db, entity_id)
                 assert retrieved is not None, f"Entity {entity_id} returned None after restart"
                 assert retrieved["state"] == expected_state, f"State mismatch for {entity_id}: expected {expected_state}, got {retrieved['state']}"
