@@ -365,8 +365,8 @@ class Inverter(BatteryCurve):
         """True when entity_id is this inverter's create_entity() dummy, sensor.<prefix>_<type>_<id>_<arg>.
 
         The type is left open: a dummy keeps the name of whichever inverter type was current when it
-        was written. With no arg, a dummy for any setting matches. Case is ignored: create_entity() lower
-        cases the whole id, prefix included, and an apps.yaml may still name one in the older mixed case.
+        was written. With no arg, a dummy for any setting matches. Case is ignored: create_entity()
+        lower-cases the whole id, prefix included, and an apps.yaml may still name one in the older mixed case.
         """
         name = re.escape(arg) if arg else ".+"
         return bool(re.fullmatch(r"sensor\.{}_.+_{}_{}".format(re.escape(self.base.prefix), self.id, name), entity_id, re.IGNORECASE))

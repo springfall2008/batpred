@@ -479,7 +479,7 @@ def test_custom_type_respects_configured_time_entity(my_predbat):
         inv.refresh_config()
         failed |= check("matched re:", "discharge_start_time", "time.matched_x")
 
-        # Case 12: create_entity() lower cases the whole id (#7094), so with capitals in the prefix the
+        # Case 12: create_entity() lower-cases the whole id (#7094), so with capitals in the prefix the
         # dummy no longer has the prefix as configured - it must still be recognised as Predbat's own
         configure({})
         my_predbat.args_from_apps_yaml = {"discharge_start_time": "re:(time\\.nothing_.*)"}
