@@ -2622,6 +2622,29 @@ def test_discharge_during_charge_without_reserve(my_predbat):
                 print("ERROR: {}: reserve functions should be {} got enable {} hold {}".format(name, has_reserve, my_predbat.set_reserve_enable, my_predbat.set_reserve_hold))
                 failed = True
 
+        # A mixed fleet: the switch is read for every inverter and the plan models one combined battery, so one inverter
+        # that can not hold forces it on, wherever it is in the list. Flags are (reserve, timed pause, charge freeze, target SoC)
+        huawei, no_hold, reserve = (False, False, True, False), (False, False, False, False), (True, False, False, True)
+        my_predbat.args["num_inverters"] = 2
+        for name, fleet, expected in (
+            ("fleet_hold_then_no_hold", (huawei, no_hold), True),
+            ("fleet_no_hold_then_hold", (no_hold, huawei), True),
+            ("fleet_reserve_then_no_hold", (reserve, no_hold), True),
+            ("fleet_all_hold", (huawei, huawei), False),
+            ("fleet_reserve_then_hold", (reserve, huawei), False),
+        ):
+            my_predbat.inverters = []
+            for id, flags in enumerate(fleet):
+                inverter = ActiveTestInverter(id, 0, 10.0, my_predbat.now_utc)
+                inverter.inv_has_reserve_soc, inverter.inv_has_timed_pause, inverter.inv_support_charge_freeze, inverter.inv_has_target_soc = flags
+                my_predbat.inverters.append(inverter)
+            my_predbat.set_discharge_during_charge = False
+            my_predbat.fetch_inverter_data()
+            if my_predbat.set_discharge_during_charge != expected:
+                print("ERROR: {}: set_discharge_during_charge should be {} got {}".format(name, expected, my_predbat.set_discharge_during_charge))
+                failed = True
+        my_predbat.args["num_inverters"] = 1
+
         # The report: Huawei flags, SoC 33% above a 27% target. run_execute_test() is given the value the fetch settled
         # on, so the switch decides between holding at a zero rate and discharging to the target
         charge_window = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + 60, "average": 1}]
