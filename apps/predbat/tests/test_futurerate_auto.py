@@ -19,6 +19,9 @@ should be calibrated against actual Agile rates (as opposed to the manual
 futurerate_adjust_import / futurerate_adjust_export flags).
 """
 
+import contextlib
+import io
+import json
 from datetime import datetime, timezone, timedelta
 from unittest.mock import patch
 import tempfile
@@ -598,6 +601,285 @@ def _test_storage_cache_saved_on_download(my_predbat):
 
 
 # ---------------------------------------------------------------------------
+# Download, cache and analysis-failure paths (no network calls)
+# ---------------------------------------------------------------------------
+
+
+class _FakeHttpResponse:
+    """Stand-in for the response http_get returns: a status code plus a text body and/or a parsed JSON body."""
+
+    def __init__(self, status_code=200, text="", json_result=None, json_raises=False):
+        self.status_code = status_code
+        self.text = text
+        self._json_result = json_result
+        self._json_raises = json_raises
+
+    def json(self):
+        """Mimic requests' Response.json(): raise on an unparseable body, return the parsed object otherwise."""
+        if self._json_raises:
+            raise ValueError("Expecting value: line 1 column 1 (char 0)")
+        return self._json_result
+
+
+class _FixedDatetime:
+    """Stand-in for datetime.datetime inside futurerate: now() returns a fixed local time, so the
+    cache-age heuristics - which compare against the wall clock - can be tested at a chosen time of
+    day instead of whenever the suite happens to run."""
+
+    fixed = None
+
+    @classmethod
+    def now(cls, tz=None):
+        """Return the fixed instant the test set."""
+        return cls.fixed
+
+    strptime = staticmethod(datetime.strptime)
+    fromisoformat = staticmethod(datetime.fromisoformat)
+
+
+def _test_export_tariff_code_fallback(my_predbat):
+    """An export entity with no 'tariff' attribute falls back to its tariff_code for Agile detection."""
+    base = MockFutureRateBase()
+    base.args["metric_octopus_export"] = EXPORT_ENTITY
+    base.set_entity_attr(EXPORT_ENTITY, "tariff_code", "E-1R-AGILE-OUTGOING-19-05-13-N")
+    future = _make_future_rate(base)
+
+    import_agile, export_agile = future.import_export_is_agile()
+
+    if import_agile:
+        print("ERROR: import should not be agile when no import entity is configured")
+        return True
+    if not export_agile:
+        print("ERROR: expected export_agile=True via the tariff_code fallback")
+        return True
+    return False
+
+
+def _run_futurerate_analysis_with_peak(peak_start, peak_end):
+    """Run futurerate_analysis_new over a full day of Nord Pool data with a given peak window and
+    no real rates, so calibration falls back to its defaults (multiply 2.2, add_peak 12.0)."""
+    base = MockFutureRateBase()
+    base.args["futurerate_adjust_import"] = True
+    base.args["futurerate_adjust_export"] = False
+    future = _make_future_rate(base)
+    future.base.args["futurerate_peak_start"] = peak_start
+    future.base.args["futurerate_peak_end"] = peak_end
+    future.download_futurerate_data = lambda url: _make_nordpool_data(base, hours=24)
+    rate_import, _ = future.futurerate_analysis_new(NORDPOOL_URL, {}, {})
+    return rate_import
+
+
+def _test_peak_window_wraps_past_midnight(my_predbat):
+    """A peak window that ends before it starts (23:00 -> 01:00) wraps past midnight: the calibrated
+    peak surcharge lands on the 23:00-24:00 minutes instead of on an empty window."""
+    wrapped = _run_futurerate_analysis_with_peak("23:00:00", "01:00:00")
+    empty = _run_futurerate_analysis_with_peak("00:00:00", "00:00:00")
+    differing = [minute for minute in wrapped if minute in empty and wrapped[minute] != empty[minute]]
+    if not differing:
+        print("ERROR: the wrapped peak window changed nothing - expected the 23:00-01:00 surcharge")
+        return True
+    for minute in differing:
+        if minute % (24 * 60) < 23 * 60:
+            print("ERROR: minute {} outside the 23:00-01:00 window was calibrated differently".format(minute))
+            return True
+        if abs((wrapped[minute] - empty[minute]) - 12.0) > 0.005:
+            print("ERROR: minute {} differs by {}, expected the 12.0 peak surcharge".format(minute, wrapped[minute] - empty[minute]))
+            return True
+    return False
+
+
+def _test_nordpool_old_url_warns(my_predbat):
+    """A futurerate_url without a DATE placeholder is the old format: warn and return empty rates."""
+    base = MockFutureRateBase()
+    base.args["futurerate_url"] = "https://example.com/day-ahead-prices"
+    future = FutureRate(base)
+
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        rate_import, rate_export = future.futurerate_analysis_nordpool({}, {})
+
+    if rate_import or rate_export:
+        print("ERROR: the old URL format should give empty rates, got {} {}".format(rate_import, rate_export))
+        return True
+    if "Old futurerate URL" not in buffer.getvalue():
+        print("ERROR: expected the old-URL warning on stdout, got {!r}".format(buffer.getvalue()))
+        return True
+    return False
+
+
+def _test_download_failure_with_empty_cache_raises(my_predbat):
+    """Three failed downloads with an empty cache raise ValueError; futurerate_analysis_new turns
+    that into empty rates instead of propagating."""
+    base = MockFutureRateBase()
+    base.args["futurerate_adjust_import"] = True
+    future = _make_future_rate(base)
+
+    with patch("futurerate.http_get", side_effect=Exception("boom")):
+        try:
+            future.download_futurerate_data(NORDPOOL_URL)
+            print("ERROR: expected ValueError when every download fails and the cache is empty")
+            return True
+        except ValueError:
+            pass
+        rate_import, rate_export = future.futurerate_analysis_new(NORDPOOL_URL, {}, {})
+
+    if rate_import or rate_export:
+        print("ERROR: expected empty rates when the download raises")
+        return True
+    return False
+
+
+def _test_download_cache_age_forces_refresh(my_predbat):
+    """The cache heuristics treat an entry older than the rules allow as stale: during the
+    09:30-11:00 refresh window once it is 30 minutes old, and once it is over 12 hours old - and a
+    stale entry that cannot be refreshed falls back to the stale data itself. The clock is fixed, so
+    the check does not depend on when the suite runs."""
+    url = "https://example.com/nordpool-age"
+    fresh_payload = {"multiAreaEntries": [{"deliveryStart": "2026-10-25T00:00:00+00:00", "deliveryEnd": "2026-10-25T01:00:00+00:00", "entryPerArea": {"UK": 50.0}}]}
+    calls = []
+
+    def fake_http_get(requested_url, timeout=None):
+        calls.append(requested_url)
+        return _FakeHttpResponse(status_code=200, text=json.dumps(fresh_payload))
+
+    # In the 09:30-11:00 window, an entry older than 30 minutes forces a re-download
+    _FixedDatetime.fixed = datetime(2026, 10, 25, 10, 0)
+    base = MockFutureRateBase()
+    future = _make_future_rate(base)
+    future.futurerate_url_cache[url] = {"stamp": datetime(2026, 10, 25, 9, 0), "data": {"old": True}}
+    with patch("futurerate.http_get", fake_http_get), patch("futurerate.datetime", _FixedDatetime):
+        pdata = future.download_futurerate_data(url)
+    if pdata != fresh_payload or len(calls) != 1:
+        print("ERROR: the 09:30-11:00 window with a 30-minute-old entry should re-download, got calls={} pdata={}".format(calls, pdata))
+        return True
+    if future.futurerate_url_cache[url]["stamp"] != _FixedDatetime.fixed:
+        print("ERROR: the cache stamp was not refreshed: {}".format(future.futurerate_url_cache[url]["stamp"]))
+        return True
+
+    # Outside the window, an entry over 12 hours old is treated as stale: the retries run, and when
+    # they all fail the stale entry itself is what comes back rather than an error
+    _FixedDatetime.fixed = datetime(2026, 10, 25, 23, 0)
+    base = MockFutureRateBase()
+    future = _make_future_rate(base)
+    future.futurerate_url_cache[url] = {"stamp": datetime(2026, 10, 25, 10, 0), "data": {"old": True}}
+    calls.clear()
+    with patch("futurerate.http_get", side_effect=Exception("boom")), patch("futurerate.datetime", _FixedDatetime):
+        pdata = future.download_futurerate_data(url)
+    if pdata != {"old": True}:
+        print("ERROR: a 13-hour-old entry should fall back to the stale cache, got {}".format(pdata))
+        return True
+
+    # Outside the window, a recent entry is returned from cache without any download
+    _FixedDatetime.fixed = datetime(2026, 10, 25, 14, 0)
+    base = MockFutureRateBase()
+    future = _make_future_rate(base)
+    future.futurerate_url_cache[url] = {"stamp": datetime(2026, 10, 25, 13, 0), "data": {"old": True}}
+    calls.clear()
+    with patch("futurerate.http_get", fake_http_get), patch("futurerate.datetime", _FixedDatetime):
+        pdata = future.download_futurerate_data(url)
+    if calls:
+        print("ERROR: a fresh entry should be served from cache without downloading, got calls={}".format(calls))
+        return True
+    if pdata != {"old": True}:
+        print("ERROR: expected the cached entry back, got {}".format(pdata))
+        return True
+    return False
+
+
+def _test_clean_futurerate_cache_removes_yesterday(my_predbat):
+    """clean_futurerate_cache drops entries stamped before today's midnight and keeps today's."""
+    base = MockFutureRateBase()
+    future = _make_future_rate(base)
+    today = datetime.now()
+    future.futurerate_url_cache["https://example.com/today"] = {"stamp": today, "data": {"new": True}}
+    future.futurerate_url_cache["https://example.com/yesterday"] = {"stamp": today - timedelta(days=2), "data": {"old": True}}
+
+    future.clean_futurerate_cache()
+
+    if "https://example.com/yesterday" in future.futurerate_url_cache:
+        print("ERROR: yesterday's cache entry should have been removed")
+        return True
+    if "https://example.com/today" not in future.futurerate_url_cache:
+        print("ERROR: today's cache entry should have been kept")
+        return True
+    return False
+
+
+def _test_download_futurerate_data_func_status_paths(my_predbat):
+    """download_futurerate_data_func maps HTTP outcomes: 204 means 'empty', a failed or unparseable
+    response is logged and recorded as an error and gives {}, a good 200 returns the parsed payload."""
+    base = MockFutureRateBase()
+    statuses = []
+    # FutureRate binds base.record_status at construction, so replace it before building
+    base.record_status = lambda message, debug=None, had_errors=False: statuses.append(had_errors)
+    future = _make_future_rate(base)
+
+    with patch("futurerate.http_get", lambda requested_url, timeout=None: _FakeHttpResponse(status_code=204)):
+        if future.download_futurerate_data_func("https://example.com/x") != "empty":
+            print("ERROR: 204 should give 'empty'")
+            return True
+
+    with patch("futurerate.http_get", lambda requested_url, timeout=None: _FakeHttpResponse(status_code=404)):
+        statuses.clear()
+        if future.download_futurerate_data_func("https://example.com/x") != {}:
+            print("ERROR: 404 should give empty rates")
+            return True
+        if statuses != [True]:
+            print("ERROR: 404 should record an error status, got {}".format(statuses))
+            return True
+
+    with patch("futurerate.http_get", lambda requested_url, timeout=None: _FakeHttpResponse(status_code=200, text="not json")):
+        statuses.clear()
+        if future.download_futurerate_data_func("https://example.com/x") != {}:
+            print("ERROR: invalid JSON should give empty rates")
+            return True
+        if statuses != [True]:
+            print("ERROR: invalid JSON should record an error status, got {}".format(statuses))
+            return True
+
+    payload = {"multiAreaEntries": []}
+    with patch("futurerate.http_get", lambda requested_url, timeout=None: _FakeHttpResponse(status_code=200, text=json.dumps(payload))):
+        if future.download_futurerate_data_func("https://example.com/x") != payload:
+            print("ERROR: 200 with valid JSON should return the payload")
+            return True
+    return False
+
+
+def _test_futurerate_analysis_new_day0_empty(my_predbat):
+    """A 204 on the first day ('empty' prices) gives empty rates and a warning, not a crash."""
+    base = MockFutureRateBase()
+    future = _make_future_rate(base)
+
+    with patch("futurerate.http_get", lambda requested_url, timeout=None: _FakeHttpResponse(status_code=204)):
+        rate_import, rate_export = future.futurerate_analysis_new(NORDPOOL_URL, {}, {})
+
+    if rate_import or rate_export:
+        print("ERROR: expected empty rates for a 204 day, got {} {}".format(rate_import, rate_export))
+        return True
+    if not any("no data" in message for message in base.log_messages):
+        print("ERROR: expected a 'no data' warning, got {}".format(base.log_messages))
+        return True
+    return False
+
+
+def _test_futurerate_analysis_new_missing_multiareaentries(my_predbat):
+    """A payload with no multiAreaEntries is reported and gives empty rates rather than a KeyError."""
+    base = MockFutureRateBase()
+    future = _make_future_rate(base)
+
+    with patch("futurerate.http_get", lambda requested_url, timeout=None: _FakeHttpResponse(status_code=200, text=json.dumps({"foo": 1}))):
+        rate_import, rate_export = future.futurerate_analysis_new(NORDPOOL_URL, {}, {})
+
+    if rate_import or rate_export:
+        print("ERROR: expected empty rates without multiAreaEntries, got {} {}".format(rate_import, rate_export))
+        return True
+    if not any("no multiAreaEntries" in message for message in base.log_messages):
+        print("ERROR: expected a 'no multiAreaEntries' warning, got {}".format(base.log_messages))
+        return True
+    return False
+
+
+# ---------------------------------------------------------------------------
 # Main test runner
 # ---------------------------------------------------------------------------
 
@@ -620,6 +902,15 @@ _SUBTESTS = [
     ("futurerate_adjust_auto_logs_detected_flags", _test_futurerate_adjust_auto_logs_detected_flags),
     ("storage_cache_loaded_on_init", _test_storage_cache_loaded_on_init),
     ("storage_cache_saved_on_download", _test_storage_cache_saved_on_download),
+    ("export_tariff_code_fallback", _test_export_tariff_code_fallback),
+    ("peak_window_wraps_past_midnight", _test_peak_window_wraps_past_midnight),
+    ("nordpool_old_url_warns", _test_nordpool_old_url_warns),
+    ("download_failure_with_empty_cache_raises", _test_download_failure_with_empty_cache_raises),
+    ("download_cache_age_forces_refresh", _test_download_cache_age_forces_refresh),
+    ("clean_futurerate_cache_removes_yesterday", _test_clean_futurerate_cache_removes_yesterday),
+    ("download_futurerate_data_func_status_paths", _test_download_futurerate_data_func_status_paths),
+    ("futurerate_analysis_new_day0_empty", _test_futurerate_analysis_new_day0_empty),
+    ("futurerate_analysis_new_missing_multiareaentries", _test_futurerate_analysis_new_missing_multiareaentries),
 ]
 
 

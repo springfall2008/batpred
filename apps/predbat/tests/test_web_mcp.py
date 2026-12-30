@@ -56,6 +56,22 @@ class FakeRequest:
         self.query = query or {}
 
 
+class JsonRpcRequest:
+    """A request stand-in exposing what the MCP JSON-RPC handler reads: a method and a body, or a parse failure."""
+
+    def __init__(self, body=None, method="POST", parse_error=None):
+        """Store the body, method and parse error a handler will meet."""
+        self.body = body
+        self.method = method
+        self.parse_error = parse_error
+
+    async def json(self):
+        """Return the body, or raise the parse error it was given."""
+        if self.parse_error is not None:
+            raise self.parse_error
+        return self.body
+
+
 def _stamp(minutes_ago):
     """Return a predbat.log-style timestamp prefix for a line written N minutes ago."""
     return "{}: ".format(datetime.now() - timedelta(minutes=minutes_ago))
@@ -1079,6 +1095,60 @@ def test_mcp_oauth_routes(my_predbat):
     return failed
 
 
+def test_mcp_wrapper_jsonrpc_routing(my_predbat):
+    """The wrapper routes JSON-RPC methods per the MCP protocol, and answers malformed requests with JSON-RPC errors instead of raising."""
+    failed = False
+    print("**** Testing MCP wrapper JSON-RPC routing ****")
+    wrapper = MCPServerWrapper(my_predbat, log_func=my_predbat.log)
+
+    async def route(body, method="POST", parse_error=None):
+        """Send one JSON-RPC body through handle_request and return the response."""
+        return await wrapper.handle_request(JsonRpcRequest(body=body, method=method, parse_error=parse_error))
+
+    print("Test: initialize answers with the server's identity")
+    result = asyncio.run(route({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}))
+    if result.get("result", {}).get("protocolVersion") != "2024-11-05" or result.get("id") != 1:
+        print("  ERROR: {}".format(result))
+        failed = True
+
+    print("Test: tools/list answers with the tool catalogue")
+    result = asyncio.run(route({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+    if not isinstance(result.get("result", {}).get("tools"), list):
+        print("  ERROR: {}".format(result))
+        failed = True
+
+    print("Test: notifications/initialized answers with an empty success")
+    result = asyncio.run(route({"jsonrpc": "2.0", "id": None, "method": "notifications/initialized"}))
+    if result != {"jsonrpc": "2.0", "id": None, "result": {}}:
+        print("  ERROR: {}".format(result))
+        failed = True
+
+    print("Test: an unknown method gets method not found")
+    result = asyncio.run(route({"jsonrpc": "2.0", "id": 3, "method": "bogus/method"}))
+    if result.get("error", {}).get("code") != -32601 or "bogus/method" not in result.get("error", {}).get("message", ""):
+        print("  ERROR: {}".format(result))
+        failed = True
+
+    print("Test: a non-POST request is refused")
+    result = asyncio.run(route({"jsonrpc": "2.0", "id": 1, "method": "initialize"}, method="GET"))
+    if result.get("error", {}).get("code") != -32600 or "GET not supported" not in result.get("error", {}).get("message", ""):
+        print("  ERROR: {}".format(result))
+        failed = True
+
+    print("Test: a body that is not a JSON object gets an internal error, not a crash")
+    result = asyncio.run(route([1, 2]))
+    if result.get("error", {}).get("code") != -32603:
+        print("  ERROR: {}".format(result))
+        failed = True
+
+    print("Test: a body that fails to parse gets a parse error")
+    result = asyncio.run(route(None, parse_error=ValueError("not json at all")))
+    if result.get("error", {}).get("code") != -32700 or "Parse error" not in result.get("error", {}).get("message", ""):
+        print("  ERROR: {}".format(result))
+        failed = True
+    return failed
+
+
 def run_web_mcp_tests(my_predbat):
     """Run every MCP log/apps.yaml test, returning True if any of them failed."""
     failed = False
@@ -1102,6 +1172,7 @@ def run_web_mcp_tests(my_predbat):
     failed |= test_mcp_tools_list(my_predbat)
     failed |= test_web_api_log_unchanged(my_predbat)
     failed |= test_mcp_oauth_routes(my_predbat)
+    failed |= test_mcp_wrapper_jsonrpc_routing(my_predbat)
     return failed
 
 

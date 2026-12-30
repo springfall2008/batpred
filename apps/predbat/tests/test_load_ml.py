@@ -67,6 +67,7 @@ def test_load_ml(my_predbat=None):
         ("component_publish_entity", _test_component_publish_entity, "LoadMLComponent _publish_entity method"),
         ("component_stale_midnight_baseline", _test_component_stale_midnight_baseline, "LoadMLComponent baseline handling when publishing crosses midnight"),
         ("car_subtraction_direct", _test_car_subtraction_direct, "Direct car_subtraction method with interpolation and smoothing"),
+        ("component_startup_fetch_days", _test_component_startup_fetch_days, "LoadMLComponent first fetch after loading saved history only covers the days since the save"),
         ("component_run_data_merge", _test_component_run_data_merge, "LoadMLComponent run() data fetch, save and merge across two runs"),
         ("component_retrain_interval", _test_component_retrain_interval, "YAML retraining interval, boundaries, startup and prediction cadence"),
         ("component_init_predictor_last_train_time", _test_component_init_predictor_sets_last_train_time, "LoadMLComponent _init_predictor sets last_train_time from embedded training_timestamp"),
@@ -971,7 +972,7 @@ def _test_cold_start():
 
 
 def _test_fine_tune():
-    """Test fine-tuning on recent data only"""
+    """Test a fine-tune over the full dataset leaves a trained model usable"""
     predictor = LoadPredictor(learning_rate=0.01)
     now_utc = datetime.now(timezone.utc)
 
@@ -980,9 +981,7 @@ def _test_fine_tune():
     load_data = _create_synthetic_load_data(n_days=7, now_utc=now_utc)
     predictor.train(load_data, now_utc, pv_minutes=None, is_initial=True, epochs=5, time_decay_days=7)
 
-    # Fine-tune with same data but as fine-tune mode
-    # Note: Fine-tune uses is_finetune=True which only looks at last 24h
-    # For the test to work, we need enough data for the full training
+    # Fine-tune on the same data: like the initial training, it uses all of it, weighted by time decay
     predictor.train(load_data, now_utc, pv_minutes=None, is_initial=False, epochs=3, time_decay_days=7)
 
     # Even if fine-tune has insufficient data, initial training should have worked
@@ -1165,7 +1164,7 @@ def _test_component_retrain_interval():
     async def run_test():
         """Check defaults, configured bounds, clamping and the independent prediction timer."""
         key = "load_ml_retrain_interval_hours"
-        for args, expected_hours in (({}, 2), ({key: 24}, 24), ({key: 1}, 1), ({key: 48}, 48), ({key: 0}, 1), ({key: -1}, 1), ({key: 49}, 48)):
+        for args, expected_hours in (({}, 2), ({key: 6}, 6), ({key: 24}, 24), ({key: 1}, 1), ({key: 48}, 48), ({key: 0}, 1), ({key: -1}, 1), ({key: 49}, 48)):
             base = MockBase(config_root=None, load_ml_enable=True, load_ml_database_days=0, load_today=["sensor.load_today"], **args)
             base.log = Mock()
             base.prediction_started = False
@@ -2811,6 +2810,95 @@ def _test_component_fetch_load_data():
                 assert abs(result_data[minute] - 1.0) < 0.001, f"At minute {minute} expected 1.0 kWh with subtraction off, got {result_data[minute]}"
             print("    ✓ iBoost energy left in ML training load with iboost_energy_subtract off")
 
+    # Test: load_exclude_energy loads come off the ML training load whatever car_charging_hold is set to (#6769)
+    async def test_load_exclude_energy_subtraction(configured=True):
+        """With load_exclude_energy naming two sensors, both are fetched together and each step's load loses their
+        summed energy, with car_charging_hold off; unset, nothing is fetched and the load is left alone."""
+        mock_base = MockBase()
+
+        load_data = {}
+        exclude_data = {}
+        load_cumulative = 289.0
+        exclude_cumulative = 100.0
+        for minute in range(0, 1446, 5):
+            load_data[minute] = load_cumulative
+            exclude_data[minute] = exclude_cumulative
+            load_cumulative -= 1.0
+            exclude_cumulative -= 0.3
+
+        args = {
+            "load_today": ["sensor.load_today"],
+            "load_power": None,
+            "car_charging_energy": None,
+            "car_charging_hold": False,
+            "load_exclude_energy": {"heat_pump": "sensor.ashp_energy_today", "hot_water": "sensor.mixergy_energy"} if configured else None,
+        }
+
+        def mock_get_arg(key, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
+            return args.get(key, default)
+
+        def mock_import_export(days, now_utc, key, **kwargs):
+            """Return the excluded loads' summed history for the list of their sensors, and nothing for anything else"""
+            return dict(exclude_data) if isinstance(key, list) else {}
+
+        mock_base.get_arg = mock_get_arg
+        mock_base.minute_data_load = MagicMock(return_value=(dict(load_data), 1.0))
+        mock_base.minute_data_import_export = MagicMock(side_effect=mock_import_export)
+        mock_base.fill_load_from_power = MagicMock(side_effect=lambda x, y: x)
+
+        component = LoadMLComponent(mock_base, load_ml_enable=True)
+        result_data, _, _, _, _, _, _ = await component._fetch_load_data()
+
+        exclude_calls = [call for call in mock_base.minute_data_import_export.call_args_list if isinstance(call.args[2], list)]
+        if configured:
+            assert len(exclude_calls) == 1, f"Expected the load_exclude_energy sensors to be fetched once, got {exclude_calls}"
+            assert exclude_calls[0].args[2] == ["sensor.ashp_energy_today", "sensor.mixergy_energy"], f"Expected both sensors in one fetch, got {exclude_calls[0].args[2]}"
+            assert exclude_calls[0].kwargs.get("pad", True), "The summed sensors should be padded, so a shorter history leaves no step"
+            for minute in (5, 100, 1435):
+                assert abs(result_data[minute] - 0.7) < 0.001, f"At minute {minute} expected 0.7 kWh (1.0 load - 0.3 excluded), got {result_data[minute]}"
+            print("    ✓ load_exclude_energy subtracted from ML training load with car_charging_hold off")
+        else:
+            assert not exclude_calls, f"Nothing should be fetched without load_exclude_energy, got {exclude_calls}"
+            for minute in (5, 100, 1435):
+                assert abs(result_data[minute] - 1.0) < 0.001, f"At minute {minute} expected 1.0 kWh without load_exclude_energy, got {result_data[minute]}"
+            print("    ✓ ML training load left alone without load_exclude_energy")
+
+    # Test: a load_exclude_energy sensor also subtracted as iBoost energy is left to that, so it is removed once
+    async def test_load_exclude_energy_overlap():
+        """With hot_water in both load_exclude_energy and iboost_energy_today (subtracted), only heat_pump is fetched for the exclusion."""
+        mock_base = MockBase()
+        args = {
+            "load_today": ["sensor.load_today"],
+            "load_power": None,
+            "car_charging_energy": None,
+            "car_charging_hold": False,
+            "iboost_energy_today": "sensor.mixergy_energy",
+            "iboost_energy_subtract": True,
+            "load_exclude_energy": {"heat_pump": "sensor.ashp_energy_today", "hot_water": "sensor.mixergy_energy"},
+        }
+
+        def mock_get_arg(key, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
+            return args.get(key, default)
+
+        mock_base.get_arg = mock_get_arg
+        mock_base.minute_data_load = MagicMock(return_value=({minute: 289.0 - minute / 5 for minute in range(0, 1446, 5)}, 1.0))
+        iboost_history = {minute: 10.0 - minute / 1000 for minute in range(0, 1446)}
+        mock_base.minute_data_import_export = MagicMock(side_effect=lambda days, now_utc, key, **kwargs: dict(iboost_history) if key == "iboost_energy_today" else {})
+        mock_base.fill_load_from_power = MagicMock(side_effect=lambda x, y: x)
+        component = LoadMLComponent(mock_base, load_ml_enable=True)
+        await component._fetch_load_data()
+        exclude_calls = [call for call in mock_base.minute_data_import_export.call_args_list if isinstance(call.args[2], list)]
+        assert len(exclude_calls) == 1 and exclude_calls[0].args[2] == ["sensor.ashp_energy_today"], f"Expected only the heat pump fetched for the exclusion, got {exclude_calls}"
+        print("    ✓ load_exclude_energy leaves a sensor already subtracted as iBoost to that")
+
+        # iBoost has no history, so subtracts nothing: the shared sensor must stay with load_exclude_energy
+        iboost_history = {}
+        mock_base.minute_data_import_export.reset_mock()
+        await component._fetch_load_data()
+        exclude_calls = [call for call in mock_base.minute_data_import_export.call_args_list if isinstance(call.args[2], list)]
+        assert len(exclude_calls) == 1 and exclude_calls[0].args[2] == ["sensor.ashp_energy_today", "sensor.mixergy_energy"], f"With no iBoost history both should be fetched for the exclusion, got {exclude_calls}"
+        print("    ✓ a shared sensor stays with load_exclude_energy when iBoost has no history")
+
     # Test: the car threshold heuristic judges diverter-free load, as get_filtered_load_window does
     async def test_iboost_before_car_threshold():
         """With no car sensor (threshold mode), a step whose load only crosses the car threshold because of the
@@ -2875,6 +2963,9 @@ def _test_component_fetch_load_data():
     run_async(test_rate_results_not_padded(with_history=False))
     run_async(test_iboost_energy_subtraction())
     run_async(test_iboost_energy_subtraction(iboost_energy_subtract=False))
+    run_async(test_load_exclude_energy_subtraction())
+    run_async(test_load_exclude_energy_subtraction(configured=False))
+    run_async(test_load_exclude_energy_overlap())
     run_async(test_iboost_before_car_threshold())
     print("  All _fetch_load_data tests passed!")
 
@@ -3089,6 +3180,135 @@ def _test_component_publish_entity():
     print("  All _publish_entity tests passed!")
 
 
+def _test_component_startup_fetch_days():
+    """Test that the first fetch after loading the saved history only asks HA for the days since the save.
+
+    The saved history is merged under the fresh fetch, so re-fetching the whole max-days window at
+    every start repeats the sensor history request the saved file already holds. A saved history
+    shorter than the window must still be topped up with a full fetch.
+    """
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+    from load_ml_component import LoadMLComponent, PREDICTION_INTERVAL_SECONDS
+
+    def run_async(coro):
+        """Run a coroutine on the current or a fresh event loop."""
+        try:
+            loop = asyncio.get_event_loop()
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+        return loop.run_until_complete(coro)
+
+    class MockBase:
+        """Minimal PredBat stand-in that records the days asked of the load history."""
+
+        def __init__(self):
+            """Set up the mock at 2026-01-10 12:00."""
+            self.prefix = "predbat"
+            self.config_root = None
+            self.now_utc = datetime(2026, 1, 10, 12, 0, 0, tzinfo=timezone.utc)
+            self.midnight_utc = datetime(2026, 1, 10, 0, 0, 0, tzinfo=timezone.utc)
+            self.minutes_now = 720
+            self.local_tz = timezone.utc
+            self.args = {}
+            self.log_messages = []
+            self.prediction_started = False
+            self.fetch_days = []
+
+        def log(self, msg):
+            """Record a log message."""
+            self.log_messages.append(msg)
+
+        def get_arg(self, key, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
+            """Return canned config values for the keys the component reads."""
+            return {
+                "load_today": ["sensor.load_today"],
+                "load_power": None,
+                "car_charging_energy": None,
+                "load_scaling": 1.0,
+                "car_charging_energy_scale": 1.0,
+            }.get(key, default)
+
+        def car_rate_capped(self, car_n, rate):
+            """Pass-through: no car_charging_max_rate cap in this test."""
+            return rate
+
+        def get_state_wrapper(self, entity_id, default=None, attribute=None, refresh=False, required_unit=None, raw=False):
+            """No temperature sensor."""
+            return default
+
+        def fetch_pv_forecast(self):
+            """No PV forecast."""
+            return {}, {}, {}
+
+        def minute_data_import_export(self, days, now_utc, entity, scale=1.0, increment=False, smoothing=False, required_unit=None, pad=True, required=True):
+            """No rates or other sensors."""
+            return {}
+
+        def minute_data_load(self, now_utc, entity, days, **kwargs):
+            """Record the days asked for and return that many days of cumulative load."""
+            if entity == "load_today":
+                self.fetch_days.append(days)
+            return {minute: (days * 24 * 60 - minute) * 0.02 for minute in range(0, int(days * 24 * 60), 5)}, days
+
+    def fetched_days(saved_age_days, saved_hours_ago):
+        """Run the first cycle with a saved history and return the days fetched from the load sensor and the component."""
+        mock_base = MockBase()
+        component = LoadMLComponent(mock_base, load_ml_enable=True, load_ml_max_days_history=28, load_ml_database_days=90)
+
+        async def fake_load_database_history():
+            """Stand in for the saved file: history of the given age, saved some hours ago."""
+            component.database_history_loaded = True
+            component.load_data = {minute: 0.1 for minute in range(0, int(saved_age_days * 24 * 60) + 1, 5)}
+            component.load_data_age_days = saved_age_days
+            component.last_data_fetch = mock_base.now_utc - timedelta(hours=saved_hours_ago)
+            component.data_ready = True
+
+        component.load_database_history = fake_load_database_history
+        run_async(component.run(0, True))
+        return mock_base.fetch_days, component
+
+    # Saved 6 hours ago with the full window: only today and the overlap day are fetched
+    days, component = fetched_days(saved_age_days=28, saved_hours_ago=6)
+    assert days == [2], f"Expected a 2 day fetch on top of a full saved history, got {days}"
+    assert component.load_data_age_days >= 28, f"The short fetch must keep the saved depth, got {component.load_data_age_days} days"
+
+    # The short fetch is one-shot: the next refresh asks for the full window again
+    component.initial_training_done = True
+    component.last_train_time = component.base.now_utc
+    component.base.now_utc = component.base.now_utc + timedelta(seconds=PREDICTION_INTERVAL_SECONDS)
+    run_async(component.run(PREDICTION_INTERVAL_SECONDS, False))
+    assert component.base.fetch_days == [2, 28], f"Expected the refresh after the first fetch to cover 28 days, got {component.base.fetch_days}"
+
+    # Saved 3 days ago: the gap plus the overlap day
+    days, component = fetched_days(saved_age_days=28, saved_hours_ago=72)
+    assert days == [5], f"Expected a 5 day fetch for a history saved 3 days ago, got {days}"
+    assert component.load_data_age_days >= 28, f"The short fetch must keep the saved depth, got {component.load_data_age_days} days"
+
+    # Saved ahead of the clock (it went backwards across the restart): treated as just saved, never a negative or short window
+    for hours_ahead in (1, 72):
+        days, component = fetched_days(saved_age_days=28, saved_hours_ago=-hours_ahead)
+        assert days == [2], f"Expected a 2 day fetch for a history saved {hours_ahead} hours in the future, got {days}"
+        assert component.load_data_age_days >= 28, f"The short fetch must keep the saved depth, got {component.load_data_age_days} days"
+
+    # Saved a long time ago: capped at the normal window
+    days, _ = fetched_days(saved_age_days=28, saved_hours_ago=24 * 60)
+    assert days == [28], f"Expected the fetch capped at 28 days, got {days}"
+
+    # Saved history shorter than the window must still be backfilled by a full fetch
+    days, _ = fetched_days(saved_age_days=5, saved_hours_ago=6)
+    assert days == [28], f"Expected a full 28 day fetch to backfill a short saved history, got {days}"
+
+    # No saved history: full fetch
+    mock_base = MockBase()
+    component = LoadMLComponent(mock_base, load_ml_enable=True, load_ml_max_days_history=28, load_ml_database_days=90)
+    run_async(component.run(0, True))
+    assert mock_base.fetch_days == [28], f"Expected a full 28 day fetch with no saved history, got {mock_base.fetch_days}"
+
+    print("    PASS: First fetch after loading saved history covers only the missing days")
+
+
 def _test_component_stale_midnight_baseline():
     """Test that a load baseline captured on a previous day is not carried into today's forecast.
 
@@ -3224,7 +3444,7 @@ def _test_component_stale_midnight_baseline():
         component.initial_training_done = True
         component.model_valid = True
         component.data_ready = True
-        component.last_train_time = datetime(2026, 1, 1, 21, 50, 0, tzinfo=timezone.utc)
+        component.last_train_time = datetime(2026, 1, 1, 23, 50, 0, tzinfo=timezone.utc) - timedelta(seconds=component.ml_retrain_interval_seconds)
         component.predictor.predict = MagicMock(return_value={0: 0.05, 60: 0.6, 480: 5.0})
 
         # Start the cycle at 23:50 the previous day, before training moves the clock
@@ -3936,17 +4156,14 @@ def _test_component_marks_itself_alive_during_training():
         """Captures the kwargs the component passes, and pulses the callback like a real run."""
 
         def train_curriculum(self, *args, **kwargs):
-            """Record every call's progress callback and fire it once, as an epoch would.
-
-            Every call, not just the last: with is_initial the component runs the initial curriculum
-            and then a fine-tune pass, so keeping only the most recent kwargs would let an unwired
-            first call hide behind a correctly wired second one.
-            """
+            """Record every call's progress callback and fire it once, as an epoch would."""
             callback = kwargs.get("progress_callback")
             recorded.setdefault("calls", []).append(callback)
             if callback:
                 callback()
             return 0.05
+
+        train = train_curriculum  # a fine-tune trains directly, without the curriculum
 
     component = LoadMLComponent.__new__(LoadMLComponent)
     component.base = FakeBase()
@@ -3976,18 +4193,18 @@ def _test_component_marks_itself_alive_during_training():
     component.last_train_time = None
     component.initial_training_done = False
 
-    # Both paths, because _do_training picks a different train_curriculum call site for each - the
-    # initial curriculum or the fine-tune - and wiring only one of them up leaves the other able to
-    # blow past the liveness window unnoticed
+    # Both paths, because _do_training makes a different call for each - train_curriculum for the
+    # initial training, train for a fine-tune - and wiring only one of them up leaves the other able
+    # to blow past the liveness window unnoticed
     for is_initial in (False, True):
         recorded.clear()
         component.last_success_timestamp = None
         asyncio.run(component._do_training(is_initial=is_initial))
 
         calls = recorded.get("calls", [])
-        assert len(calls) == 1, f"is_initial={is_initial}: expected exactly 1 train_curriculum call, got {len(calls)}"
+        assert len(calls) == 1, f"is_initial={is_initial}: expected exactly 1 training call, got {len(calls)}"
         for n, callback in enumerate(calls):
-            assert callback is not None, f"_do_training(is_initial={is_initial}) call {n + 1} must pass a progress_callback to train_curriculum"
+            assert callback is not None, f"_do_training(is_initial={is_initial}) call {n + 1} must pass a progress_callback to the predictor"
             assert callback == component.update_success_timestamp, f"is_initial={is_initial} call {n + 1}: the callback must be the component's own update_success_timestamp, not some other hook"
         assert component.last_success_timestamp is not None, f"is_initial={is_initial}: firing the callback must move last_success_timestamp so components.is_alive() sees a recent success"
 

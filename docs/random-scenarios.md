@@ -30,10 +30,9 @@ source venv/bin/activate   # or: source setup.csh
 
 A **template debug YAML** is required for the run and profile steps. This is any `predbat_debug_*.yaml` file that provides the HA entity state and configuration baseline. The random scenario data (rates, load, PV, battery) is overlaid on top of it.
 
-Example template files already present:
+Example template file already present (used by `./run_random`):
 
 - `cases/predbat_debug_agile1.yaml`
-- `predbat_debug_plan.yaml`
 
 ---
 
@@ -73,7 +72,7 @@ python3 ../apps/predbat/unit_test.py \
 | `--random-scenarios PATH` | `random_scenarios.yaml` | Scenarios YAML file to read |
 | `--random-results PATH` | `random_results.json` | Output JSON file for results |
 | `--random-scenario N` | *(all)* | Run only the scenario with this id number |
-| `--full-debug` | off | Save a `plan_scenario{id}.html` plan visualisation for each scenario |
+| `--full_debug` | off | Save a `plan_scenario{id}.html` plan visualisation for each scenario |
 
 Each scenario prints a progress line:
 

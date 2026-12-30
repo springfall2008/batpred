@@ -188,6 +188,8 @@ SUNSYNK_TELEMETRY = {
 SUNSYNK_ENERGY = {
     "pv_today": ("input", "etoday"),
     "import_today": ("grid", "etodayFrom"),
+    # etodayTo is the inverter port's count, so it includes grid-side house load (GH#6542). A site
+    # with a CT publishes the CT-integrated total instead - see SunsynkAPI.group_energy.
     "export_today": ("grid", "etodayTo"),
     "load_today": ("load", "dailyUsed"),
     "battery_charge_today": ("battery", "etodayChg"),
@@ -302,9 +304,12 @@ SUNSYNK_PARALLEL_SUMMED_POWER = ("load_power", "pv_power")
 SUNSYNK_PARALLEL_SUMMED_ENERGY = ("pv_today", "import_today", "export_today", "load_today")
 # Leaf -> integrator total for a group's battery energy.
 SUNSYNK_PARALLEL_BATTERY_ENERGY = {"battery_charge_today": "charge", "battery_discharge_today": "discharge"}
-# A polling gap longer than this is not integrated: filling an outage with one stale reading
-# would invent energy. Three live-tier intervals tolerates one or two missed polls.
+# A polling gap longer than this is not integrated, for battery or grid energy alike: filling an
+# outage with one stale reading would invent energy. Three live-tier intervals tolerates one or two missed polls.
 SUNSYNK_BATTERY_INTEGRATE_MAX_GAP = 15
+# Consecutive polls without the CT field, after export_today has started integrating it, before
+# the stalled total is logged (GH#6542): the same three live-tier intervals as the gap above.
+SUNSYNK_GRID_CT_MISSING_POLLS = 3
 # First-cycle attempts startup waits for a parallel slave's battery reading, which decides
 # whether it is grouped (no BMS link) or its own inverter. After these the master starts
 # alone rather than staying uncontrolled because one slave is offline.
@@ -374,6 +379,7 @@ SUNSYNK_CACHE_RATINGS = "ratings"  # derived capacity, pack voltage, rated power
 SUNSYNK_CACHE_CONTROL = "control"  # control_active ownership cache for reconciliation
 SUNSYNK_CACHE_APPLIED_PAYLOAD = "applied_payload"  # last-applied payload cache for change detection
 SUNSYNK_CACHE_BATTERY_ENERGY = "battery_energy"  # parallel groups' integrated battery energy for today
+SUNSYNK_CACHE_GRID_ENERGY = "grid_energy"  # each driven inverter's grid energy for today, integrated from the CT
 
 # Sunsynk answers an expired token with HTTP 200 carrying a body-level failure, so
 # status-code-only handling never triggers a refresh and the component stays broken

@@ -18,8 +18,10 @@ the real config file, forcing an unwanted restart of the live instance whenever 
 
 import os
 import tempfile
+from unittest.mock import patch
 
-from hass import collect_watch_files, resolve_apps_yaml_path
+import hass
+from hass import collect_watch_files, resolve_apps_yaml_path, write_git_version_marker
 
 
 def test_hass_watcher(my_predbat):
@@ -120,6 +122,34 @@ def test_hass_watcher(my_predbat):
             os.environ.pop("PREDBAT_APPS_FILE", None)
         else:
             os.environ["PREDBAT_APPS_FILE"] = saved_env
+
+    print("  [overlapping roots] a file seen under two roots is watched once")
+    with tempfile.TemporaryDirectory() as root:
+        source_py = os.path.join(root, "predbat.py")
+        with open(source_py, "w", encoding="utf-8") as f:
+            f.write("# source file\n")
+        watched = collect_watch_files([root, root], os.path.join(root, "apps.yaml"))
+        watched_abs = [os.path.abspath(p) for p in watched]
+        if len(watched_abs) != len(set(watched_abs)):
+            print(f"ERROR: overlapping roots produced duplicate watch entries: {watched_abs}")
+            failed = True
+        if source_py not in watched_abs:
+            print(f"ERROR: the source file went missing from the watch list: {watched_abs}")
+            failed = True
+
+    print("  [write_git_version_marker] a failing git invocation is silent, never fatal")
+    marker = os.path.join(os.path.dirname(os.path.abspath(hass.__file__)), "git_version.txt")
+    before = open(marker, "r", encoding="utf-8").read() if os.path.exists(marker) else None
+    try:
+        with patch("hass.subprocess.check_output", side_effect=OSError("git is not available")):
+            write_git_version_marker()
+    except Exception as error:  # the whole point: it must not raise
+        print("ERROR: write_git_version_marker raised with git unavailable: {!r}".format(error))
+        failed = True
+    after = open(marker, "r", encoding="utf-8").read() if os.path.exists(marker) else None
+    if before != after:
+        print("ERROR: the failed git run changed git_version.txt from {!r} to {!r}".format(before, after))
+        failed = True
 
     print("**** test_hass_watcher PASSED ****" if not failed else "**** test_hass_watcher FAILED ****")
     return failed

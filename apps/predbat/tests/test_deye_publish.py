@@ -10,6 +10,7 @@
 
 from unittest.mock import patch
 
+from tests.discovery_config_helpers import apply_legacy, attach_coordinator
 from tests.test_deye_api import MockDeye
 
 
@@ -246,7 +247,7 @@ def test_sn_from_entity_disambiguates_prefix_colliding_serials():
 
 
 def test_automatic_config_maps_all_inverters():
-    """automatic_config registers each inverter and maps the core control args."""
+    """The previous automatic configuration registers each inverter and maps the core control args."""
     failed = False
     d = RecordingDeye()
     d.device_list = ["INVA", "INVB"]
@@ -255,9 +256,7 @@ def test_automatic_config_maps_all_inverters():
     d.device_battery_config = {"INVA": {}, "INVB": {}}
     d.set_args = {}
     d.set_arg = lambda k, v: d.set_args.__setitem__(k, v)
-    import tests.test_infra as ti
-
-    ti.run_async(d.automatic_config())
+    apply_legacy(d)
     if d.set_args.get("num_inverters") != 2:
         print(f"ERROR: num_inverters {d.set_args.get('num_inverters')}")
         failed = True
@@ -301,9 +300,7 @@ def test_sign_flags_are_claimed_not_inherited():
     d.device_battery_config = {"INVA": {}, "INVB": {}}
     d.set_args = {}
     d.set_arg = lambda k, v: d.set_args.__setitem__(k, v)
-    import tests.test_infra as ti
-
-    ti.run_async(d.automatic_config())
+    apply_legacy(d)
     for flag in ("grid_power_invert", "battery_power_invert", "load_power_invert"):
         if flag not in d.set_args:
             print(f"ERROR: {flag} was never set, so it is inherited from whatever else configured the install")
@@ -321,16 +318,14 @@ def test_automatic_config_skips_unavailable_capability_args():
     d.device_list = ["INVA"]
     d.set_args = {}
     d.set_arg = lambda k, v: d.set_args.__setitem__(k, v)
-    import tests.test_infra as ti
-
-    ti.run_async(d.automatic_config())
+    apply_legacy(d)
     if "soc_max" in d.set_args:
         print(f"ERROR: soc_max should be unset without a capacity source, got {d.set_args['soc_max']}")
         failed = True
     if "battery_min_soc" in d.set_args:
         print(f"ERROR: battery_min_soc should be unset without config/battery, got {d.set_args['battery_min_soc']}")
         failed = True
-    if not any("soc_max must be set manually" in m for m in d.log_messages):
+    if not any("(missing from INVA), set soc_max in apps.yaml" in m for m in d.log_messages):
         print(f"ERROR: expected a warning telling the user to set soc_max, got {d.log_messages}")
         failed = True
     # The rest of the mapping still happens - one missing capability must not block control
@@ -357,7 +352,7 @@ def test_automatic_config_maps_ratings():
     import tests.test_infra as ti
 
     ti.run_async(d.publish_data())
-    ti.run_async(d.automatic_config())
+    apply_legacy(d)
 
     if d.published.get("sensor.predbat_deye_inv1_battery_rate_max") != 9472:
         print(f"ERROR: battery_rate_max published as {d.published.get('sensor.predbat_deye_inv1_battery_rate_max')}, expected 9472")
@@ -384,7 +379,7 @@ def test_automatic_config_skips_missing_ratings():
     import tests.test_infra as ti
 
     ti.run_async(d.publish_data())
-    ti.run_async(d.automatic_config())
+    apply_legacy(d)
 
     for leaf in ("battery_rate_max", "inverter_limit"):
         if leaf in d.set_args:
@@ -393,10 +388,10 @@ def test_automatic_config_skips_missing_ratings():
         if f"sensor.predbat_deye_inv1_{leaf}" in d.published:
             print(f"ERROR: {leaf} sensor should not be published without a source")
             failed = True
-    if not any("battery_rate_max must be set manually" in m for m in d.log_messages):
+    if not any("from INV1, set battery_rate_max in apps.yaml" in m for m in d.log_messages):
         print(f"ERROR: expected a battery_rate_max warning, got {d.log_messages}")
         failed = True
-    if not any("inverter_limit must be set manually" in m for m in d.log_messages):
+    if not any("reported by INV1, set inverter_limit in apps.yaml" in m for m in d.log_messages):
         print(f"ERROR: expected an inverter_limit warning, got {d.log_messages}")
         failed = True
     assert not failed, "test_automatic_config_skips_missing_ratings"
@@ -415,7 +410,7 @@ def test_automatic_config_maps_energy_counters():
     import tests.test_infra as ti
 
     ti.run_async(d.publish_data())
-    ti.run_async(d.automatic_config())
+    apply_legacy(d)
 
     for leaf, value in (("import_today", 7.0), ("export_today", 0.0), ("pv_today", 4.5), ("load_today", 12.8)):
         entity = f"sensor.predbat_deye_inv1_{leaf}"
@@ -429,22 +424,28 @@ def test_automatic_config_maps_energy_counters():
 
 
 def test_automatic_config_skips_missing_energy_counters():
-    """An inverter that reports no energy counters leaves those args unset."""
+    """An inverter that reports no energy counters leaves those args unset, with a Warn naming each."""
     failed = False
     d = RecordingDeye()
     d.device_list = ["INV1"]
     d.device_energy = {"INV1": {"import_today": 100.0}}
-    d.set_args = {}
-    d.set_arg = lambda k, v: d.set_args.__setitem__(k, v)
+    d.automatic = True
+    base, harness = attach_coordinator(d, "deye")
     import tests.test_infra as ti
 
-    ti.run_async(d.automatic_config())
-    if d.set_args.get("import_today") != ["sensor.predbat_deye_inv1_import_today"]:
-        print(f"ERROR: import_today should still be mapped, got {d.set_args.get('import_today')}")
+    d.file_discovery_report()
+    ti.run_async(d.configure_until_done())
+    d.file_discovery_report()
+    if base.args.get("import_today") != ["sensor.predbat_deye_inv1_import_today"]:
+        print(f"ERROR: import_today should still be mapped, got {base.args.get('import_today')}")
         failed = True
     for leaf in ("export_today", "pv_today", "load_today"):
-        if leaf in d.set_args:
-            print(f"ERROR: {leaf} has no source and must not be mapped, got {d.set_args[leaf]}")
+        if leaf in base.args:
+            print(f"ERROR: {leaf} has no source and must not be mapped, got {base.args[leaf]}")
+            failed = True
+        expected = f"Warn: DEYE: not every inverter reports {leaf} (missing from INV1)"
+        if not any(line.startswith(expected) for line in d.log_messages):
+            print(f"ERROR: no warning '{expected}': {d.log_messages}")
             failed = True
     assert not failed, "test_automatic_config_skips_missing_energy_counters"
 
@@ -650,6 +651,76 @@ def test_unrelated_entity_does_not_corrupt_schedule():
     assert not failed, "test_unrelated_entity_does_not_corrupt_schedule"
 
 
+def test_automatic_config_without_inverters():
+    """With no discovered inverters nothing is bound, automatic_config() does not opt in, and the previous configuration's Warn is logged."""
+    failed = False
+    d = MockDeye()
+    d.device_list = []
+    import tests.test_infra as ti
+
+    apply_legacy(d)
+    if ti.run_async(d.automatic_config()) is not False:
+        print("ERROR: automatic_config() must not opt in with no inverters")
+        failed = True
+    if not any("found no inverters" in m for m in d.log_messages):
+        print(f"ERROR: no warning: {d.log_messages}")
+        failed = True
+    if d.base.set_arg.call_count:
+        print(f"ERROR: set_arg called with no inverters: {d.base.set_arg.call_args_list}")
+        failed = True
+    assert not failed, "test_automatic_config_without_inverters"
+
+
+def test_event_handlers_ignore_unresolvable_entities():
+    """Entity ids that cannot be resolved to a known inverter are ignored by every event handler."""
+    failed = False
+    d = MockDeye()
+    d.device_list = ["INV1"]
+    import tests.test_infra as ti
+
+    # No DEYE marker at all, and a marker whose serial is not a known inverter.
+    if d._sn_from_entity("number.predbat_other_entity") is not None:
+        print("ERROR: an entity without the marker resolved")
+        failed = True
+    if d._sn_from_entity("number.predbat_deye_unknown_battery_schedule_charge_soc") is not None:
+        print("ERROR: an entity for an unknown serial resolved")
+        failed = True
+
+    ti.run_async(d.select_event("select.predbat_other_x", "00:00:00"))
+    ti.run_async(d.number_event("number.predbat_other_x", 5))
+    ti.run_async(d.switch_event("switch.predbat_other_x", "turn_on"))
+    if d.local_schedule:
+        print(f"ERROR: unresolvable entities mutated the schedule: {d.local_schedule}")
+        failed = True
+
+    # A resolvable serial with an unrecognised leaf falls back to re-reading the HA entities.
+    ti.run_async(d.select_event("select.predbat_deye_inv1_battery_schedule_mystery", "x"))
+    if "INV1" not in d.local_schedule:
+        print("ERROR: the fallback read did not populate the schedule")
+        failed = True
+    assert not failed, "test_event_handlers_ignore_unresolvable_entities"
+
+
+def test_update_local_schedule_reserve():
+    """The reserve entity change is stored exactly as written, ready for Predbat's read-back."""
+    failed = False
+    d = MockDeye()
+    if not d.update_local_schedule("INV1", "number.predbat_deye_inv1_battery_schedule_reserve", 25):
+        print("ERROR: reserve update not applied")
+        failed = True
+    if d.local_schedule.get("INV1", {}).get("reserve") != 25:
+        print(f"ERROR: reserve not stored: {d.local_schedule}")
+        failed = True
+    # A string value from the entity is coerced the same way.
+    if not d.update_local_schedule("INV1", "number.predbat_deye_inv1_battery_schedule_reserve", "30"):
+        print("ERROR: string reserve update not applied")
+        failed = True
+    if d.local_schedule.get("INV1", {}).get("reserve") != 30:
+        print(f"ERROR: string reserve not coerced: {d.local_schedule}")
+        failed = True
+    assert not failed, "test_update_local_schedule_reserve"
+
+
 def run_deye_publish_tests(my_predbat):
     """Run all DEYE publish/config tests."""
     failed = False
@@ -677,6 +748,9 @@ def run_deye_publish_tests(my_predbat):
         ("reserve_republished", test_reserve_write_is_republished),
         ("reserve_echoes_written", test_reserve_entity_echoes_the_written_value_even_below_the_floor),
         ("unknown_entity_ignored", test_unrelated_entity_does_not_corrupt_schedule),
+        ("automatic_config_no_inverters", test_automatic_config_without_inverters),
+        ("unresolvable_entities_ignored", test_event_handlers_ignore_unresolvable_entities),
+        ("reserve_update_stored", test_update_local_schedule_reserve),
     ]:
         try:
             if fn():

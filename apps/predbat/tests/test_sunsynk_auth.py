@@ -273,7 +273,7 @@ def test_debug_trace_redacts_credentials():
     response envelope, and the login response carries access_token/refresh_token one level
     down inside `data`, so a Sunsynk bearer token - full control of the user's inverter -
     was logged verbatim. api_debug defaults to True specifically so testers paste raw
-    traffic into GitHub issues, and docs/components.md promises "with credentials redacted".
+    traffic into GitHub issues, and docs/components-inverters.md promises "with credentials redacted".
     A list of envelopes is covered too, since a Sunsynk `data` is as often a list as a dict.
     """
     failed = False
@@ -300,7 +300,7 @@ def test_run_refreshes_an_expired_oauth_token():
 
     fetch_token() for oauth only reports whether a token is held, and nothing ever called
     check_and_refresh_oauth_token(): token_expires_at and token_hash were accepted, plumbed
-    into _init_oauth and then dead. docs/inverter-setup.md says the platform "injects and
+    into _init_oauth and then dead. docs/inverter-sunsynk.md says the platform "injects and
     refreshes" the token, so an expired one broke every call until the process restarted.
     """
     failed = False

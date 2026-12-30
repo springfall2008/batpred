@@ -48,6 +48,17 @@ You get 1000 API calls a day for free, so edit your limit in the account to 1000
 
 Then add in the Home Assistant service and connect up your API key to obtain hourly weather data.
 
+### Charts
+
+The three charts in the Predheat Apex Charts template (see below) are also built into Predbat's web interface.
+When the `predheat` section is in `apps.yaml` and **switch.predbat_predheat_enable** is on, the [Charts view](web-interface.md#charts-view) lists three more charts:
+
+- **PredHeat** - the internal, external, target and volume temperatures and the heating energy so far today, with Predheat's predictions of each and the predicted heat-to temperature
+- **PredHeatCost** - the heating cost so far today and Predheat's predicted cost
+- **PredHeatCalibration** - Predheat's internal temperature predictions made 1, 2 and 8 hours ahead and its energy predictions made 1 and 8 hours ahead, each drawn at the time it forecast, against the actual values since midnight yesterday
+
+These need no Apex Charts card. If you would rather have the charts on a Home Assistant dashboard, use Apex Charts as described below.
+
 ### Apex Charts install
 
 Install Apex Charts from the [Marketplace](install.md#hacs-and-the-marketplace) (or HACS on Home Assistant 2026.10 or older): <https://github.com/RomRider/apexcharts-card>
@@ -224,7 +235,7 @@ IMPORTANT: The weather compensation curve must have a low value of -20 degrees C
 
 ### Link Predheat to Predbat
 
-Add a **load_forecast** entry in `apps.yaml` to configure Predbat to use the [Predheat load forecast](apps-yaml.md#load-forecast):
+Add a **load_forecast** entry in `apps.yaml` to configure Predbat to use the [Predheat load forecast](apps-yaml-forecasts.md#load-forecast):
 
 ```yaml
   load_forecast:
@@ -235,9 +246,9 @@ Add a **load_forecast** entry in `apps.yaml` to configure Predbat to use the [Pr
 
 If your **load_today** sensor in `apps.yaml` already contains your heat pump load then when Predbat forecasts your house load, the heat pump load will be double counted - once from historical house load data, and once from the Predheat forecast.
 
-To resolve this you need to use **car_charging_energy** to [exclude heat pump load](car-charging.md#filtering-car-charging-energy-from-house-load) from the historical house load energy. e.g.:
+To resolve this you need to use **load_exclude_energy** to [exclude heat pump load](apps-yaml.md#excluding-other-loads) from the historical house load energy. e.g.:
 
 ```yaml
-  car_charging_energy:
-    - 'sensor.ashp_energy_today'
+  load_exclude_energy:
+    heat_pump: sensor.ashp_energy_today
 ```

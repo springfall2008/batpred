@@ -87,12 +87,76 @@ def test_judge_reading():
     return failed
 
 
+def test_judge_reading_taper():
+    """
+    A charge whose curve at this SoC is half its peak or less is deep in the battery's taper: only a
+    stalled battery fails there. A milder cut is judged at the usual 25%.
+    """
+    failed = False
+    cases = [
+        # requested (curve-capped at this SoC), taper fraction (curve at this SoC / curve's peak), power, soc, expected
+        (833, 0.23, -205, 98, False),  # #6817: the BMS taper takes 205W where the learned curve said 833W
+        (833, 0.23, -49, 98, True),  # stalled in the taper (under the 50W stall line) still fails
+        (833, 0.23, 0, 98, True),  # idle in the taper still fails
+        (833, 0.23, 0, 100, None),  # target reached - not judged
+        (1800, 0.5, -100, 90, False),  # exactly half the curve's peak is the taper
+        (1801, 0.51, -100, 90, True),  # just above half: judged at 25%
+        (3000, 1.0, -749, 50, True),  # no cap: judged at 25% as before
+        (833, None, -205, 98, True),  # no fraction given: judged at 25% as before
+        (500, 1.0, -100, 50, True),  # a cold battery capped at every SoC is not a taper: judged at 25%
+        (828, 0.23, -205, 98, False),  # 1500W written (below the curve's peak): the fraction is the curve's, so still the taper
+    ]
+    for requested, fraction, power, soc, expected in cases:
+        got = judge_reading(MODE_CHARGING, requested, 100, power, soc, taper_fraction=fraction)
+        if got is not expected:
+            print("ERROR: judge_reading(Charging, {}, 100, {}, {}, taper_fraction={}) = {}, expected {}".format(requested, power, soc, fraction, got, expected))
+            failed = True
+    # Exporting is not given a taper fraction: unchanged
+    if judge_reading(MODE_EXPORTING, 2000, 20, 499, 50, taper_fraction=0.1) is not True:
+        print("ERROR: a taper fraction changed the Exporting judgement")
+        failed = True
+    return failed
+
+
+def test_taper_charge_completing_is_silent():
+    """
+    #6817: a charge in its last percent, taking 205W from the BMS against the learned curve's
+    833W, is not a failure; the same charge stalled at 0W still is.
+    """
+    monitor = charging_monitor(target=100.0)
+    offsets = [GRACE_S, GRACE_S + 60, GRACE_S + 120, GRACE_S + 180]
+    events = [monitor.observe(0, -205, 98.0, 833, 3600, T0 + offset, charge_taper_fraction=0.23) for offset in offsets]
+    if any(events) or monitor.total != 0:
+        print("ERROR: a tapering charge was reported as a control failure: total {}".format(monitor.total))
+        return True
+    monitor = charging_monitor(target=100.0)
+    events = [monitor.observe(0, 0, 98.0, 833, 3600, T0 + offset, charge_taper_fraction=0.23) for offset in offsets]
+    if monitor.total != 1:
+        print("ERROR: a charge stalled in the taper was not reported, total {}".format(monitor.total))
+        return True
+    return False
+
+
 def test_nothing_during_grace():
     """Readings inside the grace period are never judged, however bad."""
     monitor = charging_monitor()
     events = feed(monitor, [60, 120, 180, 240], power=0)
     if events or monitor.total != 0 or monitor.tracking[0]["consecutive"] != 0:
         print("ERROR: grace readings were judged: events {} total {} consecutive {}".format(events, monitor.total, monitor.tracking[0]["consecutive"]))
+        return True
+    return False
+
+
+def test_longer_grace():
+    """A longer grace (an inverter read only every 15 minutes) holds off judgement until it ends, then counts as usual."""
+    monitor = ControlMonitor()
+    monitor.set_expectation(0, MODE_CHARGING, SLOT_START, SLOT_END, 80.0, T0, grace_s=960)
+    if feed(monitor, [GRACE_S, GRACE_S + 60, GRACE_S + 120, 900], power=0) or monitor.tracking[0]["consecutive"] != 0:
+        print("ERROR: readings inside a 960s grace were judged")
+        return True
+    events = feed(monitor, [960, 1020, 1080], power=0)
+    if len(events) != 1:
+        print("ERROR: expected one event on the third reading after the longer grace, got {}".format(events))
         return True
     return False
 
@@ -774,8 +838,11 @@ def run_control_monitor_tests(my_predbat):
     failed = False
     for name, fn in [
         ("judge_reading", test_judge_reading),
+        ("judge_reading_taper", test_judge_reading_taper),
+        ("taper_charge_completing_silent", test_taper_charge_completing_is_silent),
         ("nothing_during_grace", test_nothing_during_grace),
         ("fires_on_third_reading", test_fires_on_third_reading),
+        ("longer_grace", test_longer_grace),
         ("passing_reading_resets", test_passing_reading_resets),
         ("fires_once_minutes_grow", test_fires_once_and_minutes_grow),
         ("new_slot_resets_grace", test_new_slot_resets_grace),

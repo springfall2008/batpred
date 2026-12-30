@@ -114,6 +114,20 @@ def test_minute_array(my_predbat):
     if ma9_copy[0] != 99.0:
         print(f"ERROR: Test 9c failed - copy value not updated, got {ma9_copy[0]}")
         failed = True
+    if getattr(ma9_copy, "missing_load_sensor", False):
+        print("ERROR: Test 9d failed - complete history marked as partial")
+        failed = True
+
+    ma9.missing_load_sensor = True
+    partial = ma9.copy()
+    repeated = partial.copy()
+    if not all(getattr(series, "missing_load_sensor", False) for series in (partial, repeated)):
+        print("ERROR: Test 9e failed - copy lost the missing load sensor marker")
+        failed = True
+    repeated[1] = 42.0
+    if ma9[1] != 2.0 or partial[1] != 2.0:
+        print("ERROR: Test 9f failed - successive copies share storage")
+        failed = True
 
     # Test 10: size larger than dict — extra entries are 0.0
     print("Test 10: Oversized MinuteArray pads with 0.0")

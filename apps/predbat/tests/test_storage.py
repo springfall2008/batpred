@@ -14,9 +14,287 @@ import os
 import shutil
 import tempfile
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
-from storage import StorageLocalFiles
-from tests.test_infra import run_async
+import aiofiles
+
+from storage import StorageLocalFiles, _parse_dt_utc
+from tests.test_infra import make_test_storage, run_async
+
+
+class _FailingAiofiles:
+    """Stand-in for the aiofiles module whose open() fails for scripted paths, delegating the rest to the real module."""
+
+    def __init__(self, fail_on):
+        self._fail_on = fail_on
+
+    def open(self, path, mode="r", **kwargs):
+        """Raise IOError for the scripted paths, otherwise delegate to the real aiofiles."""
+        if self._fail_on(path, mode):
+            raise IOError(5, "Input/output error")
+        return aiofiles.open(path, mode, **kwargs)
+
+
+def _test_parse_dt_utc():
+    """_parse_dt_utc turns anything unparseable into None and assumes UTC for a naive stamp."""
+    assert _parse_dt_utc("not a date") is None
+    assert _parse_dt_utc(None) is None
+    naive = _parse_dt_utc("2026-12-05T00:00:00")
+    assert naive is not None and naive.tzinfo == timezone.utc, "a naive stamp should be assumed UTC: {}".format(naive)
+    aware = _parse_dt_utc("2026-12-05T00:00:00+00:00")
+    assert aware is not None and aware.tzinfo is not None
+
+
+def _test_save_error_paths():
+    """save() reports failures instead of raising: unserialisable data, a vanished cache directory,
+    a naive expiry, and a metadata write that fails part-way through."""
+    tmpdir = tempfile.mkdtemp()
+    try:
+        log_messages = []
+        storage = StorageLocalFiles(tmpdir, log_messages.append)
+        cache_dir = os.path.join(tmpdir, "cache")
+
+        # Data that cannot be serialised fails the save, for both json's TypeError and yaml's YAMLError
+        assert run_async(storage.save("mod", "f", object(), format="json")) is False
+        assert any("Failed to serialise" in m for m in log_messages), log_messages
+        log_messages.clear()
+        assert run_async(storage.save("mod", "g", object(), format="yaml")) is False
+        assert any("Failed to serialise" in m for m in log_messages), log_messages
+
+        # A cache directory that vanished under the backend makes the data write fail cleanly
+        shutil.rmtree(cache_dir)
+        assert run_async(storage.save("mod", "f", {"a": 1})) is False
+        assert any("Failed to write" in m for m in log_messages), log_messages
+        os.makedirs(cache_dir)
+
+        # A naive expiry datetime is warned about and stored timezone-aware
+        log_messages.clear()
+        naive_expiry = datetime(2026, 12, 31, 0, 0, 0)
+        assert run_async(storage.save("mod", "naive", {"a": 1}, format="json", expiry=naive_expiry)) is True
+        assert any("Naive expiry" in m for m in log_messages), log_messages
+        with open(os.path.join(cache_dir, "mod_naive.meta")) as f:
+            meta = json.load(f)
+        assert meta["expiry"].endswith("+00:00"), "the stored expiry should be UTC-aware: {}".format(meta["expiry"])
+        assert run_async(storage.load("mod", "naive")) == {"a": 1}
+
+        # A metadata write that fails removes the orphaned data file and reports False; when even the
+        # cleanup removal fails, the failure is still reported cleanly and the orphan stays put
+        log_messages.clear()
+        with patch("storage.aiofiles", _FailingAiofiles(lambda path, mode: path.endswith(".meta"))):
+            assert run_async(storage.save("mod", "metafail", {"a": 1})) is False
+        assert any("Failed to write metadata" in m for m in log_messages), log_messages
+        assert not os.path.exists(os.path.join(cache_dir, "mod_metafail.yaml")), "the orphaned data file should be removed"
+
+        log_messages.clear()
+        with patch("storage.aiofiles", _FailingAiofiles(lambda path, mode: path.endswith(".meta"))), patch("storage.os.remove", side_effect=OSError("read-only filesystem")):
+            assert run_async(storage.save("mod", "stuck", {"a": 1})) is False
+        assert any("Failed to write metadata" in m for m in log_messages), log_messages
+        assert os.path.exists(os.path.join(cache_dir, "mod_stuck.yaml")), "an unremovable orphan should be left in place"
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _test_load_error_paths():
+    """load() contains every kind of unreadable entry: corrupt metadata, an unknown format in the
+    metadata, a missing data file, a data path that is no longer a file, and undecodable data."""
+    tmpdir = tempfile.mkdtemp()
+    try:
+        log_messages = []
+        storage = StorageLocalFiles(tmpdir, log_messages.append)
+        cache_dir = os.path.join(tmpdir, "cache")
+
+        # Corrupt metadata: warned about, None returned
+        assert run_async(storage.save("mod", "corrupt", {"a": 1}, format="json")) is True
+        with open(os.path.join(cache_dir, "mod_corrupt.meta"), "w") as f:
+            f.write("this is not json")
+        assert run_async(storage.load("mod", "corrupt")) is None
+        assert any("Failed to read metadata" in m for m in log_messages), log_messages
+
+        # An unknown format in the metadata: warned about, falls back to yaml
+        log_messages.clear()
+        with open(os.path.join(cache_dir, "mod_parrot.meta"), "w") as f:
+            json.dump({"format": "parrot", "expiry": None, "module": "mod", "created": datetime.now(timezone.utc).isoformat()}, f)
+        with open(os.path.join(cache_dir, "mod_parrot.yaml"), "w") as f:
+            f.write("a: 1\n")
+        assert run_async(storage.load("mod", "parrot")) == {"a": 1}
+        assert any("Unknown format" in m for m in log_messages), log_messages
+
+        # Metadata exists but the data file does not: None returned
+        os.remove(os.path.join(cache_dir, "mod_parrot.yaml"))
+        assert run_async(storage.load("mod", "parrot")) is None
+
+        # A data path replaced by a directory: the read fails as an IOError, None returned
+        log_messages.clear()
+        assert run_async(storage.save("mod", "dirdata", {"a": 1}, format="json")) is True
+        data_path = os.path.join(cache_dir, "mod_dirdata.json")
+        os.remove(data_path)
+        os.makedirs(data_path)
+        assert run_async(storage.load("mod", "dirdata")) is None
+        assert any("Failed to read" in m for m in log_messages), log_messages
+
+        # Data that cannot be decoded for the declared format: warned about, None returned
+        log_messages.clear()
+        with open(os.path.join(cache_dir, "mod_badjson.meta"), "w") as f:
+            json.dump({"format": "json", "expiry": None, "module": "mod", "created": datetime.now(timezone.utc).isoformat()}, f)
+        with open(os.path.join(cache_dir, "mod_badjson.json"), "w") as f:
+            f.write("not json at all")
+        assert run_async(storage.load("mod", "badjson")) is None
+        assert any("Failed to deserialise" in m for m in log_messages), log_messages
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _test_age_error_paths():
+    """age() returns None for metadata it cannot use: corrupt, missing created, or unparseable created."""
+    tmpdir = tempfile.mkdtemp()
+    try:
+        storage = StorageLocalFiles(tmpdir, lambda msg: None)
+        cache_dir = os.path.join(tmpdir, "cache")
+
+        with open(os.path.join(cache_dir, "mod_corrupt.meta"), "w") as f:
+            f.write("this is not json")
+        assert run_async(storage.age("mod", "corrupt")) is None
+
+        with open(os.path.join(cache_dir, "mod_nocreated.meta"), "w") as f:
+            json.dump({"format": "yaml", "expiry": None, "module": "mod"}, f)
+        assert run_async(storage.age("mod", "nocreated")) is None
+
+        with open(os.path.join(cache_dir, "mod_badcreated.meta"), "w") as f:
+            json.dump({"format": "yaml", "expiry": None, "module": "mod", "created": "garbage"}, f)
+        assert run_async(storage.age("mod", "badcreated")) is None
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _test_cleanup_error_paths():
+    """cleanup() survives everything it can meet in a cache directory: a missing directory, corrupt
+    metadata, an unparseable expiry, an unknown stored format, and a filesystem that refuses removals."""
+    tmpdir = tempfile.mkdtemp()
+    try:
+        log_messages = []
+        storage = StorageLocalFiles(tmpdir, log_messages.append)
+        cache_dir = os.path.join(tmpdir, "cache")
+        now = datetime.now(timezone.utc)
+
+        # A missing cache directory is a no-op, not a crash
+        shutil.rmtree(cache_dir)
+        run_async(storage.cleanup())
+        os.makedirs(cache_dir)
+
+        # Corrupt metadata and an unparseable expiry are skipped and left in place
+        with open(os.path.join(cache_dir, "mod_corrupt.meta"), "w") as f:
+            f.write("this is not json")
+        with open(os.path.join(cache_dir, "mod_badexpiry.meta"), "w") as f:
+            json.dump({"format": "yaml", "expiry": "garbage", "module": "mod", "created": now.isoformat()}, f)
+
+        # An expired entry with an unknown stored format: the data extension falls back to yaml and is deleted
+        past = (now - timedelta(hours=1)).isoformat()
+        with open(os.path.join(cache_dir, "mod_expired.meta"), "w") as f:
+            json.dump({"format": "parrot", "expiry": past, "module": "mod", "created": now.isoformat()}, f)
+        with open(os.path.join(cache_dir, "mod_expired.yaml"), "w") as f:
+            f.write("a: 1\n")
+
+        run_async(storage.cleanup())
+        assert not os.path.exists(os.path.join(cache_dir, "mod_expired.meta")), "the expired meta should be deleted"
+        assert not os.path.exists(os.path.join(cache_dir, "mod_expired.yaml")), "the expired data should be deleted via the yaml fallback"
+        assert os.path.exists(os.path.join(cache_dir, "mod_corrupt.meta")), "corrupt metadata should be left in place"
+        assert os.path.exists(os.path.join(cache_dir, "mod_badexpiry.meta")), "an unparseable expiry should be left in place"
+
+        # A removal that raises is warned about, not propagated: the stuck files stay
+        with open(os.path.join(cache_dir, "mod_stuck.meta"), "w") as f:
+            json.dump({"format": "yaml", "expiry": past, "module": "mod", "created": now.isoformat()}, f)
+        with open(os.path.join(cache_dir, "mod_stuck.yaml"), "w") as f:
+            f.write("b: 2\n")
+        log_messages.clear()
+        with patch("storage.os.remove", side_effect=OSError("read-only filesystem")):
+            run_async(storage.cleanup())
+        assert sum(1 for m in log_messages if "Failed to delete" in m) == 2, log_messages
+        assert os.path.exists(os.path.join(cache_dir, "mod_stuck.meta")), "stuck files should remain when removal fails"
+        assert os.path.exists(os.path.join(cache_dir, "mod_stuck.yaml"))
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _test_debug_copy_error_paths():
+    """save_debug_copy reports a failed write; delete_debug_copy survives a removal that raises."""
+    tmpdir = tempfile.mkdtemp()
+    try:
+        log_messages = []
+        storage = StorageLocalFiles(tmpdir, log_messages.append)
+
+        # A write that fails is reported, not propagated
+        with patch("storage.aiofiles", _FailingAiofiles(lambda path, mode: True)):
+            assert run_async(storage.save_debug_copy("snap.yaml", "text")) is False
+        assert any("Failed to write debug copy" in m for m in log_messages), log_messages
+
+        # A removal that raises is warned about, not propagated
+        debug_dir = os.path.join(tmpdir, "debug")
+        os.makedirs(debug_dir, exist_ok=True)
+        with open(os.path.join(debug_dir, "snap.yaml"), "w") as f:
+            f.write("text")
+        log_messages.clear()
+        with patch("storage.os.remove", side_effect=OSError("read-only filesystem")):
+            run_async(storage.delete_debug_copy("snap.yaml"))
+        assert any("Failed to delete debug copy" in m for m in log_messages), log_messages
+        assert os.path.exists(os.path.join(debug_dir, "snap.yaml")), "the file should remain when removal fails"
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _test_fetch_cached_expired_entry():
+    """An entry whose expiry has passed but whose age is fresh is treated as a miss and re-fetched."""
+    tmpdir = tempfile.mkdtemp()
+    try:
+        storage = StorageLocalFiles(tmpdir, lambda msg: None)
+        past = datetime.now(timezone.utc) - timedelta(hours=1)
+        assert run_async(storage.save("fc", "k", {"old": True}, format="json", expiry=past)) is True
+
+        calls = {"n": 0}
+
+        async def _fetch():
+            calls["n"] += 1
+            return {"new": True}
+
+        out = run_async(storage.fetch_cached("fc", "k", _fetch, fresh_minutes=30, stale_minutes=35, format="json"))
+        assert out == {"new": True}, "the expired entry should have forced a re-fetch: {}".format(out)
+        assert calls["n"] == 1, "the expired entry should have forced exactly one fetch"
+        assert run_async(storage.load("fc", "k")) == {"new": True}, "the re-fetched entry should be stored"
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _test_component_delegates(my_predbat):
+    """StorageComponent delegates age/delete_debug_copy/load_debug_copy to the backend, and its
+    run() cleans up expired files on the hour."""
+    tmpdir = tempfile.mkdtemp()
+    try:
+        storage = make_test_storage(my_predbat, tmpdir)
+        assert run_async(storage.save("mod", "f", {"a": 1}, format="json")) is True
+        assert run_async(storage.load("mod", "f")) == {"a": 1}
+        assert run_async(storage.age("mod", "f")) is not None
+
+        calls = {"n": 0}
+
+        async def _fetch():
+            calls["n"] += 1
+            return {"fetched": True}
+
+        assert run_async(storage.fetch_cached("fc", "k", _fetch, format="json")) == {"fetched": True}
+        assert calls["n"] == 1
+        assert run_async(storage.save_debug_copy("snap.yaml", "text")) is True
+        assert run_async(storage.load_debug_copy("snap.yaml")) == "text"
+        assert run_async(storage.delete_debug_copy("snap.yaml")) is None
+        assert not os.path.exists(os.path.join(tmpdir, "debug", "snap.yaml"))
+
+        # run() on the hour cleans up expired files; off the hour it does not
+        past = datetime.now(timezone.utc) - timedelta(hours=1)
+        assert run_async(storage.save("mod", "expired", {"a": 1}, format="json", expiry=past)) is True
+        assert run_async(storage.run(3600, True)) is True
+        assert not os.path.exists(os.path.join(tmpdir, "cache", "mod_expired.meta")), "an on-the-hour run should clean up expired files"
+        assert run_async(storage.run(1, False)) is True
+        assert os.path.exists(os.path.join(tmpdir, "cache", "mod_f.meta")), "an off-the-hour run should leave the cache alone"
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 def test_storage(my_predbat=None):
@@ -187,6 +465,16 @@ def test_storage(my_predbat=None):
         run_async(storage.save_debug_copy("../escape.yaml", "x"))
         assert os.path.exists(os.path.join(debug_dir, "escape.yaml")), "save_debug_copy should strip any directory component from filename"
         assert not os.path.exists(os.path.join(tmpdir, "escape.yaml")), "save_debug_copy must not write outside config_root/debug/"
+
+        # Error and degenerate paths of the backend, the component delegates and the date parser
+        _test_parse_dt_utc()
+        _test_save_error_paths()
+        _test_load_error_paths()
+        _test_age_error_paths()
+        _test_cleanup_error_paths()
+        _test_debug_copy_error_paths()
+        _test_fetch_cached_expired_entry()
+        _test_component_delegates(my_predbat)
 
         print("All storage tests passed!")
     finally:

@@ -1197,3 +1197,147 @@ def test_minute_data_no_smoothing_forward(my_predbat):
 
     print("**** minute_data no-smoothing forward tests completed ****")
     return failed
+
+
+def _counter_history(start, values):
+    """One reading a minute from start, as a source that republishes its held value would leave it"""
+    from datetime import timedelta
+
+    return [{"state": str(value), "last_updated": (start + timedelta(minutes=minute)).isoformat()} for minute, value in enumerate(values)]
+
+
+def _changes_only(history):
+    """The same readings as a recorder that keeps changes only would hold them"""
+    changes = [history[0]]
+    for record in history[1:]:
+        if record["state"] != changes[-1]["state"]:
+            changes.append(record)
+    return changes
+
+
+def test_minute_data_held_counter(my_predbat):
+    """
+    A rise straight after a repeated (held) reading is rated over the time since the value last changed,
+    so the answer does not depend on whether the source republishes held values. Spikes are still rejected.
+    """
+    import pytz
+    from datetime import timedelta
+
+    failed = False
+    print("**** Testing minute_data on held cumulative counters ****")
+    start = datetime(2026, 12, 3, 10, 0, tzinfo=pytz.UTC)
+
+    def run(history, now, max_increment=1.2):
+        """Read history as a cumulative energy counter"""
+        data, _ = minute_data(history, 1, now, "state", "last_updated", backwards=True, smoothing=True, clean_increment=True, max_increment=max_increment)
+        return data
+
+    # 1.8 kWh in 10 minutes is 0.18 kWh/minute, but held repeats make it look like 1.8 kWh in the last minute
+    values = [100.0] * 10 + [101.8] * 10 + [103.0] * 5
+    held = _counter_history(start, values)
+    now = start + timedelta(minutes=len(values) - 1)
+    held_data = run(held, now)
+    changes_data = run(_changes_only(held), now)
+    if abs(held_data[0] - 3.0) > 0.0001:
+        print("ERROR: Held counter should count 3.0 kWh, got {}".format(held_data[0]))
+        failed = True
+    for minute in range(len(values)):
+        if abs(held_data[minute] - changes_data[minute]) > 0.0001:
+            print("ERROR: Held counter differs from changes-only history at minute {}: {} vs {}".format(minute, held_data[minute], changes_data[minute]))
+            failed = True
+            break
+
+    # A counter that steps in 0.1 kWh units: each step's energy came in over the readings held before it
+    values = [1.0] * 4 + [1.1] * 4 + [1.2]
+    held = _counter_history(start, values)
+    now = start + timedelta(minutes=len(values) - 1)
+    held_data = run(held, now)
+    for minute in range(len(values)):
+        expected = 0.025 * (len(values) - 1 - minute)
+        if abs(held_data[minute] - expected) > 0.0001:
+            print("ERROR: A 0.1 kWh-step counter should ramp evenly, at minute {} expected {} got {}".format(minute, expected, held_data[minute]))
+            failed = True
+            break
+
+    # spread_held=False treats each repeat as a measurement that nothing was added, so the step stays in its last minute
+    data, _ = minute_data(held, 1, now, "state", "last_updated", backwards=True, smoothing=True, clean_increment=True, max_increment=1.2, spread_held=False)
+    if abs(data[0] - 0.2) > 0.0001 or abs(data[1] - 0.1) > 0.0001 or abs(data[3] - 0.1) > 0.0001 or abs(data[5] - 0.0) > 0.0001:
+        print("ERROR: spread_held=False should keep each step in the minute before it, got {}".format([data[m] for m in range(len(values))]))
+        failed = True
+
+    # A rise too big even over the whole held run is still a spike
+    values = [100.0] * 10 + [130.0] * 5
+    held = _counter_history(start, values)
+    now = start + timedelta(minutes=len(values) - 1)
+    held_data = run(held, now)
+    if abs(held_data[0]) > 0.0001:
+        print("ERROR: A 30 kWh jump over 10 minutes should be rejected, got {}".format(held_data[0]))
+        failed = True
+
+    # With no repeat before it, a rise is rated against the previous sample as before
+    values = [100.0, 102.0, 102.0]
+    history = _counter_history(start, values)
+    now = start + timedelta(minutes=len(values) - 1)
+    data = run(history, now)
+    if abs(data[0]) > 0.0001:
+        print("ERROR: A 2 kWh rise in one minute with no hold before it should be rejected, got {}".format(data[0]))
+        failed = True
+
+    # A hold after a reset starts its run at the reset, not before it
+    values = [50.0] * 5 + [0.0] * 10 + [2.5] * 5
+    held = _counter_history(start, values)
+    now = start + timedelta(minutes=len(values) - 1)
+    held_data = run(held, now)
+    if abs(held_data[0] - 2.5) > 0.0001:
+        print("ERROR: The rise after a reset should count 2.5 kWh, got {}".format(held_data[0]))
+        failed = True
+
+    # max_increment=0 turns the rate check off entirely
+    values = [100.0] * 10 + [130.0] * 5
+    held = _counter_history(start, values)
+    now = start + timedelta(minutes=len(values) - 1)
+    if abs(run(held, now, max_increment=0)[0] - 30.0) > 0.0001:
+        print("ERROR: With max_increment=0 the whole rise should count")
+        failed = True
+
+    print("**** minute_data held counter tests completed ****")
+    return failed
+
+
+def test_minute_data_rebased_counter_step(my_predbat):
+    """
+    A lifetime counter re-based once to add another branch (Sigenergy load_lifetime gaining a DC EV charger's
+    ~3500 kWh) steps far beyond max_increment, so the step is dropped and only the real rises around it count,
+    whether it lands between adjacent samples or after a short outage such as the restart that delivers it.
+    """
+    import pytz
+    from datetime import timedelta
+
+    failed = False
+    print("**** Testing minute_data drops a re-based counter's one-off step ****")
+    start = datetime(2026, 12, 1, 0, 0, tzinfo=pytz.UTC)
+    for gap in (0, 5, 60):
+        # 5-minute samples of a counter that rises 1.0 kWh every 10 minutes, then the re-based reading
+        records = []
+        value = 13000.0
+        when = start
+        for index in range(36):
+            if index and index % 2 == 0:
+                value += 1.0
+            records.append((when, value))
+            when += timedelta(minutes=5)
+        when += timedelta(minutes=gap)
+        value += 3508.34
+        for index in range(36):
+            if index and index % 2 == 0:
+                value += 1.0
+            records.append((when, value))
+            when += timedelta(minutes=5)
+        history = [{"state": str(state), "last_updated": stamp.isoformat()} for stamp, state in records]
+        data, _ = minute_data(history, 1, when, "state", "last_updated", backwards=True, smoothing=True, clean_increment=True, max_increment=1.2)
+        if abs(data[0] - 34.0) > 0.0001:
+            print("ERROR: With a {} minute gap the re-based step should be dropped, counting 34.0 kWh, got {}".format(gap, data[0]))
+            failed = True
+
+    print("**** minute_data re-based counter step tests completed ****")
+    return failed

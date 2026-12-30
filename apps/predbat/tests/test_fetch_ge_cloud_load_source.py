@@ -11,7 +11,13 @@
 The load source fetch_sensor_data() chooses with ge_cloud_data on: GE Cloud Data's history only while the GE Cloud
 Data component exists and is active(); behind a GivEnergy EMS it declines, and the load_today path is used exactly
 as if ge_cloud_data were off.
+
+test_fetch_ge_cloud_download_tail() covers the other half of the GE Cloud path: what download_ge_data() makes of
+the data once the component holds it - the minute_data conversions, the derived now-values and the four
+more-up-to-date sensor branches.
 """
+
+from datetime import timedelta
 
 from fetch import LoadSourceMissing
 from tests.test_ge_cloud import _cloud_data, _direct_devices
@@ -153,5 +159,123 @@ def test_fetch_ge_cloud_load_source(my_predbat):
         if "EMS" in str(outcome["raised"]) or any("EMS" in status for status in outcome["statuses"]) or any("behind a GivEnergy EMS" in line for line in logs):
             print("ERROR: {}: the error should not mention an EMS: {!r} {} {}".format(name, outcome["raised"], outcome["statuses"], logs))
             failed = 1
+
+    return failed
+
+
+# The per-5-minute ramp of each GE Cloud Data mdata key and of each immediate-sensor history: the GE Cloud
+# consumption ramps 0.1 kWh per 5 minutes (import 0.05, export 0.02, pv 0.07) and the sensor histories ramp
+# load_today 0.2, import_today 0.1, export_today 0.04, pv_today 0.3 - deliberately different from the GE Cloud
+# ramps, so the assertions tell the two sources apart.
+GE_MDAT_RATES = (("consumption", 0.1), ("import", 0.05), ("export", 0.02), ("pv", 0.07))
+GE_HISTORY_RATES = (("load_today", 0.2), ("import_today", 0.1), ("export_today", 0.04), ("pv_today", 0.3))
+GE_RECORD_SPAN = 3 * 24 * 12  # 3 days of 1-minute records ending at the fixture's now
+
+
+def _download_tail(my_predbat):
+    """
+    Seed a GE Cloud Data component with 3 days of 1-minute ramping records and the four immediate-sensor
+    histories, run the real download_ge_data() at the fixture's now, and return (result, watched, logs).
+    Restores the instance and its args in a finally block, so the tests stay order-independent (#5079).
+    """
+    saved_state = dict(my_predbat.__dict__)
+    saved_args = dict(my_predbat.args)
+    logs = []
+    try:
+        now = my_predbat.now_utc
+        ge = _cloud_data(_direct_devices("battery001"))
+        mdata = []
+        for minutes_ago in range(GE_RECORD_SPAN, -1, -1):
+            record = {"last_updated": (now - timedelta(minutes=minutes_ago)).isoformat()}
+            for key, rate in GE_MDAT_RATES:
+                record[key] = round(rate * (GE_RECORD_SPAN - minutes_ago) / 5.0, 4)
+            mdata.append(record)
+        ge.mdata = mdata
+        ge.oldest_data_time = now - timedelta(days=3)
+
+        history = {}
+        for name, rate in GE_HISTORY_RATES:
+            records = []
+            for minutes_ago in range(GE_RECORD_SPAN, -1, -1):
+                when = now - timedelta(minutes=minutes_ago)
+                records.append({"state": round(rate * (GE_RECORD_SPAN - minutes_ago) / 5.0, 4), "last_updated": when.isoformat(), "attributes": {"unit_of_measurement": "kWh"}})
+            history["sensor." + name + "_test"] = records
+
+        def fake_history(entity_id=None, days=None, **kwargs):
+            """The seeded history for entity_id, empty for any other entity."""
+            records = history.get(entity_id)
+            return [records] if records else []
+
+        my_predbat.components = _Components(ge)
+        for name in ("load_today", "import_today", "export_today", "pv_today"):
+            my_predbat.args[name] = "sensor." + name + "_test"
+        my_predbat.get_history_wrapper = fake_history
+        my_predbat.log = lambda message, *a, **k: logs.append(str(message))
+        result = my_predbat.download_ge_data(now)
+        watched = {name: my_predbat.__dict__.get(name) for name in ("load_minutes", "load_minutes_source", "load_minutes_age", "load_last_period", "load_minutes_now", "import_today", "import_today_now", "export_today_now", "pv_today_now", "export_today", "pv_today")}
+    finally:
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        for name in [name for name in my_predbat.__dict__ if name not in saved_state]:
+            delattr(my_predbat, name)
+        my_predbat.__dict__.update(saved_state)
+    return result, watched, logs
+
+
+def test_fetch_ge_cloud_download_tail(my_predbat):
+    """
+    download_ge_data() with GE Cloud Data present: the component pull converts consumption/import/export/pv
+    into the minute-indexed load_minutes/import_today/export_today/pv_today, sets the derived now-values and
+    the ge_cloud source flag, and the four more-up-to-date sensor args replace the load values with the
+    sensors' own history.
+    """
+    print("Test fetch_ge_cloud_download_tail: the GE Cloud data download tail")
+    failed = 0
+    result, watched, logs = _download_tail(my_predbat)
+
+    if result is not True:
+        print("ERROR: download_ge_data should return True with GE Cloud Data present, got {!r}".format(result))
+        failed = 1
+    if watched["load_minutes_source"] != "ge_cloud":
+        print("ERROR: load_minutes_source should be ge_cloud, got {!r}".format(watched["load_minutes_source"]))
+        failed = 1
+    if watched["load_minutes_age"] != 3:
+        print("ERROR: load_minutes_age should be the 3 days spanned by the oldest GE Cloud record, got {!r}".format(watched["load_minutes_age"]))
+        failed = 1
+    if len(watched["load_minutes"]) != my_predbat.max_days_previous * 24 * 60:
+        print("ERROR: load_minutes should be padded to max_days_previous days, got {} entries".format(len(watched["load_minutes"])))
+        failed = 1
+
+    # The converted ramps: GE Cloud consumption 0.02 kWh/minute, import 0.01, export 0.004, pv 0.014 - minute 0
+    # holds the cumulative at now and minute 720 the cumulative 12 hours back. The now-values come from the
+    # sensors' own history once the four more-up-to-date branches have replaced them (load_today ramps
+    # 0.04/minute, so 28.8 kWh over the fixture's 720 minutes since midnight, and so on for the rest).
+    checks = (
+        ("load_minutes minute 0", watched["load_minutes"].get(0), 17.28),
+        ("load_minutes minute 720", watched["load_minutes"].get(720), 2.88),
+        ("import_today minute 0", watched["import_today"].get(0), 8.64),
+        ("import_today minute 720", watched["import_today"].get(720), 1.44),
+        ("export_today minute 0", watched["export_today"].get(0), 3.456),
+        ("pv_today minute 0", watched["pv_today"].get(0), 12.096),
+        ("load_last_period", watched["load_last_period"], 2.4),
+        ("load_minutes_now", watched["load_minutes_now"], 28.8),
+        ("import_today_now", watched["import_today_now"], 14.4),
+        ("export_today_now", watched["export_today_now"], 5.76),
+        ("pv_today_now", watched["pv_today_now"], 43.2),
+    )
+    for name, got, expected in checks:
+        if got is None or abs(got - expected) > 1e-6:
+            print("ERROR: {}: expected {}, got {!r}".format(name, expected, got))
+            failed = 1
+
+    if "GECloudData load_last_period from immediate sensor is 2.4 kW" not in logs:
+        print("ERROR: the immediate-sensor load_last_period should be logged, got {!r}".format(logs))
+        failed = 1
+    if "Downloaded {} datapoints from GECloudData going back 3 days".format(my_predbat.max_days_previous * 24 * 60) not in logs:
+        print("ERROR: the downloaded datapoints count should be logged, got {!r}".format(logs))
+        failed = 1
+    if any("No GE Cloud data returned from GECloudData component" in line for line in logs):
+        print("ERROR: the no-data warning should not be logged with GE Cloud Data present: {!r}".format(logs))
+        failed = 1
 
     return failed
