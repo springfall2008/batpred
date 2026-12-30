@@ -771,7 +771,7 @@ class Execute:
     def execute_plan(self):
         # Per-inverter detail segments, assembled into the status text after the headline status is
         # resolved - see build_status_extra() for why they can't be concatenated inline.
-        eddi = self.components.get_component("myenergi") if getattr(self, "eddi_pause", None) is not None else None
+        eddi = self.components.get_component("myenergi") if self.eddi_pause is not None else None
         if eddi:
             eddi.eddi_request = None
         status_extra_parts = []

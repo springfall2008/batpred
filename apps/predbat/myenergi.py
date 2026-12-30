@@ -236,7 +236,11 @@ def _optional_temp(value):
 
 
 def eddi_timestamp(raw):
-    """The direct feed can return cached readings even during an outage."""
+    """Direct feed dat/tim are UTC, even when the hub observes daylight saving.
+
+    See the myenergi API team response at https://myenergi.info/viewtopic.php?p=4749
+    Compare instants, since a poll can return a cached reading during an outage.
+    """
     try:
         return datetime.strptime(f"{raw['dat']} {raw['tim']}", "%d-%m-%Y %H:%M:%S").replace(tzinfo=timezone.utc)
     except (KeyError, ValueError, TypeError):
@@ -294,7 +298,10 @@ def normalise_direct_device(raw, kind):
         temp_1=temp_1,
         temp_2=temp_2,
         reported_at=eddi_timestamp(raw) if kind == DEVICE_KIND_EDDI else None,
-        heater_one_idle=kind == DEVICE_KIND_EDDI and raw.get("hno") == 1 and raw.get("hpri") == 1 and raw.get("bsm") == 0 and raw.get("bst") == 0 and raw.get("div") == 0,
+        # Heater number and priority must both be one. Require explicit zeroes
+        # for manual boost, timed boost and diversion. Example direct payload:
+        # https://myenergi.info/viewtopic.php?p=49555
+        heater_one_idle=kind == DEVICE_KIND_EDDI and all(type(raw.get(key)) in (int, float, str) and _to_float(raw[key], None) == expected for key, expected in (("hno", 1), ("hpri", 1), ("bsm", 0), ("bst", 0), ("div", 0))),
     )
 
 
@@ -825,6 +832,8 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
         self.eddi_attempt = None
         self.eddi_active_until = self.eddi_hold_until = 0
         self.eddi_window_end = 0
+        self.eddi_started_at = 0
+        self.eddi_confirmed = False
         # The mode each Zappi was in before Predbat first moved it, restored on release
         self.control_saved_modes = {}
         self.charger_control_setup("myenergi", "Zappi", MYENERGI_STORAGE_MODULE, MYENERGI_CONTROL_STATE, "control_enabled", control=self.zappi_control, switch_prefix="myenergi", control_setting="myenergi_zappi_control")

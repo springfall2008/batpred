@@ -130,6 +130,19 @@ Per Eddi:
 
 The Eddi temperature sensors are only published when a probe is connected.
 
+With exactly one Eddi, Predbat also publishes `sensor.predbat_eddi` even when
+`eddi_charge` is off. Its state is the device status or `unavailable` without a
+fresh reading. The attributes are:
+
+- `power_w` (watts), `probe_1` and `probe_2` (°C where connected), and `boost` (boost active).
+- `reported_at` is the [UTC device report time](https://myenergi.info/viewtopic.php?p=4749).
+  A reading must be less than three minutes old and at most 30 seconds ahead.
+- `can_boost` indicates a fresh, online direct connection with automatic Eddi setup,
+  charge window control and device controls enabled, no active hold and smart iBoost off.
+  A boost still requires `eddi_charge`, a charging plan and an idle first heater.
+  If [heater priority or timed boost status](https://myenergi.info/viewtopic.php?p=49555)
+  is missing, Predbat skips the boost.
+
 #### Boost hot water while the battery charges
 
 With one automatically configured Eddi on the direct API, enable `switch.predbat_eddi_charge` to follow PredBat battery charging. This is off by default. It uses the iBoost power and daily energy limits. The defaults are 2,400 W and 3 kWh per day. Enable iBoost to adjust these limits for your immersion heater. Leave smart iBoost scheduling off and check that heater 1 has priority. The automatic plan needs a day of metered Eddi history to establish daily consumption.

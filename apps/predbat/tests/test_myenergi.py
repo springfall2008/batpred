@@ -3405,6 +3405,28 @@ def test_eddi_charge_tick():
     """Only a live first heater can consume one charge decision, with no schedule writes."""
     slot = datetime.datetime(2026, 12, 1, 10, 0, tzinfo=datetime.timezone.utc)
     raw = dict(MOCK_DIRECT_EDDI, dat="01-12-2026", tim="10:00:00", sta=1, div=0, bsm=0, bst=0, hno=1, hpri=1)
+    # Direct UTC readings must still be fresh on a UK summer clock.
+    summer = CONTROL_TZ.localize(datetime.datetime(2026, 7, 1, 11, 0))
+    component = _make_component()
+    component.local_tz = component.base.local_tz = CONTROL_TZ
+    component.base.set_read_only = False
+    component.base.set_charge_window = True
+    assert component.eddi_confirmed is False and component.eddi_started_at == 0
+    fields = {"hno": "1", "hpri": "1", "bsm": "0", "bst": "0", "div": "0"}
+    sample = dict(raw, dat="01-07-2026", **fields)
+    unit = normalise_direct_device(sample, DEVICE_KIND_EDDI)
+    component.devices = {unit.device_id: unit}
+    assert unit.heater_one_idle
+    assert component.eddi_ready(summer + datetime.timedelta(seconds=179))
+    assert not component.eddi_ready(summer + datetime.timedelta(seconds=180))
+    assert not component.eddi_ready(summer - datetime.timedelta(seconds=31))
+    for key in fields:
+        missing = dict(sample)
+        del missing[key]
+        assert not normalise_direct_device(missing, DEVICE_KIND_EDDI).heater_one_idle
+        for invalid in ("bad", None, False, "2"):
+            assert not normalise_direct_device(dict(sample, **{key: invalid}), DEVICE_KIND_EDDI).heater_one_idle
+
     for reason in ("active", "disabled", "monitor", "read_only", "pause", "stale", "timer", "manual", "solar", "stopped", "hot", "multiple", "other", "expired", "invalid", "controls_off", "cap", "no_plan", "changed", "short", "unaligned", "smart", "skew", "stop"):
         component = _make_component(enable_controls=reason != "controls_off")
         component.transport = AsyncMock()

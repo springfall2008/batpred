@@ -144,6 +144,7 @@ class Prediction(PredictionBatch):
         """
         # Set before the kernel context is built below, which copies the table into it
         self.car_cancel = car_cancel
+        self.eddi_pause = None
         if base:
             self.minutes_now = base.minutes_now
             self.log = base.log
@@ -204,7 +205,7 @@ class Prediction(PredictionBatch):
             self.iboost_solar = base.iboost_solar
             self.iboost_solar_excess = base.iboost_solar_excess
             self.iboost_charging = base.iboost_charging
-            self.eddi_pause = getattr(base, "eddi_pause", None)
+            self.eddi_pause = base.eddi_pause
             self.iboost_plan = base.iboost_plan
             self.iboost_gas = base.iboost_gas
             self.iboost_gas_export = base.iboost_gas_export
