@@ -5,6 +5,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faCircleInfo, faRotate } from '@fortawesome/free-solid-svg-icons'
 
 import { CONFIG_GROUPS, configGroup } from '../utils/configGroups'
+import { parseNumberInput } from '../utils/numberInput'
 import { analyseTariff, type TariffAnalysis } from '../utils/tariffHelper'
 import type { RatesChartData } from '../types/charts'
 
@@ -25,13 +26,21 @@ type ConfigItem = {
   options: Array<string | number>
 }
 
+/** A setting's value in words: On and Off as the switches show, and a dash for nothing. */
+function settingText(value: string | number | boolean | null | undefined, unit = '') {
+  if (value === null || value === undefined || value === '') return '—'
+  if (typeof value === 'boolean') return value ? 'On' : 'Off'
+  return `${value} ${unit}`.trim()
+}
+
 /** Edit the live Home Assistant controls generated from Predbat configuration. */
 export default function ConfigPage({ onUpdatePendingChange }: { onUpdatePendingChange: (pending: boolean) => void }) {
   const [items, setItems] = useState<ConfigItem[]>([])
   const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState('')
+  const [saving, setSaving] = useState<ReadonlySet<string>>(new Set())
   const [error, setError] = useState('')
+  const [numberError, setNumberError] = useState({ entity: '', message: '' })
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({})
   const [tariff, setTariff] = useState<TariffAnalysis | null>(null)
   const [tariffError, setTariffError] = useState('')
@@ -83,19 +92,44 @@ export default function ConfigPage({ onUpdatePendingChange }: { onUpdatePendingC
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
   }
 
-  async function save(item: ConfigItem, value: string | number | boolean) {
-    setSaving(item.entity)
+  function markSaving(key: string, busy: boolean) {
+    setSaving((current) => {
+      const next = new Set(current)
+      if (busy) next.add(key)
+      else next.delete(key)
+      return next
+    })
+  }
+
+  /** Save one setting; false means Predbat refused it or could not be reached. */
+  async function save(item: ConfigItem, value: string | number | boolean): Promise<boolean> {
+    markSaving(item.entity, true)
     setError('')
     if (item.name === 'update') onUpdatePendingChange(true)
     try {
       await postChanges([{ item, value }])
       setItems((current) => current.map((entry) => entry.entity === item.entity ? { ...entry, value } : entry))
+      return true
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to save configuration')
+      return false
     } finally {
-      setSaving('')
+      markSaving(item.entity, false)
       if (item.name === 'update') onUpdatePendingChange(false)
     }
+  }
+
+  async function saveNumber(item: ConfigItem, input: HTMLInputElement) {
+    const value = parseNumberInput(input.value)
+    setNumberError({ entity: '', message: '' })
+    if (value === Number(item.value)) return
+    if (value === null || (item.min !== null && value < item.min) || (item.max !== null && value > item.max)) {
+      input.value = String(Number(item.value))
+      const limits = [item.min !== null && `at least ${item.min}`, item.max !== null && `at most ${item.max}`].filter(Boolean).join(' and ')
+      setNumberError({ entity: item.entity, message: `Not saved. Enter a number${limits && ` of ${limits}`}.` })
+      return
+    }
+    if (!await save(item, value)) input.value = String(Number(item.value))
   }
 
   async function applyTariffSuggestions() {
@@ -108,7 +142,7 @@ export default function ConfigPage({ onUpdatePendingChange }: { onUpdatePendingC
       })
     if (!changes.length) return
 
-    setSaving('tariff-helper')
+    markSaving('tariff-helper', true)
     setError('')
     setTariffMessage('')
     try {
@@ -118,7 +152,7 @@ export default function ConfigPage({ onUpdatePendingChange }: { onUpdatePendingC
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to apply tariff suggestions')
     } finally {
-      setSaving('')
+      markSaving('tariff-helper', false)
     }
   }
 
@@ -145,7 +179,7 @@ export default function ConfigPage({ onUpdatePendingChange }: { onUpdatePendingC
     <section className="config-page">
       <header className="config-page-header">
         <div><h1>Config</h1><p>Live Predbat controls exposed through Home Assistant.</p></div>
-        <button type="button" onClick={load}><FontAwesomeIcon icon={faRotate} /> Refresh</button>
+        <button type="button" className="button" onClick={load}><FontAwesomeIcon icon={faRotate} /> Refresh</button>
       </header>
 
       <div className="config-toolbar">
@@ -164,11 +198,11 @@ export default function ConfigPage({ onUpdatePendingChange }: { onUpdatePendingC
             {tariff.suggestions.map((suggestion) => {
               const item = items.find(({ name }) => name === suggestion.name)
               return <label key={suggestion.name}>
-                <input type="checkbox" checked={tariffSelection.has(suggestion.name)} disabled={saving === 'tariff-helper'} onChange={() => toggleTariffSuggestion(suggestion.name)} />
-                <span><strong>{item?.friendly_name ?? suggestion.name}</strong><small>{String(suggestion.current)} → {String(suggestion.value)} · {suggestion.reason}</small></span>
+                <input type="checkbox" checked={tariffSelection.has(suggestion.name)} disabled={saving.has('tariff-helper')} onChange={() => toggleTariffSuggestion(suggestion.name)} />
+                <span><strong>{item?.friendly_name ?? suggestion.name}</strong><small>{settingText(suggestion.current)} → {settingText(suggestion.value)} · {suggestion.reason}</small></span>
               </label>
             })}
-            <button type="button" disabled={saving === 'tariff-helper' || !tariffSelection.size} onClick={applyTariffSuggestions}>{saving === 'tariff-helper' ? 'Applying…' : `Apply ${tariffSelection.size} selected`}</button>
+            <button type="button" className="button is-primary" disabled={saving.has('tariff-helper') || !tariffSelection.size} onClick={applyTariffSuggestions}>{saving.has('tariff-helper') ? 'Applying…' : `Apply ${tariffSelection.size} selected`}</button>
           </div> : <p className="tariff-helper-result">Your available controls already match the suggested settings for this tariff.</p>}
           {tariffMessage && <p className="tariff-helper-result" role="status">{tariffMessage}</p>}
         </> : <p className="tariff-helper-result">{tariffError || 'Analysing tariff…'}</p>}
@@ -193,25 +227,26 @@ export default function ConfigPage({ onUpdatePendingChange }: { onUpdatePendingC
               <tbody>
               {groupItems.map((item) => {
                 const changed = String(item.value) !== String(item.default)
-                const disabled = saving === item.entity || saving === 'tariff-helper'
+                const disabled = saving.has(item.entity) || saving.has('tariff-helper')
                 return (
                   <tr key={item.entity} className={validationErrors[item.name] ? 'has-error' : ''}>
-                    <td><div className="config-setting-name"><strong>{item.friendly_name}</strong>{item.description && <button type="button" className="config-help" aria-label={`Help for ${item.friendly_name}`} aria-describedby={`config-help-${item.name}`}><FontAwesomeIcon icon={faCircleInfo} /><Popup id={`config-help-${item.name}`} className="config-help-popup">{item.description}</Popup></button>}</div><small>{item.entity}</small>{validationErrors[item.name] && <span id={`config-error-${item.name}`} className="config-item-error">{validationErrors[item.name]}</span>}</td>
-                    <td className={changed ? 'is-changed' : ''}><span className="config-mobile-label">Current: </span>{String(item.value)} {item.unit}</td>
-                    <td><span className="config-mobile-label">Default: </span>{String(item.default)} {item.unit}</td>
+                    <td><div className="config-setting-name"><strong>{item.friendly_name}</strong>{item.description && <button type="button" className="config-help" aria-label={`Help for ${item.friendly_name}`} aria-describedby={`config-help-${item.name}`}><FontAwesomeIcon icon={faCircleInfo} /><Popup id={`config-help-${item.name}`} className="config-help-popup">{item.description}</Popup></button>}</div><small><a href={`./entity?entity_id=${encodeURIComponent(item.entity)}`} title="History">{item.entity}</a></small>{validationErrors[item.name] && <span id={`config-error-${item.name}`} className="config-item-error">{validationErrors[item.name]}</span>}</td>
+                    <td className={changed ? 'is-changed' : ''}><span className="config-mobile-label">Current: </span>{settingText(item.value, item.unit)}</td>
+                    <td><span className="config-mobile-label">Default: </span>{settingText(item.default, item.unit)}</td>
                     <td>
                       {item.type === 'switch' ? (
-                        <label className="config-switch">
-                          <input type="checkbox" aria-label={item.friendly_name} aria-invalid={Boolean(validationErrors[item.name])} aria-describedby={validationErrors[item.name] ? `config-error-${item.name}` : undefined} checked={Boolean(item.value)} disabled={disabled} onChange={(event) => save(item, event.target.checked)} />
-                          <i aria-hidden="true" /><span>{String(Boolean(item.value))}</span>
+                        <label className="switch-label">
+                          <input type="checkbox" className="switch" aria-label={item.friendly_name} aria-invalid={Boolean(validationErrors[item.name])} aria-describedby={validationErrors[item.name] ? `config-error-${item.name}` : undefined} checked={Boolean(item.value)} disabled={disabled} onChange={(event) => save(item, event.target.checked)} />
+                          <span>{settingText(Boolean(item.value))}</span>
                         </label>
                       ) : item.type === 'select' ? (
                         <select name={item.name} aria-label={item.friendly_name} aria-invalid={Boolean(validationErrors[item.name])} aria-describedby={validationErrors[item.name] ? `config-error-${item.name}` : undefined} autoComplete="off" value={String(item.value)} disabled={disabled} onChange={(event) => save(item, event.target.value)}>
                           {item.options.map((option) => <option key={String(option)} value={String(option)}>{String(option) || 'None'}</option>)}
                         </select>
                       ) : item.type === 'input_number' || item.type === 'number' ? (
-                        <input type="number" name={item.name} aria-label={item.friendly_name} aria-invalid={Boolean(validationErrors[item.name])} aria-describedby={validationErrors[item.name] ? `config-error-${item.name}` : undefined} autoComplete="off" defaultValue={Number(item.value)} min={item.min ?? undefined} max={item.max ?? undefined} step={item.step ?? undefined} disabled={disabled} onBlur={(event) => Number(event.target.value) !== Number(item.value) && save(item, Number(event.target.value))} />
-                      ) : <span>{String(item.value)}</span>}
+                        <input type="number" name={item.name} aria-label={item.friendly_name} aria-invalid={Boolean(validationErrors[item.name])} aria-describedby={validationErrors[item.name] ? `config-error-${item.name}` : undefined} autoComplete="off" defaultValue={Number(item.value)} min={item.min ?? undefined} max={item.max ?? undefined} step={item.step ?? undefined} disabled={disabled} onBlur={(event) => void saveNumber(item, event.target)} />
+                      ) : <span>{settingText(item.value)}</span>}
+                      {numberError.entity === item.entity && <span className="config-item-error" role="alert">{numberError.message}</span>}
                     </td>
                   </tr>
                 )

@@ -105,8 +105,14 @@ components already behave this way. So `blank_entries` is not added to the ratin
 **AlphaESS** (`alphaess.py`)
 
 - No `keep_user_settings`.
-- `car_charging_energy` and `car_charging_power` are still written by the component, at the moment it opts in, with
-  today's rules. `log_undecided_hybrid()` stays there too.
+- `car_charging_energy` and `car_charging_power` are still written by the component, but once opted in it works out the
+  charger list every cycle and writes it when it changes. Writing only on opting in would leave the list behind
+  `load_today`, which now follows the fleet, and Predbat subtracts the car energy from that load: an unbound system's
+  charging would come off another's, and a late counter or system would be missed. A charger seen once is remembered; it
+  is listed while its system is in `device_list` or `load_today` names its load sensor. An emptied list goes back to the
+  `apps.yaml` value, or is removed; an instance that has written nothing clears nothing, and a setting something else
+  has set since is left alone. `log_undecided_hybrid()` stays
+  at the opt-in.
 - The two "set `export_limit` yourself" and rating Warns stay, logged once.
 - A system unbound with the unbind switch leaves `device_list`. With others still present, its slot is now released and
   `num_inverters` falls, where today args went on naming it. The log line telling the user to edit `apps.yaml` changes

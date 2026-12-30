@@ -211,6 +211,9 @@ which must have an entry for each inverter:
     - 98
 ```
 
+When Predbat configures your inverters by [discovery](discovery-catalogue.md) and an inverter reports its own reserve
+limit, that inverter gets the lower of its limit and your value. Other inverters keep your value.
+
 ### Savings Max Charge Slots
 
 Every day Predbat calculates the [financial savings you have made by running Predbat](output-data.md#cost-saving-data) vs not using Predbat to automate your battery activity.

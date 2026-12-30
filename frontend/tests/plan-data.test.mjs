@@ -1,18 +1,12 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { test } from 'node:test'
 
-import ts from 'typescript'
+import { runTs } from './load-ts.mjs'
 
 const source = fs.readFileSync(new URL('../src/utils/planData.ts', import.meta.url), 'utf8')
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-}).outputText
-const module = { exports: {} }
-vm.runInNewContext(compiled, { module, exports: module.exports, URLSearchParams })
 
-const { planDataQuery, resolvePlanData } = module.exports
+const { planDataQuery, resolvePlanData } = runTs(source, { URLSearchParams })
 
 test('an unchanged response keeps the last complete plan', () => {
   const cached = { unchanged: false, plan: { num_cars: 1 }, overrides_hash: 'old' }
@@ -32,21 +26,8 @@ test('the first poll asks for the full plan', () => {
   assert.equal(planDataQuery(null), '')
 })
 
-test('later polls send the newest snapshot timestamp and the overrides hash', () => {
-  const cached = {
-    unchanged: false,
-    plan: { timestamp: '2026-12-11T20:30:00+0000' },
-    yesterday: { timestamp: '2026-12-11T20:35:00+0000' },
-    baseline: null,
-    overrides_hash: 'abc'
-  }
-  const params = new URLSearchParams(planDataQuery(cached).slice(1))
-  assert.equal(params.get('newest_timestamp'), '2026-12-11T20:35:00+0000')
-  assert.equal(params.get('overrides_hash'), 'abc')
-})
-
-test('a plan without timestamps still asks for the full plan', () => {
-  assert.equal(planDataQuery({ unchanged: false, plan: {}, yesterday: null, baseline: null, overrides_hash: 'abc' }), '')
+test('later polls send the hash of the plan they already have', () => {
+  assert.equal(planDataQuery({ unchanged: false, plan: {}, yesterday: null, baseline: null, overrides_hash: 'abc' }), '?overrides_hash=abc')
 })
 
 test('the dashboard plan poll sends the conditional-fetch query', () => {

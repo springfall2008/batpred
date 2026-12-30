@@ -3,17 +3,14 @@ import fs from 'node:fs'
 import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 
 function load(path, context = {}) {
-  const module = { exports: {} }
   const source = fs.readFileSync(new URL(path, import.meta.url), 'utf8')
-  vm.runInNewContext(ts.transpileModule(source, {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-  }).outputText, { module, exports: module.exports, URLSearchParams, ...context })
-  return module.exports
+  return runTs(source, { URLSearchParams, ...context })
 }
 
 const pluginPages = load('../src/utils/pluginPages.ts')
@@ -116,8 +113,8 @@ test('the Plugins group is left out when no plugin registers a page', () => {
 
 test('the app routes /ui/plugin to the plugin page and feeds the navigation from /api/status', () => {
   const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
-  assert.match(app, /const PluginPage = lazy\(\(\) => import\('\.\/pages\/PluginPage'\)\)/)
-  assert.match(app, /currentPage === 'plugin' \? <PluginPage pages=\{pluginPages\} \/>/)
+  assert.match(app, /const PluginPage = lazy\(reloadOnChunkError\(\(\) => import\('\.\/pages\/PluginPage'\)\)\)/)
+  assert.match(app, /plugin: <PluginPage pages=\{pluginPages\} \/>/)
   assert.match(app, /const pluginPages = statusData\?\.plugin_pages \?\? \[\]/)
   assert.equal((app.match(/pluginPages=\{pluginPages\}/g) ?? []).length, 1, 'the shared navigation shell receives the plugin pages')
   const backend = fs.readFileSync(new URL('../../apps/predbat/web.py', import.meta.url), 'utf8')

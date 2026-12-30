@@ -34,7 +34,7 @@ export function navigatePlanPage(event: MouseEvent<HTMLElement>, shownPage?: str
 const chunkReloadKey = 'predbat-chunk-reload'
 
 /** Run a sessionStorage access; browsers may disable storage, and the window.sessionStorage getter itself can throw. */
-function withSessionStorage<T>(access: (storage: Storage) => T, fallback: T): T {
+export function withSessionStorage<T>(access: (storage: Storage) => T, fallback: T): T {
   try {
     return access(window.sessionStorage)
   } catch {

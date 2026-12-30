@@ -235,6 +235,11 @@ def test_battery_chart_inverter_soc(my_predbat):
         web.get_chart("Battery")
         series = {item["name"]: item for item in captured.get("series", [])}
         failed |= check_series(series, {"Actual Inverter 0": (80.0, 82), "Actual Inverter 1": (20.0, 21)}, "soc_kw")
+        # The Modern UI's chart gets the same two lines from the JSON, apart from the kWh series
+        payload = web.get_battery_chart_data()
+        if [(item["id"], item["data"]) for item in payload["inverters"]] != [(0, series["Actual Inverter 0"]["data"]), (1, series["Actual Inverter 1"]["data"])]:
+            print("ERROR: the chart JSON should carry each inverter's SoC, got {}".format(payload["inverters"]))
+            failed = True
         axis = captured.get("extra_yaxis") or {}
         if axis.get("series_names") != ["Actual Inverter 0", "Actual Inverter 1"] or axis.get("min") != 0 or axis.get("max") != 100:
             print("ERROR: the inverter lines should share a 0-100% axis, got {}".format(axis))
@@ -258,11 +263,21 @@ def test_battery_chart_inverter_soc(my_predbat):
         series = {item["name"]: item for item in captured.get("series", [])}
         failed |= check_series(series, {"Actual Inverter 0": (65.0, 82), "Actual Inverter 1": (30.0, 21)}, "soc_percent")
 
+        # An inverter with nothing to show is left out rather than sent as an empty line
+        my_predbat.args["soc_percent"] = ["sensor.inv0_soc", None]
+        ids = [item["id"] for item in web.get_battery_chart_data()["inverters"]]
+        if ids != [0]:
+            print("ERROR: an inverter without a SoC sensor should be left out of the chart JSON, got {}".format(ids))
+            failed = True
+
         # One inverter: the chart is unchanged
         my_predbat.inverters = my_predbat.inverters[:1]
         web.get_chart("Battery")
         if captured.get("extra_yaxis") is not None or any(item.get("unit") == "%" for item in captured.get("series", [])):
             print("ERROR: a single-inverter install should get no per-inverter lines or % axis")
+            failed = True
+        if web.get_battery_chart_data()["inverters"] != []:
+            print("ERROR: a single-inverter install should get no per-inverter data in the chart JSON")
             failed = True
     finally:
         my_predbat.args = saved_args

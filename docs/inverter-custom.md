@@ -304,7 +304,7 @@ Optional, defaults to False. When True, the inverter has a GivEnergy-style Eco o
 
 ### has_idle_time
 
-When True, the inverter has an idle time register which must be set to the start and end times for Eco mode.  **idle_start_time** and **idle_end_time** must be configured in `apps.yaml` to the appropriate inverter controls. No built-in inverter type uses it: a GivEnergy EMS used to, through its discharge slot 1, but that slot must stay 00:00-23:59.
+When True, the inverter has an idle time register which must be set to the start and end times for Eco mode.  **idle_start_time** and **idle_end_time** must be configured in `apps.yaml` to the appropriate inverter controls. No built-in inverter type uses it: a GivEnergy EMS used to, through its discharge slot 1, but that slot must stay 00:00-23:59. If you name that slot as **idle_start_time** and **idle_end_time** on an inverter of type `GEE`, Predbat keeps it at 00:00-23:59 while it is in control and not read only.
 
 ### has_time_window
 

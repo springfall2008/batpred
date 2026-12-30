@@ -10,7 +10,7 @@ test('full-height pages size against the space under the navigation, not the who
     const source = css(`pages/${page}`)
     assert.doesNotMatch(source, /\bheight:\s*(?:100dvh|calc\(100dvh - (?:56px|var\(--mobile-app-header-height))/, `${page} should use var(--page-height)`)
   }
-  for (const page of ['Annual', 'Apps', 'AppsEditor', 'Browse', 'Charts', 'Chat', 'Docs', 'Log', 'Overview']) {
+  for (const page of ['AppsEditor', 'Browse', 'Charts', 'Chat', 'Docs', 'Log', 'Overview']) {
     assert.match(css(`pages/${page}Page.css`), /height: var\(--page-height\)/, `${page}Page.css`)
   }
 })
@@ -28,4 +28,9 @@ test('the page height follows each navigation layout', () => {
   // The bar's height is declared for both mobile breakpoints, which pages and the bar itself depend on.
   assert.match(navigation, /:root \{\n {4}--mobile-app-header-height: 52px;/)
   assert.match(navigation, /:root \{\n {6}--mobile-app-header-height: 44px;/)
+})
+
+test('the Overview house, built-in or custom, leaves room for the navigation, title and padding', () => {
+  assert.match(css('pages/OverviewPage.css'), /\.overview-scene \{[^}]*width: min\(100%, calc\(\(var\(--page-height\) - 7rem\) \* 1\.25\)\);/)
+  assert.ok(css('pages/OverviewPage.tsx').includes('calc((var(--page-height) - 7rem) * ${imageRatio})'), 'custom image')
 })

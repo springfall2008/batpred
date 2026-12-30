@@ -297,6 +297,11 @@ This matches what really happens: if the battery is lower than planned when the 
 shortens it. It lets Predbat keep some battery back from an evening export to cover a higher-load evening, where the central forecast alone would
 have exported it all. The PV90% scenario is not limited this way, as on a sunnier day a replan would export more rather than less.
 
+Charge slots that do nothing in the central forecast, for example because the sun is already expected to fill the battery, are left out of the future plan.
+When such a slot becomes the current one, Predbat keeps it if it would really charge the battery in the PV10% or PV90% scenario and the blended score says it is worth having,
+so a cheap slot is not missed on a dull day.
+This means a charge can appear in the current slot on a sunny day that was not in the plan beforehand.
+
 **switch.predbat_calculate_pv90_plan** (_performance tweaks_) enables the optimistic (PV90%) scenario described below - it is **On by default**.
 Turn it Off (after turning on **switch.predbat_performance_tweaks** to reveal it) and the PV90% scenario is not simulated at all, saving that
 planning time, regardless of what `pv_metric90_weight` is set to.
@@ -346,6 +351,32 @@ The historical load data is taken from the load sensor as configured in `apps.ya
 This can be used to ignore a single low usage day in your average calculation. By default is feature is On but can be turned Off only in expert mode.
 
 **switch.predbat_predheat_enable** when turned On, uses the Predheat model to predict your home heating system. Outputs include predicted temperature and energy usage and costs.  See [Predheat documentation](predheat.md) for details. Off by default.
+
+### Electric heating
+
+**select.predbat_heat_pump** lets the load forecast follow the outside temperature in a home heated by electricity, such as with a heat pump.
+Without it, the first cold days after a mild spell are forecast from the milder days before them, so the forecast is too low.
+
+- **auto** (the default) - Predbat works out from your past load whether it rises on cold days. In this release it only reports what it finds, and does not change the forecast.
+- **yes** - Your home is heated by electricity. Each day of the forecast is moved up or down with its forecast temperature, starting from a typical heat pump home and then learning how your own home behaves.
+- **no** - Never change the forecast for temperature.
+
+Change it in Home Assistant. A value in `apps.yaml`, such as `heat_pump: "yes"` (keep the quotes), only sets where it starts on a new install.
+
+It needs all of these:
+
+- The outside temperature, from the [Temperature API](components-energy.md#temperature-api-temperature). Choosing **yes** switches this on for you, unless `apps.yaml` has `temperature_enable: false`.
+  For **auto** to find anything you must set `temperature_enable: true` in `apps.yaml`. Your home location is sent to Open-Meteo to get the forecast.
+- The automatic load forecast (**days_previous_auto**, which is on by default). [LoadML](load-ml.md) and [Predheat](predheat.md) allow for the temperature themselves, so this is not used with them.
+- **days_previous** reaching back at least 5 days. The default is 7.
+
+Learning takes time: expect a few weeks of cold weather before **auto** can tell, and it learns nothing in weather too warm for heating.
+Days in holiday mode are not changed and not learnt from.
+
+If you already take your heat pump out of the load with **car_charging_energy** or **load_exclude_energy**, choose **no**, as the load that is left does not follow the temperature.
+
+You can see what it is doing in [predbat.load_heating_adjustment](output-data.md).
+If you choose **yes** and no temperatures arrive within 15 minutes, a warning with what to check is written to the Predbat log, and repeated once a day until they do.
 
 ## Car Charging
 
@@ -771,6 +802,7 @@ The [cloud model](#cloud-coverage-and-load-variance) raises and lowers each 5-mi
 days when the half-hour forecast fits underneath it. Turning **switch.predbat_metric_cloud_enable** (_expert mode_) off makes the plan expect less clipping; it does not make the inverter clip less.
 
 With **switch.predbat_plan_debug** on, the **Clip kWh** column of the [plan](predbat-plan-card.md) shows the clipping Predbat expects in each slot of the expected scenario, after the battery has taken what it can.
+The Power chart in the [web interface](web-interface.md#charts-view) shows the same clipping as a **pv forecast after clipping** line (**Solar after clipping** in the modern interface), with no debug setting needed.
 
 **predbat.clip_exposure** (see [Clipping exposure data](output-data.md#clipping-exposure-data)) shows the clipping before the plan acts on it: how much solar between now and midnight
 is over the limit in the pessimistic, expected and optimistic forecasts, how much of that the battery could save if it had room, and how much is lost whatever the battery does.
