@@ -1275,6 +1275,10 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         """
         return bool(self.get_arg("set_read_only", False)) or bool(getattr(self.base, "set_read_only_axle", False))
 
+    def charger_control_ownership_ready(self, keys):
+        """Hypervolt restores and saves its own release list, even before sync_held runs."""
+        return (self.storage is None or self.control_state_loaded) and not self.control_state_dirty and keys.isdisjoint(self.released_by_predbat) and super().charger_control_ownership_ready(keys)
+
     def charger_control_chargers(self):
         """The chargers in car order, keyed by charger id, so charger N follows car N."""
         return [(charger.charger_id, charger) for charger in self.ordered_chargers()]

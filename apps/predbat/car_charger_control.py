@@ -12,7 +12,7 @@ read only mode or its control switch is turned off. CarChargerControl owns that 
 once; a component supplies only what is specific to its charger.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from component_base import writes
 from utils import parse_car_plan_windows, in_car_plan_window, strptime_aware
@@ -347,28 +347,34 @@ class CarChargerControl:
             return None
         return "switch.{}_{}_guest_charging".format(self.prefix, self.charger_control_switch_prefix)
 
+    def charger_control_ownership_ready(self, keys):
+        """Has ownership been restored and saved, with no current charger still held?"""
+        # Keep old keys for a possible return, but only current chargers can be released.
+        return self.charger_control_loaded and not self.charger_control_save_pending and keys.isdisjoint(self.charger_control_state)
+
     def charger_control_publish_guest(self, app):
         """Publish the guest charging switch - called only while control is active."""
+        from datetime import timedelta
+
         entity = self.charger_control_guest_entity()
         if entity is None:
             return
+        ready = False
+        until = None
+        # The switch can be published before the first guest tick. A client must
+        # wait for the handover, even if the control switch was already off.
+        if self.charger_control_guest and self.charger_control_guest_since is not None:
+            keys = {key for key, _ in self.charger_control_chargers()}
+            ready = bool(keys) and self.charger_control_ownership_ready(keys)
+            until = (self.charger_control_guest_since + timedelta(hours=GUEST_CHARGING_MAX_HOURS)).isoformat()
         self.dashboard_item(
             entity,
             state="on" if self.charger_control_guest else "off",
             attributes={
                 "friendly_name": "{} Guest Charging".format(self.charger_control_noun),
                 "icon": "mdi:account-arrow-right",
-                # Guest ON is an intent: it can be published before the release runs. Direct
-                # clients must wait until all held chargers were released and that state saved.
-                "manual_ready": bool(
-                    self.charger_control_loaded
-                    and self.charger_control_guest
-                    and self.charger_control_guest_since is not None
-                    and self.charger_control_released == "Guest charging"
-                    and not self.charger_control_state
-                    and not self.charger_control_save_pending
-                ),
-                "manual_until": (self.charger_control_guest_since + timedelta(hours=GUEST_CHARGING_MAX_HOURS)).isoformat() if self.charger_control_guest and self.charger_control_guest_since else None,
+                "manual_ready": ready,
+                "manual_until": until,
             },
             app=app,
         )

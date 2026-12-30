@@ -737,6 +737,11 @@ While it is on, the guest's charging is counted as your car's charging - Predbat
 
 ## Car Charging Planning
 
+For [guest charging](#guest-charging), switching on `switch.predbat_*_guest_charging` requests a handover.
+Before an automation controls the charger directly, wait for the switch's `manual_ready` attribute to become true.
+Predbat must first load any saved ownership, release all current chargers it holds and save the result where storage is configured.
+The `manual_until` attribute gives the automatic switch-off time once the guest period starts. Unplugging the guest's car can end it earlier.
+
 There are two ways that Predbat can plan the slots for charging your car:
 
 ### Octopus-led charging
