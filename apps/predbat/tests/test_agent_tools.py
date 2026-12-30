@@ -1812,7 +1812,7 @@ def test_agent_tools_get_entities_paths(my_predbat):
 
 def test_agent_tools_set_plan_override_paths(my_predbat):
     """set_plan_override validates its arguments before touching any state: missing parameters, an
-    unparseable time and a time beyond the 17-hour horizon are each refused with their own message,
+    unparseable time, a time beyond the 48-hour horizon and a time already past are each refused with their own message,
     while every action name routes to its manual_select entity, and a raising time parser surfaces as
     the generic error."""
     failed = False
@@ -1821,7 +1821,7 @@ def test_agent_tools_set_plan_override_paths(my_predbat):
     now_utc = my_predbat.now_utc
     day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
     today = day_names[now_utc.weekday()]
-    two_days = day_names[(now_utc.weekday() + 2) % 7]
+    three_days = day_names[(now_utc.weekday() + 3) % 7]
 
     result = asyncio.run(tools.execute("set_plan_override", {}))
     if result.get("success") or "Missing required parameters" not in str(result.get("error")):
@@ -1833,10 +1833,77 @@ def test_agent_tools_set_plan_override_paths(my_predbat):
         print("ERROR: set_plan_override did not refuse an unparseable time: {}".format(result))
         failed = True
 
-    result = asyncio.run(tools.execute("set_plan_override", {"action": "demand", "time": "{} 08:00".format(two_days)}))
-    if result.get("success") or "17 hours" not in str(result.get("error")):
-        print("ERROR: set_plan_override did not refuse a time beyond 17 hours: {}".format(result))
+    # The horizon is the select entities' own (MANUAL_TIME_MAX_MINUTES, 48 hours)
+    result = asyncio.run(tools.execute("set_plan_override", {"action": "demand", "time": "{} 08:00".format(three_days)}))
+    if result.get("success") or "48 hours" not in str(result.get("error")):
+        print("ERROR: set_plan_override did not refuse a time beyond 48 hours: {}".format(result))
         failed = True
+    tomorrow = day_names[(now_utc.weekday() + 1) % 7]
+    result = asyncio.run(tools.execute("set_plan_override", {"action": "demand", "time": "{} 14:00".format(tomorrow)}))
+    if not result.get("success"):
+        print("ERROR: set_plan_override refused a slot 26 hours ahead, inside the 48-hour horizon: {}".format(result))
+        failed = True
+    my_predbat.manual_select("manual_demand", "off")
+
+    # The window is manual_times()' own, measured from the start of the current plan slot: with the clock
+    # off the slot grid (12:01, inside the 12:00 slot for any plan interval) the slot exactly 48 hours
+    # after 12:00 and a slot already past today must both be refused rather than reported as applied and
+    # then dropped, while the current slot and the last slot inside the horizon are accepted and stored (#6600)
+    two_days = day_names[(now_utc.weekday() + 2) % 7]
+    saved_now_utc = my_predbat.now_utc
+    try:
+        my_predbat.now_utc = now_utc.replace(hour=12, minute=1, second=0, microsecond=0)
+        result = asyncio.run(tools.execute("set_plan_override", {"action": "demand", "time": "{} 12:00".format(two_days)}))
+        if result.get("success") or "48 hours" not in str(result.get("error")):
+            print("ERROR: set_plan_override accepted the slot 48 hours after the current slot start: {}".format(result))
+            failed = True
+        result = asyncio.run(tools.execute("set_plan_override", {"action": "demand", "time": "{} 11:30".format(today)}))
+        if result.get("success") or "in the past" not in str(result.get("error")):
+            print("ERROR: set_plan_override accepted a slot already past today: {}".format(result))
+            failed = True
+        for slot in ("{} 12:00".format(today), "{} 11:30".format(two_days)):
+            result = asyncio.run(tools.execute("set_plan_override", {"action": "demand", "time": slot}))
+            if not result.get("success") or slot not in (my_predbat.config_index["manual_demand"].get("value") or ""):
+                print("ERROR: set_plan_override did not store {} inside the window: {} value={}".format(slot, result, my_predbat.config_index["manual_demand"].get("value")))
+                failed = True
+    finally:
+        my_predbat.manual_select("manual_demand", "off")
+        my_predbat.now_utc = saved_now_utc
+
+    # Success is reported only once the selects show the change: a store the clock overtakes (12:25 -> 12:30
+    # between the check and manual_times(), dropping the 12:00 slot) and a clear that leaves the slot behind
+    # are both reported as failures (#6600)
+    original_select = my_predbat.async_manual_select
+
+    async def _select_after_tick(config_item, value):
+        """Move the clock into the next slot before the selection is stored."""
+        my_predbat.now_utc = now_utc.replace(hour=12, minute=30, second=0, microsecond=0)
+        return await original_select(config_item, value)
+
+    async def _select_ignoring_clear(config_item, value):
+        """Store a selection but drop the bracketed form clear uses to remove one."""
+        if not value.startswith("["):
+            await original_select(config_item, value)
+
+    current_slot = "{} 12:00".format(today)
+    try:
+        my_predbat.now_utc = now_utc.replace(hour=12, minute=25, second=0, microsecond=0)
+        my_predbat.async_manual_select = _select_after_tick
+        result = asyncio.run(tools.execute("set_plan_override", {"action": "charge", "time": current_slot}))
+        if result.get("success") or "was not applied" not in str(result.get("error")):
+            print("ERROR: set_plan_override reported a slot the clock overtook as applied: {} value={}".format(result, my_predbat.config_index["manual_charge"].get("value")))
+            failed = True
+        my_predbat.now_utc = now_utc.replace(hour=12, minute=1, second=0, microsecond=0)
+        my_predbat.async_manual_select = _select_ignoring_clear
+        result = asyncio.run(tools.execute("set_plan_override", {"action": "clear", "time": current_slot}))
+        if result.get("success") or "was not applied" not in str(result.get("error")):
+            print("ERROR: set_plan_override reported a clear that left the slot stored as applied: {}".format(result))
+            failed = True
+    finally:
+        my_predbat.__dict__.pop("async_manual_select", None)
+        my_predbat.now_utc = saved_now_utc
+        for name in ("manual_demand", "manual_charge"):
+            my_predbat.manual_select(name, "off")
 
     for action in ("demand", "charge", "export", "freeze_charge", "freeze_export", "clear"):
         my_predbat.update_pending = False
@@ -1848,6 +1915,14 @@ def test_agent_tools_set_plan_override_paths(my_predbat):
         # manual_select() requests the re-plan for every caller (#6597)
         if not my_predbat.update_pending or my_predbat.plan_valid:
             print("ERROR: set_plan_override '{}' did not request a re-plan: update_pending={} plan_valid={}".format(action, my_predbat.update_pending, my_predbat.plan_valid))
+            failed = True
+        # The override must actually reach its manual select, and clear must remove it from every select (#6600)
+        slot = "{} 12:30".format(today)
+        selects = ["manual_" + name for name in ("demand", "charge", "export", "freeze_charge", "freeze_export")]
+        holding = [name for name in selects if slot in (my_predbat.config_index[name].get("value") or "")]
+        expected = [] if action == "clear" else ["manual_" + action]
+        if holding != expected:
+            print("ERROR: set_plan_override '{}' left the {} slot in {}, expected {}".format(action, slot, holding, expected))
             failed = True
 
     result = asyncio.run(tools.execute("set_plan_override", {"action": "bogus", "time": "{} 13:00".format(today)}))
