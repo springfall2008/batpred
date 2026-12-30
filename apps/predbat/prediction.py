@@ -1039,11 +1039,14 @@ class Prediction(PredictionBatch):
             car_rate_premium = 0  # Extra cost above import_rate for beyond-cap IOG slots
             car_amount_premium = 0  # Amount of energy in IOG slots that is above import_rate
             car_load_energy_bypass = 0  # Amount of car energy bypassing the CT clamp
-            car_grid_kwh = 0  # Car demand met by surplus and grid only, after the battery has acted
-            car_grid_cost = 0  # Cost at its own rate before any surplus offsets it
+            car_gone_kwh = 0  # Car energy in a dispatch that has gone away, kept off the battery (see below)
+            car_gone_cost = 0  # ...and what it costs at the rate the nominal case pays for it
 
-            # Simulate car charging
-            if car_enable:
+            if yesterday_car is not None:
+                # Like a withdrawn dispatch, metered charging uses surplus then grid at its own rate.
+                # Even an idle meter replaces the slots, so neither their bypass energy nor their cost accrues.
+                car_gone_kwh, car_gone_cost = yesterday_car.get(minute, (0.0, 0.0))
+            elif car_enable:
                 car_load, car_rate_slot = in_car_slot(minute_absolute, self.num_cars, self.car_charging_slots)
 
                 # Car charging?
@@ -1071,8 +1074,8 @@ class Prediction(PredictionBatch):
                             # the battery and the battery cannot serve it: its energy joins the grid balance
                             # after the battery has acted, and the rest of the house pays the worst-case rate.
                             if self.car_energy_reported_load:
-                                car_grid_kwh += car_load_scale / self.car_charging_loss
-                                car_grid_cost += car_load_scale / self.car_charging_loss * max(dispatch_rate, car_rate_slot[car_n])
+                                car_gone_kwh += car_load_scale / self.car_charging_loss
+                                car_gone_cost += car_load_scale / self.car_charging_loss * max(dispatch_rate, car_rate_slot[car_n])
                             else:
                                 car_load_energy_bypass += car_load_scale / self.car_charging_loss
                             continue
@@ -1094,12 +1097,6 @@ class Prediction(PredictionBatch):
                             discharge_rate_now = battery_rate_min  # 0
                             if enable_save_stats:
                                 self.predict_car_hold_best[minute] = True
-
-            if yesterday_car is not None:
-                # The meter already includes charger losses. Replace the estimated bypass entirely,
-                # otherwise the export calculation would deduct the same car energy a second time.
-                car_load_energy_bypass = 0
-                car_grid_kwh, car_grid_cost = yesterday_car.get(minute, (0.0, 0.0))
 
             # Iboost
             iboost_rate_okay = True
@@ -1157,7 +1154,7 @@ class Prediction(PredictionBatch):
                             iboost_running_solar = True
 
             # Count load
-            load_kwh += load_yesterday + car_grid_kwh
+            load_kwh += load_yesterday + car_gone_kwh
 
             # Set discharge during charge?
             if charge_window_active:
@@ -1314,7 +1311,7 @@ class Prediction(PredictionBatch):
                 charge_rate_now_curve_step = charge_rate_now_curve * step
                 if site_import_limit > 0:
                     # Site import limit: the battery charges with whatever import is left after the house and car (#5490)
-                    charge_rate_now_curve_step = min(charge_rate_now_curve_step, site_import_charge_max(pv_now, load_yesterday + car_load_energy_bypass + car_grid_kwh, site_import_limit, inverter_loss, inverter_loss_ac, inverter_hybrid, inverter_limit))
+                    charge_rate_now_curve_step = min(charge_rate_now_curve_step, site_import_charge_max(pv_now, load_yesterday + car_load_energy_bypass + car_gone_kwh, site_import_limit, inverter_loss, inverter_loss_ac, inverter_hybrid, inverter_limit))
                     charge_rate_now_curve = charge_rate_now_curve_step / step
 
                 battery_draw = -max(min(charge_rate_now_curve_step, max(charge_limit_n - soc, pv_now)), 0, -battery_to_max)
@@ -1551,9 +1548,9 @@ class Prediction(PredictionBatch):
 
             # Work out left over energy after battery adjustment
             diff = get_diff(battery_draw, pv_dc, pv_ac, load_yesterday, inverter_loss, inverter_loss_recp)
-            if car_grid_kwh:
-                # Offset surplus before billing the remaining car demand at its own rate
-                diff += car_grid_kwh
+            if car_gone_kwh:
+                # The car in a dispatch that has gone away is met by the grid (or PV surplus), never the battery
+                diff += car_gone_kwh
 
             # Metric keep - pretend the battery is empty and you have to import instead of using the battery
             if best_soc_keep > 0 and soc <= best_soc_keep:
@@ -1588,9 +1585,9 @@ class Prediction(PredictionBatch):
                 if dispatch_risk:
                     # Not on the car's share: the car stops with its dispatch
                     metric += dispatch_risk * (diff - car_amount_premium)
-                if car_grid_kwh:
-                    # Replace the house rate with the car's own rate for its share of grid import.
-                    metric -= min(diff, car_grid_kwh) * (import_rate - car_grid_cost / car_grid_kwh)
+                if car_gone_kwh:
+                    # The car's share of the import is paid at its own rate, not the worst-case rate
+                    metric -= min(diff, car_gone_kwh) * (import_rate - car_gone_cost / car_gone_kwh)
                 grid_state = "<"
             else:
                 # Export
@@ -1668,7 +1665,7 @@ class Prediction(PredictionBatch):
                 predict_pv_power[stamp] = round((pv_forecast_minute_step[minute] + pv_forecast_minute_step.get(minute + step, 0)) * (60 / (2 * step)), 3)
                 clipped_steps.append(clipped_today - clipped_before)
                 predict_grid_power[stamp] = round(diff * (60 / step), 3)
-                predict_load_power[stamp] = round((load_yesterday + car_grid_kwh) * (60 / step), 3)
+                predict_load_power[stamp] = round((load_yesterday + car_gone_kwh) * (60 / step), 3)
                 if carbon_enable:
                     predict_carbon_g[stamp] = round(carbon_g, 3)
 

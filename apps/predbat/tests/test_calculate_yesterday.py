@@ -655,7 +655,8 @@ def _test_car_outside_clamp_savings(my_predbat, failed):
     """Run both real savings predictions. The charger is metered separately from the house."""
     print("calculate_yesterday: independently metered EV charging in both comparisons")
 
-    def replay(with_meter, pv):
+    def replay(with_meter, pv, unused_slot=False):
+        """Return both savings and the simulated car charge for the no-battery comparison."""
         pb = copy.copy(my_predbat)
         pb.args = dict(my_predbat.args, octopus_intelligent_slot=None)
         pb.rate_import = {}
@@ -680,24 +681,34 @@ def _test_car_outside_clamp_savings(my_predbat, failed):
         pb.rate_max_base = 30
         # Half a kWh in each of yesterday's first and last steps. Exclude the session just after midnight today.
         pb.car_charging_energy = {}
+        if unused_slot:
+            pb.car_charging_slots = [[{"start": 0, "end": 30, "kwh": 3.5, "octopus": True, "average": 45}]]
         if with_meter:
             total = 0
             for m in range(-1440, pb.minutes_now + 1):
                 pb.car_charging_energy[pb.minutes_now - m] = total
-                if m < -1435 or -5 <= m < 5:
+                if not unused_slot and (m < -1435 or -5 <= m < 5):
                     total += 0.1
         pb.step_data_history = lambda item, *a, **kw: {m: pv if item is pb.pv_today and m in (0, 1435) else 0 for m in range(0, 1440, PREDICT_STEP)}
         pb.calculate_yesterday()
-        return pb.savings_today_predbat, pb.savings_today_pvbat
+        return (pb.savings_today_predbat, pb.savings_today_pvbat), pb.prediction.final_car_soc[0]
 
     # The first step pays 30p/kWh over cap. Surplus used by the car costs the lost 5p/kWh export.
     for pv, expected in [(0, 20), (0.25, 12.5), (0.75, 5)]:
-        before = replay(False, pv)
-        after = replay(True, pv)
+        before, _ = replay(False, pv)
+        after, _ = replay(True, pv)
         delta = [dp2(a - b) for a, b in zip(after, before)]
         if delta != [expected, 20]:
             print("ERROR: outside-clamp EV cost with {} kWh PV, expected [{}, 20] pence, got {}".format(pv, expected, delta))
             failed = True
+
+    # A flat meter supersedes even a priced slot. Without a meter the same slot must still be simulated.
+    baseline, _ = replay(False, 0)
+    idle, idle_charge = replay(True, 0, unused_slot=True)
+    _, modelled_charge = replay(False, 0, unused_slot=True)
+    if idle != baseline or idle_charge != 0 or modelled_charge != 0.5:
+        print("ERROR: unused EV slot gave savings {} vs {}, metered charge {} and unmetered charge {}".format(idle, baseline, idle_charge, modelled_charge))
+        failed = True
 
     # A missing opening reading is not a charge. An in-clamp meter must never be added separately.
     pb = copy.copy(my_predbat)
