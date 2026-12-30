@@ -1284,25 +1284,32 @@ def get_override_time_from_string(now_utc, time_str, plan_interval_minutes):
             add_days += 1
         # else: override_time is within current active slot, use today (add_days stays 0)
 
-    override_time += timedelta(days=add_days)
-    local_tz = now_utc.tzinfo
+    return localise_wall_clock(now_utc.tzinfo, override_time + timedelta(days=add_days))
+
+
+def localise_wall_clock(local_tz, wall_clock):
+    """Resolve a naive manual slot or tariff boundary in its local zone.
+
+    Choose the first instant of a repeated time and advance a missing time to the
+    first valid minute, so a window entirely inside a spring gap has zero length.
+    """
     if local_tz is None:
-        return override_time
+        return wall_clock
 
     while True:
         if hasattr(local_tz, "localize"):
             try:
-                return local_tz.localize(override_time, is_dst=None)
+                return local_tz.localize(wall_clock, is_dst=None)
             except pytz.AmbiguousTimeError:
-                return min(local_tz.localize(override_time, is_dst=True), local_tz.localize(override_time, is_dst=False))
+                return min(local_tz.localize(wall_clock, is_dst=True), local_tz.localize(wall_clock, is_dst=False))
             except pytz.NonExistentTimeError:
                 pass
         else:
             # fold=0 chooses the first occurrence for zoneinfo. A UTC round trip detects gaps.
-            local_time = override_time.replace(tzinfo=local_tz, fold=0)
-            if local_time.astimezone(timezone.utc).astimezone(local_tz).replace(tzinfo=None) == override_time:
+            local_time = wall_clock.replace(tzinfo=local_tz, fold=0)
+            if local_time.astimezone(timezone.utc).astimezone(local_tz).replace(tzinfo=None) == wall_clock:
                 return local_time
-        override_time += timedelta(minutes=1)
+        wall_clock = wall_clock.replace(second=0, microsecond=0) + timedelta(minutes=1)
 
 
 def minute_data_state(history, days, now, state_key, last_updated_key, prev_last_updated_time=None):
