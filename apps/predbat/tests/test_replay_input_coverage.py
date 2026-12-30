@@ -142,6 +142,7 @@ REPLAY_INPUTS = {
     "log": ("callable", None),
     "time_abs_str": ("callable", None),
     "rate_grids": ("callable", None),
+    "export_charge_slot_minutes": ("callable", None),
     # Known gaps: change during a log, neither logged nor rebuilt
     "forecast_minutes": ("gap", "forecast_hours changed during the log (an API override, or a sensor it points at): re-read each cycle, and it also resizes the fetched forecasts through forecast_days"),
     "battery_temperature_prediction": ("gap", "every run where a temperature forecast is configured (PR #6243 adds a line)"),
