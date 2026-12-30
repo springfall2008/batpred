@@ -236,7 +236,11 @@ def test_moves(predbat):
     predbat.optimise_charge_late()
     merged = get_plan(predbat)
     split = merged[0][1]
-    failed = check(failed, CHEAP_START < split <= CHEAP_END - 90 and merged == [(CHEAP_START, split, reserve), (split, CHEAP_END, SOC_MAX), (CHEAP_END, CHEAP_END + 60, SOC_MAX)], "a window that runs past the cheap period should only be moved inside it, got {}".format(merged))
+    failed = check(
+        failed,
+        CHEAP_START < split <= CHEAP_END - 90 and merged == [(CHEAP_START, split, reserve), (split, CHEAP_END, SOC_MAX), (CHEAP_END, CHEAP_END + 60, SOC_MAX)],
+        "a window that runs past the cheap period should only be moved inside it, got {}".format(merged),
+    )
     predbat.restore_late_charges()
     failed = check(failed, get_plan(predbat) == [(CHEAP_START, CHEAP_END + 60, SOC_MAX)], "a window cut more than once should be put back whole, got {}".format(get_plan(predbat)))
     return failed
