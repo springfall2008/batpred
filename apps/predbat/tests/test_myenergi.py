@@ -1266,31 +1266,51 @@ def test_control_boost_is_per_zappi_and_survives_startup():
 
 
 def test_control_release_preserves_an_active_boost():
-    """Releasing control during a boost never restores a saved Stopped over the owner's mode."""
-    for release in ("switch", "read_only", "config"):
+    """Keep the hold and saved mode until a fresh poll confirms the owner's boost has ended."""
+    for release in ("switch", "read_only", "config", "guest", "octopus"):
         storage = _MemoryStorage()
         component = _controlling_component(plans={0: [NIGHT_WINDOW]})
-        component.base.components = storage
-        component.devices["Z12345678"].mode = "Stopped"
-        run_async(component.charger_control_tick(IN_WINDOW))
-        assert component.control_saved_modes == {"Z12345678": "Stopped"}
+        if component.base.components is None:
+            component.base.components = storage
+        else:
+            component.base.components.register("storage", storage)
+        original = "Fast" if release == "octopus" else "Eco+"
+        component.devices["Z12345678"].mode = original
+        run_async(component.charger_control_tick(OUT_OF_WINDOW))
         component.transport.set_mode.reset_mock()
         boosting = normalise_direct_device(dict(MOCK_DIRECT_ZAPPI, sta=4, zmo=3), DEVICE_KIND_ZAPPI)
-        component.devices = {boosting.device_id: boosting}
+        key = boosting.device_id
+        component.devices = {key: boosting}
         if release == "switch":
             component.charger_control_enabled = False
         elif release == "read_only":
             component.base.args["set_read_only"] = True
+        elif release == "guest":
+            component.charger_control_set_guest(True)
+        elif release == "octopus":
+            component.charger_control_octopus_drives_charger = lambda car_n: True
+            component.charger_control_active = False
         else:
             component.charger_control_active = False
+        for polled in ({key}, set()):
+            component.polled_device_ids = polled
+            run_async(component.charger_control_tick(OUT_OF_WINDOW))
+            component.transport.set_mode.assert_not_awaited()
+            assert component.charger_control_state == {key: False}
+            assert component.control_saved_modes == {key: original}
+            assert storage.saved[("myenergi", "control_saved_modes")] == {"modes": {key: original}}
+            assert storage.saved[("myenergi", "control_state")]["held"] == {key: False}
+            # A carried non-boost reading is no more reliable than a carried boost.
+            boosting.boost_active = False
+        component.polled_device_ids = {key}
         run_async(component.charger_control_tick(OUT_OF_WINDOW))
         run_async(component.charger_control_tick(OUT_OF_WINDOW))
-        component.transport.set_mode.assert_not_awaited()
+        component.transport.set_mode.assert_awaited_once_with(boosting, "Eco+")
         assert component.charger_control_state == {}
         assert component.control_saved_modes == {}
         assert storage.saved[("myenergi", "control_saved_modes")] == {"modes": {}}
         assert storage.saved[("myenergi", "control_state")]["held"] == {}
-    print("  ✓ Turning control off or read only preserves a boost and forgets the old hold")
+    print("  ✓ A release waits for a fresh reading after the boost and restores the mode once")
 
 
 def test_control_charge_ignores_eddis():

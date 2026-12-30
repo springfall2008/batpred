@@ -1268,13 +1268,12 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
         mode = self.control_saved_modes.get(device.device_id)
         if mode not in ZAPPI_MODE_TO_CLOUD:
             mode = ZAPPI_MODE_RELEASE
-        if device.boost_active:
-            # The owner has already taken over. Restoring a saved Stopped (or another mode)
-            # here would cancel their boost even though they have switched control off.
-            self.log("Info: myenergi: releasing {} with its boost still active".format(device.name))
-        else:
-            self.log("Info: myenergi: releasing {} back to {}".format(device.name, mode))
-            await self.transport.set_mode(device, mode)
+        # A boost takes precedence over a release too. A carried reading cannot tell
+        # us whether a boost is running, so wait for a fresh poll in either case.
+        if not self.charger_control_connected(device):
+            raise ChargerControlDeferred()
+        self.log("Info: myenergi: releasing {} back to {}".format(device.name, mode))
+        await self.transport.set_mode(device, mode)
         # Only once it has gone through: a Zappi taken back later must snapshot its mode afresh
         if self.control_saved_modes.pop(device.device_id, None) is not None:
             await self.save_control_modes()
@@ -1286,6 +1285,8 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
         Fast would start a grid charge outside Octopus's dispatches; Eco+ in its place only
         diverts surplus solar.
         """
+        if not self.charger_control_connected(device):
+            raise ChargerControlDeferred()
         mode = self.control_saved_modes.get(device.device_id)
         if mode not in ZAPPI_MODE_TO_CLOUD or mode == ZAPPI_MODE_CHARGING:
             mode = ZAPPI_MODE_RELEASE
@@ -1295,15 +1296,10 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
             await self.save_control_modes()
 
     async def charger_control_release(self):
-        """Release every held Zappi, then forget every saved mode.
-
-        Cleared only once the whole release has gone through, so a failed command keeps what
-        the retry needs. Cleared entirely rather than per Zappi, so a mode saved ahead of a
-        command that was refused cannot outlive the release and block a fresh snapshot later.
-        """
+        """Keep modes for deferred releases, dropping snapshots from commands that never took ownership."""
         await super().charger_control_release()
-        if self.control_saved_modes:
-            self.control_saved_modes = {}
+        if self.control_saved_modes.keys() - self.charger_control_state.keys():
+            self.control_saved_modes = {key: mode for key, mode in self.control_saved_modes.items() if key in self.charger_control_state}
             await self.save_control_modes()
 
     def charger_control_can_force_hold(self, device):
