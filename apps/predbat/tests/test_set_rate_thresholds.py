@@ -1244,7 +1244,7 @@ def test_fetch_snapshots_are_taken_in_the_right_order(my_predbat):
     io_loop = find("import_rates = self.rate_add_io_slots(car_n", "the IOG slot loop")
     pre_saving = find("self.rate_import_pre_saving = import_rates.copy()", "the rate_import_pre_saving snapshot")
     min_forward = find("self.rate_min_forward = self.rate_min_forward_calc(import_rates)", "the rate_min_forward build")
-    saving_slot = find("self.load_saving_slot(self.octopus_saving_slots, import_rates", "load_saving_slot() for import")
+    saving_slot = find("self.load_saving_slot(self.saving_slots_priced(), import_rates", "load_saving_slot() for import")
     free_slot = find("self.load_free_slot(self.octopus_free_slots, import_rates", "load_free_slot() for import")
     axle_slot = find("load_axle_slot(self, self.axle_sessions, import_rates", "load_axle_slot() for import")
     saving_minutes = find("self.rate_import_saving_minutes = {minute for minute, tag", "the rate_import_saving_minutes snapshot")
@@ -1252,7 +1252,7 @@ def test_fetch_snapshots_are_taken_in_the_right_order(my_predbat):
 
     export_pre_saving = find("self.rate_export_pre_saving = export_rates.copy()", "the rate_export_pre_saving snapshot")
     export_min_base = find("self.rate_export_min_base = self.rate_minmax(self.rate_export_base)[0]", "the rate_export_min_base build")
-    export_saving_slot = find("self.load_saving_slot(self.octopus_saving_slots, export_rates", "load_saving_slot() for export")
+    export_saving_slot = find("self.load_saving_slot(self.saving_slots_priced(), export_rates", "load_saving_slot() for export")
     export_axle_slot = find("load_axle_slot(self, self.axle_sessions, export_rates", "load_axle_slot() for export")
     export_saving_minutes = find("self.rate_export_saving_minutes = {minute for minute, tag", "the rate_export_saving_minutes snapshot")
     export_basic = find("export_rates, self.rate_export_pre_saving = self.apply_rate_overrides(", "the export overrides")

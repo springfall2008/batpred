@@ -16,6 +16,7 @@ from datetime import date, datetime
 
 import pytz
 
+import annual
 from annual import DAY_MINUTES, DEFAULT_CAR_RATE_KW, MAX_SESSIONS_PER_WEEK, PLAN_MINUTES, SCENARIO_FIELDS, SCENARIO_KEYS, _run_scenarios, car_charging_schedule, run_day, validate_config
 from annual_load import SyntheticLoadProfile
 from tests.test_infra import reset_inverter
@@ -115,29 +116,29 @@ def run_one(my_predbat, config, weather, day):
     return run_day(my_predbat, config, weather, StubTariff(), load_source, day, midnight)
 
 
-def _count_calculate_plan_calls(my_predbat, action):
-    """Run ``action`` and return how many times it called ``calculate_plan``.
+def _count_legs(action):
+    """Run ``action`` and return the car energy of each leg it ran, in order.
 
-    run_day() plans a sampled day once when no car is configured and twice - a with-car
-    leg and a without-car leg it blends against - when one is. Counting the calls is the
+    run_day() runs a sampled day once when no car is configured and twice - a with-car
+    leg and a without-car leg it blends against - when one is. Recording the legs is the
     only externally visible way to tell those two paths apart, since the blended result
-    of two identical no-car legs would be indistinguishable from a single leg's.
+    of two identical no-car legs would be indistinguishable from a single leg's. The number of
+    plans does not tell them apart: _settle_day() plans a leg as often as it needs to.
     """
-    calls = {"n": 0}
-    original = my_predbat.calculate_plan
+    legs = []
+    original = annual._run_scenarios
 
-    def counting_calculate_plan(*args, **kwargs):
-        """Count the call, then delegate to the real planner."""
-        calls["n"] += 1
+    def recording_run_scenarios(*args, **kwargs):
+        """Record the leg, then delegate to the real scenarios."""
+        legs.append(kwargs["car_kwh"])
         return original(*args, **kwargs)
 
-    my_predbat.calculate_plan = counting_calculate_plan
+    annual._run_scenarios = recording_run_scenarios
     try:
         action()
     finally:
-        # my_predbat is the shared suite fixture, so the patch must not outlive this call
-        del my_predbat.calculate_plan
-    return calls["n"]
+        annual._run_scenarios = original
+    return legs
 
 
 def test_annual_integration(my_predbat):
@@ -246,15 +247,15 @@ def test_annual_integration(my_predbat):
                 print("  ERROR: {}.{} changed from {} to {} depending on what ran before it".format(scenario, field, first, second))
                 failed = True
 
-    print("Test: a config with no car plans a single leg (one calculate_plan call), not two")
+    print("Test: a config with no car runs a single leg, not two")
     # Guards run_day()'s dispatch: a config with no car must take the cheap, single-leg path
     # rather than always running both the with-car and without-car legs.
-    plan_calls = _count_calculate_plan_calls(my_predbat, lambda: run_one(my_predbat, config, weather, day))
-    if plan_calls != 1:
-        print("  ERROR: a config with no car should call calculate_plan exactly once, got {}".format(plan_calls))
+    legs = _count_legs(lambda: run_one(my_predbat, config, weather, day))
+    if legs != [0.0]:
+        print("  ERROR: a config with no car should run one leg with no car charging, got {}".format(legs))
         failed = True
 
-    print("Test: a car charging config plans TWICE (a with-car leg and a without-car leg) and blends the two")
+    print("Test: a car charging config runs TWO legs (with the car and without) and blends the two")
     car_config = make_config(with_car=True)
     car_results = {}
 
@@ -262,9 +263,9 @@ def test_annual_integration(my_predbat):
         """Run the car-charging config for one day and record its blended result."""
         car_results.update(run_one(my_predbat, car_config, weather, day))
 
-    plan_calls = _count_calculate_plan_calls(my_predbat, _run_car_config)
-    if plan_calls != 2:
-        print("  ERROR: a config with a car should call calculate_plan exactly twice (with-car and without-car legs), got {}".format(plan_calls))
+    legs = _count_legs(_run_car_config)
+    if len(legs) != 2 or legs[0] <= 0 or legs[1] != 0:
+        print("  ERROR: a config with a car should run a with-car leg then a without-car leg, got {}".format(legs))
         failed = True
 
     print("Test: a car charging config still produces an ordered result")

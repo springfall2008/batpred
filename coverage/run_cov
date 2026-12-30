@@ -1,2 +1,16 @@
-python3 -m coverage run ../apps/predbat/unit_test.py $*
-python3 -m coverage html --omit='../apps/predbat/tests/*,../apps/predbat/unit_test.py'
+#!/bin/bash
+# The suite runs in one process here, so coverage.py measures all of it - and every test's own logging comes to the
+# terminal with it, burying the line each test starts with. The whole output goes to run_cov.log; the terminal shows
+# only the runner's own lines: each test's, which start with the time column and [N/M], and the run's start and end
+LOG=run_cov.log
+echo "**** Full test output in $(pwd)/$LOG ****"
+python3 -m coverage run ../apps/predbat/unit_test.py "$@" 2>&1 | tee "$LOG" | grep --line-buffered -E '^\*\*\*\* (Running [0-9]+ test|Skipping: |ERROR|All tests passed)| left \[[0-9]+/[0-9]+\] \*\*\*\* '
+status=${PIPESTATUS[0]}
+if [ "$status" -ne 0 ]; then
+    echo "**** The run failed: the full output, with the failing test's own messages, is in $(pwd)/$LOG ****"
+fi
+# The system temp directory is left out too: tests write fixture modules there and import them (test_plugin_system's
+# plugins, for one), which coverage.py measures like any other file it sees run
+TEMP_DIR=$(python3 -c 'import os, tempfile; print(os.path.realpath(tempfile.gettempdir()))')
+python3 -m coverage html --omit="../apps/predbat/tests/*,../apps/predbat/unit_test.py,../apps/predbat/gateway_status_pb2.py,../apps/predbat/enphase_livestream_pb2.py,$TEMP_DIR/*"
+exit $status

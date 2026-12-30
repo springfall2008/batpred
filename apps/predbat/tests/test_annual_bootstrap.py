@@ -11,11 +11,15 @@
 
 import os
 import tempfile
+from datetime import date, datetime
 
+import pytz
 import yaml
 
-from annual import DEFAULT_CAR_RATE_KW, AnnualNullHA, apply_hardware, configure_offline_mode, create_headless_predbat, reset_sample_state, write_minimal_apps_yaml
+from annual import DEFAULT_CAR_RATE_KW, AnnualNullHA, apply_hardware, configure_offline_mode, create_headless_predbat, prepare_sample, reset_sample_state, write_minimal_apps_yaml
+from annual_load import SyntheticLoadProfile
 from const import MINUTE_WATT
+from tests.test_annual_integration import StubTariff, make_config
 
 
 def test_annual_bootstrap(my_predbat):
@@ -64,6 +68,33 @@ def test_annual_bootstrap(my_predbat):
         failed = True
     if null_ha.call_service("some/service", value=1) is not None:
         print("  ERROR: call_service should be a no-op returning None")
+        failed = True
+
+    print("Test: AnnualNullHA stores a state written as a mapping and reads its fields back")
+    # set_state() keeps only the state value (attributes are discarded), so a mapping
+    # state is read field-by-field: attribute names look up mapping keys, and a plain
+    # read falls back to the mapping's own "state" field.
+    null_ha.set_state("sensor.dict_state", {"state": "on", "unit": "kWh"})
+    if null_ha.get_state("sensor.dict_state", attribute="unit") != "kWh":
+        print("  ERROR: a mapping state should expose its fields as attributes, got {}".format(null_ha.get_state("sensor.dict_state", attribute="unit")))
+        failed = True
+    if null_ha.get_state("sensor.dict_state", attribute="missing") != "":
+        print("  ERROR: an unknown attribute of a mapping state should read as empty, got {}".format(null_ha.get_state("sensor.dict_state", attribute="missing")))
+        failed = True
+    if null_ha.get_state("sensor.dict_state") != "on":
+        print("  ERROR: a mapping state should read back its 'state' field, got {}".format(null_ha.get_state("sensor.dict_state")))
+        failed = True
+    if null_ha.get_state("sensor.dict_state", default="off") != "on":
+        print("  ERROR: a stored state should win over the supplied default")
+        failed = True
+    if null_ha.get_state("sensor.written", attribute="unit") is not None:
+        print("  ERROR: a scalar state has no attributes; reading one should give the default, got {}".format(null_ha.get_state("sensor.written", attribute="unit")))
+        failed = True
+    if null_ha.get_state("sensor.dict_state", raw=True) != {"state": "on", "unit": "kWh"}:
+        print("  ERROR: raw=True should return the stored value untouched, got {}".format(null_ha.get_state("sensor.dict_state", raw=True)))
+        failed = True
+    if null_ha.get_state("sensor.written", raw=True) != "5":
+        print("  ERROR: raw=True on a scalar state should return the scalar, got {}".format(null_ha.get_state("sensor.written", raw=True)))
         failed = True
 
     print("Test: apply_hardware maps the battery block onto PredBat's internal units")
@@ -331,6 +362,15 @@ def test_annual_bootstrap(my_predbat):
         actual = getattr(headless, name)
         if actual != expected:
             print("  ERROR: create_headless_predbat left {} as {}, expected {} (the headless apps.yaml has no 'mode' key, so fetch_config_options() defaults to Monitor mode, which sets all four False)".format(name, actual, expected))
+            failed = True
+
+    print("Test: a headless instance can prepare a day with a car charging, and one without")
+    config = make_config(with_car=True)
+    load_source = SyntheticLoadProfile(annual_kwh=config["load"]["annual_kwh"], shape=config["load"]["shape"], year=config["year"])
+    for car_kwh, expected_cars in ((24.0, 1), (0.0, 0)):
+        prepare_sample(headless, config, None, StubTariff(), load_source, date(2025, 6, 15), pytz.utc.localize(datetime(2025, 6, 15)), car_kwh)
+        if headless.num_cars != expected_cars or not headless.low_rates:
+            print("  ERROR: a day with {} kWh of car charging should plan {} car(s) with some low rates, got {} and {}".format(car_kwh, expected_cars, headless.num_cars, headless.low_rates))
             failed = True
 
     print("Test: create_headless_predbat never touches PREDBAT_APPS_FILE, whether it was set or unset beforehand")

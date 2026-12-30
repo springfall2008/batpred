@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch, PropertyMock
 
 import pytz
+import yaml
 
 from octopus import OctopusAPI, DATE_TIME_STR_FORMAT, _night_time_to_minutes, _windows_from_night_times, _localise_wall_clock, _tou_windows_from_measurements, _dominant_label
 
@@ -414,6 +415,15 @@ async def test_octopus_tou_windows(my_predbat):
         failed = True
     else:
         print("PASS: hour 24 normalised to hour 0, and a 24:00 end still closes the day")
+
+    # Unquoted times, which YAML reads as minutes (23:30 is 1410) or seconds (13:00:00 is 46800). They were
+    # dropped with only a log line, leaving the plan on a different off-peak window from the one configured
+    unquoted = yaml.safe_load("[{start: 23:30, end: 05:30}, {start: 13:00:00, end: 16:00:00}]")
+    if not isinstance(unquoted[0]["start"], int) or _windows_from_night_times(unquoted) != [(780, 960, False), (1410, 1770, False)]:
+        print("ERROR: unquoted night times {} should be accepted, got {}".format(unquoted, _windows_from_night_times(unquoted)))
+        failed = True
+    else:
+        print("PASS: unquoted night times are accepted")
 
     # ------------------------------------------------------------------
     # Test 12: an IOG meter's TOU labels must not become a fixed schedule

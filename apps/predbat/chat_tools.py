@@ -23,16 +23,17 @@ import aiohttp
 import asyncio
 import functools
 import ipaddress
+import copy
 import json
 import os
 import re
-import shutil
 import socket
 import time
+from io import StringIO
 from urllib.parse import urljoin, urlparse
 
 from component_base import new_http_session
-from utils import ROOT_YAML_KEY, SECRET_MASK, YAML_DUMP_WIDTH, find_redacted_secret_overwrite, is_secret_key, parse_yaml_path, resolve_nested_yaml_value, update_nested_yaml_value
+from utils import ROOT_YAML_KEY, SECRET_MASK, YAML_DUMP_WIDTH, find_redacted_secret_overwrite, is_secret_key, mask_secret_args, parse_yaml_path, resolve_nested_yaml_value, update_nested_yaml_value, write_apps_yaml
 
 DOCS_SITE_ROOT = "https://springfall2008.github.io/batpred/"
 DOCS_INDEX_URL = DOCS_SITE_ROOT + "search/search_index.json"
@@ -42,10 +43,10 @@ DOCS_TITLE_WEIGHT = 5
 DOCS_EXCERPT_RADIUS = 150
 DOCS_MAX_RESULTS = 10
 
-# Index locations to keep out of documentation search. The published site includes this project's
-# own design specs and implementation plans under docs/superpowers/ - 694 of the index's 1445
-# records and 3.7MB of its text - which are notes about building Predbat, not instructions for
-# using it. Left in, a search for "how do I configure car charging" can rank a design document
+# Index locations to keep out of documentation search. Sites built before mkdocs.yml excluded
+# docs/superpowers/ published this project's design specs and implementation plans there - 694 of
+# the index's 1445 records and 3.7MB of its text - which are notes about building Predbat, not
+# instructions for using it. Left in, a search for "how do I configure car charging" can rank a design document
 # above the page that answers the question.
 DOCS_EXCLUDED_PREFIXES = ("superpowers/",)
 
@@ -676,6 +677,46 @@ def validate_apps_schema_type(key, value):
     return "'{}' expects apps.yaml type '{}', but the new value is a {}".format(key, spec.get("type"), type(value).__name__)
 
 
+def _protected_apps_values(value, path=()):
+    """Collect protected descendants by exact path so replacements cannot bypass write guards."""
+    protected = {}
+    if isinstance(value, dict):
+        for name, item in value.items():
+            child = path + (name,)
+            if is_secret_key(name) or is_endpoint_key(name):
+                protected[child] = item
+            else:
+                protected.update(_protected_apps_values(item, child))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            protected.update(_protected_apps_values(item, path + (index,)))
+    return protected
+
+
+def _preserve_apps_yaml(previous, value):
+    """Retain round-trip YAML nodes and comments while replacing ordinary container values."""
+    if type(previous) is type(value) and previous == value:
+        return copy.deepcopy(previous)
+    if isinstance(previous, dict) and isinstance(value, dict):
+        result = copy.deepcopy(previous)
+        for name in list(result):
+            if name not in value:
+                del result[name]
+        for name, item in value.items():
+            result[name] = _preserve_apps_yaml(previous[name], item) if name in previous else item
+        return result
+    if isinstance(previous, list) and isinstance(value, list):
+        result = copy.deepcopy(previous)
+        del result[len(value) :]
+        for index, item in enumerate(value):
+            if index < len(previous):
+                result[index] = _preserve_apps_yaml(previous[index], item)
+            else:
+                result.append(item)
+        return result
+    return value
+
+
 def set_apps_config(base, key, value, apps_yaml_path=APPS_YAML_PATH, backup_path=APPS_YAML_BACKUP_PATH):
     """Change one apps.yaml key and mirror it into the running config.
 
@@ -683,10 +724,8 @@ def set_apps_config(base, key, value, apps_yaml_path=APPS_YAML_PATH, backup_path
     in web.py): ruamel.yaml with preserve_quotes so comments and formatting survive, the same
     ROOT_YAML_KEY section, and update_nested_yaml_value() (utils.py) - including that function's
     "the key must already exist" rule, enforced here the same way html_apps_post enforces it for a
-    top-level key: this is a tool for changing configuration, not inventing it. Unlike that
-    endpoint this always takes an apps.yaml.backup copy first, matching the raw whole-file editor
-    (WebInterface.html_apps_editor_post) instead - a model choosing this key's new value deserves
-    the same safety net a human editing the file by hand already gets.
+    top-level key: this is a tool for changing configuration, not inventing it. Like that
+    endpoint it saves through write_apps_yaml(), which takes an apps.yaml.backup copy first.
 
     Three checks run before the file is even touched. is_secret_key() refuses any key that looks
     like a credential outright, so neither the model nor an injected instruction it read can swap
@@ -756,21 +795,24 @@ def set_apps_config(base, key, value, apps_yaml_path=APPS_YAML_PATH, backup_path
             "data": None,
         }
 
-    try:
-        shutil.copy2(apps_yaml_path, backup_path)
-    except OSError as error:
-        return {"success": False, "error": "Could not back up apps.yaml before saving: {}".format(error), "data": None}
+    if _protected_apps_values(previous_value) != _protected_apps_values(value):
+        return {
+            "success": False,
+            "error": "This replacement would add, change or remove a credential or endpoint. Change the single ordinary setting instead, or edit apps.yaml directly.",
+            "data": None,
+        }
 
     try:
-        update_nested_yaml_value(section, key, value)
+        update_nested_yaml_value(section, key, _preserve_apps_yaml(previous_value, value))
     except (KeyError, TypeError) as error:
         return {"success": False, "error": "Could not update '{}': {}".format(key, error), "data": None}
 
     try:
-        with open(apps_yaml_path, "w") as handle:
-            yaml.dump(data, handle)
+        stream = StringIO()
+        yaml.dump(data, stream)
+        write_apps_yaml(stream.getvalue(), apps_yaml_path, backup_path)
     except OSError as error:
-        return {"success": False, "error": "Could not write apps.yaml: {}".format(error), "data": None}
+        return {"success": False, "error": "Could not back up and save apps.yaml: {}".format(error), "data": None}
 
     base.args[key] = value
     # The written key can itself be a credential (or the redact_strings/redact_strings_labelled
@@ -779,10 +821,11 @@ def set_apps_config(base, key, value, apps_yaml_path=APPS_YAML_PATH, backup_path
     # review).
     base._invalidate_log_secret_pattern()
 
-    description = "Changed apps.yaml key '{}' from {!r} to {!r}. {}".format(key, previous_value, value, APPS_YAML_RESTART_WARNING)
+    masked = mask_secret_args({"previous_value": previous_value, "new_value": value})
+    description = "Changed apps.yaml key '{}' from {!r} to {!r}. {}".format(key, masked["previous_value"], masked["new_value"], APPS_YAML_RESTART_WARNING)
     return {
         "success": True,
         "error": None,
-        "data": {"key": key, "previous_value": previous_value, "new_value": value, "backup": backup_path},
+        "data": {"key": key, **masked, "backup": backup_path},
         "description": description,
     }

@@ -80,6 +80,42 @@ def test_off_option_first(my_predbat):
     return failed
 
 
+def test_manual_select_requests_replan(my_predbat):
+    """
+    A stored override requests a re-plan from manual_select() itself, so no caller can forget to (#6597).
+    Selections it ignores (unknown item, empty value, the "+" current-value line) must not re-plan.
+    """
+    failed = 0
+    item = my_predbat.config_index.get("manual_charge")
+    future_time = first_future_option(my_predbat, item) if item else None
+    if not future_time:
+        print("ERROR: R1 No future time option found for manual_charge")
+        return 1
+
+    cases = [
+        ("manual_charge", future_time, True),
+        ("manual_charge", "[" + future_time + "]", True),
+        ("manual_soc_max", future_time + "=80", True),
+        ("manual_soc_max", "[" + future_time + "=80]", True),
+        ("manual_charge", "off", True),
+        ("no_such_item", future_time, False),
+        ("manual_charge", "", False),
+        ("manual_charge", "+" + future_time, False),
+    ]
+    for config_item, value, expect_replan in cases:
+        my_predbat.update_pending = False
+        my_predbat.plan_valid = True
+        my_predbat.manual_select(config_item, value)
+        replan = my_predbat.update_pending and not my_predbat.plan_valid
+        if replan != expect_replan:
+            print(f"ERROR: R2 manual_select({config_item!r}, {value!r}) re-plan expected {expect_replan}, got update_pending={my_predbat.update_pending} plan_valid={my_predbat.plan_valid}")
+            failed = 1
+
+    my_predbat.manual_select("manual_charge", "off")
+    my_predbat.manual_select("manual_soc_max", "off")
+    return failed
+
+
 def run_test_manual_select(my_predbat):
     """
     Test manual select dropdowns for force charge, export, demand
@@ -162,6 +198,7 @@ def run_test_manual_select(my_predbat):
     my_predbat.manual_select("manual_demand", "off")
 
     failed |= test_off_option_first(my_predbat)
+    failed |= test_manual_select_requests_replan(my_predbat)
 
     if failed:
         print("Manual select tests FAILED")

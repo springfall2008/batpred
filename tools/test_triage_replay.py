@@ -6,7 +6,9 @@ test that reaches the subprocess patches it, so these cover the wrapper's checks
 digest only.
 """
 
+import ast
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -202,8 +204,13 @@ class BuildCommandTests(unittest.TestCase):
     def test_defaults(self):
         """Without options there is no until, simulate or override."""
         cmd = triage_replay.build_command(Path("/a/d.yaml"), Path("/a/p.log"), Path("/o"))
-        for flag in ("--replay_until", "--replay_simulate", "--override"):
+        for flag in ("--replay_until", "--replay_simulate", "--override", "--replay_pv_outcome"):
             self.assertNotIn(flag, cmd)
+
+    def test_pv_outcome(self):
+        """A PV outcome is passed through as --replay_pv_outcome."""
+        cmd = triage_replay.build_command(Path("/a/d.yaml"), Path("/a/p.log"), Path("/o"), pv_outcome="pv10")
+        self.assertEqual(cmd[cmd.index("--replay_pv_outcome") + 1], "pv10")
 
 
 class DigestTests(unittest.TestCase):
@@ -242,6 +249,23 @@ class DigestTests(unittest.TestCase):
         """Runs past the limit are counted, not listed."""
         text = "\n".join(triage_replay.digest(SAMPLE_JSON, limit=1))
         self.assertIn("... 1 more differing runs in the JSON", text)
+
+    def test_pv_outcome_choices_match_the_replay(self):
+        """The wrapper's PV outcomes are the replay's own PV_OUTCOMES, so neither can change without the other."""
+        source = (Path(__file__).resolve().parent.parent / "apps" / "predbat" / "tests" / "replay_forward.py").read_text()
+        match = re.search(r"^PV_OUTCOMES = (\(.*\))$", source, re.MULTILINE)
+        self.assertIsNotNone(match)
+        self.assertEqual(ast.literal_eval(match.group(1)), triage_replay.PV_OUTCOMES)
+
+    def test_pv_outcome_totals(self):
+        """A closed-loop PV outcome's totals are shown; a replay without one shows none."""
+        self.assertNotIn("closed loop with", self.text)
+        outcome = {"until": "16:00", "cost_p": -69.4, "import_kwh": 0.94, "export_kwh": 4.46, "pv_kwh": 4.82, "end_soc_kwh": 5.09, "cost_less_end_value_p": -137.5}
+        data = dict(SAMPLE_JSON, meta=dict(SAMPLE_JSON.get("meta") or {}, pv_outcome="pv10", outcome=outcome))
+        text = "\n".join(triage_replay.digest(data))
+        self.assertIn("closed loop with pv10 PV until 16:00: cost -69.4p, import 0.94 kWh, export 4.46 kWh, PV 4.82 kWh, end SoC 5.09 kWh, cost after end battery value -137.5p", text)
+        self.assertIn("note: the battery was fed pv10 PV instead of the logged PV", text)
+        self.assertNotIn("simulated SoC vs logged SoC", text)
 
 
 class MainTests(TriageReplayTestCase):

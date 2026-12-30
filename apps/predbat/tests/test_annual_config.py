@@ -426,7 +426,7 @@ def test_annual_config(my_predbat):
         failed = True
 
     print("Test: warnings tolerate junk validation would reject, without raising")
-    for junk in [None, [], "hello", {}, {"annual": {"solar": [5]}}, {"annual": {"solar": [{"kwp": "not-a-number"}]}}, {"annual": {"solar": [{"kwp": True}]}}]:
+    for junk in [None, [], "hello", {}, {"annual": "hello"}, {"annual": {"solar": "hello"}}, {"annual": {"solar": [5]}}, {"annual": {"solar": [{"kwp": "not-a-number"}]}}, {"annual": {"solar": [{"kwp": True}]}}]:
         try:
             if config_warnings(junk):
                 print("  ERROR: junk config {!r} should produce no warnings, got {}".format(junk, config_warnings(junk)))
@@ -775,5 +775,48 @@ def test_annual_config(my_predbat):
         if result[key] != expected:
             print("  ERROR: default for '{}' should be {}, got {}".format(key, expected, result[key]))
             failed = True
+
+    print("Test: malformed numeric and structural fields are rejected with actionable messages")
+    config = base_config()
+    config["annual"]["solar"] = [{"kwp": True}]
+    failed = expect_error("boolean solar kwp", config, "must be a number, not a boolean", failed)
+    config = base_config()
+    config["annual"]["solar"] = "hello"
+    failed = expect_error("scalar solar", config, "annual.solar must be a list of arrays", failed)
+    config = base_config()
+    config["annual"]["solar"] = [5]
+    failed = expect_error("scalar solar array", config, "annual.solar[0] must be a mapping", failed)
+    config = base_config()
+    config["annual"]["battery"] = "hello"
+    failed = expect_error("scalar battery", config, "annual.battery must be a mapping", failed)
+    config = base_config()
+    config["annual"]["battery"] = {"inverter_kw": 5.0}
+    failed = expect_error("battery missing size_kwh", config, "missing size_kwh", failed)
+    config = base_config()
+    config["annual"]["battery"] = {"size_kwh": 9.5}
+    failed = expect_error("battery missing inverter_kw", config, "missing inverter_kw", failed)
+    config = base_config()
+    config["annual"]["load"] = {"car_charging_kwh": 2500}
+    failed = expect_error("load with only a car", config, "requires either annual_kwh or an octopus block", failed)
+    config = base_config()
+    config["annual"]["load"] = {}
+    failed = expect_error("empty load", config, "requires either annual_kwh or an octopus block", failed)
+    config = base_config()
+    config["annual"]["load"] = {"octopus": {"api_key": "sk_test"}}
+    failed = expect_error("octopus load missing account_id", config, "requires both api_key and account_id", failed)
+    config = base_config()
+    config["annual"]["load"] = {"octopus": {"account_id": "A-TEST"}}
+    failed = expect_error("octopus load missing api_key", config, "requires both api_key and account_id", failed)
+
+    print("Test: a non-mapping config is rejected at both the wrapper and the inner level")
+    for bad_config in ["hello", {"annual": "hello"}]:
+        try:
+            validate_config(bad_config)
+            print("  ERROR: {!r} should have raised AnnualConfigError".format(bad_config))
+            failed = True
+        except AnnualConfigError as error:
+            if "The annual config must be a mapping" not in str(error):
+                print("  ERROR: the rejection of {!r} should say the config must be a mapping, got '{}'".format(bad_config, error))
+                failed = True
 
     return failed

@@ -20,7 +20,7 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from futurerate import FutureRate, AGILEPREDICT_DEFAULT_URL
-from tests.test_futurerate_auto import MockFutureRateBase, NORDPOOL_URL, IMPORT_ENTITY, EXPORT_ENTITY, _make_nordpool_data
+from tests.test_futurerate_auto import MockFutureRateBase, NORDPOOL_URL, IMPORT_ENTITY, EXPORT_ENTITY, _make_nordpool_data, _FakeHttpResponse
 
 
 def _make_agilepredict_data(base, start_minute, slots, price=10.0, step=0.0):
@@ -296,6 +296,165 @@ def _test_download_without_storage(my_predbat):
     return False
 
 
+def _test_region_invalid_override_warns(my_predbat):
+    """A futurerate_agilepredict_region that is not a valid Octopus region is rejected with a warning, not guessed at."""
+    base = _make_base()
+    base.args["futurerate_agilepredict_region"] = "ZZ"
+    future = FutureRate(base)
+
+    region = future.agilepredict_region()
+
+    if region is not None:
+        print("ERROR: expected None for an invalid region override, got {}".format(region))
+        return True
+    if not any("not a valid Octopus region" in message for message in base.log_messages):
+        print("ERROR: expected a warning about the invalid region, got {}".format(base.log_messages))
+        return True
+    return False
+
+
+def _test_agilepredict_to_minutes_malformed(my_predbat):
+    """agilepredict_to_minutes survives malformed payloads: a non-list prices field gives no minutes,
+    and a price stamp without a timezone is skipped rather than guessed at."""
+    base = _make_base()
+    future = FutureRate(base)
+
+    if future.agilepredict_to_minutes([{"prices": "not-a-list"}]):
+        print("ERROR: a non-list prices field should give no minutes")
+        return True
+
+    # The naive stamp sits at a different half-hour from the aware one, so skipping it is observable:
+    # its minutes must not appear at all, while the aware stamp's 30-minute block does.
+    naive = (base.midnight_utc + timedelta(minutes=30)).replace(tzinfo=None)
+    payload = [{"prices": [{"date_time": naive.isoformat(), "agile_pred": 1.0}, {"date_time": base.midnight_utc.isoformat(), "agile_pred": 2.0}]}]
+    mdata = future.agilepredict_to_minutes(payload)
+    expected = {minute: 2.0 for minute in range(30)}
+    if mdata != expected:
+        print("ERROR: expected only the timezone-aware stamp's minutes, got {}".format(mdata))
+        return True
+    return False
+
+
+def _test_agilepredict_download_func_http_paths(my_predbat):
+    """download_agilepredict_data_func maps HTTP outcomes to None: a non-200 status, a body that is
+    not JSON, and a body with no forecasts all give None; a good body returns the parsed list."""
+    base = _make_base()
+    future = FutureRate(base)
+    url = AGILEPREDICT_DEFAULT_URL + "G/"
+
+    with patch("futurerate.http_get", lambda requested_url, timeout=None: _FakeHttpResponse(status_code=503)):
+        if future.download_agilepredict_data_func(url) is not None:
+            print("ERROR: 503 should give None")
+            return True
+
+    with patch("futurerate.http_get", lambda requested_url, timeout=None: _FakeHttpResponse(status_code=200, text="not json", json_raises=True)):
+        if future.download_agilepredict_data_func(url) is not None:
+            print("ERROR: invalid JSON should give None")
+            return True
+
+    with patch("futurerate.http_get", lambda requested_url, timeout=None: _FakeHttpResponse(status_code=200, json_result={"error": "no forecasts"})):
+        if future.download_agilepredict_data_func(url) is not None:
+            print("ERROR: a non-list body should give None")
+            return True
+
+    payload = [{"name": "G", "prices": []}]
+    with patch("futurerate.http_get", lambda requested_url, timeout=None: _FakeHttpResponse(status_code=200, json_result=payload)):
+        if future.download_agilepredict_data_func(url) != payload:
+            print("ERROR: a valid list body should be returned")
+            return True
+    return False
+
+
+def _test_agilepredict_cache_error_returns_none(my_predbat):
+    """A storage cache that raises is contained: download_agilepredict_data logs the cache error and
+    returns None rather than propagating, and the direct download does not run behind its back."""
+    base = _make_base()
+
+    class _BrokenFetchCache:
+        async def load(self, module, filename, format="yaml"):
+            return None
+
+        async def fetch_cached(self, module, filename, fetch_fn, fresh_minutes=30, stale_minutes=35, format="yaml"):
+            raise RuntimeError("cache exploded")
+
+    base.components = _Components(_BrokenFetchCache())
+    future = FutureRate(base)
+
+    with patch.object(future, "download_agilepredict_data_func", return_value=[{"prices": []}]) as mock_fn:
+        data = future.download_agilepredict_data(AGILEPREDICT_DEFAULT_URL + "G/")
+
+    if data is not None:
+        print("ERROR: expected None when the cache raises, got {}".format(data))
+        return True
+    if mock_fn.called:
+        print("ERROR: the direct download should not have run when the cache raised")
+        return True
+    if not any("AgilePredict cache error" in message for message in base.log_messages):
+        print("ERROR: expected a cache-error warning, got {}".format(base.log_messages))
+        return True
+    return False
+
+
+def _test_band_from_forecast(my_predbat):
+    """The forecast's agile_low / agile_high become the range of the minutes it fills, and the URL asks for them (#6721)."""
+    base = _make_base(adjust_import=True, adjust_export=True)
+    future = FutureRate(base)
+    urls = []
+
+    def fake(url):
+        urls.append(url)
+        return _make_agilepredict_data(base, 0, 2, price=5.0 if "export=true" in url else 20.0)
+
+    with patch.object(future, "download_agilepredict_data", side_effect=fake):
+        future.futurerate_analysis({}, {})
+    if any("high_low=true" not in url for url in urls):
+        print("ERROR: AgilePredict URLs should ask for the range, got {}".format(urls))
+        return True
+    if future.band_import.points.get(0) != (20.0, 19.0, 21.0) or future.band_import.points.get(59) != (20.0, 19.0, 21.0):
+        print("ERROR: import range wrong {}".format(future.band_import.points.get(0)))
+        return True
+    if future.band_export.points.get(0) != (5.0, 4.0, 6.0):
+        print("ERROR: export range wrong {}".format(future.band_export.points.get(0)))
+        return True
+    return False
+
+
+def _test_band_not_on_nordpool_minutes(my_predbat):
+    """A minute Nord Pool prices has no AgilePredict range; the minutes AgilePredict fills keep theirs."""
+    base = _make_base()
+    base.args["futurerate_url"] = NORDPOOL_URL
+    base.args["futurerate_peak_start"] = "00:00:00"
+    base.args["futurerate_peak_end"] = "00:00:00"
+    future = FutureRate(base)
+    nord = _make_nordpool_data(base, hours=2)
+    ap = _make_agilepredict_data(base, 0, 8, price=33.0)
+    with patch.object(future, "download_futurerate_data", return_value=nord), patch.object(future, "download_agilepredict_data", return_value=ap):
+        future.futurerate_analysis({}, {})
+    if 30 in future.band_import.points:
+        print("ERROR: a Nord Pool minute should have no AgilePredict range")
+        return True
+    if future.band_import.points.get(180) != (33.0, 32.0, 34.0):
+        print("ERROR: AgilePredict minute should keep its range, got {}".format(future.band_import.points.get(180)))
+        return True
+    return False
+
+
+def _test_band_without_range_keys(my_predbat):
+    """A forecast without agile_low / agile_high still gives its prices, with no range."""
+    base = _make_base()
+    future = FutureRate(base)
+    ap = _make_agilepredict_data(base, 0, 2, price=20.0)
+    for item in ap[0]["prices"]:
+        del item["agile_low"]
+        del item["agile_high"]
+    with patch.object(future, "download_agilepredict_data", return_value=ap):
+        mi, _ = future.futurerate_analysis({}, {})
+    if mi.get(0) != 20.0 or len(future.band_import):
+        print("ERROR: expected prices and no range, got {} and {} range minutes".format(mi.get(0), len(future.band_import)))
+        return True
+    return False
+
+
 _SUBTESTS = [
     ("region_from_tariff_code", _test_region_from_tariff_code),
     ("region_from_export_tariff", _test_region_from_export_tariff),
@@ -312,6 +471,13 @@ _SUBTESTS = [
     ("malformed_payload_is_empty", _test_malformed_payload_is_empty),
     ("download_uses_shared_cache", _test_download_uses_shared_cache),
     ("download_without_storage", _test_download_without_storage),
+    ("region_invalid_override_warns", _test_region_invalid_override_warns),
+    ("agilepredict_to_minutes_malformed", _test_agilepredict_to_minutes_malformed),
+    ("download_func_http_paths", _test_agilepredict_download_func_http_paths),
+    ("cache_error_returns_none", _test_agilepredict_cache_error_returns_none),
+    ("band_from_forecast", _test_band_from_forecast),
+    ("band_not_on_nordpool_minutes", _test_band_not_on_nordpool_minutes),
+    ("band_without_range_keys", _test_band_without_range_keys),
 ]
 
 

@@ -41,7 +41,7 @@ from const import (
     PV_CALIBRATION_LOAD_WAIT_MINUTES,
 )
 from pv_calibration import band_scaling, clean_pv_calibration_evidence, evidence_peak_kw, fit_pv_calibration, merge_pv_calibration_evidence, pv_calibration_scan_length, pv_day
-from utils import dp2, dp4, history_attribute_to_minute_data, minute_data, history_attribute, prune_today, str2time, strptime_aware
+from utils import dp2, dp4, exponential_backoff_seconds, history_attribute_to_minute_data, minute_data, history_attribute, parse_retry_after, prune_today, str2time, strptime_aware
 from predbat_metrics import record_api_call, metrics
 from component_base import ComponentBase
 from solar_model import convert_azimuth, gti_hourly_to_period_kwh, pvwatts_cell_temperature  # noqa: F401 - re-exported for tests/test_open_meteo.py parity checks
@@ -62,8 +62,25 @@ OPEN_METEO_P90_RATIO_MAX = 2.0
 # the HACS "Solcast PV Forecast" integration, when fetch_pv_forecast() falls back to reading HA
 # sensors directly rather than calling any cloud API itself - see that method's final "else"
 # branch, configured_source "ha_sensors") - not entities this component publishes, unlike every
-# other discovery reporter's own entity specs. Used by SolarAPI._discovery_forecast_entities().
+# other discovery reporter's own entity specs. Used by SolarAPI._discovery_forecast_entities(), and by
+# fetch_pv_forecast() to decide whether an empty HA-sensor read is worth retrying early (#6855).
 FORECAST_ENTITY_ARGS = ("pv_forecast_today", "pv_forecast_tomorrow", "pv_forecast_d3", "pv_forecast_d4")
+
+# When a configured pv_forecast_* HA sensor returns no forecast (typically the Solcast integration has
+# not loaded yet after a restart), SolarAPI.run() retries this often instead of waiting for the next
+# plan_interval_minutes boundary, so the plan is not built on zero PV for half an hour (#6855).
+PV_FORECAST_EMPTY_RETRY_MINUTES = 5
+
+# How long a Solcast URL is left alone after an HTTP 429, doubling for each refusal in a row up to the
+# maximum and starting again after a successful download (#4244). The first wait is one default plan
+# interval, so a brief outage is picked up as soon as before, and only a lasting one is polled less.
+SOLCAST_BACKOFF_MINUTES = 30
+SOLCAST_BACKOFF_MAX_MINUTES = 120
+# Taken off each wait: fetches run on plan interval boundaries, and a wait measured from the 429 (a few
+# seconds after its boundary) would otherwise end just after the boundary it is meant to end on.
+SOLCAST_BACKOFF_SLACK_MINUTES = 5
+# Ceiling on a Retry-After sent with the 429: Solcast's allowance is daily, so nothing longer makes sense
+SOLCAST_RETRY_AFTER_MAX_MINUTES = 24 * 60
 
 # Solcast's forecasts endpoint is always called with "hours": 168 (see download_solcast_data()) -
 # a fixed, genuinely-requested horizon, unlike forecast.solar/Open-Meteo below whose horizon is
@@ -144,8 +161,22 @@ class SolarAPI(ComponentBase):
         self.solcast_last_success_timestamp = None
         self.forecast_solar_last_success_timestamp = None
         self.open_meteo_last_success_timestamp = None
+        # Forecast sources whose download failed during the current fetch_pv_forecast() call, so
+        # cache_get_url() served an expired cached copy instead (#6551), mapped to when the oldest such
+        # copy was downloaded (UTC, None if unknown). Reset at the start of each fetch; while non-empty
+        # the fetch does not count as a success and health_message() names them.
+        self.stale_forecast_sources = {}
+        # Forecast sources whose download failed this fetch with no cached copy left to serve (it passed
+        # its 7-day expiry, or was never saved), in first-seen order, so health_message() still names them.
+        self.uncached_forecast_sources = []
         self.forecast_solar_rate_limit_until = None
+        # Solcast downloads refused with an HTTP 429, by solar_cache_key(): {"until": when to try again (UTC),
+        # "refusals": 429s in a row}. An entry goes once its download succeeds.
+        self.solcast_backoff = {}
         self.last_fetched_timestamp = None
+        # When the most recent fetch read a configured pv_forecast_* HA sensor and got no forecast back,
+        # the time of that read; None otherwise. Lets run() retry it after PV_FORECAST_EMPTY_RETRY_MINUTES (#6855).
+        self.empty_ha_read_timestamp = None
         self.forecast_days = 4
         # Solcast resource ids seen across every site-fetch cycle so far, in the order first
         # encountered - append-only (see download_solcast_data()'s site loop) so build_discovery()
@@ -175,9 +206,16 @@ class SolarAPI(ComponentBase):
             fetch_age = (self.now_utc_exact - self.last_fetched_timestamp).total_seconds() / 60
             same_day = self.last_fetched_timestamp.date() == self.now_utc_exact.date()
 
+        empty_read_retry_due = False
+        if self.empty_ha_read_timestamp:
+            empty_read_age = (self.now_utc_exact - self.empty_ha_read_timestamp).total_seconds() / 60
+            empty_read_retry_due = empty_read_age >= PV_FORECAST_EMPTY_RETRY_MINUTES
+
         if seconds % (self.plan_interval_minutes * 60) == 0:  # Every plan_interval_minutes
             await self.fetch_pv_forecast()
         elif not same_day or (fetch_age > 60):  # If data is older than 60 minutes or it's a new day, fetch new data
+            await self.fetch_pv_forecast()
+        elif empty_read_retry_due:  # A configured HA forecast sensor returned nothing last time, try it again sooner (#6855)
             await self.fetch_pv_forecast()
 
         # Unconditional and outside both fetch conditions above, exactly like Ohme's and Octopus's
@@ -195,11 +233,66 @@ class SolarAPI(ComponentBase):
         """Return the storage key for a URL and its params: a short hash, so a long URL cannot exceed the filesystem's filename limit (#6161)."""
         return hashlib.sha256("{}_{}".format(url, params).encode()).hexdigest()[:16]
 
+    @staticmethod
+    def stale_forecast_source(url, is_solcast_api, is_forecast_solar_api, is_open_meteo_api):
+        """Name the forecast a URL downloads, from cache_get_url()'s own provider classification, or None when it is not a forecast (the postcode lookup, the Solcast site list) (#6551)."""
+        if is_solcast_api:
+            # The site list shares the forecast's host but is not itself a forecast
+            return None if url.lower().rstrip("/").endswith("/rooftop_sites") else "Solcast"
+        if is_forecast_solar_api:
+            return "Forecast.Solar"
+        if is_open_meteo_api:
+            return "Open-Meteo ensemble" if "ensemble-api." in url.lower() else "Open-Meteo"
+        return None
+
+    def note_stale_forecast(self, source, cached_at):
+        """Record that a forecast download failed and an expired cached copy, downloaded at cached_at, was served in its place, so the fetch is not counted as a success (#6551)."""
+        if source is None:
+            return
+        known = self.stale_forecast_sources.get(source)
+        if source not in self.stale_forecast_sources or (cached_at is not None and (known is None or cached_at < known)):
+            # Keep the oldest copy: with several sites or arrays per source, that is the age the plan is running on
+            self.stale_forecast_sources[source] = cached_at
+
+    def note_failed_forecast(self, source, stale_data, cached_at):
+        """Record a failed forecast download: as stale when an expired cached copy is being served in its place, otherwise as having no cached copy at all (#6551)."""
+        if stale_data:
+            self.note_stale_forecast(source, cached_at)
+        elif source is not None and source not in self.uncached_forecast_sources:
+            self.uncached_forecast_sources.append(source)
+
+    def health_message(self):
+        """Say which forecast source is failing and when the cached copy in use was downloaded, or that none is left, so the run status explains why the Solar API component is unhealthy."""
+        messages = []
+        if self.stale_forecast_sources:
+            parts = []
+            for source, cached_at in self.stale_forecast_sources.items():
+                since = ""
+                if cached_at is not None:
+                    since = " since {}".format(cached_at.astimezone(self.local_tz).strftime("%a %H:%M"))
+                parts.append("{} forecast not refreshed{}".format(source, since))
+            messages.append("{}, using cached data".format(" and ".join(parts)))
+        if self.uncached_forecast_sources:
+            messages.append("{} forecast download failing with no cached copy to use".format(" and ".join(self.uncached_forecast_sources)))
+        return "; ".join(messages) if messages else None
+
+    def start_solcast_backoff(self, url, hash_key, retry_after):
+        """Hold off a Solcast URL after an HTTP 429, for longer after each refusal in a row and never for less than its Retry-After header asks, up to a day (#4244)."""
+        refusals = self.solcast_backoff.get(hash_key, {}).get("refusals", 0) + 1
+        minutes = exponential_backoff_seconds(refusals, SOLCAST_BACKOFF_MINUTES * 60, SOLCAST_BACKOFF_MAX_MINUTES * 60) // 60 - SOLCAST_BACKOFF_SLACK_MINUTES
+        retry_after_seconds = parse_retry_after(retry_after)
+        if retry_after_seconds is not None:
+            minutes = max(minutes, math.ceil(min(retry_after_seconds, SOLCAST_RETRY_AFTER_MAX_MINUTES * 60) / 60))
+        until = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+        self.solcast_backoff[hash_key] = {"until": until, "refusals": refusals}
+        self.log("Warn: SolarAPI: Solcast rate limited (429) {} time(s) in a row for {}, will not retry for {} minutes (until {})".format(refusals, url, minutes, until.strftime(TIME_FORMAT)))
+
     async def cache_get_url(self, url, params, max_age=8 * 60):
         # Check if this is a Solcast API call for metrics tracking
         is_solcast_api = "solcast.com" in url.lower() or "api.solcast" in url.lower()
         is_forecast_solar_api = "forecast.solar" in url.lower()
         is_open_meteo_api = "open-meteo.com" in url.lower()
+        forecast_source = self.stale_forecast_source(url, is_solcast_api, is_forecast_solar_api, is_open_meteo_api)
 
         # Increment request counter for Solcast API calls
         if is_solcast_api:
@@ -218,6 +311,7 @@ class SolarAPI(ComponentBase):
         hash_key = self.solar_cache_key(url, params)
 
         stale_data = None
+        stale_cached_at = None
         if self.storage:
             data = await self.storage.load("solar", hash_key)
             if data is not None:
@@ -225,9 +319,18 @@ class SolarAPI(ComponentBase):
                 if age_minutes is not None and age_minutes < max_age:
                     self.log("SolarAPI: Return cached data for {}".format(url))
                     return data
-                # Data exists but is older than max_age - keep as stale fallback
+                # Data exists but is older than max_age - keep as stale fallback, with when it was downloaded
                 stale_data = data
+                if age_minutes is not None:
+                    stale_cached_at = datetime.now(timezone.utc) - timedelta(minutes=age_minutes)
         data = None
+
+        # Still backing off from a Solcast 429: use what a refused download would have, without asking again
+        backoff = self.solcast_backoff.get(hash_key)
+        if backoff and datetime.now(timezone.utc) < backoff["until"]:
+            self.log("SolarAPI: Solcast rate limit active, skipping fetch of {} until {}".format(url, backoff["until"].strftime(TIME_FORMAT)))
+            self.note_failed_forecast(forecast_source, stale_data, stale_cached_at)
+            return stale_data
 
         # Perform fetch
         self.log("SolarAPI: Fetching {}".format(url))
@@ -241,7 +344,11 @@ class SolarAPI(ComponentBase):
                         self.log("Warn: SolarAPI: Error downloading data from url {}, code {}".format(url, status_code))
                         if is_solcast_api:
                             self.solcast_failures_total += 1
-                            record_api_call("solcast", False, "server_error")
+                            if status_code == 429:
+                                self.start_solcast_backoff(url, hash_key, response.headers.get("Retry-After"))
+                                record_api_call("solcast", False, "rate_limit")
+                            else:
+                                record_api_call("solcast", False, "server_error")
                         if is_forecast_solar_api:
                             self.forecast_solar_failures_total += 1
                             if status_code == 429:
@@ -254,12 +361,14 @@ class SolarAPI(ComponentBase):
                         if is_open_meteo_api:
                             self.open_meteo_failures_total += 1
                             record_api_call("open_meteo", False, "server_error")
+                        self.note_failed_forecast(forecast_source, stale_data, stale_cached_at)
                         return stale_data
 
                     try:
                         data = await response.json()
                         if is_solcast_api:
                             self.solcast_last_success_timestamp = datetime.now(timezone.utc)
+                            self.solcast_backoff.pop(hash_key, None)
                             record_api_call("solcast")
                         if is_forecast_solar_api:
                             self.forecast_solar_last_success_timestamp = datetime.now(timezone.utc)
@@ -278,6 +387,7 @@ class SolarAPI(ComponentBase):
                         if is_open_meteo_api:
                             self.open_meteo_failures_total += 1
                             record_api_call("open_meteo", False, "decode_error")
+                        self.note_failed_forecast(forecast_source, stale_data, stale_cached_at)
                         if stale_data:
                             self.log("Warn: SolarAPI: Error downloading data from URL {}, using stale cached data".format(url))
                             return stale_data
@@ -296,6 +406,7 @@ class SolarAPI(ComponentBase):
             if is_open_meteo_api:
                 self.open_meteo_failures_total += 1
                 record_api_call("open_meteo", False, "connection_error")
+            self.note_failed_forecast(forecast_source, stale_data, stale_cached_at)
             return stale_data
 
         # Store data in cache with 7-day expiry
@@ -1959,6 +2070,9 @@ class SolarAPI(ComponentBase):
         active_source = None
         max_kwh = 9999
         using_ha_data = False
+        # Filled by cache_get_url() for every download this call that fell back to an expired cache
+        self.stale_forecast_sources = {}
+        self.uncached_forecast_sources = []
 
         if self.forecast_solar and self.forecast_solar_open_meteo_first:
             self.log("SolarAPI: Obtaining solar forecast from Open-Meteo API (primary, Forecast Solar fallback)")
@@ -2153,11 +2267,24 @@ class SolarAPI(ComponentBase):
             )
             self.publish_pv_stats(pv_forecast_data, divide_by / period, period)
             self.pack_and_store_forecast(pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90)
-            self.update_success_timestamp()
+            if self.stale_forecast_sources:
+                # The plan still gets the cached forecast, but a failed refresh is not a success: leaving the
+                # stamp alone lets the component's 60-minute liveness bound report it unhealthy if it persists (#6551).
+                self.log("Warn: SolarAPI: {}".format(self.health_message()))
+            else:
+                self.update_success_timestamp()
             self.last_fetched_timestamp = self.now_utc_exact
+            self.empty_ha_read_timestamp = None
         else:
             if using_ha_data:
                 self.log("Warn: SolarAPI: No solar forecast data was returned from HA sensors.")
             else:
                 self.log("Warn: SolarAPI: No solar data was returned.")
             self.last_fetched_timestamp = self.now_utc_exact
+            # A configured HA sensor that is not populated yet (Solcast still loading after a restart) is
+            # worth re-reading soon: it is a local read with no API quota. With no source configured at all
+            # (battery-only installs) or a cloud API that failed, keep waiting for the normal interval.
+            if using_ha_data and any(getattr(self, argname, None) for argname in FORECAST_ENTITY_ARGS):
+                self.empty_ha_read_timestamp = self.now_utc_exact
+            else:
+                self.empty_ha_read_timestamp = None

@@ -20,7 +20,7 @@ so the docs entity list and the template must tell users to keep both enabled.
 import os
 
 REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
-INVERTER_SETUP = os.path.join(REPO_ROOT, "docs", "inverter-setup.md")
+SOLAX_DOC = os.path.join(REPO_ROOT, "docs", "inverter-solax.md")
 SOLAX_TEMPLATE = os.path.join(REPO_ROOT, "templates", "solax_sx4.yaml")
 MODE8_SENSORS = ["sensor.solax_house_load_alt", "sensor.solax_meter_2_measured_power"]
 MODE8_LIST_HEADER = "To use Mode 8 power control, ensure the following entities are enabled"
@@ -56,19 +56,19 @@ def test_docs_solax_mode8(my_predbat):
         print("ERROR: Mode 8 entity list parser returned {}".format(_mode8_entity_list(sample)))
         failed = True
 
-    with open(INVERTER_SETUP, "r", encoding="utf-8") as handle:
+    with open(SOLAX_DOC, "r", encoding="utf-8") as handle:
         docs_text = handle.read()
     entities = _mode8_entity_list(docs_text)
     if not entities:
-        print("ERROR: docs/inverter-setup.md has no Mode 8 entity list")
+        print("ERROR: docs/inverter-solax.md has no Mode 8 entity list")
         failed = True
     else:
         for sensor in MODE8_SENSORS:
             if sensor not in entities:
-                print("ERROR: docs/inverter-setup.md Mode 8 entity list is missing {}".format(sensor))
+                print("ERROR: docs/inverter-solax.md Mode 8 entity list is missing {}".format(sensor))
                 failed = True
     if "treat House Load Alt as a required input" not in docs_text or "powercontrolmode8_trigger because a required control input is invalid" not in docs_text:
-        print("ERROR: docs/inverter-setup.md does not explain the House Load Alt Mode 8 dependency and its log message")
+        print("ERROR: docs/inverter-solax.md does not explain the House Load Alt Mode 8 dependency and its log message")
         failed = True
 
     with open(SOLAX_TEMPLATE, "r", encoding="utf-8") as handle:

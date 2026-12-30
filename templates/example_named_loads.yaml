@@ -1,0 +1,78 @@
+#####################################################
+# Example dashboard card to show sensors for each of
+# the named loads in `house_load_additional_forecast`
+# of the `apps.yaml` file.
+#
+# Additional filters in `rename` may be needed to tidy
+# up the names displayed in the card depending on what
+# you name the loads in `apps.yaml`.
+#
+# The card footer includes a buttom to open a script to
+# schedule a load. This script can be found in the
+# Manual API documentation.
+#
+# Uses the following marketplace addons:
+#   - auto-entities: https://github.com/Lint-Free-Technology/lovelace-auto-entities
+#   - template-entity-row: https://github.com/oneseventhree/template-entity-row
+#####################################################
+type: custom:auto-entities
+filter:
+  include:
+    - type: section
+      label: 'Has event scheduled:'
+    - options:
+        type: custom:template-entity-row
+        secondary: >-
+          {{state_attr(config.entity, 'total_energy')}} kWh @
+
+          {{as_datetime(state_attr(config.entity,
+          'requested_start')).strftime('%H:%M on %A, %B %-d, %Y')}}
+      entity_id:
+        custom: binary_sensor.predbat_load_forecast*
+        active_choice: custom
+      sort:
+        attribute: requested_start
+        reverse: false
+        divider: false
+        method: attribute
+      state: 'on'
+    - type: section
+      label: 'Clear a scheduled event:'
+    - entity_id:
+        custom: button.predbat_load_forecast*
+        active_choice: custom
+      sort:
+        attribute: requested_start
+        reverse: false
+        divider: false
+        method: attribute
+  exclude: []
+unique: true
+rename:
+  type:
+    - entity
+  find:
+    - .+?forecast delta (.+)
+    - _
+    - dhw
+  capitalize: true
+  trim: true
+  replace:
+    - scheduled $1 event
+    - " "
+    - DHW
+  eval_js: false
+show_empty: true
+card_as_row: false
+card:
+  type: entities
+  title: Scheduled Events
+  show_header_toggle: false
+  footer:
+    type: buttons
+    entities:
+      - entity: script.schedule_load
+        tap_action:
+          entity: script.schedule_load
+          action: more-info
+        name: Schedule an event
