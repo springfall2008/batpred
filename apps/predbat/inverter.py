@@ -410,6 +410,7 @@ class Inverter(BatteryCurve):
         self.registers_moved = 0
         # Per-control write backoff state, keyed by entity_id - see _write_attempts().
         self.write_backoff = {}
+        # One recovery token per refused export stop, consumed by the next matching attempt.
         self._export_stop_retry = (None, None)
         self._used_export_stop_retry = None
         # The last eco toggle problem adjust_inverter_mode() warned about, so it is said once rather than every
@@ -2583,6 +2584,8 @@ class Inverter(BatteryCurve):
         single attempt, at most once per INVERTER_WRITE_DEGRADED_INTERVAL seconds; in between it
         gets 0, so the caller only checks the read it already took and, if that still differs,
         reports the failure as usual. A different target is new work and gets the full ladder at once.
+        After Hub recovery, allow_export_stop_retry grants one matching export stop an exception
+        to the degraded interval. The first matching attempt consumes it, even if the write fails.
         """
         if not self.inv_write_backoff:
             return self.inv_write_max_retry

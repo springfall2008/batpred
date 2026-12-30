@@ -496,12 +496,14 @@ class TestGatewayCommit:
         self.refuse_control(gw)
         hub.now["now"] += 15
         status.timestamp = int(gw.wall_time())
+        gw._last_telemetry_time = gw.monotonic()
         gw._recheck_export_on_recovery(status)
         assert not gw.base.update_pending
         hub.now["now"] += 120
         gw._recheck_export_on_recovery(status)
         assert not gw.base.update_pending
         status.timestamp = int(gw.wall_time())
+        gw._last_telemetry_time = gw.monotonic()
         inv = status.inverters[0]
         for obj, attr, value in [(inv, "connected", False), (inv, "managed", False), (inv, "serial", "other"), (status, "device_id", "other"), (status, "read_only", True), (gw.base, "set_read_only", True), (gw.base, "predbat_mode", "Monitor")]:
             old = getattr(obj, attr)
@@ -522,6 +524,7 @@ class TestGatewayCommit:
                 run(gw._send_control(DISCHARGE_ENABLED, "set_discharge_enable", enable=True, serial=SERIAL))
             hub.now["now"] += 900 if case == "expired" else 45
             status.timestamp = int(gw.wall_time())
+            gw._last_telemetry_time = gw.monotonic()
             gw._recheck_export_on_recovery(status)
             assert not gw.base.update_pending, case
 
@@ -536,11 +539,38 @@ class TestGatewayCommit:
         gw._process_ack(json.dumps(dict(ack, ok=True, applied={"enable": False})).encode())
         gw._process_ack(json.dumps(dict(ack, ok=False, error="link_down")).encode())
         hub.now["now"] += 45
+        gw._last_telemetry_time = gw.monotonic()
         gw._recheck_export_on_recovery(gw._last_status)
         assert not gw.base.update_pending
         status.timestamp = int(gw.wall_time()) + 5
+        gw._last_telemetry_time = gw.monotonic()
         gw._recheck_export_on_recovery(status)
         assert gw.base.update_pending is True
+
+    @hub_test
+    def test_export_recovery_uses_live_arrivals_without_a_synchronised_clock(self):
+        """Check skew in both directions, no clock, and a refusal preceding the first status."""
+        for skew in (-3600, 3600, 0, None):
+            gw, hub, status = self.recovery_gateway()
+            if skew is None:
+                gw._last_status = None
+            else:
+                gw._last_status.timestamp = int(gw.wall_time()) + skew if skew else 0
+            self.refuse_control(gw)
+            hub.now["now"] += 45
+            status.timestamp = int(gw.wall_time()) + skew if skew else 0
+            gw._update_discovery = gw._update_integrated_energy = gw._check_configured_inverters = MagicMock()
+            gw._needs_reconfigure = lambda status: False
+            frame = status.SerializeToString()
+            gw._process_telemetry(frame, retained=True)
+            assert not gw.base.update_pending
+            gw._process_telemetry(frame)
+            assert gw.base.update_pending
+            gw.base.update_pending = False
+            gw._process_telemetry(frame)
+            assert not gw.base.update_pending
+            gw.base.inverters[0].allow_export_stop_retry.assert_called_once_with(DISCHARGE_ENABLED)
+            assert len(gw._published) == 1
 
     @hub_test
     def test_late_stop_recovery_after_a_missed_cycle(self):
@@ -549,6 +579,7 @@ class TestGatewayCommit:
         self.refuse_control(gw)
         hub.now["now"] += 310
         status.timestamp = int(gw.wall_time())
+        gw._last_telemetry_time = gw.monotonic()
         gw._recheck_export_on_recovery(status)
         gw.base.inverters[0].allow_export_stop_retry.assert_called_once_with(DISCHARGE_ENABLED)
         assert gw.base.update_pending
@@ -572,6 +603,7 @@ class TestGatewayCommit:
             gw.base.update_pending = False
             hub.now["now"] += 45
             status.timestamp = int(gw.wall_time())
+            gw._last_telemetry_time = gw.monotonic()
             status.inverters[index].connected = True
             gw._recheck_export_on_recovery(status)
             assert gw.base.update_pending is (index == 0)
@@ -587,6 +619,7 @@ class TestGatewayCommit:
             self.refuse_control(gw)
             hub.now["now"] += delay
             status.timestamp = int(gw.wall_time())
+            gw._last_telemetry_time = gw.monotonic()
             gw._recheck_export_on_recovery(status)
             assert gw.base.update_pending is expected
 

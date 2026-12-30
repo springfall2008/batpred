@@ -1188,7 +1188,7 @@ class GatewayMQTT(ComponentBase):
 
         try:
             if topic == self.topic_status:
-                self._process_telemetry(message.payload)
+                self._process_telemetry(message.payload, retained=message.retain)
                 await self._save_discovery()
             elif topic.startswith(getattr(self, "_ack_topic_prefix", "\0")):
                 self._process_ack(message.payload)
@@ -1239,11 +1239,12 @@ class GatewayMQTT(ComponentBase):
         except Exception as e:
             self.log(f"Warn: GatewayMQTT: failed to dump {label}: {e}")
 
-    def _process_telemetry(self, data):
+    def _process_telemetry(self, data, retained=False):
         """Decode telemetry protobuf and inject per-inverter entities.
 
         Args:
             data: Raw protobuf bytes from the /status topic.
+            retained: A broker snapshot can populate the display but cannot prove recovery.
         """
         try:
             status = pb.GatewayStatus()
@@ -1300,7 +1301,8 @@ class GatewayMQTT(ComponentBase):
                 self._inject_unreported_inverters(status)
                 self._inject_shared_site_metering(status)
         self._check_configured_inverters(status)
-        self._recheck_export_on_recovery(status)
+        if not retained:
+            self._recheck_export_on_recovery(status)
 
         # Declare the API started only once auto-config has wired up the inverter args.
         # ComponentManager.start() polls api_started from the main thread while this
@@ -1324,7 +1326,10 @@ class GatewayMQTT(ComponentBase):
                 return
         if not self._mqtt_connected or not self._gateway_online or not self._auto_configured or status.read_only:
             return
-        if status.device_id != self.gateway_device_id or abs(self.wall_time() - status.timestamp) >= _TELEMETRY_STALE_THRESHOLD:
+        # Age the received frame on the same monotonic clock as the refusal. A Hub may
+        # have no wall clock after a reboot, or a persistent offset from this host.
+        received = self._last_telemetry_time
+        if status.device_id != self.gateway_device_id or not 0 <= self.monotonic() - received < _TELEMETRY_STALE_THRESHOLD:
             return
         if self.get_arg("set_read_only", False) or self.base.set_read_only or self.base.predbat_mode != PREDBAT_MODE_OPTIONS[PREDBAT_MODE_CONTROL_CHARGEDISCHARGE]:
             return
@@ -1345,7 +1350,13 @@ class GatewayMQTT(ComponentBase):
                 expires_after = 3 * _EXPORT_REPLAN_INTERVAL if stop else _EXPORT_REPLAN_INTERVAL
                 if command_id != entry["command_ids"][-1] or now - refused_at >= expires_after:
                     del entry["export_refusal"]
-                elif entry["kwargs"]["serial"] in ready and status.timestamp > timestamp and now - entry["sent_at"] >= _COMMAND_ACK_WINDOW:
+                elif received <= refused_at or received - entry["sent_at"] < _COMMAND_ACK_WINDOW:
+                    continue
+                elif timestamp and status.timestamp and status.timestamp <= timestamp:
+                    # Comparable Hub stamps must advance. Without a stamp, only a new
+                    # non-retained frame received after the refusal can trigger a plan.
+                    continue
+                elif entry["kwargs"]["serial"] in ready:
                     del entry["export_refusal"]
                     recovered = True
                     if stop:
@@ -4280,8 +4291,8 @@ class GatewayMQTT(ComponentBase):
                 late_refusal = not ok and any(entry["outcomes"].get(ref) == "ok" for ref in entry["attempt_ids"])
                 if command_id == entry["command_ids"][-1] and entry["command"] in ("set_discharge_slot", "set_discharge_enable"):
                     if not ok and error in ("recovering", "link_down") and entry["kwargs"].get("serial") and entry["outcomes"].get(command_id) != "refused":
-                        # Compare successive Hub timestamps, even when its clock leads the host.
-                        stamp = self._last_status.timestamp if self._last_status is not None else self.wall_time()
+                        # Never substitute a host wall time for a missing Hub timestamp.
+                        stamp = self._last_status.timestamp if self._last_status is not None else None
                         entry["export_refusal"] = (command_id, self.monotonic(), stamp)
                     elif ok or error not in ("recovering", "link_down"):
                         entry.pop("export_refusal", None)

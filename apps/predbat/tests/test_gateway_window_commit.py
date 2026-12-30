@@ -218,6 +218,7 @@ class TestHubWindowCommit:
                 if attempt:
                     assert inv._write_attempts("scheduled_discharge_enable", DISCHARGE_ENABLED, False) == 0
                 status.timestamp = int(gw.wall_time())
+                gw._last_telemetry_time = gw.monotonic()
                 gw._recheck_export_on_recovery(status)
                 assert base.update_pending is (attempt == 0)
             assert len(gw._published) == 2
