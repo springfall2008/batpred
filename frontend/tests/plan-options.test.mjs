@@ -18,9 +18,9 @@ function mount(phone, stored = {}, onSaved = () => {}) {
     hooks.flush()
     return nodes(choice.type(choice.props)).filter(node => node.type === 'button')
   }
-  const columns = () => {
+  const ticks = (name = 'VisibleColumns') => {
     hooks.begin()
-    const picker = nodes(PlanOptions({})).find(node => node.type?.name === 'VisibleColumns')
+    const picker = nodes(PlanOptions({})).find(node => node.type?.name === name)
     const labels = nodes(picker.type(picker.props)).filter(node => node.type === 'label')
     hooks.flush()
     return Object.fromEntries(labels.map(label => [text(label), nodes(label).find(node => node.type === 'input').props]))
@@ -28,8 +28,8 @@ function mount(phone, stored = {}, onSaved = () => {}) {
   return {
     stored,
     turn: () => { phone = !phone; turned.forEach(update => update()) },
-    ticked: () => Object.entries(columns()).filter(([, input]) => input.checked).map(([name]) => name),
-    tick: (name, checked) => columns()[name].onChange({ target: { checked } }),
+    ticked: section => Object.entries(ticks(section)).filter(([, input]) => input.checked).map(([name]) => name),
+    tick: (name, checked, section) => ticks(section)[name].onChange({ target: { checked } }),
     selected: (label = 'Layout on phones and tablets') => buttons(label).filter(button => button.props['aria-pressed']).map(text),
     choose: (name, label = 'Layout on phones and tablets') => buttons(label).find(button => text(button) === name).props.onClick(),
   }
@@ -82,6 +82,17 @@ test('Show debug is off until chosen, and saved only when chosen (#7085)', () =>
   options.choose('On', 'Show debug')
   assert.deepEqual(options.selected('Show debug'), ['On'])
   assert.deepEqual(options.stored, { 'predbat-plan-debug': 'on' })
+})
+
+test('the sections above the plan show until unticked, and are saved only when changed', () => {
+  const options = mount(true)
+  assert.deepEqual(options.ticked('VisibleSections'), ['Plan Summary', 'Plan Timeline'])
+  assert.deepEqual(options.stored, {})
+  options.tick('Plan Timeline', false, 'VisibleSections')
+  assert.deepEqual(options.ticked('VisibleSections'), ['Plan Summary'])
+  assert.deepEqual(options.stored, { 'predbat-plan-timeline': 'off' })
+  options.tick('Plan Timeline', true, 'VisibleSections')
+  assert.deepEqual(options.ticked('VisibleSections'), ['Plan Summary', 'Plan Timeline'])
 })
 
 test('each choice tells the plans it changed, after it is saved', () => {

@@ -79,6 +79,8 @@ type PlanTableProps = {
   socBoundaries?: SocBoundaries
   /** Whether the settings dialog offers Show debug: only for a plan whose debugEnabled follows it. */
   offerDebug?: boolean
+  /** Offer Visible sections in the plan's settings: only the Plan page has them. */
+  offerSections?: boolean
   /** Retained debug history, linked from the slots it was taken in (the History view) */
   debugSnapshots?: DebugSnapshot[]
 }
@@ -1291,7 +1293,8 @@ export default function PlanTable({
   onOverrideSubmitted,
   socBoundaries = DEFAULT_SOC_BOUNDARIES,
   debugSnapshots = [],
-  offerDebug = false
+  offerDebug = false,
+  offerSections = false
 }: PlanTableProps) {
   const rows = plan.rows ?? []
   // The row each day's cost counts from: its midnight, or none on the first day
@@ -1621,7 +1624,7 @@ export default function PlanTable({
 
       {settingsOpen && (
         <Modal title="Plan settings" onClose={() => setSettingsOpen(false)}>
-          <PlanOptions offerDebug={offerDebug} />
+          <PlanOptions offerDebug={offerDebug} offerSections={offerSections} />
         </Modal>
       )}
 

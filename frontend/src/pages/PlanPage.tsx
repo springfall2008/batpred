@@ -7,7 +7,7 @@ import PlanVisual from '../components/PlanVisual'
 import PlanIconKey from '../components/PlanIconKey'
 
 import type { Plan, PlanOverrides } from '../types/plan'
-import { EMPTY_OVERRIDES, selectPlanView, shouldShowPlanDebug, type PlanView } from '../utils/plan'
+import { EMPTY_OVERRIDES, selectPlanView, shouldShowPlanDebug, storedPlanOption, type PlanView } from '../utils/plan'
 
 import { useDebugSnapshots } from '../hooks/useDebugSnapshots'
 import { usePlanOptionsChange } from '../hooks/usePlanOptionsChange'
@@ -58,7 +58,7 @@ export default function PlanPage({
   const [olderPlan, setOlderPlan] = useState<{ day: string; plan: Plan } | null>(null)
   const [historyStatus, setHistoryStatus] = useState<'loading' | 'error' | null>(null)
   const [retry, setRetry] = useState(0)
-  // Show debug is one of them
+  // Show debug and Visible sections are among them
   usePlanOptionsChange()
   const historyDayAvailable = historyDay === 'yesterday' || historyDays.includes(historyDay)
   // The days list is a new array on every plan refresh; its joined value only changes when Predbat rebuilds the days
@@ -110,7 +110,7 @@ export default function PlanPage({
         )}
       </header>
 
-      <PlanSummary plan={plan} mode={mode} batterySoc={batterySoc} batteryStale={batteryStale} socBoundaries={socBoundaries} showPlanLink={false} />
+      {storedPlanOption('predbat-plan-summary') === 'on' && <PlanSummary plan={plan} mode={mode} batterySoc={batterySoc} batteryStale={batteryStale} socBoundaries={socBoundaries} showPlanLink={false} />}
 
       <div className="plan-view-tabs" role="group" aria-label="Plan view">
         {([
@@ -157,7 +157,7 @@ export default function PlanPage({
         </section>
       ) : selectedPlan ? (
         <>
-          <PlanVisual plan={selectedPlan} socBoundaries={socBoundaries} />
+          {storedPlanOption('predbat-plan-timeline') === 'on' && <PlanVisual plan={selectedPlan} socBoundaries={socBoundaries} />}
 
           {view === 'yesterday' && <PlanBillingSummary plan={selectedPlan} />}
 
@@ -166,6 +166,7 @@ export default function PlanPage({
             overrides={historical ? EMPTY_OVERRIDES : overrides}
             debugEnabled={showPlanDebug}
             offerDebug={!historical}
+            offerSections
             readOnly={historical}
             onOverrideSubmitted={onOverrideSubmitted}
             socBoundaries={socBoundaries}
