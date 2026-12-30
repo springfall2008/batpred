@@ -397,6 +397,26 @@ series:
       return Object.entries(entity.attributes.results || {}).map(([t, v]) => [new Date(t).getTime(), v]).filter(p => p[0] >= now);
 ```
 
+If you widen the chart to include tomorrow, you can also show tomorrow's total in the header. Add this series after **Forecast so far**.
+It is grey to set it apart from today's figures, and can change every 30 minutes until midnight:
+
+```yaml
+  - entity: sensor.predbat_heat_pump_forecast
+    name: Forecast tomorrow
+    color: gray
+    float_precision: 1
+    unit: "\u00a0kWh"
+    yaxis_id: energy
+    show:
+      in_chart: false
+    data_generator: |
+      const d = new Date();
+      d.setDate(d.getDate() + 1);
+      const key = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+      const hours = (entity.attributes.forecast_hourly || {})[key] || [];
+      return [[Date.now(), hours.reduce((a, b) => a + b, 0) || 1e-6]];
+```
+
 ## Troubleshooting
 
 - **`mode` stays `fallback`.** The curve needs 14 days covering a 5 °C spread with some heating days. In mild weather this can take a few weeks without long-term statistics.
