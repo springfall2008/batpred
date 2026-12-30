@@ -74,7 +74,7 @@ Because the write format is inferred from third-party clients rather than docume
 
 - There is a single whole-object settings endpoint. Predbat reads the settings immediately before every write and writes the whole object back, so using the Sunsynk phone app at the same time can overwrite Predbat's change, and vice versa - the last writer wins
 - A write reaching the cloud does not mean the inverter has applied it. The dongle picks up new settings on its next poll, typically one to five minutes later. Predbat re-reads the settings every 15 minutes, and if they differ from what it sent on two reads in a row it logs a warning and sends them again
-- Predbat sends its settings once a minute at most, so a change to the plan can take up to a minute to be sent, and several changes within that minute go as a single write
+- Predbat sends its settings once a minute at most, so a change to the plan can take up to a minute to be sent, and several changes within that minute go as a single write. The same applies when you turn on read-only mode: a charge or export already running can carry on for up to a minute before Predbat sends the reset that stops it, plus the time the dongle takes to collect it. If that write fails, Predbat tries again every minute until it succeeds
 
 See the components documentation for details: [Components - Sunsynk Cloud API](components-inverters.md#sunsynk-cloud-api-sunsynk)
 

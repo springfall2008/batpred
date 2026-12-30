@@ -1343,7 +1343,8 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
     async def apply_settings(self, sn, schedule, current_soc, force=False):
         """Read, modify and write the settings object for one inverter.
 
-        Returns True if a write was performed. The owned-field diff is checked FIRST,
+        Returns True if a write was performed, False if none was needed and None if one was
+        needed but failed, so a caller can retry only a failure. The owned-field diff is checked FIRST,
         against _owned_payload (zero network I/O) and the owned subset of the last-applied
         payload: a no-op tick therefore never touches the network at all, not even a
         settings read - closing the race with the Sunsynk phone app tighter than reading
@@ -1388,20 +1389,20 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         settings = await self.fetch_settings(sn)
         if not settings:
             self.log(f"Warn: Sunsynk {sn} settings read failed, skipping the write (no baseline to modify)")
-            return False
+            return None
         self.note_external_change(sn, previous_settings, settings)
 
         payload = self.build_settings_payload(sn, schedule, current_soc, now_minutes)
         if not payload:
             self.log(f"Warn: Sunsynk {sn} has no settings baseline to modify, skipping the write")
-            return False
+            return None
 
         # _post reports failure as None. A successful settings write carries no data
         # payload, so {} means "written, nothing returned" and only None means failure.
         response = await self._post("settings_set", sn=sn, body=payload)
         if response is None:
             self.log(f"Warn: Sunsynk {sn} settings write failed, the plan has not reached the inverter")
-            return False
+            return None
         self.applied_payload[sn] = payload
         self.settle_count[sn] = 0
         self.log(f"Info: Sunsynk {sn} settings written ({self._active_state(schedule, current_soc, now_minutes)['behaviour']})")
@@ -1701,7 +1702,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
 
     @writes
     async def apply_schedule(self, sn, force=False):
-        """Apply the locally held schedule for one inverter."""
+        """Apply the locally held schedule for one inverter, returning what apply_settings does."""
         schedule = self.local_schedule.get(sn)
         if not schedule:
             return False
@@ -1725,16 +1726,25 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         A write-button press still waiting in ``write_pending`` skips both gates: Predbat asked
         for that write. Turning read-only on presses the button for its safe-mode reset with the
         switch already on, so holding the press back would leave the last charge or export running.
+        A press whose write fails stays pending for the same reason: read-only blocks every other
+        retry. That means a write that keeps failing is retried on every tick, read-only or not.
         """
         if sn not in self.write_pending and (sn not in self.control_active or self._is_read_only()):
             return
         # Cleared before the apply, so a press that arrives while it is in flight is kept for the next tick.
+        pressed = sn in self.write_pending
         self.write_pending.discard(sn)
+        written = None
         try:
-            if await self.apply_schedule(sn):
+            written = await self.apply_schedule(sn)
+            if written:
                 await self.save_control()
         except Exception as error:
             self.log(f"Warn: Sunsynk schedule apply failed for {sn}: {error}")
+        # Only a failure (None) keeps the press. False means there was nothing to write, and keeping
+        # it then would let every later schedule change through while Predbat is read-only.
+        if pressed and written is None:
+            self.write_pending.add(sn)
 
     @writes
     async def _handle_control_event(self, entity_id, value):
@@ -1757,7 +1767,8 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
                 # Predbat is now actively driving this inverter, so run() may re-apply its
                 # schedule from here on (see the control_active gate there). Marked on the
                 # press itself rather than on a successful write: a write that failed still
-                # means Predbat owns this inverter and the next tick should retry.
+                # means Predbat owns this inverter and the next tick should retry (_reconcile_control
+                # keeps the press pending until its write succeeds, so read-only does not stop the retry).
                 self.control_active.add(sn)
                 self.write_pending.add(sn)
             return

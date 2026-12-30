@@ -1149,6 +1149,85 @@ def test_run_writes_a_press_made_in_read_only():
     assert not failed, "test_run_writes_a_press_made_in_read_only"
 
 
+def test_run_retries_a_failed_read_only_reset():
+    """A read-only reset whose write fails is retried until it lands, then read-only holds again.
+
+    Nothing else re-sends it: read-only blocks the ordinary re-apply and Predbat presses the
+    button for the reset only once, so losing the press would leave the export running.
+    """
+    failed = False
+    for failure in ("read", "post", "exception"):
+        s = RunSunsynk(control_enable=True)
+        posts = []
+        good_get, good_post = _transport(s, posts)
+        broken = [False]
+        attempts = []
+
+        async def fake_get(endpoint_key, sn=None, params=None):
+            """Fail the settings read while the cloud is broken in that way."""
+            if broken[0] and endpoint_key == "settings_read" and failure in ("read", "exception"):
+                attempts.append(endpoint_key)
+                if failure == "exception":
+                    raise ValueError("bad settings read")
+                return None
+            return await good_get(endpoint_key, sn=sn, params=params)
+
+        async def fake_post(endpoint_key, sn=None, body=None):
+            """Fail the settings write while the cloud is broken in that way."""
+            if broken[0]:
+                attempts.append(endpoint_key)
+                return None
+            return await good_post(endpoint_key, sn=sn, body=body)
+
+        with patch.object(s, "_get", side_effect=fake_get), patch.object(s, "_post", side_effect=fake_post), patch.object(s, "fetch_token", side_effect=_fake_token):
+            run_async_local(s.run(0, True))
+            _command_export(s, True)
+            run_async_local(s.run(0, False))
+            posts.clear()
+            s.published["switch.predbat_set_read_only"] = {"state": "on", "attributes": {}}
+            _command_export(s, False)
+            broken[0] = True
+            run_async_local(s.run(0, False))
+            run_async_local(s.run(0, False))
+            if len(attempts) != 2 or posts:
+                print(f"ERROR: {failure}: a failing reset should be tried on both ticks, got attempts {attempts} posts {posts}")
+                failed = True
+            broken[0] = False
+            run_async_local(s.run(0, False))
+            if len(posts) != 1 or _selling_slot_powers(posts[0][2]):
+                print(f"ERROR: {failure}: the reset should be written once the cloud recovers, got {posts}")
+                failed = True
+            # The press is spent, so read-only holds back a change nobody pressed the button for.
+            run_async_local(s.switch_event(s._control_name("switch", "INV1", "battery_schedule_export_enable"), "turn_on"))
+            run_async_local(s.run(0, False))
+            if len(posts) != 1:
+                print(f"ERROR: {failure}: read-only must hold once the reset has landed, got {posts}")
+                failed = True
+    assert not failed, "test_run_retries_a_failed_read_only_reset"
+
+
+def test_run_read_only_press_with_nothing_to_write_is_spent():
+    """A press that needs no write is spent, so it cannot let later changes through read-only."""
+    failed = False
+    s = RunSunsynk(control_enable=True)
+    posts = []
+    fake_get, fake_post = _transport(s, posts)
+    with patch.object(s, "_get", side_effect=fake_get), patch.object(s, "_post", side_effect=fake_post), patch.object(s, "fetch_token", side_effect=_fake_token):
+        run_async_local(s.run(0, True))
+        _command_export(s, False)
+        run_async_local(s.run(0, False))
+        posts.clear()
+        s.published["switch.predbat_set_read_only"] = {"state": "on", "attributes": {}}
+        _command_export(s, False)
+        run_async_local(s.run(0, False))
+        run_async_local(s.switch_event(s._control_name("switch", "INV1", "battery_schedule_export_enable"), "turn_on"))
+        run_async_local(s.run(0, False))
+        if posts:
+            print(f"ERROR: a press with nothing to write must not hold read-only open, got {posts}")
+            failed = True
+    assert not failed, "test_run_read_only_press_with_nothing_to_write_is_spent"
+
+
 def test_final_sends_a_pending_write():
     """A press still waiting for a tick when Predbat stops is written, not lost."""
     failed = False
@@ -2008,6 +2087,8 @@ def run_sunsynk_config_tests(my_predbat):
         ("run_coalesces_reset_and_plan", test_run_coalesces_a_reset_and_the_plan_into_one_write),
         ("run_resends_export_slot", test_run_resends_an_export_slot_the_cloud_left_off),
         ("run_writes_press_in_read_only", test_run_writes_a_press_made_in_read_only),
+        ("run_retries_failed_read_only_reset", test_run_retries_a_failed_read_only_reset),
+        ("run_read_only_noop_press_is_spent", test_run_read_only_press_with_nothing_to_write_is_spent),
         ("final_sends_pending_write", test_final_sends_a_pending_write),
         ("run_defers_without_telemetry", test_run_defers_startup_when_the_first_telemetry_poll_fails),
         ("refresh_static_keeps_devices", test_refresh_static_keeps_known_inverters_on_a_failed_discovery),
