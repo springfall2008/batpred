@@ -196,12 +196,13 @@ def site_display_body(base, now):
     body.update(sample, available=True)
     try:
         from gateway import timeline_slot_codes
+        from utils import strptime_aware
 
         rows = base.get_state_wrapper(base.prefix + ".plan_html", attribute="raw")["rows"]
         slots = []
         previous = None
         for row in rows:
-            stamp = datetime.datetime.strptime(row["time"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
+            stamp = strptime_aware(row["time"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
             if stamp <= now - 1800:
                 continue
             if (not slots and stamp > now) or (slots and stamp != previous + 1800):

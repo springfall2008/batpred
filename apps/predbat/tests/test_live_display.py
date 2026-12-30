@@ -416,7 +416,7 @@ def test_site_display_refresh():
 def test_site_display_timer():
     """Use a fake service and a synchronous worker to verify heartbeats, plan and failure isolation."""
     from unittest.mock import Mock, patch
-    from live_display import tick_site_display
+    from live_display import site_display_body, tick_site_display
 
     rows = [{"time": datetime.datetime.fromtimestamp(NOW + n * 1800, datetime.timezone.utc).isoformat(), "state": "HoldChrg"} for n in range(12)]
     base = SimpleNamespace(args={"user_id": "site"}, prefix="predbat", log=Mock(), hub_site_sample={"observed_at": NOW}, get_state_wrapper=Mock(return_value={"rows": rows}))
@@ -440,6 +440,8 @@ def test_site_display_timer():
         assert method == "POST" and path == "/functions/v1/gateway-site-display"
         assert json.loads(body)["timeline_sub"] == [1] * 12
         assert "device_id" not in body and headers["Authorization"] == "Bearer test-value"
+        rows[0]["time"] = "2027-01-15T08:00:00"
+        assert "timeline" not in site_display_body(base, NOW)
         clock.return_value += 60
         http.return_value.request.side_effect = TimeoutError()
         tick_site_display(base)
