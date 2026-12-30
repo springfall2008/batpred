@@ -1784,7 +1784,7 @@ def test_dummy_entities_are_kept_out_of_the_ledger():
     had confirmed. The write helpers now keep every create_entity() dummy out of the ledger.
     """
     failed = False
-    dummy = "sensor.predbat_SK_0_idle_start_time"
+    dummy = "sensor.predbat_sk_0_idle_start_time"
     real = "select.inverter_idle_start_time"
 
     def write(stub, ledger, entity_id, reads, generation):

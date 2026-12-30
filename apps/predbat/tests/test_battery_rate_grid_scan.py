@@ -517,4 +517,23 @@ def run_battery_rate_grid_scan_tests(my_predbat_unused=None):
     block = _charge(BATTERY_RATE_GRID_RUN_MINUTES, power=1560) + idle_gap + short_right + idle_gap + short_right
     segments, warnings = scan_logged(block, False)
     failed |= _check("t16 right-way minutes outnumbering wrong-way ones do not warn", segments == [] and warnings == [], (segments, warnings))
+
+    print("Test 17: a current-controlled inverter's rate dummies are read by the lower-case id Home Assistant records them under (#7094)")
+    # SK controls its rate in amps, so the rate Predbat asked for is recorded only in the dummy that replaces charge_rate
+    my_predbat, inv = _make({"inverter_type": ["SK"]})
+    inv.battery_rate_max_charge = inv.battery_rate_max_discharge = inv.battery_rate_max_export = RATED_W / 60000
+    _install(my_predbat, _charge(25) + _export(25))
+    installed_history = my_predbat.ha_interface.get_history
+    recorded_as = {"sensor.predbat_sk_0_charge_rate": "number.charge_rate", "sensor.predbat_sk_0_discharge_rate": "number.discharge_rate"}
+
+    def recorder(entity_id, now=None, days=30):
+        """Home Assistant's recorder: the dummies have history under their lower-case ids only."""
+        return installed_history(recorded_as.get(entity_id, entity_id), now=now, days=days)
+
+    my_predbat.ha_interface.get_history = recorder
+    for discharge, rate_name in ((False, "charge_rate"), (True, "discharge_rate")):
+        rate_entity = my_predbat.get_arg(rate_name, indirect=False, index=0)
+        failed |= _check("t17 {} is the dummy".format(rate_name), rate_entity == "sensor.predbat_sk_0_{}".format(rate_name), rate_entity)
+        segments = _segments(inv.find_rate_grid_samples(discharge))
+        failed |= _check("t17 {} evidence".format(rate_name), len(segments) == 3, segments)
     return failed

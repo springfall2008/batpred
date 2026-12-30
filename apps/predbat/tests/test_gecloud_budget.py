@@ -202,7 +202,7 @@ def test_inverter_args_point_at_gecloud(harness):
             continue
         values = args[arg] if isinstance(args[arg], list) else [args[arg]]
         for value in values:
-            # Predbat's own emulated entities (sensor.predbat_GEC_0_idle_start_time and the like) cost no API calls
+            # Predbat's own emulated entities (sensor.predbat_gec_0_idle_start_time and the like) cost no API calls
             if isinstance(value, str) and "." in value and not value.startswith("sensor.predbat_"):
                 failed |= _expect(GECLOUD_ENTITY_STEM in value, "arg {} still points at {}".format(arg, value))
     leftovers = [arg for arg, value in args.items() if "givtcp" in str(value)]
