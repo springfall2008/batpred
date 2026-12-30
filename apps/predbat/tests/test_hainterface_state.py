@@ -502,8 +502,9 @@ def test_hainterface_dummy_restored_after_restart_db_primary(my_predbat=None):
     """
     A create_entity() dummy keeps its value over a restart when Predbat's own database is the data source.
 
-    The engine writes an id as given but reads a state back by its lower-case form, so a dummy named with the
-    capitals of its inverter type was never restored, and every restart put it back to its default.
+    The engine used to write an id as given but read a state back by its lower-case form, so a dummy named with the
+    capitals of its inverter type was never restored, and every restart put it back to its default. Lower-case dummy
+    ids and the engine ignoring case now each prevent that; the engine's own cases are in test_db_manager.py.
     """
     print("\n=== Testing HAInterface dummy entity restored after a restart, DB primary ===")
     failed = 0

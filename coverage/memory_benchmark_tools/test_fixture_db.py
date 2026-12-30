@@ -283,8 +283,10 @@ class TestPersonalAttributes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             engine = DatabaseEngine(StubBase(root), 30)
-            engine._set_state_db("sensor.solax_AB12345678_soc", "40", {}, T0 - timedelta(hours=2))
+            engine._set_state_db("sensor.solax_old_soc", "40", {}, T0 - timedelta(hours=2))
             engine._set_state_db("sensor.solax_ab12345678_soc", "41", {}, T0 - timedelta(hours=1))
+            # The engine now stores ids in lower case, so name the first as an older version left it in a live database
+            engine.db_cursor.execute("UPDATE entities SET entity_name = 'sensor.solax_AB12345678_soc' WHERE entity_name = 'sensor.solax_old_soc'")
             engine._close()
             out = root / "out.db"
             stats = fixture_db.export_db(root / "predbat.db", out, T0, 7, [], "predbat", dropped=lambda name: False, replacements={}, tokens={"ab12345678": "benchid1"})

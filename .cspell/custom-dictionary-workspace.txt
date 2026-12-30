@@ -572,6 +572,7 @@ NESO
 newtok
 njpwerner
 nobat
+nocase
 nocharge
 nocreated
 NODETAIL
