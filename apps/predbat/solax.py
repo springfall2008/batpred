@@ -436,6 +436,7 @@ class SolaxAPI(ComponentBase):
 
         # Plants whose PV energy has been built from their inverters, these never drop back to the plant total
         self.plant_pv_from_devices = set()
+        self.zero_yield_inverters = {}  # plant ID to serial whose explicit zero was trusted instead of the plant AC counter
 
         # Last value published for each lifetime counter and when it first read lower than that, so that a
         # counter which dips and recovers is held rather than the recovery being read as energy (GH#5388)
@@ -996,6 +997,8 @@ class SolaxAPI(ComponentBase):
         cached = await self.storage.load("solax", "counters")
         if not isinstance(cached, dict):
             return
+        if isinstance(cached.get("zero_yield_inverters"), dict):
+            self.zero_yield_inverters.update(cached["zero_yield_inverters"])
         for entity_id, value in (cached.get("last") or {}).items():
             try:
                 self.counter_stored[entity_id] = float(value)
@@ -1022,6 +1025,7 @@ class SolaxAPI(ComponentBase):
         if not self.counter_save_due and self.counter_saved and now - self.counter_saved < timedelta(minutes=SOLAX_COUNTER_SAVE_MINUTES):
             return False
         data = {"last": dict(self.counter_last), "dip_since": {entity_id: since.isoformat() for entity_id, since in self.counter_dip_since.items()}}
+        data["zero_yield_inverters"] = dict(self.zero_yield_inverters)
         if not await self.storage.save("solax", "counters", data, format="json", expiry=now + timedelta(days=SOLAX_COUNTER_EXPIRY_DAYS)):
             return False
         self.counter_save_due = False
@@ -1052,6 +1056,27 @@ class SolaxAPI(ComponentBase):
                 return True
         return False
 
+    def use_zero_inverter_yield(self, plant_id, device_sn):
+        """Keep a storage plant on its own lifetime counter, including across restart or panel installation.
+
+        A hybrid without panels still reports tracker channels. Its plant yield includes battery AC output.
+        Do not switch counters with daylight, or infer a measured zero from the old sensor or storage alone:
+        earlier versions filled in a missing totalYield with zero.
+        """
+        if self.zero_yield_inverters.get(plant_id) == device_sn:
+            return True
+        if not self.plant_batteries.get(plant_id) or device_sn in self.realtime_device_failed:
+            return False
+        reading = self.realtime_device_data.get(device_sn) or {}
+        if reading.get("totalYield") not in (0, "0", "0.0"):
+            return False
+        plant = next((item for item in self.plant_info if item.get("plantId") == plant_id), None)
+        if not plant or plant.get("pvCapacity") not in (None, 0, "0", "0.0"):
+            return False
+        self.zero_yield_inverters[plant_id] = device_sn
+        self.counter_save_due = True
+        return True
+
     def get_plant_pv_yield(self, plant_id, plant_yield):
         """
         Lifetime PV energy for a plant in kWh, summed from its inverters rather than taken from the plant total
@@ -1071,15 +1096,8 @@ class SolaxAPI(ComponentBase):
         inverters = self.plant_inverters.get(plant_id, [])
         for device_sn in inverters:
             device_yield = self.get_inverter_last_yield(entity_plant_id, device_sn)
-            # A hybrid with no panels can report a full set of tracker channels, a lifetime
-            # inverter yield of zero and a plant yield that follows battery AC output. On a
-            # single battery inverter with no declared PV capacity, trust that explicit zero.
-            # Instantaneous tracker readings would switch counters at sunrise and sunset.
-            if device_yield == 0 and len(inverters) == 1 and self.plant_batteries.get(plant_id):
-                plant = next((item for item in self.plant_info if item.get("plantId") == plant_id), None)
-                if plant and plant.get("pvCapacity") in (None, 0):
-                    self.plant_pv_from_devices.add(plant_id)
-                    return 0.0
+            if device_yield == 0 and len(inverters) == 1 and self.use_zero_inverter_yield(plant_id, device_sn):
+                return 0.0
             if device_yield is None:
                 read_ok = device_sn in self.realtime_device_data and device_sn not in self.realtime_device_failed
                 if not read_ok and self.inverter_expected(device_sn):
@@ -2797,8 +2815,7 @@ class SolaxAPI(ComponentBase):
                 totalActivePower = realtime.get("totalActivePower", 0)
                 totalReactivePower = realtime.get("totalReactivePower", 0)
                 # Held on a dip, this sensor is what the inverter's last known yield is seeded from after a restart
-                # A missing yield must not seed the next plant calculation with a synthetic zero.
-                totalYield = self.hold_counter_dip(f"sensor.{self.prefix}_solax_{plant_id}_{device_sn}_total_yield", realtime.get("totalYield"))
+                totalYield = self.hold_counter_dip(f"sensor.{self.prefix}_solax_{plant_id}_{device_sn}_total_yield", realtime.get("totalYield", 0))
                 deviceStatus = realtime.get("deviceStatus", 0)
                 deviceStatusText = SOLAX_INVERTER_STATUS.get(deviceStatus, "Unknown Status")
 

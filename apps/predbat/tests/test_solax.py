@@ -45,6 +45,7 @@ class MockSolaxAPI(SolaxAPI):
         self.realtime_plant_failed = set()  # Plants whose last realtime read failed
         self.realtime_device_failed = set()  # Devices whose last realtime read failed
         self.plant_pv_from_devices = set()  # Plants whose PV energy has been built from their inverters
+        self.zero_yield_inverters = {}
         self.counter_last = {}  # Last value published for each lifetime counter
         self.counter_dip_since = {}  # When a lifetime counter first read lower than its last published value
         self.counter_stored = {}  # Last values restored from storage, used when the sensor is gone
@@ -2293,14 +2294,22 @@ async def test_counter_dip_main(my_predbat):
             failed = True
 
     previous = storage_plant()
+    previous.storage = MockStorage()
     await previous.publish_plant_info()
-    api = storage_plant()
-    api.realtime_device_failed.add(inv_a)
-    api.counter_stored = dict(previous.counter_last)
-    await api.publish_plant_info()
-    if state_of(api, entity("pv_yield")) != 0.0 or state_of(api, entity("total_load")) != 91.0:
-        print("**** ERROR: A restored zero inverter yield must survive a failed first read ****")
-        failed = True
+    await previous.save_counter_state()
+    for restart in (False, True):
+        api = previous
+        if restart:
+            api = storage_plant()
+            api.storage = previous.storage
+            await api.load_counter_state()
+            api.realtime_device_failed.add(inv_a)
+        api.plant_info[0]["pvCapacity"] = 3.4
+        api.realtime_data[test_plant_id]["totalImported"] = 107.0
+        await api.publish_plant_info()
+        if state_of(api, entity("pv_yield")) != 0.0 or state_of(api, entity("total_load")) != 93.0:
+            print(f"**** ERROR: Declaring panels before first generation must keep the inverter counter and update load (restart={restart}) ****")
+            failed = True
 
     print("Test 9c: Preserve the plant fallback for declared panels and plants without batteries")
     for case in ("declared capacity", "no battery"):
@@ -2314,16 +2323,23 @@ async def test_counter_dip_main(my_predbat):
             print(f"**** ERROR: {case} should use the existing plant fallback ****")
             failed = True
 
-    # A model with panel inputs but no inverter yield field needs the plant fallback on every poll.
-    api = storage_plant()
-    del api.realtime_device_data[inv_a]["totalYield"]
-    api.realtime_device_data[inv_a]["mpptMap"]["MPPT1Power"] = 500.0
-    for _ in range(2):
-        await api.publish_plant_info()
-        await api.publish_device_realtime_data()
-        if state_of(api, entity("pv_yield")) != 34.0:
-            print("**** ERROR: Publishing a missing device counter must not create a zero yield ****")
-            failed = True
+    # Old versions filled in a missing counter with zero. Neither storage nor a sensor proves the
+    # inverter actually reported that zero. Keep the plant fallback on consecutive polls.
+    for seed in ("none", "storage", "sensor"):
+        api = storage_plant()
+        del api.realtime_device_data[inv_a]["totalYield"]
+        api.realtime_device_data[inv_a]["mpptMap"]["MPPT1Power"] = 500.0
+        counter = entity(f"{inv_a}_total_yield")
+        if seed == "storage":
+            api.counter_stored[counter] = 0.0
+        elif seed == "sensor":
+            api.dashboard_items[counter] = {"state": 0.0, "attributes": {}}
+        for _ in range(2):
+            await api.publish_plant_info()
+            await api.publish_device_realtime_data()
+            if state_of(api, entity("pv_yield")) != 34.0 or state_of(api, entity("total_load")) != 125.0:
+                print(f"**** ERROR: A missing counter must retain the plant fallback (seed={seed}) ****")
+                failed = True
 
     # Test 10: The time a dip started is saved, so a restart does not start the hold period again. A system
     # restarted every day would otherwise hold the old total for ever after a genuine reset
