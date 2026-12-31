@@ -49,7 +49,12 @@ export async function planImage(card: HTMLElement, slots: number): Promise<Blob>
   })
   // In Safari and Firefox the library draws the picture again for every striped cell, which takes minutes. The repeats are
   // only for images and fonts that load late, so two are enough.
-  context.onCreateForeignObjectSvg = () => { context.drawImageCount = Math.min(context.drawImageCount, 2) }
+  context.onCreateForeignObjectSvg = (svg) => {
+    context.drawImageCount = Math.min(context.drawImageCount, 2)
+    // The library runs a card label's text and its spoken name together, as 'Import p / Import'
+    const style = svg.querySelector('style')!
+    style.textContent = style.textContent!.replace(/(content: '[^']*?) \/ [^']*'/g, "$1'")
+  }
   const blob = await domToBlob(context)
   if (!blob) throw new Error('The browser returned no image')
   return blob

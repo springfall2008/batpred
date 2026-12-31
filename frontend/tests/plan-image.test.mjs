@@ -100,17 +100,19 @@ test('the picture covers the slots asked for, leaves out tips and other parts of
   const card = new Element({ querySelector: selector => selector === '.plan-units' ? units : scroll })
   scroll.parentElement = units.parentElement = card
   let options
+  const style = { textContent: "content: 'Import p / Import';\n  content: '';\n  content: 'Load / Load';" }
   const { planImage } = loadTs(new URL('../src/utils/planImage.ts', import.meta.url), {
     mocks: { 'modern-screenshot': {
       createContext: async (_, given) => options = { ...given, drawImageCount: 0 },
       // Safari counts a redraw for every striped cell
-      domToBlob: async context => { context.drawImageCount = 400; context.onCreateForeignObjectSvg(); return 'png' }
+      domToBlob: async context => { context.drawImageCount = 400; context.onCreateForeignObjectSvg({ querySelector: () => style }); return 'png' }
     } },
     Element, Error, Node: { DOCUMENT_POSITION_FOLLOWING: 4 }, getComputedStyle: () => Object.assign(['color', '--color-text', 'transition-delay', 'width'], { backgroundColor: 'white', paddingTop: '6px' })
   })
   assert.equal(await planImage(card, 10), 'png')
   assert.deepEqual([options.width, options.height], [1400, 9052])
   assert.equal(options.drawImageCount, 2)
+  assert.equal(style.textContent, "content: 'Import p';\n  content: '';\n  content: 'Load';")
   assert.equal(options.autoDestruct, true)
   assert.ok(options.width * options.height * options.scale ** 2 <= 4096 * 4096 + 1)
   assert.deepEqual([...options.includeStyleProperties], ['color', 'width'])

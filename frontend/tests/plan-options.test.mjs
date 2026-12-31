@@ -109,5 +109,6 @@ test('the plan stays a table until Cards is chosen', () => {
   assert.deepEqual(options.selected('View'), ['Table'])
   options.choose('Cards', 'View')
   assert.deepEqual(options.selected('View'), ['Cards'])
+  assert.throws(() => options.selected(), 'cards have no use for the layout option')
   assert.deepEqual(options.stored, { 'predbat-plan-view': 'cards' })
 })
