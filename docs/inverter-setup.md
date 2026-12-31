@@ -990,6 +990,48 @@ To run PredBat with Solis hybrid inverters with firmware level FB00 or later (yo
 
 7. Ensure the correct entity IDs are used for your specific inverter setup. These entries should correspond to the buttons exposed by your Home Assistant Solis integration.
 
+### Real-time dispatch (optional)
+
+Some Solis hybrid firmwares refuse to discharge below their own minimum SoC even inside a timed export slot, so Predbat's planned export depth is not reached. These inverters do expose a RAM-only **Remote Dispatch** block (protocol Ver3.4 or later) that obeys a live power command, and Predbat can drive an export through it instead of the timed slot.
+
+Enable it by pointing these `apps.yaml` args at the entities the integration creates. All three are required - without them Predbat keeps using the timed slot exactly as before:
+
+| Arg                      | Entity                                     |
+|:------------------------ |:------------------------------------------ |
+| `dispatch_power`         | `number.<name>_dispatch_power`             |
+| `dispatch_apply_button`  | `button.<name>_apply_remote_dispatch`      |
+| `dispatch_control_mode`  | `select.<name>_dispatch_control_mode`      |
+
+You also need a way to stop a running dispatch, so at least one of `dispatch_disable_button` and `dispatch_master` must be set. With neither, Predbat refuses dispatch and uses the timed slot, because nothing it did at the end of a window would reach the inverter.
+
+Optional args:
+
+| Arg                          | Default          | Meaning                                                                                          |
+|:---------------------------- |:---------------- |:------------------------------------------------------------------------------------------------ |
+| `dispatch_soc_min`           | -                | dispatch SOC floor; Predbat writes the planned export target to it. Without it the block has no inverter-side floor and can discharge past the planned depth until the next cycle stops it (Predbat warns once) |
+| `dispatch_soc_max`           | -                | dispatch SOC ceiling; Predbat writes 100 to it                                                    |
+| `dispatch_master`            | -                | master switch that enables the block                                                             |
+| `dispatch_disable_button`    | -                | button that stops the dispatch and clears the block                                               |
+| `dispatch_status`            | -                | sensor reporting whether the block is running                                                     |
+| `dispatch_failsafe_interval` | -                | failsafe interval entity, in minutes                                                              |
+| `dispatch_failsafe_minutes`  | `10`             | value to arm the failsafe with; never less than two execution cycles (10 minutes at the default 5-minute cycle) |
+| `dispatch_mode`              | `Battery Charge` | select option used for an export - the Solis name for "charge or discharge by the sign of the power" |
+
+While an export window is running Predbat re-applies the dispatch block every cycle, which is also what keeps the inverter-side failsafe fed, with the rate that cycle planned and, when `dispatch_soc_min` is set, the planned export depth as the SOC floor. A rate the balancing logic changes between cycles is sent to the block as soon as it is decided, so a cross-charge hold takes effect immediately instead of at the next cycle; the block is not re-applied while its rate is unchanged, because each apply is a non-volatile write to the inverter. Outside a window it disables the block, so if Predbat or Home Assistant stops the failsafe returns the inverter to demand mode. The timed export slot is not used for these inverters, and Predbat turns it off if it finds it armed.
+
+On an install with more than one inverter every dispatch arg must be a per-inverter list with one entry per inverter, including the SOC, failsafe and status entities that the table above marks optional. A plain string is taken as the first inverter's entry, so every inverter then resolves to that one entity. Predbat refuses dispatch on either inverter when that happens to a block control (`dispatch_power`, `dispatch_apply_button`, `dispatch_control_mode`, `dispatch_master`, `dispatch_disable_button`, `dispatch_soc_min`, `dispatch_soc_max`, `dispatch_status` or `dispatch_failsafe_interval`), rather than let two inverters drive one block - or let one inverter's status sensor report the other's live block as stopped, or its failsafe entity arm only the first block. Give an inverter that has no Remote Dispatch block an empty entry, so it keeps the timed slot while the others use dispatch:
+
+```yaml
+  dispatch_power:
+    - number.solis1_dispatch_power
+    - ""
+  dispatch_apply_button:
+    - button.solis1_apply_remote_dispatch
+    - ""
+```
+
+A freeze export is not driven through dispatch - there is no dispatch command that means "hold and do not export" - so it keeps the normal immediate-export path (including any `discharge_freeze_service`) and the dispatch block is stopped instead.
+
 ## Solis local
 
 Uses a custom inverter definition to integrate locally via [Pho3niX90's modbus integration](https://github.com/Pho3niX90/solis_modbus).

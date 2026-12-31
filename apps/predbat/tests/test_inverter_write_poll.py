@@ -399,7 +399,8 @@ def test_gateway_degraded_control_is_sent_every_interval(my_predbat=None):
 
 def test_gateway_degraded_control_recovers(my_predbat=None):
     """
-    Degraded mode ends on a verified write, a matching read-back, or a new target.
+    Degraded mode ends on a verified write, a matching read-back, or a new target. A forced write
+    deferred by backoff is the exception: its stale matching read must not claim a write or recovery.
 
     A new target - including a stop - is published straight away with the full retry ladder, even
     inside the interval, and a control that verified and later drifts is not degraded, so the
@@ -457,6 +458,25 @@ def test_gateway_degraded_control_recovers(my_predbat=None):
             if writes != retries:
                 print("ERROR: {} one failure after recovering already cut the retries to {}".format(label, writes))
                 failed = True
+
+    # force=True must still obey a degraded control's backoff. The already-matching HA read is the
+    # stale state force exists to correct, not proof that a suppressed write happened.
+    entity_id = "switch.predbat_gateway_discharge_enabled"
+    force_write = lambda stub, entity, value: stub.write_and_poll_switch("dispatch_master", entity, value, force=True)
+    clock = _Clock()
+    with clock.patch():
+        base, stub, _ = _degrade("switch", entity_id, force_write, True, "off")
+        clock.now += 60
+        base.polls_until_visible = 0
+        register_writes = stub.count_register_writes
+        registers_moved = stub.registers_moved
+        result, writes = _sent(base, stub, force_write, entity_id, True)
+        if result or writes or entity_id not in stub.write_backoff:
+            print("ERROR: deferred forced switch write returned {}, made {} writes and recovered={}".format(result, writes, entity_id not in stub.write_backoff))
+            failed = True
+        if stub.count_register_writes != register_writes or stub.registers_moved != registers_moved:
+            print("ERROR: deferred forced switch write was included in the register accounting")
+            failed = True
 
     if not failed:
         print("PASS: degraded mode ends on a verified write, a matching read or a new target")
