@@ -497,7 +497,7 @@ Work modes used by the template on this inverter:
 | Freeze charging / Hold | `Back-up`         | Battery idle, **house load imported from the grid** |
 | Demand                 | `Self Use`        | Normal self-consumption                             |
 | Exporting              | `Force Discharge` | Discharges at `force_discharge_power`               |
-| Export freeze          | `Feed-in First`   | PV to grid first, battery not charged               |
+| Freeze exporting       | `Feed-in First`   | PV to grid first, battery not charged               |
 
 !!! warning "A forced mode outlives Predbat while Home Assistant is up"
     Freeze charging maps to `Back-up`, so during a freeze the house runs
