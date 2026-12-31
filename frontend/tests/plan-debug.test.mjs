@@ -701,6 +701,7 @@ test('phone layout hides action labels by class, so layered icons and split badg
   const css = fs.readFileSync(fileURLToPath(new URL('../src/pages/PlanPage.css', import.meta.url)), 'utf8')
   assert.match(css, /\.plan-table:not\(\.is-cards\) \.plan-action-label \{[^}]*clip: rect\(0, 0, 0, 0\)/)
   assert.doesNotMatch(css, /\.plan-action > span:first-of-type/)
+  assert.doesNotMatch(css, /\.plan-table\.is-debug/, 'as specific as .is-cards and loaded later, so it would undo the cards')
 })
 
 test('plan cells are filled with colour unless Dots or Underline was chosen', () => {
