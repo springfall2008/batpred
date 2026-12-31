@@ -705,7 +705,7 @@ test('phone layout hides action labels by class, so layered icons and split badg
 
 test('plan cells are filled with colour unless Dots or Underline was chosen', () => {
   const tableClass = value => renderPlanTable(false, plan, { localStorage: { getItem: key => key === 'predbat-plan-colours' ? value : null } }).match(/<table[^>]*class="([^"]*)"/)[1]
-  assert.equal(tableClass(null), 'plan-table is-cell-colours')
+  assert.equal(tableClass(null), 'plan-table is-cell-colours is-filled-actions')
   assert.equal(tableClass('dots'), 'plan-table is-dot-colours')
   assert.equal(tableClass('underline'), 'plan-table is-underline-colours')
   const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
@@ -957,6 +957,7 @@ test('Cards name each value on a small screen and are never shrunk to fit', () =
   })
   const small = render(true)
   assert.match(small, /class="plan-table is-cards/)
+  assert.match(small, /is-filled-actions/, 'the action fills the left side')
   assert.doesNotMatch(small, /is-fit/)
   const labels = [...small.matchAll(/\.plan-row > :nth-child\((\d+)\)::before \{ content: (?:'|&#x27;)(.*?)(?:'|&#x27;)/g)].map(match => [Number(match[1]), match[2]])
   assert.deepEqual(labels.slice(0, 4), [[3, 'Import'], [4, 'Export'], [5, 'PV'], [6, 'Load']])

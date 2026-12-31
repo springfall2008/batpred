@@ -1475,6 +1475,8 @@ export default function PlanTable({
       .map((key, index) => ({ key, place: `grid-area: ${3 + Math.floor(index / 2)} / ${index % 2 * 2 + 2} / auto / span 2; flex-direction: row; gap: 0.4rem;` })),
   ]
   const cardCss = !cards ? '' : [
+    // The action fills the left side of every line
+    ...(actionSheetLayout ? [`${tableSelector}.is-cards.plan-table .plan-row > :nth-child(2) { grid-row-end: span ${2 + Math.ceil((cardPlaces.length - cardPlaces.filter(({ key }) => CARD_PAIRS.flat().includes(key)).length) / 2)}; }`] : []),
     ...(actionSheetLayout ? cardPlaces.map(({ key, place }) => {
       const column = columnKeys.indexOf(key) + 1
       // The totals row's first cell spans Time to Export
@@ -1736,7 +1738,7 @@ export default function PlanTable({
 
       {(cardCss || hiddenCss) && <style>{`${cardCss}\n${hiddenCss}`}</style>}
       <div ref={scrollRef} className="plan-table-scroll">
-        <table ref={tableRef} data-plan-table={tooltipIdPrefix} className={['plan-table', cards ? 'is-cards' : '', debugEnabled ? 'is-debug' : '', { cells: 'is-cell-colours', dots: 'is-dot-colours', underline: 'is-underline-colours' }[planColours], rowHeight === 'compact' ? 'is-compact' : '', tableWidth === 'page' ? 'is-page-width' : '', fitToWidth ? 'is-fit' : ''].filter(Boolean).join(' ')}>
+        <table ref={tableRef} data-plan-table={tooltipIdPrefix} className={['plan-table', cards ? 'is-cards' : '', debugEnabled ? 'is-debug' : '', { cells: 'is-cell-colours', dots: 'is-dot-colours', underline: 'is-underline-colours' }[planColours], planColours === 'cells' || (cards && smallScreen) ? 'is-filled-actions' : '', rowHeight === 'compact' ? 'is-compact' : '', tableWidth === 'page' ? 'is-page-width' : '', fitToWidth ? 'is-fit' : ''].filter(Boolean).join(' ')}>
           <colgroup>
             <col className="plan-time-column" />
             {/* One col per visible column, or fixed layout (phone landscape) shares the width with the hidden ones */}

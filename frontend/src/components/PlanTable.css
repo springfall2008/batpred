@@ -473,42 +473,42 @@
 }
 
 /*
- * Cells fills the action's cell too, except while its slot is picked in a batch. Light mode's charge and export are
+ * Cells, and small screens' cards, fill the action's cell too, except while its slot is picked in a batch. Light mode's charge and export are
  * solid so white text shows up on them; hold and freeze stay pale, so they keep dark text.
  */
-.plan-table.is-cell-colours {
+.plan-table.is-filled-actions {
   --plan-action-strength: 100%;
   --plan-action-secondary-strength: 30%;
   --plan-charge-fill: color-mix(in srgb, var(--color-charge) var(--plan-action-strength), var(--color-surface));
   --plan-export-fill: color-mix(in srgb, var(--color-export) var(--plan-action-strength), var(--color-surface));
 }
 
-:root[data-theme='dark'] .plan-table.is-cell-colours {
+:root[data-theme='dark'] .plan-table.is-filled-actions {
   --plan-action-strength: 37%;
   --plan-action-secondary-strength: 18%;
 }
 
-.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) td:has(> .plan-action-control > .plan-action-charge),
-.plan-table.is-cell-colours .plan-action-badge.plan-action-charge {
+.plan-table.is-filled-actions .plan-row:not(.is-batch-selected) td:has(> .plan-action-control > .plan-action-charge),
+.plan-table.is-filled-actions .plan-action-badge.plan-action-charge {
   background-color: var(--plan-charge-fill);
 }
 
-.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) td:has(> .plan-action-control > .plan-action-export),
-.plan-table.is-cell-colours .plan-action-badge.plan-action-export {
+.plan-table.is-filled-actions .plan-row:not(.is-batch-selected) td:has(> .plan-action-control > .plan-action-export),
+.plan-table.is-filled-actions .plan-action-badge.plan-action-export {
   background-color: var(--plan-export-fill);
 }
 
-.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) td:has(> .plan-action-control > .plan-action-charge-secondary),
-.plan-table.is-cell-colours .plan-action-badge.plan-action-charge-secondary {
+.plan-table.is-filled-actions .plan-row:not(.is-batch-selected) td:has(> .plan-action-control > .plan-action-charge-secondary),
+.plan-table.is-filled-actions .plan-action-badge.plan-action-charge-secondary {
   background-color: color-mix(in srgb, var(--color-charge) var(--plan-action-secondary-strength), var(--color-surface));
 }
 
-.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) td:has(> .plan-action-control > .plan-action-export-secondary),
-.plan-table.is-cell-colours .plan-action-badge.plan-action-export-secondary {
+.plan-table.is-filled-actions .plan-row:not(.is-batch-selected) td:has(> .plan-action-control > .plan-action-export-secondary),
+.plan-table.is-filled-actions .plan-action-badge.plan-action-export-secondary {
   background-color: color-mix(in srgb, var(--color-export) var(--plan-action-secondary-strength), var(--color-surface));
 }
 
-.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action {
+.plan-table.is-filled-actions .plan-row:not(.is-batch-selected) .plan-action {
   background: transparent;
   /* The usual blue ring would not show on the charge colour */
   outline-color: currentColor;
@@ -516,35 +516,35 @@
   opacity: 1;
 }
 
-.plan-table.is-cell-colours .plan-row:not(.is-past, .is-batch-selected) .plan-action:hover {
+.plan-table.is-filled-actions .plan-row:not(.is-past, .is-batch-selected) .plan-action:hover {
   background: color-mix(in srgb, var(--color-text) 10%, transparent);
 }
 
-.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action:is(.plan-action-charge, .plan-action-export),
-.plan-table.is-cell-colours .plan-action-badge:is(.plan-action-charge, .plan-action-export) {
+.plan-table.is-filled-actions .plan-row:not(.is-batch-selected) .plan-action:is(.plan-action-charge, .plan-action-export),
+.plan-table.is-filled-actions .plan-action-badge:is(.plan-action-charge, .plan-action-export) {
   color: #fff;
 }
 
 /* White suits the built-in themes, but a custom charge or export colour can be too light for it */
 @supports (color: contrast-color(red)) {
-  .plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action.plan-action-charge,
-  .plan-table.is-cell-colours .plan-action-badge.plan-action-charge {
+  .plan-table.is-filled-actions .plan-row:not(.is-batch-selected) .plan-action.plan-action-charge,
+  .plan-table.is-filled-actions .plan-action-badge.plan-action-charge {
     color: contrast-color(var(--plan-charge-fill));
   }
 
-  .plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action.plan-action-export,
-  .plan-table.is-cell-colours .plan-action-badge.plan-action-export {
+  .plan-table.is-filled-actions .plan-row:not(.is-batch-selected) .plan-action.plan-action-export,
+  .plan-table.is-filled-actions .plan-action-badge.plan-action-export {
     color: contrast-color(var(--plan-export-fill));
   }
 }
 
-.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action:is(.plan-action-charge-secondary, .plan-action-export-secondary),
-.plan-table.is-cell-colours .plan-action-badge:is(.plan-action-charge-secondary, .plan-action-export-secondary) {
+.plan-table.is-filled-actions .plan-row:not(.is-batch-selected) .plan-action:is(.plan-action-charge-secondary, .plan-action-export-secondary),
+.plan-table.is-filled-actions .plan-action-badge:is(.plan-action-charge-secondary, .plan-action-export-secondary) {
   color: var(--color-text);
 }
 
 /* Its red is lost on the charge and export colours, so there it gets its own background */
-.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action:is(.plan-action-charge, .plan-action-export) .plan-warning-flag {
+.plan-table.is-filled-actions .plan-row:not(.is-batch-selected) .plan-action:is(.plan-action-charge, .plan-action-export) .plan-warning-flag {
   padding: 0.15rem;
   border-radius: 4px;
   background: var(--color-surface);
@@ -1599,22 +1599,44 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
     opacity: 0.85;
   }
 
-  /* The time over the action, down the left of every line of values */
-  .plan-table.is-cards .plan-row td:is(.plan-time, :nth-child(2)) {
-    grid-column: 1;
+  /* The action fills the card's left side, up to its border, under the time */
+  .plan-table.is-cards .plan-row td:nth-child(2) {
+    grid-area: 1 / 1 / span 2;
+    justify-content: flex-start;
+    margin: -4px 0 -4px -4px;
+    padding: 2.7rem 0.2rem 0.3rem;
+    border-radius: 9px 0 0 9px;
+    white-space: normal;
   }
 
   .plan-table.is-cards .plan-row td.plan-time {
     position: static;
-    z-index: auto;
-    grid-row: 1;
+    /* A press on the time counts for the action under it */
+    z-index: 1;
+    pointer-events: none;
+    grid-area: 1 / 1;
     width: auto !important;
-    background: none;
+    padding-top: 0.4rem;
+    background: none !important;
   }
 
-  .plan-table.is-cards .plan-row td:nth-child(2) {
-    grid-row: 2;
-    white-space: normal;
+  /* The time has the action's text colour, as it is on the same fill */
+  .plan-table.is-cards .plan-row:not(.is-batch-selected):has(.plan-action:is(.plan-action-charge, .plan-action-export)) .plan-time {
+    color: #fff;
+  }
+
+  @supports (color: contrast-color(red)) {
+    .plan-table.is-cards .plan-row:not(.is-batch-selected):has(.plan-action.plan-action-charge) .plan-time {
+      color: contrast-color(var(--plan-charge-fill));
+    }
+
+    .plan-table.is-cards .plan-row:not(.is-batch-selected):has(.plan-action.plan-action-export) .plan-time {
+      color: contrast-color(var(--plan-export-fill));
+    }
+  }
+
+  .plan-table.is-cards .plan-row:not(.is-batch-selected):has(.plan-action:is(.plan-action-charge-secondary, .plan-action-export-secondary)) .plan-time {
+    color: var(--color-text);
   }
 
   .plan-table.is-cards .plan-totals-row td:first-child {
@@ -1678,12 +1700,15 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
     grid-template-columns: 4rem 6.5rem repeat(auto-fit, minmax(3.9rem, 1fr));
   }
 
-  .plan-table.is-cards .plan-row td:is(.plan-time, :nth-child(2)) {
+  .plan-table.is-cards .plan-row td.plan-time {
     grid-row: 1 / span 2;
+    padding-top: 0.1rem;
   }
 
   .plan-table.is-cards .plan-row td:nth-child(2) {
-    grid-column: 2;
+    grid-column: 1 / span 2;
+    justify-content: center;
+    padding: 0.2rem 0.2rem 0.2rem 4.2rem;
   }
 
   .plan-table.is-cards .plan-totals-row td:first-child {
