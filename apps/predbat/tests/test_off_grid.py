@@ -10,12 +10,14 @@
 
 """Tests for holding the inverters in demand while grid_status reports the grid is down (#6828)."""
 
-from datetime import timedelta
+import tempfile
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 from config import APPS_SCHEMA
 from const import EXPORT_LIMIT_IDLE, EXPORT_MODE_FREEZE, EXPORT_MODE_TARGET
 from tests.test_execute import ActiveTestInverter, run_execute_test
-from tests.test_infra import reset_inverter
+from tests.test_infra import MockStorageComponents, make_test_storage, reset_inverter
 from utils import pack_export_limit
 
 GRID_ENTITY = "sensor.test_off_grid_status"
@@ -129,6 +131,9 @@ def check_grid_states(my_predbat):
         ("off_grid", ["eps mode"], False),
         # An entity with no reading and a setting left blank are not a match for each other
         (None, [None], None),
+        # A setting left blank keeps the defaults
+        ("off_grid", [None], True),
+        ("on_grid", [None], False),
     ]
     for state, off_grid_states, expected in cases:
         set_grid(my_predbat, state, off_grid_states)
@@ -139,10 +144,63 @@ def check_grid_states(my_predbat):
     if my_predbat.read_off_grid() is not None:
         print("ERROR: no grid_status configured should have no reading")
         failed = True
-    for item in ["grid_status", "grid_status_off_grid"]:
+    for item in ["grid_status", "grid_status_off_grid", "grid_status_on_grid"]:
         if item not in APPS_SCHEMA:
             print("ERROR: {} is missing from APPS_SCHEMA, so apps.yaml validation would not know it".format(item))
             failed = True
+    return failed
+
+
+def check_on_grid_states(my_predbat):
+    """
+    Which readings are known to mean the grid is up, so can end an outage.
+    """
+    failed = False
+    # State, grid_status_off_grid, grid_status_on_grid, expected
+    cases = [
+        ("on_grid", None, None, True),
+        ("On Grid", None, None, True),
+        ("grid-connected", None, None, True),
+        ("off_grid", None, None, False),
+        ("fault", None, None, False),
+        ("on", None, None, False),
+        ("off", None, None, False),
+        ("unknown", None, None, False),
+        ("unavailable", None, None, False),
+        (None, None, None, False),
+        # For a binary sensor the other state is known without being listed
+        ("off", ["on"], None, True),
+        ("on", ["on"], None, False),
+        ("on", ["off"], None, True),
+        ("off", [True], None, True),
+        ("on", [False], None, True),
+        ("unavailable", ["on"], None, False),
+        # Setting the list replaces the defaults, including the other state of a binary sensor
+        ("Grid Tied", None, ["grid tied"], True),
+        ("Grid Tied", None, "grid tied", True),
+        ("on_grid", None, ["grid tied"], False),
+        ("off", ["on"], ["grid tied"], False),
+        ("on", ["eps"], [True], True),
+        # A setting left blank keeps the defaults
+        ("on_grid", None, [None], True),
+        ("none", None, [None], False),
+        ("off", ["on"], [None], True),
+        # A state in both lists counts as off-grid
+        ("off_grid", None, ["off_grid"], False),
+    ]
+    for state, off_grid_states, on_grid_states, expected in cases:
+        set_grid(my_predbat, state, off_grid_states)
+        my_predbat.args.pop("grid_status_on_grid", None)
+        if on_grid_states is not None:
+            my_predbat.args["grid_status_on_grid"] = on_grid_states
+        if my_predbat.read_on_grid() is not expected:
+            print("ERROR: grid_status {!r} with off-grid states {} and on-grid states {} should give on-grid {}".format(state, off_grid_states, on_grid_states, expected))
+            failed = True
+    my_predbat.args.pop("grid_status_on_grid", None)
+    del my_predbat.args["grid_status"]
+    if my_predbat.read_on_grid() is not False:
+        print("ERROR: no grid_status configured should not be known to be on-grid")
+        failed = True
     return failed
 
 
@@ -404,6 +462,232 @@ def check_outage_timeline(my_predbat):
     return failed
 
 
+def check_unlisted_state(my_predbat):
+    """
+    A state in neither list does not start an outage or end one, and is logged once while the grid is up.
+    """
+    failed = False
+    up, down = "Freeze exporting", "Demand [Off-grid]"
+    start = my_predbat.now_utc
+    set_plan(my_predbat, export_limit=pack_export_limit(EXPORT_MODE_FREEZE))
+    grid_returned(my_predbat)
+    my_predbat.grid_status_unlisted = None
+    logged = []
+    saved_log = my_predbat.log
+    my_predbat.log = lambda message, *args, **kwargs: logged.append(message)
+    try:
+        # Minutes from the start, grid_status, the status to expect, whether a warning is shown and how many times it has been logged
+        timeline = [
+            (0, "fault", up, False, 1),
+            (5, "fault", up, False, 1),
+            (10, "off_grid", down, False, 1),
+            (15, "fault", down, True, 1),
+            (25, "fault", down, True, 1),
+            (30, "on_grid", down, False, 1),
+            # Seen part way through the wait, it starts the wait again
+            (34, "checking", down, True, 2),
+            (35, "on_grid", down, False, 2),
+            (39, "on_grid", down, False, 2),
+            (40, "on_grid", up, False, 2),
+        ]
+        for minutes, state, status, warned, times in timeline:
+            name = "unlisted state {} minutes, {}".format(minutes, state)
+            my_predbat.now_utc_real = start + timedelta(minutes=minutes)
+            my_predbat.had_errors = False
+            set_grid(my_predbat, state)
+            failed |= execute(my_predbat, name, status)
+            if my_predbat.had_errors != warned:
+                print("ERROR: {}: warning shown should be {}".format(name, warned))
+                failed = True
+            count = len([message for message in logged if "does not start an outage" in message])
+            if count != times:
+                print("ERROR: {}: should have been logged {} times got {}".format(name, times, count))
+                failed = True
+    finally:
+        my_predbat.log = saved_log
+    my_predbat.had_errors = False
+    grid_returned(my_predbat)
+    return failed
+
+
+def restart(my_predbat):
+    """
+    Forget what a restart forgets, then load what was saved in the step that comes before the components start.
+
+    A component that controls a car charger looks at grid_down as soon as it starts, so loading it with the plan is too late.
+    """
+    my_predbat.grid_down = False
+    my_predbat.grid_back_since = None
+    my_predbat.grid_down_saved = False
+    my_predbat.grid_down_saved_at = None
+    with patch.object(my_predbat, "auto_config"), patch.object(my_predbat, "load_user_config"):
+        my_predbat.initialize_config()
+
+
+def check_restart(my_predbat):
+    """
+    A restart part way through an outage carries on holding demand, and one after it does not.
+    """
+    failed = False
+    up, down = "Freeze exporting", "Demand [Off-grid]"
+    saved_components = my_predbat.components
+    set_plan(my_predbat, export_limit=pack_export_limit(EXPORT_MODE_FREEZE))
+    # Storage compares its expiry with the real clock, so these times are real ones
+    start = datetime.now(timezone.utc)
+
+    def step(name, minutes, state, status):
+        """
+        Execute the plan at a time with the given grid_status.
+        """
+        my_predbat.now_utc_real = start + timedelta(minutes=minutes)
+        set_grid(my_predbat, state)
+        return execute(my_predbat, "restart: " + name, status)
+
+    def check(name, wanted):
+        """
+        Check whether an outage is taken to be going on.
+        """
+        if my_predbat.grid_down != wanted:
+            print("ERROR: restart: {}: grid_down should be {}".format(name, wanted))
+            return True
+        return False
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        storage = make_test_storage(my_predbat, tmpdir)
+        my_predbat.components = MockStorageComponents(storage)
+        try:
+            grid_returned(my_predbat)
+            my_predbat.grid_down_saved = False
+            my_predbat.grid_down_saved_at = None
+            restart(my_predbat)
+            failed |= check("nothing saved", False)
+
+            # The status is missing after the restart, and then in no list, until the grid is really back
+            failed |= step("outage", 0, "off_grid", down)
+            restart(my_predbat)
+            failed |= check("during the outage", True)
+            failed |= step("no reading", 5, "unavailable", down)
+            failed |= step("unlisted state", 10, "starting", down)
+            failed |= step("grid back", 15, "on_grid", down)
+            # Again while waiting for the grid to have been back long enough, which starts the wait again
+            restart(my_predbat)
+            failed |= step("grid still back", 19, "on_grid", down)
+            failed |= step("wait not over", 23, "on_grid", down)
+            failed |= step("wait over", 24, "on_grid", up)
+            restart(my_predbat)
+            failed |= check("after the outage", False)
+            failed |= step("no reading after the outage", 30, "unavailable", up)
+
+            # Only a reading that the grid is down renews the save, and one too old is ignored and then cleared
+            failed |= step("second outage", 40, "off_grid", down)
+            failed |= step("still down", 60, "off_grid", down)
+            for minutes in range(70, 200, 10):
+                failed |= step("dropped out", minutes, "unavailable", down)
+            my_predbat.now_utc_real = start + timedelta(hours=24, minutes=59)
+            restart(my_predbat)
+            failed |= check("just under a day after the last reading", True)
+            my_predbat.now_utc_real = start + timedelta(hours=25, minutes=1)
+            restart(my_predbat)
+            failed |= check("over a day after the last reading", False)
+            failed |= step("over a day later", 25 * 60 + 2, "unavailable", up)
+            my_predbat.now_utc_real = start + timedelta(hours=2)
+            restart(my_predbat)
+            failed |= check("cleared by the run that ignored it", False)
+
+            # Taking grid_status out of apps.yaml ends it
+            failed |= step("third outage", 120, "off_grid", down)
+            del my_predbat.args["grid_status"]
+            restart(my_predbat)
+            failed |= check("grid_status removed", False)
+            failed |= execute(my_predbat, "restart: grid_status removed", up)
+
+            # Anything malformed is ignored rather than stopping Predbat from starting
+            set_grid(my_predbat, "unavailable")
+            for state in [{"grid_down": True}, {"grid_down": True, "saved_at": "soon"}, {"grid_down": True, "saved_at": "2026-01-01T00:00:00"}, {"grid_down": "yes"}, ["grid_down"], None]:
+
+                async def load(module, filename, state=state):
+                    """Return the malformed save."""
+                    return state if filename == "grid_down" else None
+
+                storage.load = load
+                restart(my_predbat)
+                failed |= check("saved as {}".format(state), False)
+
+            # A failed save or load does not stop the outage being handled, and a failed save is tried again
+            async def broken(*args, **kwargs):
+                """Stand-in for storage that fails."""
+                raise OSError("disk full")
+
+            storage.load = broken
+            restart(my_predbat)
+            failed |= check("load failed", False)
+            tried = []
+
+            async def rejected(*args, **kwargs):
+                """Stand-in for storage that reports it did not save."""
+                tried.append(args)
+                return False
+
+            for save in [broken, rejected]:
+                storage.save = save
+                failed |= step("save failed", 130, "off_grid", down)
+                failed |= step("save failed again", 135, "off_grid", down)
+                if my_predbat.grid_down_saved:
+                    print("ERROR: restart: a failed save should not be marked as saved")
+                    failed = True
+            if len(tried) != 2:
+                print("ERROR: restart: a save that was rejected should be tried each run, got {} tries".format(len(tried)))
+                failed = True
+        finally:
+            my_predbat.components = saved_components
+    my_predbat.had_errors = False
+    grid_returned(my_predbat)
+    my_predbat.grid_down_saved = False
+    my_predbat.grid_down_saved_at = None
+    return failed
+
+
+def check_axle_event(my_predbat):
+    """
+    An outage during an Axle event leaves the inverters to Axle, and is held in demand once the event ends.
+    """
+    failed = False
+    up, down, axle = "Freeze exporting", "Demand [Off-grid]", "Read-Only (Axle)"
+    start = my_predbat.now_utc
+    set_plan(my_predbat, export_limit=pack_export_limit(EXPORT_MODE_FREEZE))
+    # Each case is a list of: minutes from the start, whether the event is on, grid_status, the status to expect
+    cases = {
+        "event ends first": [(0, True, "on_grid", axle), (5, True, "off_grid", axle), (10, True, "unavailable", axle), (15, False, "off_grid", down), (20, False, "on_grid", down), (25, False, "on_grid", up)],
+        "status missing when the event ends": [(0, True, "off_grid", axle), (5, False, "unavailable", down), (10, False, "on_grid", down), (15, False, "on_grid", up)],
+        "event starts in an outage": [(0, False, "off_grid", down), (5, True, "off_grid", axle), (10, False, "off_grid", down)],
+        "outage ends first": [(0, True, "off_grid", axle), (5, True, "on_grid", axle), (10, True, "on_grid", axle), (15, False, "on_grid", up)],
+    }
+    for case, timeline in cases.items():
+        grid_returned(my_predbat)
+        for minutes, active, state, status in timeline:
+            name = "Axle, {}, {} minutes".format(case, minutes)
+            my_predbat.now_utc_real = start + timedelta(minutes=minutes)
+            my_predbat.set_read_only = active
+            my_predbat.set_read_only_axle = active
+            my_predbat.had_errors = False
+            set_grid(my_predbat, state)
+            marked = mark_settings(my_predbat)
+            failed |= execute(my_predbat, name, status)
+            if active:
+                changed = [item for inverter in my_predbat.inverters for item, value in marked.items() if getattr(inverter, item) != value]
+                if changed or my_predbat.had_errors:
+                    print("ERROR: {}: should leave the inverters to Axle without a warning, changed {} warning {}".format(name, changed, my_predbat.had_errors))
+                    failed = True
+            elif status == down and not_in_demand(my_predbat):
+                print("ERROR: {}: not left in demand: {}".format(name, not_in_demand(my_predbat)))
+                failed = True
+    my_predbat.set_read_only = False
+    my_predbat.set_read_only_axle = False
+    my_predbat.had_errors = False
+    grid_returned(my_predbat)
+    return failed
+
+
 def check_restore_delay(my_predbat):
     """
     grid_restore_delay sets how long the grid must have been back, and a bad value falls back to 5 minutes.
@@ -442,6 +726,7 @@ def test_off_grid(my_predbat):
     """
     print("**** Running off-grid tests ****")
     failed = check_grid_states(my_predbat)
+    failed |= check_on_grid_states(my_predbat)
     for has_timed_pause in [True, False]:
         label = "timed pause" if has_timed_pause else "no timed pause"
         reset_inverter(my_predbat)
@@ -460,5 +745,8 @@ def test_off_grid(my_predbat):
     failed |= check_poll_between_runs(my_predbat)
     failed |= check_plan_not_passed_on(my_predbat)
     failed |= check_outage_timeline(my_predbat)
+    failed |= check_unlisted_state(my_predbat)
     failed |= check_restore_delay(my_predbat)
+    failed |= check_axle_event(my_predbat)
+    failed |= check_restart(my_predbat)
     return failed

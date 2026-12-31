@@ -25,8 +25,11 @@ from const import (
     EXPORT_MODE_TARGET,
     EXPORT_MODE_FREEZE,
     EXPORT_MODE_IDLE,
+    GRID_DOWN_MAX_AGE_HOURS,
+    GRID_DOWN_RECONFIRM_MINUTES,
     GRID_RETURN_MINUTES,
     GRID_STATUS_OFF_GRID,
+    GRID_STATUS_ON_GRID,
     CHARGE_STATE_PRECEDENCE,
     EXPORT_STATE_PRECEDENCE,
     RUN_STATE_DEMAND,
@@ -47,6 +50,7 @@ from const import (
 from battery_rate_grid import COLUMNS, rate_grid_curve
 from utils import services_send_power, dp0, dp2, dp3, calc_percent_limit, find_charge_rate, balance_inverters, learn_rate_ceilings, allocate_export_rates, export_mode_of, export_power_of, export_target_of, get_charge_rate_curve, get_discharge_rate_curve
 from predbat_metrics import metrics
+from ha import run_async
 from inverter import Inverter, calibration_reported
 from control_ledger import is_reading
 import time
@@ -60,6 +64,17 @@ Execute Predbat plan
 # same most-active-first ordering to collapse a slot that changed state part way through (#4843).
 CHARGE_SIDE_STATES = set(CHARGE_STATE_PRECEDENCE)
 EXPORT_SIDE_STATES = set(EXPORT_STATE_PRECEDENCE)
+
+
+def normalise_grid_state(state):
+    """
+    Put a grid_status state in one form, ignoring case and whether words are separated by spaces, hyphens or underscores.
+
+    YAML reads an unquoted on or off as a boolean, so those are turned back into the words.
+    """
+    if isinstance(state, bool):
+        return "on" if state else "off"
+    return str(state).strip().lower().replace(" ", "_").replace("-", "_")
 
 
 def hold_reserve_percent(inverter, target_percent, no_discharge=False):
@@ -775,22 +790,39 @@ class Execute:
         - bool: True when it reports the house is running without the grid, False when it reports anything else,
           or None when it has no reading or is not configured
         """
-
-        def normalise(state):
-            """
-            Ignore case, and whether words are separated by spaces, hyphens or underscores.
-
-            YAML reads an unquoted on or off as a boolean, so those are turned back into the words.
-            """
-            if isinstance(state, bool):
-                return "on" if state else "off"
-            return str(state).strip().lower().replace(" ", "_").replace("-", "_")
-
         grid_status = self.get_arg("grid_status", default=None)
         if not is_reading(grid_status):
             return None
-        off_grid_states = self.get_arg("grid_status_off_grid", default=GRID_STATUS_OFF_GRID, indirect=False)
-        return normalise(grid_status) in [normalise(state) for state in off_grid_states]
+        return normalise_grid_state(grid_status) in self.off_grid_states()
+
+    def off_grid_states(self):
+        """
+        The grid_status states that mean the grid is down, normalised.
+        """
+        return self.grid_state_list("grid_status_off_grid") or GRID_STATUS_OFF_GRID
+
+    def grid_state_list(self, item):
+        """
+        The states listed in an apps.yaml item, normalised. A blank entry, or an item left blank, is ignored.
+        """
+        return [normalise_grid_state(state) for state in self.get_arg(item, default=[], indirect=False) if state is not None]
+
+    def read_on_grid(self):
+        """
+        Whether grid_status reports a state known to mean the grid is up, which is what it takes to end an outage.
+
+        A state in neither list may be a fault or a mode nobody listed, seen while the grid is still down, so it
+        is not enough. grid_status_on_grid replaces the default states.
+        """
+        grid_status = self.get_arg("grid_status", default=None)
+        if not is_reading(grid_status):
+            return False
+        off_grid_states = self.off_grid_states()
+        on_grid_states = self.grid_state_list("grid_status_on_grid")
+        if not on_grid_states:
+            on_grid_states = GRID_STATUS_ON_GRID + [other for state, other in (("on", "off"), ("off", "on")) if state in off_grid_states]
+        grid_status = normalise_grid_state(grid_status)
+        return grid_status in on_grid_states and grid_status not in off_grid_states
 
     def grid_restore_minutes(self):
         """
@@ -810,14 +842,22 @@ class Execute:
         Update grid_down from the grid_status entity, once per plan run.
 
         Only a reading starts or ends an outage. The inverter's own link can drop with the grid, and going back
-        to the plan then could stop the battery charging from solar or supplying the house. The grid must also
-        have been back for grid_restore_delay minutes, so a supply that comes and goes does not switch modes each time.
+        to the plan then could stop the battery charging from solar or supplying the house. It takes a state known
+        to mean the grid is up to end one, not just any other state. The grid must also have been back for
+        grid_restore_delay minutes, so a supply that comes and goes does not switch modes each time.
         """
         off_grid = self.read_off_grid()
+        on_grid = self.read_on_grid()
+        if off_grid is False and not on_grid:
+            # Said while the grid is up too, so a state missing from the lists is found before it matters
+            state = self.get_arg("grid_status", default=None)
+            if state != self.grid_status_unlisted:
+                self.log("Warn: grid_status state {!r} is not in grid_status_off_grid or grid_status_on_grid. It does not start an outage, and it would not end one either".format(state))
+                self.grid_status_unlisted = state
         if off_grid:
             self.grid_down = True
             self.grid_back_since = None
-        elif self.grid_down and off_grid is None and self.get_arg("grid_status", default=None, indirect=False):
+        elif self.grid_down and not on_grid and self.get_arg("grid_status", default=None, indirect=False):
             # The grid may have gone again since it was last seen back
             self.grid_back_since = None
         elif self.grid_down:
@@ -826,6 +866,71 @@ class Execute:
                 self.log("Info: The grid is back, executing the plan again")
                 self.grid_down = False
                 self.grid_back_since = None
+        self.save_grid_down(confirmed=bool(off_grid))
+
+    def save_grid_down(self, confirmed):
+        """
+        Save that the grid is down, so a restart part way through an outage carries on holding demand.
+
+        Parameters:
+        - confirmed (bool): grid_status reads as down now. Only that renews the save, so its age is the time
+          since the last such reading
+        """
+        now = self.now_utc_real
+        if self.grid_down:
+            recent = self.grid_down_saved_at is not None and now - self.grid_down_saved_at < timedelta(minutes=GRID_DOWN_RECONFIRM_MINUTES)
+            if not confirmed or (self.grid_down_saved and recent):
+                return
+        elif not self.grid_down_saved:
+            return
+        storage = self.components.get_component("storage") if self.components else None
+        if not storage:
+            return
+        try:
+            saved = run_async(storage.save("predbat", "grid_down", {"grid_down": self.grid_down, "saved_at": now.isoformat()}, format="json", expiry=now + timedelta(hours=GRID_DOWN_MAX_AGE_HOURS)))
+        except Exception as e:
+            self.log("Warn: Failed to save the grid outage state: {}".format(e))
+            return
+        if saved is False:
+            # Storage reports a failure by returning False. Nothing is marked saved, so the next run tries again
+            self.log("Warn: Failed to save the grid outage state: storage reported failure")
+            return
+        self.grid_down_saved = self.grid_down
+        self.grid_down_saved_at = now
+
+    def load_grid_down(self):
+        """
+        Take up an outage that was going on when Predbat last stopped.
+
+        It then ends the same way as any other, on grid_status reading as on-grid for grid_restore_delay minutes.
+        A save that is missing, malformed or too old is ignored, as is any once grid_status is taken out of apps.yaml.
+        """
+        storage = self.components.get_component("storage") if self.components else None
+        if not storage:
+            return
+        try:
+            state = run_async(storage.load("predbat", "grid_down"))
+        except Exception as e:
+            self.log("Warn: Failed to load the grid outage state: {}".format(e))
+            return
+        if not isinstance(state, dict) or state.get("grid_down") is not True:
+            return
+        # Marked as saved even when it is not used below, so that the next run clears it
+        self.grid_down_saved = True
+        if not self.get_arg("grid_status", default=None, indirect=False):
+            return
+        try:
+            saved_at = datetime.fromisoformat(state.get("saved_at"))
+            age = self.now_utc_real - saved_at
+        except (ValueError, TypeError):
+            self.log("Warn: The saved grid outage has no valid time, ignoring it")
+            return
+        if abs(age) > timedelta(hours=GRID_DOWN_MAX_AGE_HOURS):
+            self.log("The saved grid outage is {} hours old, ignoring it".format(dp2(age.total_seconds() / 3600)))
+            return
+        self.grid_down = True
+        self.grid_down_saved_at = saved_at
+        self.log("Info: The grid was down {} minutes ago, before the restart, so staying in demand until grid_status reports it is back".format(dp0(age.total_seconds() / 60)))
 
     def set_full_rates(self, inverter, directions=("charge", "discharge")):
         """
@@ -982,9 +1087,14 @@ class Execute:
         if self.off_grid:
             self.log("Info: The grid is down, not executing the plan and leaving the inverters in demand until it has been back for {} minutes".format(dp2(self.grid_restore_minutes())))
             self.hold_demand_off_grid()
-            if self.read_off_grid() is None:
-                # If the entity never comes back the plan is not executed until Predbat restarts, so make that visible
-                message = "Warn: No reading from grid_status {} since the grid went down, staying in demand".format(self.get_arg("grid_status", default=None, indirect=False))
+            entity = self.get_arg("grid_status", default=None, indirect=False)
+            off_grid = self.read_off_grid()
+            if entity and not off_grid and not self.read_on_grid():
+                # Until the entity reports the grid is back the plan is not executed, so make that visible
+                if off_grid is None:
+                    message = "Warn: No reading from grid_status {} since the grid went down, staying in demand".format(entity)
+                else:
+                    message = "Warn: grid_status {} is {!r}, which is not in grid_status_on_grid, staying in demand".format(entity, self.get_arg("grid_status", default=None))
                 self.log(message)
                 self.record_status(message, had_errors=True)
 

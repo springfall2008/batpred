@@ -407,6 +407,11 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # The grid is down by the last grid_status reading, or has only just come back, and when it was first seen back
         self.grid_down = False
         self.grid_back_since = None
+        # The outage as last saved, so a restart part way through one takes it up again, and when it was saved
+        self.grid_down_saved = False
+        self.grid_down_saved_at = None
+        # The last grid_status state logged as being in neither list of states, so it is only logged once
+        self.grid_status_unlisted = None
         # True while the last execute_plan() held demand because the grid was down
         self.off_grid = False
         self.inverter_needs_reset_force = ""
@@ -2672,6 +2677,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         """Load initial configuration after state/storage adapters are ready, before discovery."""
         self.auto_config()
         self.load_user_config(quiet=quiet, register=False, load_config=True)
+        # Before the components that control car chargers start, or one could start a planned charge from the house battery
+        self.load_grid_down()
 
     def finalize_config(self, quiet=False, *, before_validate=None, schedule_retry=True):
         """Register settings after discovery, apply host overrides, then finalise and validate.
