@@ -504,7 +504,7 @@ Work modes used by the template on this inverter:
     from the grid. That is intended in a cheap-rate slot, but costly if it
     carries on into peak rate.
 
-    The inverter itself is fail-safe: a remote-control command it is not
+    The inverter itself is fail-safe: a remote-control command that is not
     refreshed for about 60 seconds lapses back to Self Use. But
     foxess_modbus keeps re-sending the forced work mode on every poll for as
     long as the select holds it. If Predbat stops (crash, app stopped,
