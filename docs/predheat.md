@@ -110,6 +110,7 @@ Tick the values you want and press **Use selected** to fill them in. Nothing is 
 | Radiator output (**heat_output**) | The rating that gives out that much heat at the water and room temperatures there were | **volume_temp**, and the same energy sensors as heat loss |
 
 - It reads up to 10 days of history, which is what Home Assistant keeps by default, and needs at least 3. If a setting can't be worked out, the page says why.
+- For the heating curve, point **flow_temp** at the flow temperature your controller is aiming for, if there is a sensor for it. In mild weather a heat pump at its lowest output can run hotter than its target, so the measured flow temperature gives a curve that is too high and too flat.
 - The heat loss includes the help you get from the sun, people and appliances, so it is lower than a survey would give. That is what the forecast needs. Work it out again as the seasons change.
 - The energy sensors should leave out hot water. If they can't, choose a **heating_active** sensor that is on only for central heating, and energy used at other times is ignored. This needs energy sensors that update every few minutes: one that updates hourly can count heating and hot water in the same reading, which makes the heat loss too high.
 
