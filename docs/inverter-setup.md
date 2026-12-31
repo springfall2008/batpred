@@ -831,7 +831,7 @@ Notes on GoodWe EMS behaviour (tested by dmacwalter day and night, and retested 
 - The tested inverter cut out on heat at about 66 °C radiator temperature. Lowering `number.goodwe_grid_export_limit` as it heats up, plus a fan, stopped that
 - Predbat shows freeze export in `predbat.status` as "Freeze exporting" during an export slot, but as "Demand [Freeze exporting]" when **switch.predbat_set_freeze_export_during_demand** is on. During demand Predbat doesn't call the freeze export service, it only sets the charge rate to 0, so the scripts and the follow-through look for "Freeze exporting" anywhere in the status rather than at the start, and the follow-through is what applies freeze export during demand
 - Put service keys at the top level of each Predbat service entry, not under a nested `data:` block: Predbat passes a nested block to Home Assistant as a key called `data`, which it rejects with "not a valid option at 'data'"
-- Quote every `HH:MM:SS` time in `apps.yaml` (e.g. `"11:00:00"`). Unquoted, YAML reads it as a number of seconds and Predbat fails with `'int' object has no attribute 'count'`
+- Quote every `HH:MM:SS` time in `apps.yaml` (e.g. `"11:00:00"`). Before v10.2.0, an unquoted time made Predbat fail with `'int' object has no attribute 'count'`
 - Multiple GoodWe inverters in parallel haven't been tested with EMS control
 
 ### GoodWe operation mode control
