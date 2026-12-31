@@ -251,6 +251,167 @@ The fix was to enable the hidden HA entity 'VPP Exit Idle Enable' and then chang
 - When you first start Predbat, check the [Predbat log](output-data.md#predbat-logfile) to confirm that the correct sensor names are identified by the regular expressions in `apps.yaml`. Any non-matching expressions should be investigated and resolved.
 - You may well get a warning message in the logs that Predbat [cannot learn the battery rate grids](faq.md#warn-cannot-find-battery-charge-rate-grid). Either configure [battery charge and discharge rates](apps-yaml-advanced.md#battery-chargedischarge-curves) in `apps.yaml` using appropriate inverter sensors (if available) or create a dummy default curve based on manufacturers information.
 
+**Two Gen4+ inverters:**
+
+Predbat can control two Gen4+ inverters with one copy of the Mode 1 remote control script, by telling the script which inverter each call is for.
+Thanks @C-G-White, who has run this on two Gen4 inverters; the example below is adapted from his, so check what both inverters do for the first few charges and exports.
+
+- This needs Predbat v10.1.0 or later, which keeps a separate record of the last service call for each inverter ([PR 6835](https://github.com/springfall2008/batpred/pull/6835)). Don't add **repeat** to the services
+- Set `num_inverters: 2` and give **inverter_type** an entry for each inverter. Both are the same type, so the template's single **inverter** definition applies to both. Give every other per-inverter list in the template a second entry, with the entity names of your second inverter
+- Add an **inverter** setting to each service, with one entry per inverter. A setting that is a list sends each inverter its own entry, so the script knows which inverter to control:
+
+```yaml
+  num_inverters: 2
+  inverter_type:
+    - SOLAX
+    - SOLAX
+
+  charge_start_service:
+    - service: script.solax_remote_control
+      power: "{power}"
+      operation: "Force Charge"
+      inverter:
+        - inverter_1
+        - inverter_2
+  discharge_start_service:
+    - service: script.solax_remote_control
+      power: "{power}"
+      operation: "Force Discharge"
+      inverter:
+        - inverter_1
+        - inverter_2
+  charge_stop_service:
+    - service: script.solax_remote_control
+      operation: "Disabled"
+      inverter:
+        - inverter_1
+        - inverter_2
+  charge_freeze_service:
+    - service: script.solax_remote_control
+      operation: "Freeze Charge"
+      inverter:
+        - inverter_1
+        - inverter_2
+  discharge_freeze_service:
+    - service: script.solax_remote_control
+      operation: "Freeze Discharge"
+      inverter:
+        - inverter_1
+        - inverter_2
+```
+
+- Use this version of the Mode 1 script instead of the one above. It works in the same way, with an **inverter** field that picks which set of entities to write.
+  Set the entity IDs under `entities` to those of your own inverters: they can differ between the two, for example if one inverter was added on a newer version of the Solax Modbus integration with the 'Remote Control Auto' names.
+  Keep `mode: queued`, as Predbat calls the script for both inverters in quick succession:
+
+```yaml
+alias: SolaX Remote Control
+description: ""
+fields:
+  inverter:
+    selector:
+      select:
+        options:
+          - inverter_1
+          - inverter_2
+    default: inverter_1
+  power:
+    selector:
+      number:
+        min: 0
+        max: 6600
+    default: 0
+  operation:
+    selector:
+      select:
+        multiple: false
+        options:
+          - Disabled
+          - Force Charge
+          - Force Discharge
+          - Freeze Charge
+          - Freeze Discharge
+    default: Disabled
+    required: false
+  duration:
+    selector:
+      number:
+        min: 300
+        max: 86400
+    default: 28800
+    required: false
+sequence:
+  - variables:
+      entities:
+        inverter_1:
+          power: number.solax_remotecontrol_active_power
+          duration: number.solax_remotecontrol_duration
+          autorepeat: number.solax_remotecontrol_autorepeat_duration
+          mode: select.solax_remotecontrol_power_control
+          trigger: button.solax_remotecontrol_trigger
+        inverter_2:
+          power: number.solax_2_remotecontrol_active_power
+          duration: number.solax_2_remotecontrol_duration
+          autorepeat: number.solax_2_remotecontrol_autorepeat_duration
+          mode: select.solax_2_remotecontrol_power_control
+          trigger: button.solax_2_remotecontrol_trigger
+      defaultPower: "{{ 200 }}"
+      mode: |-
+        {% set map = {
+           'Disabled': 'Disabled',
+           'Force Charge': 'Enabled Battery Control',
+           'Force Discharge': 'Enabled Battery Control',
+           'Freeze Charge': 'Enabled No Discharge',
+           'Freeze Discharge': 'Enabled Feedin Priority'} %}
+        {{ map.get( operation, 'Disabled' ) }}
+      activeP: >-
+        {% set chargePower = (power | int(defaultPower)) if power is defined else
+        defaultPower %}
+
+        {% set dischargePower = (0 - chargePower) %}
+
+        {% set map = {
+           'Disabled': 0,
+           'Force Charge': chargePower,
+           'Force Discharge': dischargePower,
+           'Freeze Charge': 0,
+           'Freeze Discharge': 0} %}
+        {{ map.get( operation, 0 ) }}
+  - variables:
+      ents: "{{ entities[inverter | default('inverter_1')] }}"
+  - action: number.set_value
+    data:
+      value: "{{ activeP }}"
+    target:
+      entity_id: "{{ ents.power }}"
+  - action: number.set_value
+    data:
+      value: "60"
+    target:
+      entity_id: "{{ ents.duration }}"
+  - action: number.set_value
+    data:
+      value: "{{ duration if duration is defined else 28800 }}"
+    target:
+      entity_id: "{{ ents.autorepeat }}"
+  - action: select.select_option
+    data:
+      option: "{{ mode if mode is defined else Disabled }}"
+    target:
+      entity_id: "{{ ents.mode }}"
+  - action: button.press
+    data: {}
+    target:
+      entity_id: "{{ ents.trigger }}"
+mode: queued
+max: 10
+```
+
+- C-G-White also sets the autorepeat to 0 when the operation is Disabled, as he found that otherwise the stop kept being re-sent. To do the same, change the autorepeat step's value to `"{{ 0 if mode == 'Disabled' else (duration if duration is defined else 28800) }}"`
+- If the first inverter's grid meter (CT) measures the whole site, set the second inverter's **grid_power** and **load_power** entries to `0`, or Predbat counts the house load twice
+- Leave inverter balancing off (**switch.predbat_balance_inverters_enable** is off by default). Predbat can only send a Gen4+ inverter a rate when it starts a charge or export, so in Demand mode it can't hold one inverter's battery to balance the two
+- The same approach should work with the Mode 8 script, by adding the **inverter** field and a set of entities for each inverter, but this hasn't been tested
+
 Please see this ticket in Github for ongoing discussion: <https://github.com/springfall2008/batpred/issues/259>
 
 ## Solax Gen2 Inverters
