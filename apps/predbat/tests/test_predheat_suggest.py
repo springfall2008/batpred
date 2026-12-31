@@ -103,6 +103,24 @@ def test_predheat_suggest(my_predbat):
         my_predbat.get_state_wrapper = get_state
         assert near(suggest(**electric, mode="gas", heating_cop=4)["heat_loss_watts"], LOSS * 23 / 24, 0.35)
 
+        # A few days that need little heat, from sun or visitors, don't move it once there are enough others, and it says how much the days vary
+        def with_low_days(low_days, last_hours=None):
+            """Return the history with half the heat on some days, counted back from now."""
+            history, total, previous = make_history(now), 0.0, 0.0
+            for index, record in enumerate(history["heat"]):
+                rise, previous = float(record["state"]) - previous, float(record["state"])
+                total += rise / 2 if (len(history["heat"]) - 1 - index) // 24 in low_days else rise
+                record["state"] = str(total)
+            return {name: records[-last_hours:] for name, records in history.items()} if last_hours else history
+
+        some_low = suggest(with_low_days((2, 3, 4)), **every)["heat_loss_watts"]
+        assert near(some_low, LOSS * 23 / 24) and "middle of the daily values" in some_low["basis"], some_low
+        lowest, highest = [int(number) for number in some_low["basis"].split("between ")[-1].split(" W")[0].split(" and ")]
+        assert abs(lowest - LOSS / 2) < 8 and abs(highest - LOSS) < 8, some_low
+        # With few days the average is used, as the middle one could be unusual
+        few = suggest(with_low_days((1, 2), last_hours=4 * 24 + 1), **every)["heat_loss_watts"]
+        assert "middle" not in few["basis"] and "Single days" in few["basis"] and near(few, LOSS * 0.75 * 23 / 24, 0.08), few
+
         # Without a sensor for when the heating is on, or with one that is not understood, hot water doesn't move the curve
         for active in (None, "sensor.other"):
             curve = suggest(**{**every, "heating_active": active})["weather_compensation"]["value"]

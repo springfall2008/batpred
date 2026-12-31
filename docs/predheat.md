@@ -105,11 +105,12 @@ Tick the values you want and press **Use selected** to fill them in. Nothing is 
 
 | Setting | How it is worked out | Sensors it needs |
 | ------- | -------------------- | ---------------- |
-| Heat loss (**heat_loss_watts**) | The average heat going into the house, plus **heat_gain_static**, divided by the average difference between indoors and outdoors | **heat_delivered**, or **heating_energy** with **heating_cop** set |
+| Heat loss (**heat_loss_watts**) | The average heat going into the house, plus **heat_gain_static**, divided by the average difference between indoors and outdoors. With five or more days, each day is worked out and the middle one is used | **heat_delivered**, or **heating_energy** with **heating_cop** set |
 | Heating curve (**weather_compensation**) | A straight line through the flow temperature at each outdoor temperature while the heating was on | **flow_temp** as a sensor, and **heating_active** or one of the energy sensors |
 | Radiator output (**heat_output**) | The rating that gives out that much heat at the water and room temperatures there were | **volume_temp**, and the same energy sensors as heat loss |
 
 - It reads up to 10 days of history, which is what Home Assistant keeps by default, and needs at least 3. If a setting can't be worked out, the page says why.
+- A few unusual days, when sun, cooking or visitors did much of the heating, can make the heat loss too low. The reason shown with it gives the range from day to day: if that is wide, try again after more ordinary days.
 - For the heating curve, point **flow_temp** at the flow temperature your controller is aiming for, if there is a sensor for it. In mild weather a heat pump at its lowest output can run hotter than its target, so the measured flow temperature gives a curve that is too high and too flat.
 - The heat loss includes the help you get from the sun, people and appliances, so it is lower than a survey would give. That is what the forecast needs. Work it out again as the seasons change.
 - The energy sensors should leave out hot water. If they can't, choose a **heating_active** sensor that is on only for central heating, and energy used at other times is ignored. This needs energy sensors that update every few minutes: one that updates hourly can count heating and hot water in the same reading, which makes the heat loss too high.
@@ -176,6 +177,16 @@ Now you need to make a list of all your radiators in the house, measure them and
 - <https://www.bestheating.com/milano-compact-type-21-double-panel-plus-radiator-multi-sizes-available-74175>
 
 Add up all the BTUs and divide by 3.41 to gain the heat output in Watts and set that in **heat_output** configuration option.
+
+Heat pump designs often quote radiators at the design water temperatures instead, such as 45°C flow and 40°C return. (The 5°C between them is sometimes written as Delta T5.) Don't use that total on its own, as Predheat would take it for a Delta 50 figure and forecast far too little heat.
+Set **emitter_rating_delta** to how much warmer the average water is than the room, and set **emitter_exponent** too, as the rating difference is only used with it. In a 21°C room, 45/40 water averages 42.5°C, which is 21.5°C warmer:
+
+```yaml
+  heat_output: 4000
+  emitter_rating_delta: 21.5
+  emitter_exponent: 1.3
+```
+
 Add up all the litres of water, add in some extra for the piping and an expansion vessel if present (e.g. 5-10 litres) and set **heat_volume** accordingly.
 
 Set **heat_min_power** and **heat_max_power** to the minimum and maximum **thermal output** of the boiler or heat pump in watts, not electrical input. For example, a heat pump delivering 7 kW of heat at COP 4 consumes approximately 1.75 kW of electricity.
@@ -201,6 +212,7 @@ in the next calculation cycle.
 For energy rates, they will come from the Predbat configuration, ensure you have your electric or gas rates set correctly.
 
 Note you can also change the tables for **gas_efficiency**, **heat_pump_efficiency** and **delta_correction** in the Predheat configuration but the defaults should be fine to get going.
+The points you set are mixed in with the built-in ones, which are every 2°C from -20 to 20°C for **heat_pump_efficiency**. Setting only a few leaves the built-in values between them, so the COP can jump up and down as the temperature changes. Either set every one of those points or leave the table out. With **heat_delivered** set, you don't normally need it.
 
 Set **run_every** to how often you want Predheat to update its heat energy prediction. By default this is every 5 minutes.
 

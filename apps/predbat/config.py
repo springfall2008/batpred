@@ -3788,7 +3788,14 @@ PREDHEAT_SETTINGS = {
     "run_every": {"section": "advanced", "type": "integer", "unit": "minutes", "min": 1, "max": 60, "default": 5, "label": "Update every", "description": "How often Predheat updates its prediction. Use a number that divides into 60."},
     "days_previous": {"section": "advanced", "type": "integer_list", "min": 1, "default": "7", "label": "Days of history", "description": "How many days back to look for past targets, such as 7 for the same day last week. Separate several with commas."},
     "days_previous_weight": {"section": "advanced", "type": "number_list", "min": 0, "default": "1 for each day", "label": "Weight of each day", "description": "How much each of the days of history counts, in the same order."},
-    "heat_pump_efficiency": {"section": "advanced", "type": "table", "above": 0, "columns": ["Outdoor °C", "COP"], "label": "Heat pump efficiency", "description": "Changes points on the built-in table of COP by outdoor temperature."},
+    "heat_pump_efficiency": {
+        "section": "advanced",
+        "type": "table",
+        "above": 0,
+        "columns": ["Outdoor °C", "COP"],
+        "label": "Heat pump efficiency",
+        "description": "Changes points on the built-in table of COP by outdoor temperature. Set all of its points, every 2°C from -20 to 20, or none: a few on their own make the COP jump.",
+    },
     "gas_efficiency": {
         "section": "advanced",
         "type": "table",

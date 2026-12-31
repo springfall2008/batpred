@@ -12,6 +12,7 @@ HISTORY_DAYS = 10  # What Home Assistant keeps by default
 DAY = 24 * 60
 MIN_DAYS = 3
 MIN_HEAT = 10  # kWh
+MIN_MEDIAN_DAYS = 5  # With fewer, a couple of unusual days can be most of them, and the average does better
 MIN_ROOM_DIFFERENCE = 5  # °C between indoors and outdoors, below which sun and people matter more than the heating
 HEAT_LOSS_RANGE = (10, 3000)  # W per °C, from a very small insulated flat to a very large old house
 MAX_HEAT_PER_MINUTE = 0.5  # kWh, or 30 kW, the most a home's heating gives. More than that while it was on is hot water
@@ -148,9 +149,9 @@ class PredheatSuggester:
         """Return the message for too little history."""
         return f"Needs {MIN_DAYS} days of history from each sensor, and there {'is' if days == 1 else 'are'} {days}."
 
-    def readings(self, days, *series):
-        """Return the values of each series at every step that all of them have one."""
-        found = [[values.get(minute, math.nan) for values in series] for minute in range(0, days * DAY, PREDICT_STEP)]
+    def readings(self, days, *series, start=0):
+        """Return the values of each series at every step that all of them have one, over days that end start minutes ago."""
+        found = [[values.get(minute, math.nan) for values in series] for minute in range(start, start + days * DAY, PREDICT_STEP)]
         return [values for values in found if all(math.isfinite(value) for value in values)]
 
     def average_heat(self, *series):
@@ -166,15 +167,33 @@ class PredheatSuggester:
         return total * 1000 / (days * 24), readings, days
 
     def heat_loss_watts(self):
-        """Heat loss is the average heat going in over the average difference between indoors and outdoors."""
+        """
+        Heat loss is the average heat going in over the average difference between indoors and outdoors.
+        It is worked out for each day and the middle one used, as sun or visitors can halve the heat a few days need.
+        """
         watts, readings, days = self.average_heat(self.inside, self.outside)
         difference = sum(inside - outside for inside, outside in readings) / len(readings)
         if difference < MIN_ROOM_DIFFERENCE:
             raise CannotSuggest("It hasn't been cold enough outside to work it out.")
-        value = (watts + self.number("heat_gain_static", 0)) / difference
+        gain = self.number("heat_gain_static", 0)
+        value = (watts + gain) / difference
+
+        heat, _ = self.heat_steps()
+        daily = []
+        for start in range(0, days * DAY, DAY):
+            differences = [inside - outside for inside, outside in self.readings(1, self.inside[0], self.outside[0], start=start)]
+            if differences and sum(differences) / len(differences) >= MIN_ROOM_DIFFERENCE:
+                day_watts = sum(heat[minute] for minute in range(start, start + DAY, PREDICT_STEP)) * 1000 / 24
+                daily.append((day_watts + gain) * len(differences) / sum(differences))
+        spread = ""
+        if len(daily) >= MIN_MEDIAN_DAYS:
+            value = median(daily)
+            spread = " This is the middle of the daily values."
+        if daily:
+            spread += f" Single days came to between {round(min(daily))} and {round(max(daily))} W per °C."
         if not HEAT_LOSS_RANGE[0] <= value <= HEAT_LOSS_RANGE[1]:
             raise CannotSuggest(f"It comes to {round(value)} W per °C, which isn't likely. Check the energy sensors are in kWh.")
-        return str(round(value)), f"{dp2(watts / 1000)} kW of heat on average, with {dp1(difference)}°C between indoors and outdoors, over {days} days."
+        return str(round(value)), f"{dp2(watts / 1000)} kW of heat on average, with {dp1(difference)}°C between indoors and outdoors, over {days} days.{spread}"
 
     def heat_output(self):
         """The radiators give out all the heat that goes in, so their rating is that heat over what the emitter model gives for one watt."""
