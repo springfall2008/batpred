@@ -2213,8 +2213,11 @@ class GatewayMQTT(ComponentBase):
         self._startup_topology = None if previous or match else doc
         # Remember the positive child count separately. An unknown count cannot
         # undo it, but the new fragment can still carry contradictory device types.
-        gateway = self._multiple_child_gateway(self._startup_topology)
-        multiple = None if match else gateway or self._startup_multiple
+        serial, count = self._gateway_child_count(self._startup_topology)
+        gateway = serial if count > 1 else None
+        multiple = gateway or self._startup_multiple
+        if match or (count == 1 and serial == multiple):
+            multiple = None
         if self._startup_multiple != multiple:
             self._startup_multiple = multiple
             self._discovery_dirty = True
@@ -2260,10 +2263,10 @@ class GatewayMQTT(ComponentBase):
         self._lattice_plant = match
 
     @staticmethod
-    def _multiple_child_gateway(doc):
-        """Only a positively identified Gateway can veto a cold single-battery election."""
+    def _gateway_child_count(doc):
+        """Unknown counts and stale single-child readings cannot clear a multi-battery observation."""
         if not doc:
-            return None
+            return None, 0
         nodes = doc.get("nodes")
         for node in nodes if isinstance(nodes, list) else ():
             if not isinstance(node, dict) or node.get("kind") != "gateway" or not isinstance(node.get("id"), str):
@@ -2271,9 +2274,9 @@ class GatewayMQTT(ComponentBase):
             attrs = node.get("attributes")
             if isinstance(attrs, dict):
                 dtc, count = attrs.get("dtc"), attrs.get("configuredChildren")
-                if type(dtc) is int and dtc >> 8 == 0x70 and type(count) is int and count > 1:
-                    return node["id"]
-        return None
+                if node["id"] and type(dtc) is int and dtc >> 8 == 0x70 and type(count) is int and (count > 1 or (count == 1 and not attrs.get("stale"))):
+                    return node["id"], count
+        return None, 0
 
     def _lattice_battery_and_pv(self, doc):
         """Match a Gateway with one AIO and a separate GivEnergy PV inverter by their hardware codes and wiring."""

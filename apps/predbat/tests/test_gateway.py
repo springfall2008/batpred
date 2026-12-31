@@ -5023,6 +5023,30 @@ class TestGatewayUnitControlBinding:
         gw._process_telemetry(status.SerializeToString())
         assert gw._inverter_slot_serials == [gateway.serial]
 
+    def test_gateway_pv_child_count_can_recover_after_removal(self):
+        """An explicit single child on the same Gateway clears its old count without a solar inverter."""
+        for count, stale, single in ((0, False, False), (1, True, False), (1, False, True)):
+            gw = self._listed_gateway([])
+            status, gateway, aio, solar = self._gateway_aio_solar()
+            doc = self._solar_fragment(status)
+            settings = doc["nodes"][1]["attributes"]
+            settings["configuredChildren"] = 2
+            doc["nodes"][-1]["attributes"]["dtc"] = 0x8001
+            doc["relationships"][1]["from"] = gateway.serial
+            self._deliver_fragment(gw, status, doc)
+            doc["nodes"].pop()
+            doc["relationships"].pop(1)
+            settings.update(configuredChildren=count, stale=stale)
+            self._deliver_fragment(gw, status, doc)
+            restarted = self._listed_gateway([])
+            restarted.gateway_device_id = status.device_id
+            restarted._saved.update(gw._saved)
+            asyncio.run(restarted._load_discovery())
+            del status.inverters[-1]
+            status.dongle_count = 2
+            restarted._process_telemetry(status.SerializeToString())
+            assert restarted._inverter_slot_serials == [aio.serial if single else gateway.serial], (count, stale)
+
     def test_gateway_pv_conflict_at_restart(self):
         """A saved election may be contradicted before the first retained status arrives."""
         first = self._listed_gateway([])
