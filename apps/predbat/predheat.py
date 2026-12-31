@@ -996,7 +996,7 @@ class PredHeat:
             self.expose_config("next_volume_temp", dp3(self.next_volume_temp))
 
         if self.had_errors:
-            self.log("Predheat: completed run status {} with Errors reported (check log)".format(status))
+            self.log("Warn: Predheat: completed run status {} with Errors reported (check log)".format(status))
         else:
             self.log("Predheat: Completed run status {}".format(status))
 

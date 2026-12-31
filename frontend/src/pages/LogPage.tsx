@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
-import { faDownload, faPause, faPlay, faRotate } from '@fortawesome/free-solid-svg-icons'
+import { faDownload, faFilterCircleXmark, faPause, faPlay, faRotate } from '@fortawesome/free-solid-svg-icons'
 
+import LogExcludeDialog from '../components/LogExcludeDialog'
 import { pollWhileVisible } from '../utils/polling'
-import { mergeLogLines, type LogLine } from '../utils/log'
+import { excludePhrases, mergeLogLines, type LogLine } from '../utils/log'
 
 import './LogPage.css'
 
-type LogFilter = 'all' | 'info' | 'warnings' | 'errors'
+type LogLevel = Exclude<LogLine['type'], 'log'>
 
 type LogResponse = {
   status: 'success' | 'error'
@@ -25,18 +26,28 @@ const MAX_GAP_MS = 10_000
 /** The most new lines one poll asks for. */
 const MAX_NEW_LINES = 200
 
-const FILTERS: { value: LogFilter; label: string }[] = [
-  { value: 'all', label: 'All' },
+const LEVELS: { value: LogLevel; label: string }[] = [
   { value: 'info', label: 'Info' },
-  { value: 'warnings', label: 'Warnings' },
-  { value: 'errors', label: 'Errors' }
+  { value: 'warning', label: 'Warnings' },
+  { value: 'error', label: 'Errors' }
 ]
+
+const EXCLUDE_KEY = 'predbat-log-exclude'
 
 /** Display and incrementally refresh the Predbat log. */
 export default function LogPage() {
   const viewerRef = useRef<HTMLDivElement>(null)
-  const [filter, setFilter] = useState<LogFilter>('warnings')
+  // None selected shows every line, including those with no level
+  const [levels, setLevels] = useState<LogLevel[]>(['warning', 'error'])
   const [search, setSearch] = useState('')
+  const [exclude, setExclude] = useState(() => {
+    try {
+      return localStorage.getItem(EXCLUDE_KEY) ?? ''
+    } catch {
+      return ''
+    }
+  })
+  const [editingExclude, setEditingExclude] = useState(false)
   const [lines, setLines] = useState<LogLine[]>([])
   const [paused, setPaused] = useState(false)
   const [autoScroll, setAutoScroll] = useState(true)
@@ -61,12 +72,15 @@ export default function LogPage() {
       if (Date.now() - lastFetch > MAX_GAP_MS) reset = true
       try {
         const params = new URLSearchParams({
-          filter,
+          filter: 'all',
+          levels: levels.join(','),
           // The last known line is the empty one after the final newline, where the next entry is written
           since: reset ? '0' : String(Math.max(0, knownLines - 2)),
           max_lines: String(reset ? 1024 : MAX_NEW_LINES)
         })
         if (search.trim()) params.set('search', search.trim())
+        const phrases = excludePhrases(exclude)
+        if (phrases.length) params.set('exclude', phrases.join('\n'))
         const response = await fetch(`../api/log?${params}`, { cache: 'no-store' })
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         const data = await response.json() as LogResponse
@@ -105,11 +119,22 @@ export default function LogPage() {
       window.clearTimeout(delay)
       stopPolling?.()
     }
-  }, [filter, search, paused, refreshKey])
+  }, [levels, search, exclude, paused, refreshKey])
 
   useEffect(() => {
     if (autoScroll && viewerRef.current) viewerRef.current.scrollTop = 0
   }, [lines, autoScroll])
+
+  function saveExclude(value: string) {
+    setExclude(value)
+    try {
+      localStorage.setItem(EXCLUDE_KEY, value)
+    } catch {
+      // Browsers may disable storage; it still applies until the page is closed.
+    }
+  }
+
+  const excludeCount = excludePhrases(exclude).length
 
   return (
     <section className="log-page">
@@ -143,14 +168,15 @@ export default function LogPage() {
       </header>
 
       <div className="log-page-toolbar">
-        <div className="log-filter" role="group" aria-label="Log level">
-          {FILTERS.map((item) => (
+        <div className="log-filter" role="group" aria-label="Log levels">
+          <button type="button" className="button" aria-pressed={!levels.length} onClick={() => setLevels([])}>All</button>
+          {LEVELS.map((item) => (
             <button
               type="button"
               className="button"
-              aria-pressed={filter === item.value}
+              aria-pressed={levels.includes(item.value)}
               key={item.value}
-              onClick={() => setFilter(item.value)}
+              onClick={() => setLevels((current) => current.includes(item.value) ? current.filter((level) => level !== item.value) : [...current, item.value])}
             >
               {item.label}
             </button>
@@ -165,6 +191,10 @@ export default function LogPage() {
           placeholder="Search the entire log…"
           onChange={(event) => setSearch(event.target.value)}
         />
+        <button type="button" className={`button log-exclude-button${excludeCount ? ' is-active' : ''}`} aria-haspopup="dialog" onClick={() => setEditingExclude(true)}>
+          <FontAwesomeIcon icon={faFilterCircleXmark} />
+          {excludeCount ? `Excluding ${excludeCount}` : 'Exclude'}
+        </button>
         <label>
           <input type="checkbox" checked={autoScroll} onChange={(event) => setAutoScroll(event.target.checked)} />
           Follow newest
@@ -185,6 +215,7 @@ export default function LogPage() {
           </div>
         ))}
       </div>
+      {editingExclude && <LogExcludeDialog value={exclude} onSave={saveExclude} onClose={() => setEditingExclude(false)} />}
     </section>
   )
 }
