@@ -2230,6 +2230,101 @@ async def test_counter_dip_main(my_predbat):
     else:
         print("✓ Yield counter at 0.0 counts as a PV source")
 
+    # A hybrid used for storage alone still reports a full set of zero-valued panel inputs.
+    # The plant counter follows AC output while the inverter's own lifetime PV counter stays at zero.
+    def storage_plant():
+        """Build a single hybrid with battery throughput but no recorded solar generation"""
+        api = build_api()
+        api.plant_info[0]["pvCapacity"] = None
+        api.plant_inverters[test_plant_id] = [inv_a]
+        api.realtime_device_data[inv_a].update({"totalYield": 0.0, "totalACOutput": 34.0, "mpptMap": {"MPPT1Power": 0.0, "MPPT1Voltage": 0.0, "MPPT1Current": 0.0}, "pvMap": {}})
+        api.realtime_data[test_plant_id].update({"totalYield": 34.0, "totalImported": 105.0, "totalExported": 12.0, "totalCharged": 37.0, "totalDischarged": 35.0})
+        return api
+
+    print("Test 9a: Battery discharge is counted once even with zero-valued panel inputs")
+    api = storage_plant()
+    await api.publish_plant_info()
+    for name, expected in (("pv_yield", 0.0), ("total_load", 91.0), ("total_yield", 34.0)):
+        if state_of(api, entity(name)) != expected:
+            print(f"**** ERROR: Storage-only {name} should be {expected}, got {state_of(api, entity(name))} ****")
+            failed = True
+
+    api.realtime_data[test_plant_id].update({"totalYield": 36.0, "totalDischarged": 37.0})
+    api.realtime_device_data[inv_a]["totalACOutput"] = 36.0
+    await api.publish_plant_info()
+    if state_of(api, entity("total_load")) != 93.0:
+        print("**** ERROR: Another 2 kWh of battery discharge should add only 2 kWh to load ****")
+        failed = True
+
+    api.realtime_device_failed.add(inv_a)
+    api.realtime_data[test_plant_id]["totalYield"] = 38.0
+    await api.publish_plant_info()
+    if state_of(api, entity("pv_yield")) != 0.0 or state_of(api, entity("total_load")) != 93.0:
+        print("**** ERROR: Losing the inverter must not restore the AC yield or change the load ****")
+        failed = True
+    api.realtime_device_failed.clear()
+    api.realtime_device_data[inv_a]["totalYield"] = 1.0
+    await api.publish_plant_info()
+    if state_of(api, entity("pv_yield")) != 1.0 or state_of(api, entity("total_load")) != 94.0:
+        print("**** ERROR: Actual inverter generation must count as soon as it appears ****")
+        failed = True
+
+    print("Test 9b: A restart and sunrise cannot substitute the lifetime AC counter or freeze the load")
+    api = storage_plant()
+    inverter = api.realtime_device_data[inv_a]
+    del inverter["totalACOutput"]
+    inverter["dailyYield"] = None
+    await api.publish_plant_info()
+    if state_of(api, entity("pv_yield")) != 0.0 or state_of(api, entity("total_load")) != 91.0:
+        print("**** ERROR: Incomplete AC readings on restart must not count as PV ****")
+        failed = True
+    inverter["totalACOutput"] = 36.0
+    inverter["mpptMap"]["MPPT1Voltage"] = 280
+    api.realtime_data[test_plant_id].update({"totalYield": 36.0, "totalImported": 107.0})
+    await api.publish_plant_info()
+    if state_of(api, entity("pv_yield")) != 0.0 or state_of(api, entity("total_load")) != 93.0:
+        print("**** ERROR: Live voltage before the first generation must not freeze load or add lifetime AC output ****")
+        failed = True
+    for value in (7.0, 0.0, 7.0):
+        inverter["totalYield"] = value
+        await api.publish_plant_info()
+        if state_of(api, entity("pv_yield")) != 7.0 or state_of(api, entity("total_load")) != 100.0:
+            print("**** ERROR: A transient counter dip must not lose genuine generation ****")
+            failed = True
+
+    previous = storage_plant()
+    await previous.publish_plant_info()
+    api = storage_plant()
+    api.realtime_device_failed.add(inv_a)
+    api.counter_stored = dict(previous.counter_last)
+    await api.publish_plant_info()
+    if state_of(api, entity("pv_yield")) != 0.0 or state_of(api, entity("total_load")) != 91.0:
+        print("**** ERROR: A restored zero inverter yield must survive a failed first read ****")
+        failed = True
+
+    print("Test 9c: Preserve the plant fallback for declared panels and plants without batteries")
+    for case in ("declared capacity", "no battery"):
+        api = storage_plant()
+        if case == "declared capacity":
+            api.plant_info[0]["pvCapacity"] = 3.4
+        else:
+            api.plant_batteries[test_plant_id] = []
+        await api.publish_plant_info()
+        if state_of(api, entity("pv_yield")) != 34.0:
+            print(f"**** ERROR: {case} should use the existing plant fallback ****")
+            failed = True
+
+    # A model with panel inputs but no inverter yield field needs the plant fallback on every poll.
+    api = storage_plant()
+    del api.realtime_device_data[inv_a]["totalYield"]
+    api.realtime_device_data[inv_a]["mpptMap"]["MPPT1Power"] = 500.0
+    for _ in range(2):
+        await api.publish_plant_info()
+        await api.publish_device_realtime_data()
+        if state_of(api, entity("pv_yield")) != 34.0:
+            print("**** ERROR: Publishing a missing device counter must not create a zero yield ****")
+            failed = True
+
     # Test 10: The time a dip started is saved, so a restart does not start the hold period again. A system
     # restarted every day would otherwise hold the old total for ever after a genuine reset
     print("Test 10: The dip start time survives a restart")

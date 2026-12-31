@@ -1068,8 +1068,18 @@ class SolaxAPI(ComponentBase):
         """
         entity_plant_id = plant_id.lower().replace(" ", "_")
         pv_yield = 0.0
-        for device_sn in self.plant_inverters.get(plant_id, []):
+        inverters = self.plant_inverters.get(plant_id, [])
+        for device_sn in inverters:
             device_yield = self.get_inverter_last_yield(entity_plant_id, device_sn)
+            # A hybrid with no panels can report a full set of tracker channels, a lifetime
+            # inverter yield of zero and a plant yield that follows battery AC output. On a
+            # single battery inverter with no declared PV capacity, trust that explicit zero.
+            # Instantaneous tracker readings would switch counters at sunrise and sunset.
+            if device_yield == 0 and len(inverters) == 1 and self.plant_batteries.get(plant_id):
+                plant = next((item for item in self.plant_info if item.get("plantId") == plant_id), None)
+                if plant and plant.get("pvCapacity") in (None, 0):
+                    self.plant_pv_from_devices.add(plant_id)
+                    return 0.0
             if device_yield is None:
                 read_ok = device_sn in self.realtime_device_data and device_sn not in self.realtime_device_failed
                 if not read_ok and self.inverter_expected(device_sn):
@@ -2787,7 +2797,8 @@ class SolaxAPI(ComponentBase):
                 totalActivePower = realtime.get("totalActivePower", 0)
                 totalReactivePower = realtime.get("totalReactivePower", 0)
                 # Held on a dip, this sensor is what the inverter's last known yield is seeded from after a restart
-                totalYield = self.hold_counter_dip(f"sensor.{self.prefix}_solax_{plant_id}_{device_sn}_total_yield", realtime.get("totalYield", 0))
+                # A missing yield must not seed the next plant calculation with a synthetic zero.
+                totalYield = self.hold_counter_dip(f"sensor.{self.prefix}_solax_{plant_id}_{device_sn}_total_yield", realtime.get("totalYield"))
                 deviceStatus = realtime.get("deviceStatus", 0)
                 deviceStatusText = SOLAX_INVERTER_STATUS.get(deviceStatus, "Unknown Status")
 
