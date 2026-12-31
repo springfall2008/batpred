@@ -2292,6 +2292,13 @@ async def test_counter_dip_main(my_predbat):
             print("**** ERROR: A transient counter dip must not lose genuine generation ****")
             failed = True
 
+    inverter["mpptMap"]["MPPT1Power"] = 500.0
+    del inverter["totalYield"]
+    await api.publish_plant_info()
+    if state_of(api, entity("pv_yield")) != 7.0 or any("without a yield counter" in msg for msg in api.log_messages):
+        print("**** ERROR: A missing sample on a metered inverter should hold its yield without an unmetered warning ****")
+        failed = True
+
     previous = storage_plant()
     previous.storage = MockStorage()
     await previous.publish_plant_info()

@@ -1095,7 +1095,8 @@ class SolaxAPI(ComponentBase):
             # Plant output also includes battery discharge. Without a generation counter we
             # cannot split it, and instantaneous panel power is not a lifetime energy reading.
             reading = self.realtime_device_data.get(device_sn) or {}
-            if plant_id in self.plant_pv_from_devices and plant_id not in self.plant_no_pv_warned and device_sn not in self.realtime_device_failed and reading.get("totalYield") is None:
+            missing_counter = device_yield in (None, 0) and reading.get("totalYield") is None and device_sn not in self.realtime_device_failed
+            if missing_counter and plant_id in self.plant_pv_from_devices and plant_id not in self.plant_no_pv_warned:
                 inputs = (reading.get("mpptMap") or {}, reading.get("pvMap") or {})
                 if any(as_int(value) > 0 for channels in inputs for key, value in channels.items() if "Power" in key):
                     self.plant_no_pv_warned.add(plant_id)
