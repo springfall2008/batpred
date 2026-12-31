@@ -107,7 +107,7 @@ Tick the values you want and press **Use selected** to fill them in. Nothing is 
 | ------- | -------------------- | ---------------- |
 | Heat loss (**heat_loss_watts**) | The average heat going into the house, plus **heat_gain_static**, divided by the average difference between indoors and outdoors. With five or more days, each day is worked out and the middle one is used. Days with the heating off are left out | **heat_delivered**, or **heating_energy** with **heating_cop** set |
 | Heating curve (**weather_compensation**) | A straight line through the flow temperature at each outdoor temperature while the heating was on | **flow_temp** as a sensor, and **heating_active** or one of the energy sensors |
-| Radiator output (**heat_output**) | The rating that gives out that much heat at the water and room temperatures there were | **volume_temp**, and the same energy sensors as heat loss |
+| Radiator output (**heat_output**) | The rating that gives out that much heat at the water and room temperatures there were. Hot water runs are left out when **heating_active** is set | **volume_temp**, and the same energy sensors as heat loss |
 
 - It reads up to 10 days of history, which is what Home Assistant keeps by default, and needs at least 3. If a setting can't be worked out, the page says why.
 - A few unusual days, when sun, cooking or visitors did much of the heating, can make the heat loss too low. The reason shown with it gives the range from day to day: if that is wide, try again after more ordinary days.
@@ -207,7 +207,7 @@ Set **hot_water_temperature** to a sensor on your hot water cylinder to see it o
 
 Set **volume_temp** If you have a sensor on your radiators which can confirm the water temperature, this must not be near the heat pump/boiler but instead as close to the
 interior temperature sensor as possible. If you do not have a sensor then instead PredHeat will calculate the next temperature and store it in **next_volume_temp** for use
-in the next calculation cycle.
+in the next calculation cycle. A sensor near the heat pump also reads the hot water runs, so a forecast made during one starts with heating water that is too hot. Set **heating_active** as well, so that those runs are left out of the suggested radiator output.
 
 For energy rates, they will come from the Predbat configuration, ensure you have your electric or gas rates set correctly.
 

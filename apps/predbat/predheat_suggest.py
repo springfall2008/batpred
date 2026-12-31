@@ -17,6 +17,7 @@ MIN_MEDIAN_DAYS = 5  # With fewer, a couple of unusual days can be most of them,
 MIN_ROOM_DIFFERENCE = 5  # °C between indoors and outdoors, below which sun and people matter more than the heating
 HEAT_LOSS_RANGE = (10, 3000)  # W per °C, from a very small insulated flat to a very large old house
 MAX_HEAT_PER_MINUTE = 0.5  # kWh, or 30 kW, the most a home's heating gives. More than that while it was on is hot water
+HOT_WATER_RISE = 2  # °C above the water when the heating stopped, more than heat left in the boiler or heat pump adds
 MIN_CURVE_HOURS = 24
 MIN_CURVE_MINUTES = 15  # Heating in an hour for its flow temperature to count
 MIN_CURVE_RANGE = 5  # °C of outdoor temperature
@@ -199,11 +200,27 @@ class PredheatSuggester:
             raise CannotSuggest(f"It comes to {round(value)} W per °C, which isn't likely. Check the energy sensors are in kWh.")
         return str(round(value)), f"{dp2(watts / 1000)} kW of heat on average, with {dp1(difference)}°C between indoors and outdoors, over {len(heated)} days with the heating on.{spread}"
 
+    def heating_water(self):
+        """Return the radiator water temperature without hot water runs, which a sensor near the heat pump sees too."""
+        values, days = self.water
+        if self.active is None:
+            return values, days
+        kept, stopped_at = {}, math.inf
+        for minute in range(days * DAY - 1, -1, -1):
+            value = values.get(minute, math.nan)
+            if self.active.get(minute, False):
+                stopped_at = self.finite(values, minute, stopped_at)
+            elif value > stopped_at + HOT_WATER_RISE:
+                # The heating was off, so its water could only cool
+                continue
+            kept[minute] = value
+        return kept, days
+
     def heat_output(self):
         """The radiators give out all the heat that goes in, so their rating is that heat over what the emitter model gives for one watt."""
         if not self.water[0]:
             raise CannotSuggest("Choose a Radiator water temperature sensor, with some history.")
-        watts, readings, days = self.average_heat(self.inside, self.water)
+        watts, readings, days = self.average_heat(self.inside, self.heating_water())
         share = sum(self.predheat.get_emitter_output(water, inside) for inside, water in readings) / len(readings)
         if share < 0.01:
             raise CannotSuggest("The radiator water hasn't been warm enough to work it out.")

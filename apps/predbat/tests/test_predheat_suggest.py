@@ -148,6 +148,19 @@ def test_predheat_suggest(my_predbat):
             if cycle[3] < 15:
                 assert near(suggest(make_cycling_history(now, *cycle, hot_water=6.0), heat_delivered="sensor.heat", heating_active="binary_sensor.active")["heat_loss_watts"], LOSS, 0.03), cycle
 
+        # A water sensor at the heat pump sees the hot water runs, which the radiators don't
+        outlet = make_history(now)
+        water = outlet["water"]
+        outlet["water"] = []
+        for index, record in enumerate(water):
+            if index % 24 != 3:
+                outlet["water"].append(record)
+                continue
+            start = datetime.strptime(record["last_updated"], "%Y-%m-%dT%H:%M:%S%z")
+            for minutes, state in ((0, water[index - 1]["state"]), (1, "55"), (59, "55")):
+                outlet["water"].append({**record, "state": state, "last_updated": (start + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S%z")})
+        assert near(suggest(outlet, **every)["heat_output"], OUTPUT), suggest(outlet, **every)["heat_output"]
+
         # Only the days that Heating active covers count
         newer = make_history(now)
         newer["active"] = newer["active"][-4 * 24 :]
