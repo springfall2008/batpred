@@ -4801,6 +4801,41 @@ class TestGatewayUnitControlBinding:
             gw._process_telemetry(status.SerializeToString())
             assert gw._inverter_slot_serials == [aio.serial]
 
+    def test_gateway_pv_listed_restart_without_solar(self):
+        """An absent listed PV unit restored from storage cannot turn one live AIO into a two-battery plant."""
+        for count in (2, 3):
+            for source in ("lattice", "model"):
+                status, gateway, aio, solar = self._gateway_aio_solar()
+                listed = [aio.serial, solar.serial]
+                first = self._listed_gateway(listed)
+                first.gateway_device_id = status.device_id
+                if source == "lattice":
+                    self._deliver_fragment(first, status)
+                else:
+                    solar.model = "PV"
+                first._process_telemetry(status.SerializeToString())
+                asyncio.run(first._save_discovery())
+                gw = self._writable(self._listed_gateway(listed))
+                gw.gateway_device_id = status.device_id
+                gw._saved.update(first._saved)
+                asyncio.run(gw._load_discovery())
+                status.dongle_count = count
+                del status.inverters[-1]
+                aio.battery.soc_percent = 69
+                gw._process_telemetry(status.SerializeToString())
+                assert gw._inverter_slot_serials == [aio.serial], (count, source)
+                assert gw._states[gw._args["soc_percent"][0]] == 69
+                asyncio.run(gw.number_event("number.predbat_gateway_14g318_target_soc", 80))
+                assert gw._published == [("set_target_soc", {"target_soc": 80, "serial": aio.serial})]
+                assert not gw._unavailable_inverters[1]
+                status.dongle_count = 3
+                if source == "lattice":
+                    self._deliver_fragment(gw, status)
+                status.inverters.add().CopyFrom(solar)
+                gw._process_telemetry(status.SerializeToString())
+                assert gw._inverter_slot_serials == [aio.serial]
+                assert gw._pv_only_counters == (solar.serial,)
+
     def test_gateway_pv_live_soc_and_charge_target(self):
         """A moving battery and frozen Gateway share a status timestamp, even when the solar unit is dark."""
         for first in (True, False):

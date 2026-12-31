@@ -2294,6 +2294,10 @@ class GatewayMQTT(ComponentBase):
             return False
         return inv.model == "PV" or inv.serial == self._last_solar_serial or bool(self._lattice_plant and inv.serial == self._lattice_plant[2])
 
+    def _stored_solar(self, record):
+        """A known solar peer has no battery to coordinate or monitor while absent."""
+        return record.get("type") == pb.INVERTER_TYPE_GIVENERGY and (record.get("model") == "PV" or record["serial"] == self._last_solar_serial)
+
     def _usable_serials(self, status):
         """What auto-config could act on in this status, as a set of keys.
 
@@ -2577,7 +2581,10 @@ class GatewayMQTT(ComponentBase):
         # inverters going unread would otherwise pass unnoticed
         watched = list(self._inverter_slot_serials)
         if not single:
-            watched += [record["serial"] for key, record in sorted(self._discovery.items()) if key not in bound and record.get("battery") and record.get("type") not in GATEWAY_COORDINATOR_TYPES]
+            for key, record in sorted(self._discovery.items()):
+                if key not in bound and record.get("battery") and record.get("type") not in GATEWAY_COORDINATOR_TYPES:
+                    if key in by_serial or not self._stored_solar(record):
+                        watched.append(record["serial"])
         unread = []
         for serial in watched:
             inv = by_serial.get(serial.upper())
@@ -2923,7 +2930,7 @@ class GatewayMQTT(ComponentBase):
         serial_set = self._listed_serials()
         reported = set(inv.serial.upper() for inv in all_inverters)
         if serial_set:
-            all_inverters += [self._stored_unit(record) for key, record in sorted(self._discovery.items()) if key not in reported]
+            all_inverters += [self._stored_unit(record) for key, record in sorted(self._discovery.items()) if key not in reported and not self._stored_solar(record)]
 
         if not all_inverters:
             self.log("Error: GatewayMQTT: no inverters in gateway status")
