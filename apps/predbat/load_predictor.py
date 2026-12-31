@@ -1947,6 +1947,24 @@ class LoadPredictor:
         self.log("ML Predictor: Curriculum training complete, final val_mae={}".format("{:.4f} kWh".format(val_mae) if val_mae is not None else "None (all passes failed)"))
         return val_mae
 
+    @staticmethod
+    def _value_ahead(values, future_key, last_value):
+        """
+        Get a temperature or rate for a future step (negative key), from the same time a day or more earlier where it is missing.
+
+        Args:
+            values: Dict of {minute: value} (positive=historical, negative=future)
+            future_key: Key of the future step
+            last_value: Value to use when no day has one for this time
+
+        Returns:
+            The value for the step
+        """
+        for key in range(future_key, 2 * 24 * 60, 24 * 60):
+            if key in values:
+                return values[key]
+        return last_value
+
     def predict(self, load_minutes, now_utc, midnight_utc, pv_minutes=None, temp_minutes=None, import_rates=None, export_rates=None, exog_features=None):
         """
         Generate predictions for the next 48 hours using autoregressive approach.
@@ -2040,7 +2058,7 @@ class LoadPredictor:
         # Seed previous value from the most recent historical chunk for the step-to-step cap
         prev_energy_value = lookback_buffer[0] if lookback_buffer else baseline_floor
 
-        # Last known exogenous values, carried forward when a forward forecast is missing.
+        # Last known exogenous values, for _value_ahead() when a forward forecast is missing.
         # Normally it is not: rate_replicate() extends rates past the forecast horizon and
         # publish_rates() emits them to minutes_now + forecast_minutes + 24h, so a healthy
         # system supplies the whole rollout. This guards the case where the source entity
@@ -2049,7 +2067,10 @@ class LoadPredictor:
         # so filling the gap with 0.0 puts 0 p/kWh and 0 degrees into the network, far
         # outside anything training saw: measured on a real model, the 48-hour rollout then
         # peaks at 1.9 kW against a 10.5 kW true peak. Carrying the last value forward
-        # restores it to 9.9 kW, and changes nothing when the forecast is present.
+        # restores it to 9.9 kW, and changes nothing when the forecast is present. But one rate
+        # of a time-of-use tariff held for 48 hours is not something training saw either: before
+        # the first plan cycle had published the rates it made a 29 kWh forecast 49 kWh. So the
+        # day before is repeated, and the last value only held where that is missing too.
         # PV is left at 0.0: past the solar forecast there is no generation to assume, and
         # holding a daytime value overnight would be worse than zero.
         last_temp_value = temp_lookback_buffer[0] if temp_lookback_buffer else 0.0
@@ -2073,16 +2094,16 @@ class LoadPredictor:
             # Future PV energy: sum of the CHUNK_STEPS 5-min future values for this chunk
             # Future 5-min keys are negative (e.g. -5, -10, ...) going forward in time
             next_pv_value = sum(pv_energy_per_step.get(-(step_idx * CHUNK_MINUTES + (j + 1) * STEP_MINUTES), 0.0) for j in range(CHUNK_STEPS))
-            # Future temperature and rates: average over the chunk, holding the last known
-            # value wherever the forward forecast has run out rather than dropping to zero
+            # Future temperature and rates: average over the chunk, repeating the day before
+            # wherever the forward forecast has run out rather than dropping to zero
             temp_future, imp_future, exp_future = [], [], []
             for j in range(CHUNK_STEPS):
                 future_key = -(step_idx * CHUNK_MINUTES + (j + 1) * STEP_MINUTES)
                 if future_key not in import_rate_values and future_key not in temp_values and future_key not in export_rate_values:
                     exog_carried_steps += 1
-                last_temp_value = temp_values.get(future_key, last_temp_value)
-                last_import_rate = import_rate_values.get(future_key, last_import_rate)
-                last_export_rate = export_rate_values.get(future_key, last_export_rate)
+                last_temp_value = self._value_ahead(temp_values, future_key, last_temp_value)
+                last_import_rate = self._value_ahead(import_rate_values, future_key, last_import_rate)
+                last_export_rate = self._value_ahead(export_rate_values, future_key, last_export_rate)
                 temp_future.append(last_temp_value)
                 imp_future.append(last_import_rate)
                 exp_future.append(last_export_rate)
@@ -2148,7 +2169,7 @@ class LoadPredictor:
         # Only worth reporting when there was exogenous data to carry; a setup with no
         # temperature or rate sensors legitimately runs the whole rollout without any
         if exog_carried_steps and (temp_values or import_rate_values or export_rate_values):
-            self.log("ML Predictor: Forward temperature/rate forecast ran out for {} of {} rollout steps, last known values carried forward".format(exog_carried_steps, PREDICT_HORIZON * CHUNK_STEPS))
+            self.log("ML Predictor: Forward temperature/rate forecast ran out for {} of {} rollout steps, repeating the day before".format(exog_carried_steps, PREDICT_HORIZON * CHUNK_STEPS))
 
         # Convert to cumulative kWh format at STEP_MINUTES resolution.
         # Each CHUNK_MINUTES prediction is split into CHUNK_STEPS equal 5-min sub-steps
