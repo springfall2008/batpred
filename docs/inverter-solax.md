@@ -257,7 +257,7 @@ Predbat can control two Gen4+ inverters with one copy of the Mode 1 remote contr
 Thanks @C-G-White, who has run this on two Gen4 inverters; the example below is adapted from his, so check what both inverters do for the first few charges and exports.
 
 - This needs Predbat v10.1.0 or later, which keeps a separate record of the last service call for each inverter ([PR 6835](https://github.com/springfall2008/batpred/pull/6835)). Don't add **repeat** to the services
-- Set `num_inverters: 2` and give **inverter_type** an entry for each inverter. Both are the same type, so the template's single **inverter** definition applies to both. Give every other per-inverter list in the template a second entry, with the entity names of your second inverter
+- Set `num_inverters: 2` and give **inverter_type** an entry for each inverter. Both are the same type, so the template's single **inverter** definition applies to both. Give every other per-inverter list in the template a second entry, with the entity names of your second inverter. Replace the regular expression in each first entry with your first inverter's entity name too, as the template's patterns can match either inverter
 - Add an **inverter** setting to each service, with one entry per inverter. A setting that is a list sends each inverter its own entry, so the script knows which inverter to control:
 
 ```yaml
