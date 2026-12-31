@@ -1676,8 +1676,15 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
     z-index: 1;
   }
 
+  .plan-table.is-cards .plan-action-control {
+    max-width: 100%;
+  }
+
+  /* Markers that don't fit beside the action go below it */
   .plan-table.is-cards .plan-action {
-    flex-direction: row;
+    flex-flow: row wrap;
+    justify-content: center;
+    max-width: 100%;
     padding: 0.2rem 0.3rem;
     border-radius: 8px;
     font-size: 0.8rem;
@@ -1685,8 +1692,13 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
   }
 
   /* The whole cell is the button, and the figure without "with loss" fits its box */
-  .plan-table.is-cards :is(.plan-action-chevron, .plan-with-loss) {
+  .plan-table.is-cards :is(.plan-action-chevron, .plan-with-loss, .plan-saving-session-badge > span) {
     display: none;
+  }
+
+  /* Wraps its own words before it leaves its icon's side */
+  .plan-table.is-cards .plan-action > .plan-action-label {
+    max-width: 3.3rem;
   }
 
   .plan-table.is-cards .plan-action-badges {
@@ -1741,7 +1753,12 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
 
   .plan-table.is-cards .plan-action-control {
     flex: 1;
+    min-width: 0;
     text-align: center;
+  }
+
+  .plan-table.is-cards .plan-action > .plan-action-label {
+    max-width: 4.6rem;
   }
 
   .plan-table.is-cards .plan-totals-row td:first-child {

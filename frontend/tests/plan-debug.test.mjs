@@ -960,8 +960,8 @@ test('Cards name each value on a small screen and are never shrunk to fit', () =
   assert.match(small, /is-filled-actions/, 'the action fills the left side')
   assert.match(small, /<td><span class="plan-card-time">\d\d:\d\d<\/span><div class="plan-action-control"/, 'the time centres with its action')
   assert.doesNotMatch(small, /is-fit/)
-  const labels = [...small.matchAll(/\.plan-row > :nth-child\((\d+)\)::before \{ content: (?:'|&#x27;)(.*?)(?:'|&#x27;)/g)].map(match => [Number(match[1]), match[2]])
-  assert.deepEqual(labels.slice(0, 4), [[3, 'Import'], [4, 'Export'], [5, 'PV'], [6, 'Load']])
+  const labels = [...small.matchAll(/\.plan-row > :nth-child\((\d+)\)::before \{ content: (?:"|&quot;)(.*?)(?:"|&quot;)/g)].map(match => [Number(match[1]), match[2]])
+  assert.deepEqual(labels.slice(0, 4), [[3, 'Import c'], [4, 'Export c'], [5, 'PV'], [6, 'Load']], 'prices have their unit in the label')
   assert.match(small, /display: none !important/, 'a hidden column stays hidden, although cards lay out their cells')
   assert.doesNotMatch(render(false), /plan-card-time/)
   const now = { ...plan, rows: [{ ...plan.rows[0], time: new Date().toISOString() }] }
@@ -975,10 +975,10 @@ test('a phone card puts Import above Export, PV above Load, SOC above Target and
       window: { matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }) },
       localStorage: { getItem: key => ({ 'predbat-plan-view': 'cards', ...stored })[key] ?? null, setItem() {} },
     })
-    const names = Object.fromEntries([...html.matchAll(/\.plan-row > :nth-child\((\d+)\)::before \{ content: (?:'|&#x27;)(.*?)(?:'|&#x27;)/g)].map(match => [match[1], match[2]]))
+    const names = Object.fromEntries([...html.matchAll(/\.plan-row > :nth-child\((\d+)\)::before \{ content: (?:"|&quot;)(.*?)(?:"|&quot;)/g)].map(match => [match[1], match[2]]))
     return Object.fromEntries([...html.matchAll(/\.plan-row > :nth-child\((\d+)\)[^{}]*\{ grid-area: (\d+ \/ \d+)/g)].map(match => [names[match[1]], match[2]]))
   }
-  assert.deepEqual(places({}), { Import: '1 / 2', Export: '2 / 2', PV: '1 / 3', Load: '2 / 3', SOC: '1 / 4', Target: '2 / 4', Cost: '1 / 5', Total: '2 / 5' })
+  assert.deepEqual(places({}), { 'Import c': '1 / 2', 'Export c': '2 / 2', PV: '1 / 3', Load: '2 / 3', SOC: '1 / 4', Target: '2 / 4', 'Cost c': '1 / 5', 'Total €': '2 / 5' })
   const extra = places({ 'predbat-plan-columns': '{"car":true,"co2":true,"co2-total":true}' }, { ...plan, num_cars: 1, carbon_enable: true })
   assert.deepEqual([extra.Car, extra['CO₂ g'], extra['CO₂ kg']], ['3 / 2', '3 / 4', '4 / 2'], 'other values follow in lines of two')
   assert.deepEqual(places({ 'predbat-plan-columns': '{"pv":false}' }).Load, '1 / 3', 'a value whose partner is hidden moves up')
