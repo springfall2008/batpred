@@ -96,8 +96,8 @@ export function pendingAdds(changes: AppsChanges, node: AppsNode) {
 
 /** Say why a new setting name can't be used, or return '' when it can. */
 export function keyProblem(node: AppsNode, changes: AppsChanges, key: string) {
-  // The heating curve takes points between whole numbers, such as 14.5
-  const isPoint = node.path.startsWith('predheat.') && /^-?\d+\.\d+$/.test(key)
+  // Only the heating curve takes points between whole numbers, such as 14.5
+  const isPoint = node.path === 'predheat.weather_compensation' && /^-?\d+\.\d+$/.test(key)
   if (!isPoint && !/^[A-Za-z0-9_-]+$/.test(key)) return 'Use only letters, numbers, dashes and underscores in the name.'
   if (node.children?.some((child) => child.key === key) || pendingAdds(changes, node).some(({ name }) => name === key)) return `${key} is already set.`
   return ''

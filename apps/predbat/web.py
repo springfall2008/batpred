@@ -6148,12 +6148,6 @@ chart.render();
         text += "</body></html>\n"
         return web.Response(content_type="text/html", text=text)
 
-    def _split_yaml_path(self, path):
-        """
-        Split a dot-notation path into keys, with each list index as its own '[n]' key
-        """
-        return parse_yaml_path(path)
-
     def _yaml_path_index(self, key, path):
         """
         Return the integer index held by a '[n]' path key, raising KeyError if it is not one
@@ -6200,7 +6194,7 @@ chart.render();
         Return a sort key for a path so that deeper paths and higher list indices sort last
         """
         sort_key = []
-        for key in self._split_yaml_path(path):
+        for key in parse_yaml_path(path):
             if key.startswith("[") and key.endswith("]") and key[1:-1].isdigit():
                 sort_key.append((0, int(key[1:-1]), ""))
             else:
@@ -6222,7 +6216,7 @@ chart.render();
         """
         Delete a nested list item or dictionary key from YAML data using a dot-notation path
         """
-        keys = self._split_yaml_path(path)
+        keys = parse_yaml_path(path)
         current = self._navigate_yaml_path(data, keys, path)
 
         key = keys[-1]
@@ -6241,7 +6235,7 @@ chart.render();
         """
         Add a new list item (path ending in '[]') or dictionary key to YAML data using a dot-notation path
         """
-        keys = self._split_yaml_path(path)
+        keys = parse_yaml_path(path)
         current = self._navigate_yaml_path(data, keys, path)
 
         key = keys[-1]
@@ -6260,7 +6254,9 @@ chart.render();
             if is_table and re.fullmatch(r"-?[0-9]+", key):
                 key = int(key)
             elif keys[0] == "predheat" and re.fullmatch(r"-?[0-9]+\.[0-9]+", key):
-                # Only the heating curve takes points between whole numbers
+                # Predheat fails to start with one of these in its other tables
+                if keys[1] != "weather_compensation":
+                    raise KeyError(f"Key '{key}' must be a whole number in path '{path}'")
                 key = float(key)
             if key in current or str(key) in current:
                 raise KeyError(f"Key '{key}' already exists in path '{path}'")
@@ -6270,7 +6266,7 @@ chart.render();
         """
         Update a nested value in YAML data using a dot-notation path
         """
-        keys = self._split_yaml_path(path)
+        keys = parse_yaml_path(path)
         current = self._navigate_yaml_path(data, keys, path)
 
         # Set the final value
@@ -6382,7 +6378,7 @@ chart.render();
                     # Determine nesting from the parsed path itself, not the client-supplied
                     # isNested flag, so a delete posted with isNested spoofed true still cannot
                     # reach a bare top-level key
-                    if len(self._split_yaml_path(path_or_arg)) < 2:
+                    if len(parse_yaml_path(path_or_arg)) < 2:
                         return web.json_response({"success": False, "message": f"Only nested values can be added or deleted, not {path_or_arg}"})
 
                 if change_type == "delete":
@@ -6407,7 +6403,7 @@ chart.render();
 
                 # The browser takes the type from the old value, which is wrong when a rejected value is
                 # corrected: a number typed over a wrong entity name must not be saved as text
-                kind = self._setting_value_kind(self._split_yaml_path(path_or_arg)[0])
+                kind = self._setting_value_kind(parse_yaml_path(path_or_arg)[0])
                 if change_type in ("string", "entity") and kind == "number" and re.fullmatch(r"-?([0-9]+\.?[0-9]*|\.[0-9]+)", new_value.strip()):
                     change_type = "numerical"
                 elif change_type == "numerical" and kind == "text":
@@ -6488,7 +6484,7 @@ chart.render();
                 self.args.clear()
                 self.args.update(live_args)
                 # What was wrong with these settings is checked again on the restart, so don't show it beside the new value
-                changed = {self._split_yaml_path(change.get("path") or key)[0] for key, change in changes.items()}
+                changed = {parse_yaml_path(change.get("path") or key)[0] for key, change in changes.items()}
                 self.base.arg_errors = {arg: message for arg, message in self.base.arg_errors.items() if arg not in changed}
                 # A credential value or the redact_strings/redact_strings_labelled denylists
                 # themselves can change in this batch, so log()'s cached redaction pattern

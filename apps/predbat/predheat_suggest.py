@@ -12,6 +12,7 @@ HISTORY_DAYS = 10  # What Home Assistant keeps by default
 DAY = 24 * 60
 MIN_DAYS = 3
 MIN_HEAT = 10  # kWh
+MIN_DAY_HEAT = 1.2  # kWh, what the smallest heat loss needs on a mild day. With less, the heating was off
 MIN_MEDIAN_DAYS = 5  # With fewer, a couple of unusual days can be most of them, and the average does better
 MIN_ROOM_DIFFERENCE = 5  # °C between indoors and outdoors, below which sun and people matter more than the heating
 HEAT_LOSS_RANGE = (10, 3000)  # W per °C, from a very small insulated flat to a very large old house
@@ -170,21 +171,24 @@ class PredheatSuggester:
         """
         Heat loss is the average heat going in over the average difference between indoors and outdoors.
         It is worked out for each day and the middle one used, as sun or visitors can halve the heat a few days need.
+        Days with the heating off, such as when away, are left out.
         """
-        watts, readings, days = self.average_heat(self.inside, self.outside)
-        difference = sum(inside - outside for inside, outside in readings) / len(readings)
+        _, _, days = self.average_heat(self.inside, self.outside)
+        heat, _ = self.heat_steps()
+        heated = []
+        for start in range(0, days * DAY, DAY):
+            differences = [inside - outside for inside, outside in self.readings(1, self.inside[0], self.outside[0], start=start)]
+            day_heat = sum(heat[minute] for minute in range(start, start + DAY, PREDICT_STEP))
+            if differences and day_heat >= MIN_DAY_HEAT:
+                heated.append((day_heat * 1000 / 24, sum(differences) / len(differences)))
+        if len(heated) < MIN_DAYS:
+            raise CannotSuggest(f"Needs {MIN_DAYS} days with the heating on, and there {'is' if len(heated) == 1 else 'are'} {len(heated)}.")
+        watts, difference = [sum(values) / len(heated) for values in zip(*heated)]
         if difference < MIN_ROOM_DIFFERENCE:
             raise CannotSuggest("It hasn't been cold enough outside to work it out.")
         gain = self.number("heat_gain_static", 0)
         value = (watts + gain) / difference
-
-        heat, _ = self.heat_steps()
-        daily = []
-        for start in range(0, days * DAY, DAY):
-            differences = [inside - outside for inside, outside in self.readings(1, self.inside[0], self.outside[0], start=start)]
-            if differences and sum(differences) / len(differences) >= MIN_ROOM_DIFFERENCE:
-                day_watts = sum(heat[minute] for minute in range(start, start + DAY, PREDICT_STEP)) * 1000 / 24
-                daily.append((day_watts + gain) * len(differences) / sum(differences))
+        daily = [(day_watts + gain) / day_difference for day_watts, day_difference in heated if day_difference >= MIN_ROOM_DIFFERENCE]
         spread = ""
         if len(daily) >= MIN_MEDIAN_DAYS:
             value = median(daily)
@@ -193,7 +197,7 @@ class PredheatSuggester:
             spread += f" Single days came to between {round(min(daily))} and {round(max(daily))} W per °C."
         if not HEAT_LOSS_RANGE[0] <= value <= HEAT_LOSS_RANGE[1]:
             raise CannotSuggest(f"It comes to {round(value)} W per °C, which isn't likely. Check the energy sensors are in kWh.")
-        return str(round(value)), f"{dp2(watts / 1000)} kW of heat on average, with {dp1(difference)}°C between indoors and outdoors, over {days} days.{spread}"
+        return str(round(value)), f"{dp2(watts / 1000)} kW of heat on average, with {dp1(difference)}°C between indoors and outdoors, over {len(heated)} days with the heating on.{spread}"
 
     def heat_output(self):
         """The radiators give out all the heat that goes in, so their rating is that heat over what the emitter model gives for one watt."""

@@ -1636,7 +1636,7 @@ def test_yaml_path_splitter_handles_nested_indices(my_predbat):
     real configuration.
 
     Found when merging main, which had independently grown the same capability for the apps.yaml
-    editor (WebInterface._split_yaml_path) and got it right. This adopts that algorithm.
+    editor and got it right. This adopts that algorithm.
 
     Mutation check: restoring the split("[") version raises on the nested case below.
     """

@@ -104,12 +104,12 @@ def test_predheat_suggest(my_predbat):
         assert near(suggest(**electric, mode="gas", heating_cop=4)["heat_loss_watts"], LOSS * 23 / 24, 0.35)
 
         # A few days that need little heat, from sun or visitors, don't move it once there are enough others, and it says how much the days vary
-        def with_low_days(low_days, last_hours=None):
-            """Return the history with half the heat on some days, counted back from now."""
+        def with_low_days(low_days, last_hours=None, share=0.5):
+            """Return the history with only a share of the heat on some days, counted back from now."""
             history, total, previous = make_history(now), 0.0, 0.0
             for index, record in enumerate(history["heat"]):
                 rise, previous = float(record["state"]) - previous, float(record["state"])
-                total += rise / 2 if (len(history["heat"]) - 1 - index) // 24 in low_days else rise
+                total += rise * share if (len(history["heat"]) - 1 - index) // 24 in low_days else rise
                 record["state"] = str(total)
             return {name: records[-last_hours:] for name, records in history.items()} if last_hours else history
 
@@ -120,6 +120,11 @@ def test_predheat_suggest(my_predbat):
         # With few days the average is used, as the middle one could be unusual
         few = suggest(with_low_days((1, 2), last_hours=4 * 24 + 1), **every)["heat_loss_watts"]
         assert "middle" not in few["basis"] and "Single days" in few["basis"] and near(few, LOSS * 0.75 * 23 / 24, 0.08), few
+
+        # Days with the heating off, such as when away, are left out, however many there are
+        away = suggest(with_low_days(range(6), share=0), **every)["heat_loss_watts"]
+        assert near(away, LOSS * 23 / 24) and "over 4 days" in away["basis"], away
+        assert "days with the heating on, and there are 2" in suggest(with_low_days(range(8), share=0), **every)["heat_loss_watts"]["problem"]
 
         # Without a sensor for when the heating is on, or with one that is not understood, hot water doesn't move the curve
         for active in (None, "sensor.other"):
