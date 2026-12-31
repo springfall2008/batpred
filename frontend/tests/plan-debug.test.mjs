@@ -958,10 +958,12 @@ test('Cards name each value on a small screen and are never shrunk to fit', () =
   const small = render(true)
   assert.match(small, /class="plan-table is-cards/)
   assert.match(small, /is-filled-actions/, 'the action fills the left side')
+  assert.match(small, /<td><span class="plan-card-time">\d\d:\d\d<\/span><div class="plan-action-control"/, 'the time centres with its action')
   assert.doesNotMatch(small, /is-fit/)
   const labels = [...small.matchAll(/\.plan-row > :nth-child\((\d+)\)::before \{ content: (?:'|&#x27;)(.*?)(?:'|&#x27;)/g)].map(match => [Number(match[1]), match[2]])
   assert.deepEqual(labels.slice(0, 4), [[3, 'Import'], [4, 'Export'], [5, 'PV'], [6, 'Load']])
   assert.match(small, /display: none !important/, 'a hidden column stays hidden, although cards lay out their cells')
+  assert.doesNotMatch(render(false), /plan-card-time/)
   assert.doesNotMatch(render(false), /::before/, 'a wide screen keeps the column names above')
 })
 

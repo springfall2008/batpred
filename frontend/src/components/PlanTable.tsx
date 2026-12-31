@@ -2043,6 +2043,8 @@ export default function PlanTable({
                     </td>
 
                     <td>
+                      {cards && smallScreen && <span className="plan-card-time">{formatTime(row.time, plan.timezone)}</span>}
+
                       <div
                         className="plan-action-control"
                         onPointerDown={(event) => {
