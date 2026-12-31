@@ -45,7 +45,7 @@ class MockSolaxAPI(SolaxAPI):
         self.realtime_plant_failed = set()  # Plants whose last realtime read failed
         self.realtime_device_failed = set()  # Devices whose last realtime read failed
         self.plant_pv_from_devices = set()  # Plants whose PV energy has been built from their inverters
-        self.zero_yield_inverters = {}
+        self.zero_yield_plants = set()
         self.counter_last = {}  # Last value published for each lifetime counter
         self.counter_dip_since = {}  # When a lifetime counter first read lower than its last published value
         self.counter_stored = {}  # Last values restored from storage, used when the sensor is gone
@@ -2339,6 +2339,27 @@ async def test_counter_dip_main(my_predbat):
             await api.publish_device_realtime_data()
             if state_of(api, entity("pv_yield")) != 34.0 or state_of(api, entity("total_load")) != 125.0:
                 print(f"**** ERROR: A missing counter must retain the plant fallback (seed={seed}) ****")
+                failed = True
+
+    print("Test 9d: Adding or replacing an inverter cannot replay lifetime AC output")
+    for replace in (False, True):
+        api = storage_plant()
+        await api.publish_plant_info()
+        api.plant_info[0]["pvCapacity"] = 3.4
+        api.plant_inverters[test_plant_id] = [inv_b] if replace else [inv_a, inv_b]
+        api.realtime_device_data[inv_b].update({"totalYield": 0.0, "mpptMap": {"MPPT1Power": 0.0}})
+        for value in (0.0, 1.0):
+            api.realtime_device_data[inv_b]["totalYield"] = value
+            await api.publish_plant_info()
+            if state_of(api, entity("pv_yield")) != value or state_of(api, entity("total_load")) != 91.0 + value:
+                print(f"**** ERROR: Inverter change must keep the counter source (replace={replace}, yield={value}) ****")
+                failed = True
+        if not replace:
+            api.plant_inverters[test_plant_id] = [inv_a]
+            api.plant_info[0]["pvCapacity"] = None
+            await api.publish_plant_info()
+            if state_of(api, entity("pv_yield")) != 1.0 or state_of(api, entity("total_load")) != 92.0:
+                print("**** ERROR: A temporarily missing producer must not reset the inverter sum ****")
                 failed = True
 
     # Test 10: The time a dip started is saved, so a restart does not start the hold period again. A system
