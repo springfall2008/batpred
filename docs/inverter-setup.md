@@ -504,10 +504,20 @@ Work modes used by the template on this inverter:
     from the grid. That is intended in a cheap-rate slot, but costly if it
     carries on into peak rate.
 
-    The inverter itself is fail-safe: a remote-control command that is not
-    refreshed for about 60 seconds lapses back to Self Use. But
-    foxess_modbus keeps re-sending the forced work mode on every poll for as
-    long as the select holds it. If Predbat stops (crash, app stopped,
+    Only the remote-control part of a forced mode times out. In testing, a
+    Force Charge or Force Discharge command that was not refreshed for about
+    60 seconds stopped, and the inverter fell back to its stored work mode:
+    Self Use if that was still set, but `Back-up` where foxess_modbus had
+    already switched the work mode to `Back-up` (its fallback for Force
+    Charge). `Back-up` and `Feed-in First` are ordinary work modes with no
+    countdown, so do not rely on them lapsing: if Home Assistant itself
+    stops during a freeze, a hold or an interrupted charge, the house can
+    keep importing from the grid until the work mode is changed, for
+    example in the Fox app. The guard below only helps while Home Assistant
+    is running.
+
+    While Home Assistant is running, foxess_modbus keeps re-sending the
+    forced work mode on every poll for as long as the select holds it. If Predbat stops (crash, app stopped,
     config error) while Home Assistant keeps running, the last mode
     (`Force Charge`, `Back-up` or `Force Discharge`) carries on indefinitely.
     The same mode is also replayed when foxess_modbus reconnects after a
