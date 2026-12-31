@@ -4942,7 +4942,22 @@ class TestGatewayUnitControlBinding:
         asyncio.run(gw._handle_message(SimpleNamespace(topic=gw.topic_topology, payload=b"{")))
         assert gw._verified_plant == (gateway.serial, aio.serial, solar.serial)
         assert not gw._inverter_slot_serials
+        doc["nodes"].pop()
         self._deliver_fragment(gw, status, doc)
+        gw._process_telemetry(status.SerializeToString())
+        assert gw._inverter_slot_serials == [aio.serial]
+
+    def test_gateway_pv_early_conflict_overrides_model(self):
+        """An early two-battery topology cannot be overridden by a later PV label."""
+        gw = self._listed_gateway([])
+        status, gateway, aio, solar = self._gateway_aio_solar()
+        solar.model = "PV"
+        doc = self._solar_fragment(status)
+        doc["nodes"][1]["attributes"]["configuredChildren"] = 2
+        self._deliver_fragment(gw, status, doc)
+        gw._process_telemetry(status.SerializeToString())
+        assert gw._inverter_slot_serials == [gateway.serial]
+        self._deliver_fragment(gw, status)
         gw._process_telemetry(status.SerializeToString())
         assert gw._inverter_slot_serials == [aio.serial]
 
@@ -4985,6 +5000,31 @@ class TestGatewayUnitControlBinding:
         self._deliver_fragment(gw, status)
         gw._process_telemetry(status.SerializeToString())
         assert gw._states[meter] == 1234
+
+    def test_gateway_pv_retired_aio_loses_power_when_omitted(self):
+        """A retired AIO can still publish as primary, then drop out before a new binding."""
+        gw = self._listed_gateway([])
+        status, gateway, aio, solar = self._gateway_aio_solar()
+        self._deliver_fragment(gw, status)
+        aio.battery.power_w = -3000
+        gw._process_telemetry(status.SerializeToString())
+        meter = gw._args["battery_power"][0]
+        assert gw._states[meter] == 3000
+        doc = self._solar_fragment(status)
+        doc["nodes"][1]["attributes"]["configuredChildren"] = 2
+        self._deliver_fragment(gw, status, doc)
+        del status.inverters[-1]
+        aio.battery.power_w = -2500
+        gw._process_telemetry(status.SerializeToString())
+        assert gw._states[meter] == 2500
+        aio.primary = False
+        aio.battery.power_w = -1750
+        gw._process_telemetry(status.SerializeToString())
+        assert gw._states[meter] == 1750
+        del status.inverters[-1]
+        status.inverters.add().CopyFrom(solar)
+        gw._process_telemetry(status.SerializeToString())
+        assert gw._states[meter] == 0
 
     def test_gateway_pv_conflict_after_partial_restart(self):
         """The first partial status can bind the AIO before the conflict arrives."""
@@ -5077,6 +5117,14 @@ class TestGatewayUnitControlBinding:
         restarted.gateway_device_id = status.device_id
         restarted._saved.update(gw._saved)
         asyncio.run(restarted._load_discovery())
+        del status.inverters[-1]
+        restarted._process_telemetry(status.SerializeToString())
+        assert not restarted._suffix_to_serial
+        status.dongle_count = 2
+        restarted._process_telemetry(status.SerializeToString())
+        assert restarted._inverter_slot_serials == [gateway.serial]
+        status.dongle_count = 3
+        status.inverters.add().CopyFrom(solar)
         restarted._process_telemetry(status.SerializeToString())
         assert restarted._inverter_slot_serials == [gateway.serial]
         self._deliver_fragment(gw, status)

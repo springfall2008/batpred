@@ -433,6 +433,7 @@ class GatewayMQTT(ComponentBase):
     topic_topology = None
     _topology_subscribe_warned = False
     _lattice_plant = None
+    _startup_topology = None
     _verified_plant = None
     _active_plant = None
     _awaiting_plant_status = False
@@ -557,6 +558,7 @@ class GatewayMQTT(ComponentBase):
         self.topic_status = f"{self._topic_base}/status"
         self.topic_topology = f"{self._topic_base}/topology"
         self._lattice_plant = None
+        self._startup_topology = None
         self._verified_plant = None
         self._active_plant = None
         self._awaiting_plant_status = False
@@ -1569,7 +1571,7 @@ class GatewayMQTT(ComponentBase):
         Returns:
             bool: True if the unit's entities are published.
         """
-        return inv.primary or self._is_bound_target(inv) or inv.serial in self._pv_only_serials
+        return inv.primary or self._is_bound_target(inv) or inv.serial in self._pv_only_serials or inv.serial == self._retired_aio
 
     def _publish_inverter(self, inv):
         """Publish one unit's entities from its status entry.
@@ -2204,7 +2206,9 @@ class GatewayMQTT(ComponentBase):
             return
 
         match = self._lattice_battery_and_pv(doc)
-        previous = self._active_plant or self._verified_plant
+        previous = self._active_plant or self._verified_plant or self._lattice_plant
+        # A retained fragment can arrive before there are serials to compare it with.
+        self._startup_topology = doc if not previous and not match else None
         if previous and match != previous and (match or self._topology_conflicts(doc, previous)):
             self._remember_plant(None)
             self._awaiting_plant_status = True
@@ -2225,7 +2229,7 @@ class GatewayMQTT(ComponentBase):
                     self._inject_unread_inverter(_serial_suffix(serial))
                 self._pv_only_serials = self._pv_only_counters = ()
                 self.log("Warn: GatewayMQTT: topology changed, waiting for a complete status before choosing a control point")
-        elif previous and not match and previous == self._active_plant == self._lattice_plant:
+        elif previous and not match and previous == self._lattice_plant:
             return
         if match and self._conflicted_gateway:
             self._conflicted_gateway = None
@@ -2364,7 +2368,7 @@ class GatewayMQTT(ComponentBase):
         if self._solar_has_battery(solar) or self._conflicted_gateway == plant[0]:
             return False
         if solar.model == "PV":
-            return True
+            return not (self._startup_topology and self._topology_conflicts(self._startup_topology, plant))
         return status.device_id == self.gateway_device_id and (not solar.model or solar.model.startswith("GivEnergy ")) and self._lattice_plant == plant
 
     def _excluded_solar(self, inv):
@@ -2611,6 +2615,9 @@ class GatewayMQTT(ComponentBase):
             status: A decoded GatewayStatus protobuf message.
         """
         reported = set(inv.serial.upper() for inv in status.inverters)
+        # The previous plan can still read a retired primary while a new binding is pending.
+        if self._retired_aio and self._retired_aio.upper() not in reported:
+            self._inject_unread_inverter(_serial_suffix(self._retired_aio))
         for serial in list(self._inverter_slot_serials) + list(self._pv_only_serials):
             if serial.upper() in reported:
                 continue
@@ -3006,7 +3013,8 @@ class GatewayMQTT(ComponentBase):
             return False
 
         status = self._last_status
-        if self._awaiting_plant_status and (len(status.inverters) < 3 or status.dongle_count != len(status.inverters)):
+        minimum = 2 if self._conflicted_gateway else 3
+        if self._awaiting_plant_status and (len(status.inverters) < minimum or status.dongle_count != len(status.inverters)):
             return False
         # After a confirmed wiring change a partial report can omit even the
         # Gateway. Keep its binding (or keep waiting) until topology proves a replacement.
