@@ -91,6 +91,8 @@ type PlanTableProps = {
   socBoundaries?: SocBoundaries
   /** Whether the settings dialog offers Show debug: only for a plan whose debugEnabled follows it. */
   offerDebug?: boolean
+  /** Offer Visible sections in the plan's settings: only the Plan page has them. */
+  offerSections?: boolean
   /** Retained debug history, linked from the slots it was taken in (the History view) */
   debugSnapshots?: DebugSnapshot[]
 }
@@ -1303,7 +1305,8 @@ export default function PlanTable({
   onOverrideSubmitted,
   socBoundaries = DEFAULT_SOC_BOUNDARIES,
   debugSnapshots = [],
-  offerDebug = false
+  offerDebug = false,
+  offerSections = false
 }: PlanTableProps) {
   const rows = plan.rows ?? []
   // The row each day's cost counts from: its midnight, or none on the first day
@@ -1429,6 +1432,7 @@ export default function PlanTable({
   const cellCost = (value: number) => withUnit(minorAmount(value), String(Math.round(value * 100)))
   const cellPercent = (value: number) => withUnit(`${value}%`, String(value))
   const scrollRef = useRef<HTMLDivElement>(null)
+  const settingsRef = useRef<HTMLButtonElement>(null)
   // How far a pinch has enlarged the fitted table, kept for the next visit
   const [savedPinch] = useState(() => {
     try {
@@ -1647,14 +1651,18 @@ export default function PlanTable({
 
           <p>Forecast actions and energy use for each plan slot.{fitToWidth && touchScreen && ' Pinch the table to enlarge it.'}</p>
         </div>
-        <button type="button" className="plan-settings-button" aria-haspopup="dialog" aria-label="Plan settings" title="Plan settings" onClick={() => setSettingsOpen(true)}>
+        <button ref={settingsRef} type="button" className="plan-settings-button" aria-haspopup="dialog" aria-label="Plan settings" title="Plan settings" onClick={() => setSettingsOpen(true)}>
           <FontAwesomeIcon icon={faGear} aria-hidden="true" />
         </button>
       </header>
 
       {settingsOpen && (
-        <Modal title="Plan settings" onClose={() => setSettingsOpen(false)}>
-          <PlanOptions offerDebug={offerDebug} />
+        <Modal title="Plan settings" onClose={() => {
+          setSettingsOpen(false)
+          // Hiding the sections above moves the plan up, and Safari before 27 doesn't scroll to make up for it
+          settingsRef.current?.scrollIntoView({ block: 'nearest' })
+        }}>
+          <PlanOptions offerDebug={offerDebug} offerSections={offerSections} />
         </Modal>
       )}
 

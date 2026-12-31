@@ -182,6 +182,8 @@ const PLAN_OPTIONS = {
   'predbat-plan-table-width': ['content', 'page'],
   'predbat-plan-phone-layout': ['fit', 'scroll'],
   'predbat-plan-debug': ['off', 'on'],
+  'predbat-plan-summary': ['on', 'off'],
+  'predbat-plan-timeline': ['on', 'off'],
 } as const
 
 export type PlanOptionKey = keyof typeof PLAN_OPTIONS

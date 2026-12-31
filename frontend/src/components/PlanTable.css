@@ -40,6 +40,8 @@
   color: var(--color-text-secondary);
   font-size: inherit;
   cursor: pointer;
+  /* Clear of the app's top bar */
+  scroll-margin-top: calc(100dvh - var(--page-height) + 1.5rem);
 }
 
 .plan-settings-button:hover {

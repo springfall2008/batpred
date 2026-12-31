@@ -83,8 +83,24 @@ function usePlanOption<K extends PlanOptionKey>(key: K) {
   return { value, onChange }
 }
 
-/** The Detailed Plan's display options, on the Theme & UI page and in the plan's settings dialog. `offerDebug` is off where Show debug has no effect. */
-export function PlanOptions({ offerDebug = true }: { offerDebug?: boolean }) {
+/** Tick the parts of the Plan page to show above the Detailed Plan. */
+function VisibleSections() {
+  const helpId = useId()
+  const summary = usePlanOption('predbat-plan-summary')
+  const timeline = usePlanOption('predbat-plan-timeline')
+  return (
+    <fieldset className="theme-columns" aria-describedby={helpId}>
+      <legend>Visible sections</legend>
+      <div>
+        {([['Plan Summary', summary], ['Plan Timeline', timeline]] as const).map(([label, { value, onChange }]) => <label key={label}><input type="checkbox" checked={value === 'on'} onChange={(event) => onChange(event.target.checked ? 'on' : 'off')} />{label}</label>)}
+      </div>
+      <small id={helpId}>Untick them to start the Plan page with the Detailed Plan. The Dashboard keeps its Plan Summary.</small>
+    </fieldset>
+  )
+}
+
+/** The Detailed Plan's display options, on the Theme & UI page and in the plan's settings dialog. `offerDebug` and `offerSections` are off where those options have no effect. */
+export function PlanOptions({ offerDebug = true, offerSections = true }: { offerDebug?: boolean; offerSections?: boolean }) {
   const debug = usePlanOption('predbat-plan-debug')
   const view = usePlanOption('predbat-plan-view')
   const colours = usePlanOption('predbat-plan-colours')
@@ -97,6 +113,7 @@ export function PlanOptions({ offerDebug = true }: { offerDebug?: boolean }) {
       {offerDebug && <Choice label="Show debug" help={<>Adds the figures behind Predbat's decisions to the live plan: import and export rates after losses, the 10% PV and load forecasts, and, except on phones using Fit to width, the Clip and XLoad columns. They always show while the <strong>HTML Plan Debug</strong> setting is on.</>} {...debug} options={[['off', 'Off'], ['on', 'On']]} />}
       <Choice label="View" help={<><strong>Table</strong> fits the most slots on the screen. <strong>Cards</strong> puts each slot in its own box with larger text, on two or more lines on phones.</>} {...view} options={[['table', 'Table'], ['cards', 'Cards']]} />
       <Choice label="Plan colours" help="Show each slot's colours in the Detailed Plan by filling the whole cell, as dots beside the values, or by underlining the values." {...colours} options={[['cells', 'Cells'], ['dots', 'Dots'], ['underline', 'Underline']]} />
+      {offerSections && <VisibleSections />}
       <VisibleColumns />
       <Choice label="Row height" help="Compact makes the Detailed Plan's rows shorter, so more of the day fits on the screen." {...rowHeight} options={[['comfortable', 'Comfortable'], ['compact', 'Compact']]} />
       <Choice label="Table width on desktop" help={<>For screens wider than 1024 px. <strong>Fit content</strong> makes the Detailed Plan only as wide as its columns need, and <strong>Fit page</strong> stretches it across the page.</>} {...tableWidth} options={[['content', 'Fit content'], ['page', 'Fit page']]} />

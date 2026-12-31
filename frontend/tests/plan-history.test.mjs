@@ -20,7 +20,7 @@ function render(states, fetch, props = {}, globals = {}) {
     if (name.endsWith('.css')) return {}
     if (name.endsWith('/useDebugSnapshots')) return { useDebugSnapshots: () => [] }
     if (name.endsWith('/usePlanOptionsChange')) return { usePlanOptionsChange() {} }
-    if (name === '../utils/plan') return { selectPlanView: (view, plan, yesterday, baseline) => view === 'plan' ? plan : view === 'yesterday' ? yesterday : baseline, shouldShowPlanDebug: () => false }
+    if (name === '../utils/plan') return { selectPlanView: (view, plan, yesterday, baseline) => view === 'plan' ? plan : view === 'yesterday' ? yesterday : baseline, shouldShowPlanDebug: () => false, storedPlanOption: () => 'on' }
     return { __esModule: true, default: Object.assign(() => null, { module: name }) }
   } }).default({ plan: { rows: [] }, yesterday: { rows: [] }, historyDays: ['2026-12-03', '2026-12-05'], historyDayEvents: { '2026-12-05': ['Free electricity'] }, baseline: null, overrides: {}, socBoundaries: {}, onOverrideSubmitted() {}, ...props })
   return { tree, effect, deps, updates }
@@ -76,6 +76,27 @@ test('Show debug reaches the plan straight away, and is offered only on the live
   tree.find(node => node.props?.children === 'History').props.onClick()
   assert.equal(table().debugEnabled, false)
   assert.equal(table().offerDebug, false)
+})
+
+test('the Plan Summary and Plan Timeline can each be hidden from the Plan page, and the link past them goes with both', () => {
+  const stored = {}
+  const hooks = fakeHooks()
+  const { default: PlanPage } = loadTs(new URL('../src/pages/PlanPage.tsx', import.meta.url), {
+    mocks: { react: hooks.react, ...Object.fromEntries(['PlanTable', 'PlanVisual', 'PlanSummary', 'PlanBillingSummary'].map(name => [`/${name}`, { __esModule: true, default: { name } }])), '/useDebugSnapshots': { useDebugSnapshots: () => [] } },
+    localStorage: { getItem: key => stored[key] ?? null }, window: new EventTarget()
+  })
+  const plan = { rows: [], plan_debug: false }
+  const sections = () => {
+    hooks.begin()
+    const tree = nodes(PlanPage({ plan, yesterday: plan, historyDays: [], historyDayEvents: {}, overrides: {} }))
+    hooks.flush()
+    return tree.map(node => node.props?.children === 'Detailed Plan' ? 'link' : node.type?.name).filter(name => ['link', 'PlanSummary', 'PlanVisual', 'PlanTable'].includes(name))
+  }
+  assert.deepEqual(sections(), ['link', 'PlanSummary', 'PlanVisual', 'PlanTable'])
+  stored['predbat-plan-summary'] = 'off'
+  assert.deepEqual(sections(), ['link', 'PlanVisual', 'PlanTable'])
+  stored['predbat-plan-timeline'] = 'off'
+  assert.deepEqual(sections(), ['PlanTable'])
 })
 
 test('a saved plan option redraws everything that uses it, until it leaves the page', () => {
