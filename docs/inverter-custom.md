@@ -300,7 +300,7 @@ When True, the inverter supports the GivEnergy inverter modes (ECO, Timed Export
 
 ### has_ge_eco_toggle
 
-Optional, defaults to False. When True, the inverter has a GivEnergy-style Eco on/off switch instead of a mode selector: **inverter_mode** in `apps.yaml` must be a switch (or an input_boolean), which Predbat turns off to export and on otherwise.
+Optional, defaults to False. When True, the inverter has a GivEnergy-style Eco on/off switch instead of a mode selector: **inverter_mode** in `apps.yaml` must be a switch (or an input_boolean), which Predbat turns off to export and on otherwise. A select with the options `Self Consumption` (eco on) and `Export` (eco off) also works.
 
 ### has_idle_time
 

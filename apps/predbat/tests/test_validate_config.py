@@ -114,6 +114,12 @@ def test_validate_config(my_predbat):
     print("  [string empty:True] empty string fails")
     _run(my_predbat, {"predbat_repository": ""}, expect_errors=["predbat_repository"])
 
+    # ge_local: {"type": "string", "empty": True}, the start of the entity names in the givenergy_local template
+    print("  [string empty:True] ge_local name passes, but a number or an empty string fails")
+    _run(my_predbat, {"ge_local": "givenergy_inverter_ab1234c567"}, expect_clean=["ge_local"])
+    for value in (1234567890, ""):
+        _run(my_predbat, {"ge_local": value}, expect_errors=["ge_local"])
+
     # predbat_branch is a string or a list of strings, and blank is allowed as it just means no extra branch entry
     print("  [string|string_list] predbat_branch single branch name passes")
     _run(my_predbat, {"predbat_branch": "fix/my-feature"}, expect_clean=["predbat_branch"])

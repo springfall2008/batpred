@@ -64,6 +64,16 @@ EMS_DISCHARGE_SLOT_HOLD_MAX_SECONDS = 24 * 60 * 60
 # inverter is polled every ge_cloud_status_poll_minutes, #6471). The rest are read every minute.
 READING_INTERVAL_COMPONENT = {"GEC": "gecloud", "GEE": "gecloud"}
 
+# What each integration calls not paused, pause charge, pause discharge and pause both
+PAUSE_MODE_NAMES = [
+    ("Not Paused", "Pause Charge", "Pause Discharge", "Pause Charge & Discharge"),  # GE Cloud
+    ("Disabled", "PauseCharge", "PauseDischarge", "PauseBoth"),  # GivTCP
+    ("Disabled", "Pause Charge", "Pause Discharge", "Pause Both"),  # GE Local (givenergy-hass)
+]
+
+# The battery power mode select of GE Local (givenergy-hass) is the register behind GE Cloud's eco switch
+ECO_SELECT_NAMES = {"on": "Self Consumption", "off": "Export"}
+
 # What a missing energy_control_switch stops Predbat enforcing on a Solis, for write_solis_energy_control() to warn about (#5857)
 SOLIS_MISSING_SWITCH_WARN_MINUTES = 60
 SOLIS_MISSING_SWITCH_CHARGE = "Predbat cannot make sure the inverter allows grid charging"
@@ -2900,6 +2910,29 @@ class Inverter(BatteryCurve):
         part = new_time[:2] if name.endswith("_hour") else new_time[3:5]
         return self.write_and_poll_option(name, entity_id, int(part))
 
+    def pause_mode_names(self, entity_id, current):
+        """
+        The names that a pause mode entity uses for: not paused, pause charge, pause discharge, pause both.
+
+        A select's options say which names it uses. Its current value alone may not, as GE Local shares
+        names with both GE Cloud and GivTCP. Without options we know, it is one of those two, going by the value.
+        """
+        options = self.base.get_state_wrapper(entity_id, attribute="options")
+        if isinstance(options, (list, tuple)):
+            for names in PAUSE_MODE_NAMES:
+                if all(name in options for name in names):
+                    return names
+        return PAUSE_MODE_NAMES[0] if current in PAUSE_MODE_NAMES[0] else PAUSE_MODE_NAMES[1]
+
+    def is_eco_select(self, entity_id):
+        """
+        Whether this is a select that can stand in for the eco switch, going by its options.
+        """
+        if entity_id.split(".")[0] not in ["select", "input_select"]:
+            return False
+        options = self.base.get_state_wrapper(entity_id, attribute="options")
+        return isinstance(options, (list, tuple)) and all(name in options for name in ECO_SELECT_NAMES.values())
+
     def adjust_pause_mode(self, pause_charge=False, pause_discharge=False):
         """
         Inverter control for Pause mode
@@ -2944,23 +2977,15 @@ class Inverter(BatteryCurve):
         new_start_time = "00:00:00"
         new_end_time = "23:59:00"
 
-        # GE Cloud has different pause names. GivTCP's own spelling (Disabled/PauseCharge/...) is
-        # what the GivTCPComponent publishes, so a GivTCP-backed entity lands on the False side here
-        # exactly as the old REST branch did.
-        if old_pause_mode in ["Not Paused", "Pause Charge", "Pause Discharge", "Pause Charge & Discharge"]:
-            pause_cloud = True
-        else:
-            pause_cloud = False
-
-        # Not Paused, Pause Charge, Pause Discharge, Pause Charge & Discharge
+        not_paused, charge_paused, discharge_paused, both_paused = self.pause_mode_names(entity_mode, old_pause_mode)
         if pause_charge and pause_discharge:
-            new_pause_mode = "Pause Charge & Discharge" if pause_cloud else "PauseBoth"
+            new_pause_mode = both_paused
         elif pause_charge:
-            new_pause_mode = "Pause Charge" if pause_cloud else "PauseCharge"
+            new_pause_mode = charge_paused
         elif pause_discharge:
-            new_pause_mode = "Pause Discharge" if pause_cloud else "PauseDischarge"
+            new_pause_mode = discharge_paused
         else:
-            new_pause_mode = "Not Paused" if pause_cloud else "Disabled"
+            new_pause_mode = not_paused
 
         if old_start_time and old_start_time != new_start_time:
             # Don't poll as inverters with no registers will fail
@@ -2998,11 +3023,13 @@ class Inverter(BatteryCurve):
             inverter_mode                      string
 
         """
+        eco_select = False
         if self.inv_has_ge_eco_toggle:
             entity_id = self.base.get_arg("inverter_mode", indirect=False, index=self.id)
             # The eco toggle can only be turned on and off through a switch (or an input_boolean standing in for
-            # one). A mode select, sensor or fixed value bound in its place cannot be switched, so every write would
-            # fail: skip it (and the window sleep below) and say why once rather than every cycle (#4909)
+            # one), or a select with an option for each. Any other mode select, sensor or fixed value bound in its
+            # place cannot be switched, so every write would fail: skip it (and the window sleep below) and say why
+            # once rather than every cycle (#4909)
             problem = None
             missing = entity_id is None or entity_id == ""
             if missing:
@@ -3017,6 +3044,8 @@ class Inverter(BatteryCurve):
                 problem = "No entity_id for ECO Toggle, inverter_mode should be set to xxx_enable_eco_mode (not needed on a GivEnergy 3-phase inverter, which has no eco mode)"
             elif not is_entity_id(entity_id):
                 problem = "ECO Toggle inverter_mode is the fixed value {} rather than a switch, so eco mode cannot be changed - set it to xxx_enable_eco_mode, or leave its list entry blank if there is no eco mode".format(entity_id)
+            elif self.is_eco_select(entity_id):
+                eco_select = True
             elif entity_id.split(".")[0] not in ["switch", "input_boolean"]:
                 problem = "ECO Toggle inverter_mode {} is not a switch so cannot be turned on or off - set it to xxx_enable_eco_mode, or leave its list entry blank if there is no eco mode (GivEnergy 3-phase)".format(entity_id)
             if problem:
@@ -3042,6 +3071,8 @@ class Inverter(BatteryCurve):
                 new_inverter_mode = "off"
             else:
                 new_inverter_mode = "on"
+            if eco_select:
+                new_inverter_mode = ECO_SELECT_NAMES[new_inverter_mode]
         else:
             # For the purpose of this function consider Eco Paused as the same as Eco (it's a difference in reserve setting)
             if old_inverter_mode == "Eco (Paused)":
@@ -3056,7 +3087,7 @@ class Inverter(BatteryCurve):
         # Change inverter mode
         if old_inverter_mode != new_inverter_mode:
             self.log("Inverter {} current mode is {} and new target is {} has_ge_eco_toggle {}".format(self.id, old_inverter_mode, new_inverter_mode, self.inv_has_ge_eco_toggle))
-            if self.inv_has_ge_eco_toggle:
+            if self.inv_has_ge_eco_toggle and not eco_select:
                 # GE has an eco toggle rather than a mode, so we write the opposite of the force export to the eco toggle
                 self.write_and_poll_switch("inverter_mode", entity_id, new_inverter_mode == "on")
             else:
