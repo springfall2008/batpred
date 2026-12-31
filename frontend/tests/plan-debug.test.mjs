@@ -961,6 +961,19 @@ test('Cards name each value on a small screen and are never shrunk to fit', () =
   assert.doesNotMatch(render(false), /::before/, 'a wide screen keeps the column names above')
 })
 
+test('a phone card puts Import above Export, PV above Load, SOC above Target and Cost above Total', () => {
+  const places = stored => {
+    const html = renderPlanTable(false, plan, {
+      window: { matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }) },
+      localStorage: { getItem: key => ({ 'predbat-plan-view': 'cards', ...stored })[key] ?? null, setItem() {} },
+    })
+    const names = Object.fromEntries([...html.matchAll(/\.plan-row > :nth-child\((\d+)\)::before \{ content: (?:'|&#x27;)(.*?)(?:'|&#x27;)/g)].map(match => [match[1], match[2]]))
+    return Object.fromEntries([...html.matchAll(/\.plan-row > :nth-child\((\d+)\)[^{}]*\{ grid-area: (\d+ \/ \d+)/g)].map(match => [names[match[1]], match[2]]))
+  }
+  assert.deepEqual(places({}), { Import: '1 / 2', Export: '2 / 2', PV: '1 / 3', Load: '2 / 3', SOC: '1 / 4', Target: '2 / 4', Cost: '1 / 5', Total: '2 / 5' })
+  assert.deepEqual(places({ 'predbat-plan-columns': '{"pv":false}' }).Load, '1 / 3', 'a value whose partner is hidden moves up')
+})
+
 test('Fit to width zooms the table into its scroll box, correcting text that shrinks less than the zoom', () => {
   const { fitTableToWidth } = loadTypeScriptModule(planUtilityPath)
   // A fake table 500px wide whose text, like Safari's, shrinks 3px less than the zoom asks for

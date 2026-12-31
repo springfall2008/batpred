@@ -1544,7 +1544,7 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
 
   .plan-table.is-cards :is(.plan-row, .plan-totals-row) {
     display: grid;
-    grid-template-columns: 5.4rem repeat(auto-fit, minmax(3.7rem, 1fr));
+    grid-template-columns: 5.4rem repeat(4, minmax(0, 1fr));
     gap: 3px;
     margin-bottom: 5px;
     padding: 4px;
@@ -1611,7 +1611,7 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
   }
 
   .plan-table.is-cards .plan-totals-row td:first-child {
-    grid-row: 1 / span 2;
+    grid-area: 1 / 1 / span 2 / span 2;
   }
 
   /* The whole cell is the button, as in Fit to width */

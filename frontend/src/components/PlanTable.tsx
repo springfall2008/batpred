@@ -69,6 +69,12 @@ import './PlanTable.css'
 
 const SMALL_SCREEN_QUERY = '(max-width: 1024px)'
 
+/** The values that go one above the other on a phone's cards, left to right, four pairs to a line. */
+const CARD_PAIRS = [
+  ['import', 'export'], ['pv', 'load'], ['soc', 'target'], ['cost', 'total'],
+  ['billed', 'billing-diff'], ['car', 'iboost'], ['battery-power', 'grid-power'], ['clip', 'xload'], ['co2', 'co2-total'], ['snapshot'],
+]
+
 /** Names of the values on a small screen's cards, by column. */
 const CARD_LABELS: Record<string, string> = {
   import: 'Import', export: 'Export', pv: 'PV', load: 'Load', clip: 'Clip', xload: 'XLoad', car: 'Car', iboost: 'iBoost', 'battery-power': 'Batt kW', 'grid-power': 'Grid kW',
@@ -1461,7 +1467,14 @@ export default function PlanTable({
   const hiddenCss = hiddenSelectors.length ? `${hiddenSelectors.join(',\n')} { display: none${cards ? ' !important' : ''}; }` : ''
 
   // Cards on a small screen have no column names above them, so each value gets its own
+  const cardPairs = CARD_PAIRS.map((pair) => pair.filter((key) => columnKeys.includes(key) && !isHidden(key))).filter((pair) => pair.length)
   const cardCss = !cards ? '' : [
+    ...(actionSheetLayout ? cardPairs.flatMap((pair, index) => pair.map((key, below) => {
+      const column = columnKeys.indexOf(key) + 1
+      const place = `{ grid-area: ${Math.floor(index / 4) * 2 + 1 + below} / ${index % 4 + 2}; }`
+      // The totals row's first cell spans Time to Export
+      return `${tableSelector} .plan-row > :nth-child(${column})${column > 4 ? `, ${tableSelector} .plan-totals-row > :nth-child(${column - 3})` : ''} ${place}`
+    })) : []),
     ...(smallScreen ? columnKeys.slice(2).flatMap((key, index) => [
       `${tableSelector} .plan-row > :nth-child(${index + 3})::before { content: '${CARD_LABELS[key]}'; }`,
       ...(index < 2 ? [] : [`${tableSelector} .plan-totals-row > :nth-child(${index})::before { content: '${CARD_LABELS[key]}'; }`]),

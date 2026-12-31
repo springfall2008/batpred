@@ -68,7 +68,7 @@ function VisibleColumns() {
       <div>
         {PLAN_COLUMNS.map(({ key, label }) => <label key={key}><input type="checkbox" checked={choices[key]} onChange={(event) => show(key, event.target.checked)} />{label}</label>)}
       </div>
-      <small id={helpId}>Time, Action, Import, Load, Target, SOC and Total always show. Phones leave out PV, Car, iBoost and CO₂ until you tick them, to keep the text large. Car, iBoost and CO₂ only appear when Predbat is set up for them. Battery kW and Grid kW are the average power in each slot, and only show for planned or simulated slots, not recorded ones.</small>
+      <small id={helpId}>Time, Action, Import, Load, Target, SOC and Total always show. Phones leave out PV, Car, iBoost and CO₂ until you tick them, to keep the text large, although their cards show PV. Car, iBoost and CO₂ only appear when Predbat is set up for them. Battery kW and Grid kW are the average power in each slot, and only show for planned or simulated slots, not recorded ones.</small>
     </fieldset>
   )
 }
@@ -95,7 +95,7 @@ export function PlanOptions({ offerDebug = true }: { offerDebug?: boolean }) {
     <div className="plan-options">
       <p>Options for the Detailed Plan. They apply straight away and are saved on this device only.</p>
       {offerDebug && <Choice label="Show debug" help={<>Adds the figures behind Predbat's decisions to the live plan: import and export rates after losses, the 10% PV and load forecasts, and, except on phones using Fit to width, the Clip and XLoad columns. They always show while the <strong>HTML Plan Debug</strong> setting is on.</>} {...debug} options={[['off', 'Off'], ['on', 'On']]} />}
-      <Choice label="View" help={<><strong>Table</strong> fits the most slots on the screen. <strong>Cards</strong> puts each slot in its own box with larger text, on two or more lines on phones and tablets.</>} {...view} options={[['table', 'Table'], ['cards', 'Cards']]} />
+      <Choice label="View" help={<><strong>Table</strong> fits the most slots on the screen. <strong>Cards</strong> puts each slot in its own box with larger text, on two or more lines on phones.</>} {...view} options={[['table', 'Table'], ['cards', 'Cards']]} />
       <Choice label="Plan colours" help="Show each slot's colours in the Detailed Plan by filling the whole cell, as dots beside the values, or by underlining the values." {...colours} options={[['cells', 'Cells'], ['dots', 'Dots'], ['underline', 'Underline']]} />
       <VisibleColumns />
       <Choice label="Row height" help="Compact makes the Detailed Plan's rows shorter, so more of the day fits on the screen." {...rowHeight} options={[['comfortable', 'Comfortable'], ['compact', 'Compact']]} />

@@ -325,6 +325,7 @@ export function savedPlanColumns(): Record<string, unknown> {
 export function planColumnChoices(onPhone: boolean, saved = savedPlanColumns()): Record<string, boolean> {
   return Object.fromEntries(PLAN_COLUMNS.map(({ key, shown, phone }) => {
     const choice = saved[key]
-    return [key, typeof choice === 'boolean' ? choice : onPhone ? phone : shown]
+    // A phone's cards have room for PV, over Load
+    return [key, typeof choice === 'boolean' ? choice : onPhone ? phone || (key === 'pv' && storedPlanOption('predbat-plan-view') === 'cards') : shown]
   }))
 }
