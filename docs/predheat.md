@@ -317,7 +317,7 @@ By default Predheat models a room thermostat. If your heat pump has none, and ru
 - You don't need **target_temperature**. Without it, Predheat publishes no target temperature.
 - If you set **target_temperature** but not **weather_compensation_setpoint**, it is treated as a room thermostat that can only stop the heating: off at **hysteresis_off** above the target, and allowed again at **hysteresis** below it.
 - An `off` period in Climate Scheduler still stops the heating.
-- **heating_active** and **smart_thermostat** are not used.
+- The forecast doesn't use **heating_active** or **smart_thermostat**. **Work out from my data** still uses **heating_active**, to leave out hot water.
 
 Predictions depend on your calibration, and some conditions are less certain:
 

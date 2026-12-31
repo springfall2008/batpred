@@ -148,18 +148,26 @@ def test_predheat_suggest(my_predbat):
             if cycle[3] < 15:
                 assert near(suggest(make_cycling_history(now, *cycle, hot_water=6.0), heat_delivered="sensor.heat", heating_active="binary_sensor.active")["heat_loss_watts"], LOSS, 0.03), cycle
 
-        # A water sensor at the heat pump sees the hot water runs, which the radiators don't
-        outlet = make_history(now)
-        water = outlet["water"]
-        outlet["water"] = []
-        for index, record in enumerate(water):
-            if index % 24 != 3:
-                outlet["water"].append(record)
-                continue
-            start = datetime.strptime(record["last_updated"], "%Y-%m-%dT%H:%M:%S%z")
-            for minutes, state in ((0, water[index - 1]["state"]), (1, "55"), (59, "55")):
-                outlet["water"].append({**record, "state": state, "last_updated": (start + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S%z")})
-        assert near(suggest(outlet, **every)["heat_output"], OUTPUT), suggest(outlet, **every)["heat_output"]
+        # A water sensor at the heat pump sees the hot water runs, which the radiators don't. One on a radiator can still rise a little as the heating stops
+        def with_water(rise):
+            """Return the history with the water this much hotter while the heating is off."""
+            history = make_history(now)
+            water, history["water"] = history["water"], []
+            for index, record in enumerate(water):
+                if index % 24 != 3:
+                    history["water"].append(record)
+                    continue
+                start = datetime.strptime(record["last_updated"], "%Y-%m-%dT%H:%M:%S%z")
+                before = water[index - 1]["state"]
+                for minutes, state in ((0, before), (1, float(before) + rise), (59, float(before) + rise)):
+                    history["water"].append({**record, "state": str(state), "last_updated": (start + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S%z")})
+            return history
+
+        outlet = suggest(with_water(20), **every)["heat_output"]
+        assert near(outlet, OUTPUT), outlet
+        suggest(with_water(6), **every)
+        radiator = PredheatSuggester(my_predbat)
+        assert len(radiator.heating_water()[0]) == radiator.water[1] * 24 * 60, "a small rise is still the heating"
 
         # Only the days that Heating active covers count
         newer = make_history(now)
