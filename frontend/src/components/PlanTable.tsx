@@ -1647,6 +1647,7 @@ export default function PlanTable({
       {imageOpen && (
         <PlanImageDialog
           getCard={() => tableRef.current?.closest<HTMLElement>('.plan-table-card')}
+          times={rows.map((row) => row.time)}
           fileName={`predbat-plan-${planDateKey(rows[0].time, plan.timezone)}${tariff ? `-${tariff}` : ''}.png`}
           onClose={() => setImageOpen(false)}
         />

@@ -4,19 +4,21 @@ import { test } from 'node:test'
 import { fakeHooks, loadTs, nodes, settle, text } from './load-ts.mjs'
 
 /** The dialog, opened, with a stand-in for the browser and for the picture. */
-async function open({ clipboard, planImage = async () => 'png' } = {}) {
+const plan = (hours, start = Date.UTC(2026, 11, 31)) => Array.from({ length: hours * 2 }, (_, index) => new Date(start + index * 1_800_000).toISOString())
+
+async function open({ clipboard, planImage = async () => 'png', times = plan(48) } = {}) {
   const hooks = fakeHooks()
   const links = [], revoked = []
   class ClipboardItem { constructor(data) { this.data = data } }
   const { default: PlanImageDialog } = loadTs(new URL('../src/components/PlanImageDialog.tsx', import.meta.url), {
     mocks: { react: hooks.react, '/planImage': { planImage } },
-    navigator: { clipboard }, ClipboardItem, setTimeout: run => run(), clearTimeout() {}, Error,
+    navigator: { clipboard }, ClipboardItem, setTimeout: run => run(), clearTimeout() {}, Error, Date,
     URL: { createObjectURL: blob => `blob:${blob}`, revokeObjectURL: url => revoked.push(url) },
     document: { createElement: () => { const link = { click() { links.push([link.href, link.download]) } }; return link } }
   })
   const render = () => {
     hooks.begin()
-    const tree = PlanImageDialog({ getCard: () => ({}), fileName: 'plan.png', onClose() {} })
+    const tree = PlanImageDialog({ getCard: () => ({}), times, fileName: 'plan.png', onClose() {} })
     hooks.flush()
     return tree
   }
@@ -37,6 +39,25 @@ test('the dialog says it is working, then shows the picture and saves it', async
   assert.deepEqual(dialog.links, [['blob:png', 'plan.png']])
   dialog.unmount()
   assert.deepEqual(dialog.revoked, ['blob:png'])
+})
+
+test('the image holds 24 hours unless another choice is made, and only useful choices are offered', async () => {
+  const slots = []
+  const dialog = await open({ planImage: async (_, count) => { slots.push(count); return 'png' } })
+  const choice = () => nodes(dialog.render()).find(node => node.type?.name === 'Choice')
+  assert.equal(choice().props.value, '24')
+  assert.deepEqual([...choice().props.options].map(([hours]) => hours), ['12', '24', '48'])
+  choice().props.onChange('12')
+  assert.match(text(dialog.render()), /Creating image…/, 'the old picture goes while the new one is made')
+  for (let count = 0; count < 3; count++) await settle()
+  assert.deepEqual(slots, [48, 24])
+  assert.equal(nodes(dialog.render()).find(node => node.type === 'img').props.src, 'blob:png')
+  assert.deepEqual(dialog.revoked, ['blob:png'])
+
+  const offered = async hours => [...nodes((await open({ times: plan(hours) })).render()).find(node => node.type?.name === 'Choice')?.props.options ?? []].map(([length]) => length)
+  assert.deepEqual(await offered(30), ['12', '24', '48'])
+  assert.deepEqual(await offered(24), ['12', '24'])
+  assert.deepEqual(await offered(10), [])
 })
 
 test('copying is offered only where the browser has it, as plain http does not', async () => {
@@ -62,13 +83,19 @@ test('a refused copy and a failed picture each say so', async () => {
   assert.equal(failed.button('Save image'), undefined)
 })
 
-test('the picture covers the whole table, leaves out tips and other parts of the card, and stays within the iOS canvas limit', async () => {
+test('the picture covers the slots asked for, leaves out tips and other parts of the card, and stays within the iOS canvas limit', async () => {
   class Element {
     style = {}
     constructor(props = {}) { Object.assign(this, props) }
     matches(selector) { return selector.split(', ').includes(this.selector) }
   }
-  const scroll = new Element({ scrollWidth: 1400, querySelector: () => ({ getBoundingClientRect: () => ({ height: 9000 }) }) })
+  // Ten slots of 900 px below the top of the table, in document order
+  const rows = Array.from({ length: 10 }, (_, index) => new Element({
+    selector: 'tr', index, getBoundingClientRect: () => ({ bottom: 100 + (index + 1) * 900 }),
+    compareDocumentPosition: other => other.index > index ? 4 : other.index < index ? 2 : 0
+  }))
+  const table = { querySelectorAll: () => rows, getBoundingClientRect: () => ({ top: 100, bottom: 9100 }) }
+  const scroll = new Element({ scrollWidth: 1400, querySelector: () => table })
   const units = new Element({ offsetHeight: 40 })
   const card = new Element({ querySelector: selector => selector === '.plan-units' ? units : scroll })
   scroll.parentElement = units.parentElement = card
@@ -79,9 +106,9 @@ test('the picture covers the whole table, leaves out tips and other parts of the
       // Safari counts a redraw for every striped cell
       domToBlob: async context => { context.drawImageCount = 400; context.onCreateForeignObjectSvg(); return 'png' }
     } },
-    Element, Error, getComputedStyle: () => Object.assign(['color', '--color-text', 'transition-delay', 'width'], { backgroundColor: 'white' })
+    Element, Error, Node: { DOCUMENT_POSITION_FOLLOWING: 4 }, getComputedStyle: () => Object.assign(['color', '--color-text', 'transition-delay', 'width'], { backgroundColor: 'white' })
   })
-  assert.equal(await planImage(card), 'png')
+  assert.equal(await planImage(card, 10), 'png')
   assert.deepEqual([options.width, options.height], [1400, 9040])
   assert.equal(options.drawImageCount, 2)
   assert.equal(options.autoDestruct, true)
@@ -93,6 +120,13 @@ test('the picture covers the whole table, leaves out tips and other parts of the
   assert.equal(options.filter(new Element({ parentElement: card })), false)
   assert.equal(options.filter(new Element({ parentElement: scroll })), true)
   assert.equal(options.filter(new Element({ parentElement: scroll, selector: '.popup' })), false)
+
+  const totals = new Element({ selector: 'tfoot', index: 10 })
+  assert.equal(options.filter(totals), true)
+  await planImage(card, 4)
+  assert.equal(options.height, 4 * 900 + 40)
+  assert.deepEqual(rows.map(row => options.filter(row)), rows.map((_, index) => index < 4))
+  assert.equal(options.filter(totals), false, 'the totals are for the whole plan')
 
   const heading = new Element(), box = new Element(), day = new Element({ textContent: 'Thu', dataset: { first: 'Tue' } })
   options.onCloneNode(new Element({ querySelector: selector => selector === '.plan-table-scroll' ? box : day, querySelectorAll: () => [heading] }))
