@@ -4961,6 +4961,14 @@ class TestGatewayUnitControlBinding:
         self._deliver_fragment(gw, status, doc)
         gw._process_telemetry(status.SerializeToString())
         assert gw._inverter_slot_serials == [gateway.serial]
+        asyncio.run(gw._save_discovery())
+        restarted = self._listed_gateway([])
+        restarted.gateway_device_id = status.device_id
+        restarted._saved.update(gw._saved)
+        asyncio.run(restarted._load_discovery())
+        self._deliver_fragment(restarted, status, doc)
+        restarted._process_telemetry(status.SerializeToString())
+        assert restarted._inverter_slot_serials == [gateway.serial]
         self._deliver_fragment(gw, status)
         gw._process_telemetry(status.SerializeToString())
         assert gw._inverter_slot_serials == [aio.serial]
@@ -4998,6 +5006,22 @@ class TestGatewayUnitControlBinding:
         status.dongle_count = 2
         gw._process_telemetry(status.SerializeToString())
         assert gw._inverter_slot_serials == [aio.serial]
+
+    def test_gateway_pv_new_gateway_evidence_supersedes_old_count(self):
+        """A retained child count belongs to one Gateway, not its replacement."""
+        gw = self._listed_gateway([])
+        status, gateway, aio, solar = self._gateway_aio_solar()
+        solar.model = "PV"
+        doc = self._solar_fragment(status)
+        doc["nodes"][1]["attributes"]["configuredChildren"] = 2
+        self._deliver_fragment(gw, status, doc)
+        gateway.serial = "GW2347G088"
+        doc["nodes"][1]["id"] = doc["relationships"][0]["to"] = doc["relationships"][2]["from"] = gateway.serial
+        doc["nodes"][1]["attributes"]["configuredChildren"] = 0
+        doc["nodes"][-1]["attributes"]["dtc"] = 0x8001
+        self._deliver_fragment(gw, status, doc)
+        gw._process_telemetry(status.SerializeToString())
+        assert gw._inverter_slot_serials == [gateway.serial]
 
     def test_gateway_pv_conflict_at_restart(self):
         """A saved election may be contradicted before the first retained status arrives."""
