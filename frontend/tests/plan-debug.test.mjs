@@ -586,8 +586,11 @@ test("the plan table's cog opens the plan options, and a choice there changes th
   tree = render()
   assert.equal(isDots(tree), true)
   assert.notDeepEqual(fitDeps, fittedWith, 'dots change the table width, so Fit to width measures it again')
+  const scrolls = []
+  tree.find(node => node.props?.['aria-label'] === 'Plan settings').props.ref.current = { scrollIntoView: options => scrolls.push({ ...options }) }
   named(tree, 'Modal').props.onClose()
   assert.equal(named(render(), 'Modal'), undefined)
+  assert.deepEqual(scrolls, [{ block: 'nearest' }], 'the cog is back on screen if hiding the sections moved it off')
 })
 
 test('the camera opens the plan image, named after the first day of the plan', () => {

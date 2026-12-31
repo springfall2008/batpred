@@ -11,3 +11,8 @@ export function mergeLogLines(current: LogLine[], incoming: LogLine[], limit = 1
   incoming.forEach((line) => lines.set(line.line_number, line))
   return [...lines.values()].sort((a, b) => b.line_number - a.line_number).slice(0, limit)
 }
+
+/** The phrases to leave out of the log, one per line of what was typed. */
+export function excludePhrases(text: string) {
+  return text.split('\n').map((line) => line.trim()).filter(Boolean)
+}
