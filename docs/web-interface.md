@@ -358,9 +358,13 @@ Predbat writes detailed logging, status and progress activity information to a l
 
 ![image](images/web-interface-log-view.png)
 
-By default the Log view opens in the Warnings tab which shows a filtered list of Warnings and Errors in the Predbat logfile.
+In the classic interface, the Log view opens in the Warnings tab which shows a filtered list of Warnings and Errors in the Predbat logfile.
 
-The Errors tab shows a filtered list of logfile Errors, the Info tab shows a filtered list of Info logfile entries, and the All tab shows all entries in the Predbat logfile.
+The Errors tab shows a filtered list of logfile Errors, the Info tab shows a filtered list of Info and Error logfile entries, and the All tab shows all entries in the Predbat logfile.
+
+In the modern interface, select **Info**, **Warnings** and **Errors** in any combination to show only those levels. The page opens with **Warnings** and **Errors** selected. Select **All** to show every entry, including those with no level.
+
+Select **Exclude** to hide entries containing certain text, such as a message that repeats often. Enter one phrase per line. The button then shows how many phrases are hiding entries. **Clear** removes them all. Phrases are saved in this browser only, and downloaded logs still contain every entry.
 
 Normal and info log messages are coloured Green, Warnings are Orange, and Errors in Red.  The Logfile view shows newest entries at the top and auto-refreshes so as Predbat is executing the most recent logs will appear at the top and the log will scroll downwards.
 
@@ -371,6 +375,8 @@ In the modern interface, open **Log** to download files for a [bug report](custo
 - **Download log** saves `predbat.log`.
 - **Download debug YAML** generates a snapshot of the current state and saves it as `predbat_debug.yaml.txt`.
 - **Download debug history** saves recent snapshots as `predbat_debug_history.tgz.dmp`.
+
+On a phone held sideways, the buttons stay on one row to leave more room for the log. Swipe the row sideways to reach the ones that do not fit.
 
 Further details about the Predbat logfile and its location is [described in the output data document](output-data.md#predbat-logfile).
 

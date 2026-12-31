@@ -35,6 +35,7 @@
 .button.is-danger:hover { background: color-mix(in srgb, var(--color-danger) 10%, var(--color-surface)); }
 
 /* One of a set of choices, with the chosen one marked. */
+.button.is-active,
 .button[aria-pressed='true'] {
   border-color: var(--color-current);
   background: color-mix(in srgb, var(--color-current) 10%, var(--color-surface));
