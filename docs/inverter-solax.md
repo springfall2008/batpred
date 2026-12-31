@@ -378,31 +378,31 @@ sequence:
            'Freeze Discharge': 0} %}
         {{ map.get( operation, 0 ) }}
   - variables:
-      ents: "{{ entities[inverter | default('inverter_1')] }}"
+      entity_name: "{{ entities[inverter | default('inverter_1')] }}"
   - action: number.set_value
     data:
       value: "{{ activeP }}"
     target:
-      entity_id: "{{ ents.power }}"
+      entity_id: "{{ entity_name.power }}"
   - action: number.set_value
     data:
       value: "60"
     target:
-      entity_id: "{{ ents.duration }}"
+      entity_id: "{{ entity_name.duration }}"
   - action: number.set_value
     data:
       value: "{{ duration if duration is defined else 28800 }}"
     target:
-      entity_id: "{{ ents.autorepeat }}"
+      entity_id: "{{ entity_name.autorepeat }}"
   - action: select.select_option
     data:
       option: "{{ mode if mode is defined else Disabled }}"
     target:
-      entity_id: "{{ ents.mode }}"
+      entity_id: "{{ entity_name.mode }}"
   - action: button.press
     data: {}
     target:
-      entity_id: "{{ ents.trigger }}"
+      entity_id: "{{ entity_name.trigger }}"
 mode: queued
 max: 10
 ```
