@@ -962,6 +962,8 @@ class Execute:
         for inverter in self.inverters:
             held = self.inverter_rate_intent.get(inverter.id, {})
             balanced = self.inverter_balance_overridden.get(inverter.id, ())
+            if controls_windows:
+                inverter.ems_discharge_slot_reset()
             self.set_full_rates(inverter, [direction for direction in ("charge", "discharge") if controls_windows or direction in balanced or held.get(direction + "_rate") is not None])
             if controls_windows or held.get("pause_charge") or held.get("pause_discharge"):
                 inverter.adjust_pause_mode()

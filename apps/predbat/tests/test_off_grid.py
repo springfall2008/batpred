@@ -257,9 +257,16 @@ def check_other_modes(my_predbat):
         Mark every setting, execute off-grid, and check only the ones in released were returned to demand.
         """
         marked = mark_settings(my_predbat)
+        for inverter in my_predbat.inverters:
+            inverter.ems_discharge_slot_resets = 0
         set_grid(my_predbat, "off_grid")
         bad = execute(my_predbat, name, status)
         for inverter in my_predbat.inverters:
+            # A GivEnergy EMS cannot supply the house outside its discharge slot, so it is put back as with the grid up
+            resets = 1 if released is DEMAND else 0
+            if inverter.ems_discharge_slot_resets != resets:
+                print("ERROR: {}: inverter {} EMS discharge slot resets should be {} got {}".format(name, inverter.id, resets, inverter.ems_discharge_slot_resets))
+                bad = True
             for item, value in marked.items():
                 expected = DEMAND[item] if item in released else value
                 if getattr(inverter, item) != expected:
