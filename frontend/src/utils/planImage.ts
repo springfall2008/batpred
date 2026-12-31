@@ -15,7 +15,9 @@ export async function planImage(card: HTMLElement, slots: number): Promise<Blob>
   const last = slots < rows.length ? rows[slots - 1] : null
   const units = card.querySelector<HTMLElement>('.plan-units')
   const width = scroll.scrollWidth
-  const height = Math.ceil((last ?? table).getBoundingClientRect().bottom - table.getBoundingClientRect().top) + (units?.offsetHeight ?? 0)
+  // The box has space around small screens' cards
+  const space = 2 * parseFloat(getComputedStyle(scroll).paddingTop)
+  const height = Math.ceil((last ?? table).getBoundingClientRect().bottom - table.getBoundingClientRect().top + space) + (units?.offsetHeight ?? 0)
   const context = await createContext(card, {
     // Otherwise the library leaves its hidden iframe on the page
     autoDestruct: true,
@@ -38,8 +40,8 @@ export async function planImage(card: HTMLElement, slots: number): Promise<Blob>
       Object.assign(copy.querySelector<HTMLElement>('.plan-table-scroll')!.style, { width: '100%', height: 'auto', maxHeight: 'none', overflow: 'visible' })
       // The copied height would stretch the slots that are left
       for (const part of copy.querySelectorAll<HTMLElement>('.plan-table, tbody')) part.style.height = 'auto'
-      // Sticky headings would cover the first rows
-      for (const heading of copy.querySelectorAll<HTMLElement>('thead th')) heading.style.position = 'static'
+      // Sticky headings, or the day on small screens' cards, would cover the first rows
+      for (const heading of copy.querySelectorAll<HTMLElement>('thead th, .plan-day-row')) heading.style.position = 'static'
       // On phones the first heading names the day scrolled to
       const day = copy.querySelector<HTMLElement>('.plan-day-in-view')
       if (day) day.textContent = day.dataset.first ?? ''

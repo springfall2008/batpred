@@ -71,6 +71,7 @@ test('Show debug reaches the plan straight away, and is offered only on the live
   }
   assert.equal(table().debugEnabled, false)
   assert.equal(table().offerDebug, true)
+  assert.equal(table().offerSections, true, 'the cog offers Visible sections on the Plan page')
   stored['predbat-plan-debug'] = 'on'
   assert.equal(table().debugEnabled, true)
   tree.find(node => node.props?.children === 'History').props.onClick()

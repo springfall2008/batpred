@@ -717,13 +717,13 @@ test('phone layout hides action labels by class, so layered icons and split badg
   assert.match(html, /<span class="plan-action-label">Export<\/span>/)
 
   const css = fs.readFileSync(fileURLToPath(new URL('../src/pages/PlanPage.css', import.meta.url)), 'utf8')
-  assert.match(css, /\.plan-table \.plan-action-label \{[^}]*clip: rect\(0, 0, 0, 0\)/)
+  assert.match(css, /\.plan-table:not\(\.is-cards\) \.plan-action-label \{[^}]*clip: rect\(0, 0, 0, 0\)/)
   assert.doesNotMatch(css, /\.plan-action > span:first-of-type/)
 })
 
 test('plan cells are filled with colour unless Dots or Underline was chosen', () => {
   const tableClass = value => renderPlanTable(false, plan, { localStorage: { getItem: key => key === 'predbat-plan-colours' ? value : null } }).match(/<table[^>]*class="([^"]*)"/)[1]
-  assert.equal(tableClass(null), 'plan-table is-cell-colours')
+  assert.equal(tableClass(null), 'plan-table is-cell-colours is-filled-actions')
   assert.equal(tableClass('dots'), 'plan-table is-dot-colours')
   assert.equal(tableClass('underline'), 'plan-table is-underline-colours')
   const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
@@ -966,6 +966,38 @@ test('phones and tablets use Fit to width unless Scroll was chosen, and rows are
   assert.deepEqual(classes(true, { 'predbat-plan-phone-layout': 'compact' }), ['is-fit'], 'the old Compact layout is gone')
   assert.deepEqual(classes(false, { 'predbat-plan-row-height': 'compact' }), ['is-compact'])
   assert.deepEqual(classes(false, { 'predbat-plan-table-width': 'page' }), ['is-page-width'])
+})
+
+test('Cards name each value on a small screen and are never shrunk to fit', () => {
+  const render = small => renderPlanTable(false, plan, {
+    window: { matchMedia: query => ({ matches: small && query === '(max-width: 1024px)', addEventListener() {}, removeEventListener() {} }) },
+    localStorage: { getItem: key => ({ 'predbat-plan-view': 'cards', 'predbat-plan-columns': '{"export":false}' })[key] ?? null, setItem() {} },
+  })
+  const small = render(true)
+  assert.match(small, /class="plan-table is-cards/)
+  assert.match(small, /is-filled-actions/, 'the action fills the left side')
+  assert.match(small, /<td><span class="plan-card-time">\d\d:\d\d<\/span><div class="plan-action-control"/, 'the time centres with its action')
+  assert.doesNotMatch(small, /is-fit/)
+  const labels = [...small.matchAll(/\.plan-row > :nth-child\((\d+)\)::before \{ content: (?:'|&#x27;)(.*?)(?:'|&#x27;)/g)].map(match => [Number(match[1]), match[2]])
+  assert.deepEqual(labels.slice(0, 4), [[3, 'Import'], [4, 'Export'], [5, 'PV'], [6, 'Load']])
+  assert.match(small, /display: none !important/, 'a hidden column stays hidden, although cards lay out their cells')
+  assert.doesNotMatch(render(false), /plan-card-time/)
+  assert.doesNotMatch(render(false), /::before/, 'a wide screen keeps the column names above')
+})
+
+test('a phone card puts Import above Export, PV above Load, SOC above Target and Cost above Total', () => {
+  const places = (stored, shown = plan) => {
+    const html = renderPlanTable(false, shown, {
+      window: { matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }) },
+      localStorage: { getItem: key => ({ 'predbat-plan-view': 'cards', ...stored })[key] ?? null, setItem() {} },
+    })
+    const names = Object.fromEntries([...html.matchAll(/\.plan-row > :nth-child\((\d+)\)::before \{ content: (?:'|&#x27;)(.*?)(?:'|&#x27;)/g)].map(match => [match[1], match[2]]))
+    return Object.fromEntries([...html.matchAll(/\.plan-row > :nth-child\((\d+)\)[^{}]*\{ grid-area: (\d+ \/ \d+)/g)].map(match => [names[match[1]], match[2]]))
+  }
+  assert.deepEqual(places({}), { Import: '1 / 2', Export: '2 / 2', PV: '1 / 3', Load: '2 / 3', SOC: '1 / 4', Target: '2 / 4', Cost: '1 / 5', Total: '2 / 5' })
+  const extra = places({ 'predbat-plan-columns': '{"car":true,"co2":true,"co2-total":true}' }, { ...plan, num_cars: 1, carbon_enable: true })
+  assert.deepEqual([extra.Car, extra['CO₂ g'], extra['CO₂ kg']], ['3 / 2', '3 / 4', '4 / 2'], 'other values follow in lines of two')
+  assert.deepEqual(places({ 'predbat-plan-columns': '{"pv":false}' }).Load, '1 / 3', 'a value whose partner is hidden moves up')
 })
 
 test('Fit to width zooms the table into its scroll box, correcting text that shrinks less than the zoom', () => {

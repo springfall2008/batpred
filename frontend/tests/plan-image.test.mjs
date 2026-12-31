@@ -106,10 +106,10 @@ test('the picture covers the slots asked for, leaves out tips and other parts of
       // Safari counts a redraw for every striped cell
       domToBlob: async context => { context.drawImageCount = 400; context.onCreateForeignObjectSvg(); return 'png' }
     } },
-    Element, Error, Node: { DOCUMENT_POSITION_FOLLOWING: 4 }, getComputedStyle: () => Object.assign(['color', '--color-text', 'transition-delay', 'width'], { backgroundColor: 'white' })
+    Element, Error, Node: { DOCUMENT_POSITION_FOLLOWING: 4 }, getComputedStyle: () => Object.assign(['color', '--color-text', 'transition-delay', 'width'], { backgroundColor: 'white', paddingTop: '6px' })
   })
   assert.equal(await planImage(card, 10), 'png')
-  assert.deepEqual([options.width, options.height], [1400, 9040])
+  assert.deepEqual([options.width, options.height], [1400, 9052])
   assert.equal(options.drawImageCount, 2)
   assert.equal(options.autoDestruct, true)
   assert.ok(options.width * options.height * options.scale ** 2 <= 4096 * 4096 + 1)
@@ -124,7 +124,7 @@ test('the picture covers the slots asked for, leaves out tips and other parts of
   const totals = new Element({ selector: 'tfoot', index: 10 })
   assert.equal(options.filter(totals), true)
   await planImage(card, 4)
-  assert.equal(options.height, 4 * 900 + 40)
+  assert.equal(options.height, 4 * 900 + 40 + 12)
   assert.deepEqual(rows.map(row => options.filter(row)), rows.map((_, index) => index < 4))
   assert.equal(options.filter(totals), false, 'the totals are for the whole plan')
 

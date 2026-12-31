@@ -175,6 +175,7 @@ export const PHONE_QUERY = '(max-width: 700px)'
 
 /** The choices on the Theme & UI page's Plan section by storage key, with the default first. */
 const PLAN_OPTIONS = {
+  'predbat-plan-view': ['table', 'cards'],
   // Not the old 'predbat-plan-colour-style' key: opening that page saved its default, dots, there even when nobody chose it
   'predbat-plan-colours': ['cells', 'dots', 'underline'],
   'predbat-plan-row-height': ['comfortable', 'compact'],
@@ -326,6 +327,7 @@ export function savedPlanColumns(): Record<string, unknown> {
 export function planColumnChoices(onPhone: boolean, saved = savedPlanColumns()): Record<string, boolean> {
   return Object.fromEntries(PLAN_COLUMNS.map(({ key, shown, phone }) => {
     const choice = saved[key]
-    return [key, typeof choice === 'boolean' ? choice : onPhone ? phone : shown]
+    // A phone's cards have room for PV, over Load
+    return [key, typeof choice === 'boolean' ? choice : onPhone ? phone || (key === 'pv' && storedPlanOption('predbat-plan-view') === 'cards') : shown]
   }))
 }
