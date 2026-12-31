@@ -2043,7 +2043,7 @@ export default function PlanTable({
                     </td>
 
                     <td>
-                      {cards && smallScreen && <span className="plan-card-time">{formatTime(row.time, plan.timezone)}</span>}
+                      {cards && smallScreen && <span className="plan-card-time">{formatTime(row.time, plan.timezone)}{isCurrent && <span className="plan-now-label">Now</span>}</span>}
 
                       <div
                         className="plan-action-control"

@@ -951,7 +951,7 @@ test('phones and tablets use Fit to width unless Scroll was chosen, and rows are
 })
 
 test('Cards name each value on a small screen and are never shrunk to fit', () => {
-  const render = small => renderPlanTable(false, plan, {
+  const render = (small, shown = plan) => renderPlanTable(false, shown, {
     window: { matchMedia: query => ({ matches: small && query === '(max-width: 1024px)', addEventListener() {}, removeEventListener() {} }) },
     localStorage: { getItem: key => ({ 'predbat-plan-view': 'cards', 'predbat-plan-columns': '{"export":false}' })[key] ?? null, setItem() {} },
   })
@@ -964,6 +964,8 @@ test('Cards name each value on a small screen and are never shrunk to fit', () =
   assert.deepEqual(labels.slice(0, 4), [[3, 'Import'], [4, 'Export'], [5, 'PV'], [6, 'Load']])
   assert.match(small, /display: none !important/, 'a hidden column stays hidden, although cards lay out their cells')
   assert.doesNotMatch(render(false), /plan-card-time/)
+  const now = { ...plan, rows: [{ ...plan.rows[0], time: new Date().toISOString() }] }
+  assert.match(render(true, now), /class="plan-card-time">\d\d:\d\d<span class="plan-now-label">Now</, 'the current slot says so')
   assert.doesNotMatch(render(false), /::before/, 'a wide screen keeps the column names above')
 })
 
