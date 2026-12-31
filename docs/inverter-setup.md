@@ -636,6 +636,32 @@ The tested Huawei Solar setup uses:
     device_id: YOUR_HUAWEI_DEVICE_ID
 ```
 
+### Exporting with the Fully Fed To Grid working mode
+
+Instead of `forcible_discharge_soc`, an export can be run by switching the inverter's working mode to **Fully fed to grid** and back to **Maximise self-consumption**.
+In this mode the inverter exports as much as it can, using solar first and topping up from the battery, which avoids clipping solar that a fixed discharge power would leave behind.
+
+No code changes are needed. Replace the two discharge services in the example above with:
+
+```yaml
+  discharge_start_service:
+    service: select.select_option
+    entity_id: select.batteries_working_mode
+    option: fully_fed_to_grid
+
+  discharge_stop_service:
+    - service: select.select_option
+      entity_id: select.batteries_working_mode
+      option: maximise_self_consumption
+    - service: huawei_solar.stop_forcible_charge
+      device_id: YOUR_HUAWEI_DEVICE_ID
+```
+
+Check the entity name and its options in Home Assistant, as they can differ between installations.
+
+The working mode has no target SoC or power setting, so Predbat ends the export itself by calling **discharge_stop_service** on the first update after the target is reached.
+Do not use this mode for **discharge_freeze_service**, as it discharges the battery.
+
 Start in Monitor or Read Only mode and test all Huawei service calls manually before enabling active control.
 
 A more complete working example, including Home Assistant package sensors, EV charging and Manual API automations, is available here:
