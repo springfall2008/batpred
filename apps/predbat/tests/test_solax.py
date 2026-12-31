@@ -2362,6 +2362,28 @@ async def test_counter_dip_main(my_predbat):
                 print("**** ERROR: A temporarily missing producer must not reset the inverter sum ****")
                 failed = True
 
+            api.storage = MockStorage()
+            await api.save_counter_state()
+            restarted = storage_plant()
+            restarted.storage = api.storage
+            await restarted.load_counter_state()
+            restarted.dashboard_items = {key: dict(item) for key, item in api.dashboard_items.items()}
+            await restarted.publish_plant_info()
+            if state_of(restarted, entity("pv_yield")) != 1.0 or state_of(restarted, entity("total_load")) != 92.0:
+                print("**** ERROR: Partial discovery after restart must hold an earlier positive sum ****")
+                failed = True
+
+    api = storage_plant()
+    await api.publish_plant_info()
+    api.plant_inverters[test_plant_id].append(inv_b)
+    api.realtime_device_data[inv_b]["totalYield"] = None
+    for value in (5.0, 6.0):
+        api.realtime_device_data[inv_a]["totalYield"] = value
+        await api.publish_plant_info()
+        if state_of(api, entity("pv_yield")) != value or state_of(api, entity("total_load")) != 91.0 + value:
+            print("**** ERROR: An added inverter with no counter must not freeze the other inverter's yield ****")
+            failed = True
+
     # Test 10: The time a dip started is saved, so a restart does not start the hold period again. A system
     # restarted every day would otherwise hold the old total for ever after a genuine reset
     print("Test 10: The dip start time survives a restart")

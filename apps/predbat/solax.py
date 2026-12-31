@@ -997,8 +997,9 @@ class SolaxAPI(ComponentBase):
         cached = await self.storage.load("solax", "counters")
         if not isinstance(cached, dict):
             return
-        if isinstance(cached.get("zero_yield_plants"), list):
-            self.zero_yield_plants.update(plant for plant in cached["zero_yield_plants"] if isinstance(plant, str))
+        for key, plants in (("zero_yield_plants", self.zero_yield_plants), ("plant_pv_from_devices", self.plant_pv_from_devices)):
+            if isinstance(cached.get(key), list):
+                plants.update(plant for plant in cached[key] if isinstance(plant, str))
         for entity_id, value in (cached.get("last") or {}).items():
             try:
                 self.counter_stored[entity_id] = float(value)
@@ -1026,6 +1027,7 @@ class SolaxAPI(ComponentBase):
             return False
         data = {"last": dict(self.counter_last), "dip_since": {entity_id: since.isoformat() for entity_id, since in self.counter_dip_since.items()}}
         data["zero_yield_plants"] = sorted(self.zero_yield_plants)
+        data["plant_pv_from_devices"] = sorted(self.plant_pv_from_devices)
         if not await self.storage.save("solax", "counters", data, format="json", expiry=now + timedelta(days=SOLAX_COUNTER_EXPIRY_DAYS)):
             return False
         self.counter_save_due = False
@@ -1095,15 +1097,16 @@ class SolaxAPI(ComponentBase):
         for device_sn in inverters:
             device_yield = self.get_inverter_last_yield(entity_plant_id, device_sn)
             if device_yield is None:
-                if plant_id in self.zero_yield_plants:
-                    return None
                 read_ok = device_sn in self.realtime_device_data and device_sn not in self.realtime_device_failed
                 if not read_ok and self.inverter_expected(device_sn):
                     return None
                 device_yield = 0.0
             pv_yield += device_yield
         if pv_yield > 0:
-            self.plant_pv_from_devices.add(plant_id)
+            if plant_id not in self.plant_pv_from_devices:
+                self.plant_pv_from_devices.add(plant_id)
+                self.zero_yield_plants.discard(plant_id)
+                self.counter_save_due = True
             return pv_yield
         if plant_id in self.plant_pv_from_devices:
             return None
