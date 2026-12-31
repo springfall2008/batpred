@@ -18,7 +18,8 @@ component, each on its own branch from `main` and its own PR. Sunsynk also copie
 ## Global Constraints
 
 - Start only after #6586 has merged: every branch is cut from `origin/main` containing it (`match_account_ids`,
-  full-length slot lists). None of the three passes `match_account_ids`.
+  full-length slot lists). None of the three passes `match_account_ids`. _Superseded by #6762 (13 Dec 2026): Sigenergy
+  now passes `match_account_ids` and Teslemetry `match_own_entities`._
 - Line length 256 (Black), 250 (Flake8); a docstring on every new function and class (`interrogate` 100%).
 - British English in code, comments and docs (CSpell `en-gb`); new words go in `.cspell/custom-dictionary-workspace.txt`.
 - `lower_case_with_underscores` names. Never `git stash` in this checkout.

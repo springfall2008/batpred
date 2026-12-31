@@ -972,7 +972,7 @@ def _test_cold_start():
 
 
 def _test_fine_tune():
-    """Test fine-tuning on recent data only"""
+    """Test a fine-tune over the full dataset leaves a trained model usable"""
     predictor = LoadPredictor(learning_rate=0.01)
     now_utc = datetime.now(timezone.utc)
 
@@ -981,9 +981,7 @@ def _test_fine_tune():
     load_data = _create_synthetic_load_data(n_days=7, now_utc=now_utc)
     predictor.train(load_data, now_utc, pv_minutes=None, is_initial=True, epochs=5, time_decay_days=7)
 
-    # Fine-tune with same data but as fine-tune mode
-    # Note: Fine-tune uses is_finetune=True which only looks at last 24h
-    # For the test to work, we need enough data for the full training
+    # Fine-tune on the same data: like the initial training, it uses all of it, weighted by time decay
     predictor.train(load_data, now_utc, pv_minutes=None, is_initial=False, epochs=3, time_decay_days=7)
 
     # Even if fine-tune has insufficient data, initial training should have worked
@@ -1166,7 +1164,7 @@ def _test_component_retrain_interval():
     async def run_test():
         """Check defaults, configured bounds, clamping and the independent prediction timer."""
         key = "load_ml_retrain_interval_hours"
-        for args, expected_hours in (({}, 2), ({key: 24}, 24), ({key: 1}, 1), ({key: 48}, 48), ({key: 0}, 1), ({key: -1}, 1), ({key: 49}, 48)):
+        for args, expected_hours in (({}, 2), ({key: 6}, 6), ({key: 24}, 24), ({key: 1}, 1), ({key: 48}, 48), ({key: 0}, 1), ({key: -1}, 1), ({key: 49}, 48)):
             base = MockBase(config_root=None, load_ml_enable=True, load_ml_database_days=0, load_today=["sensor.load_today"], **args)
             base.log = Mock()
             base.prediction_started = False
@@ -3446,7 +3444,7 @@ def _test_component_stale_midnight_baseline():
         component.initial_training_done = True
         component.model_valid = True
         component.data_ready = True
-        component.last_train_time = datetime(2026, 1, 1, 21, 50, 0, tzinfo=timezone.utc)
+        component.last_train_time = datetime(2026, 1, 1, 23, 50, 0, tzinfo=timezone.utc) - timedelta(seconds=component.ml_retrain_interval_seconds)
         component.predictor.predict = MagicMock(return_value={0: 0.05, 60: 0.6, 480: 5.0})
 
         # Start the cycle at 23:50 the previous day, before training moves the clock
@@ -4158,17 +4156,14 @@ def _test_component_marks_itself_alive_during_training():
         """Captures the kwargs the component passes, and pulses the callback like a real run."""
 
         def train_curriculum(self, *args, **kwargs):
-            """Record every call's progress callback and fire it once, as an epoch would.
-
-            Every call, not just the last: with is_initial the component runs the initial curriculum
-            and then a fine-tune pass, so keeping only the most recent kwargs would let an unwired
-            first call hide behind a correctly wired second one.
-            """
+            """Record every call's progress callback and fire it once, as an epoch would."""
             callback = kwargs.get("progress_callback")
             recorded.setdefault("calls", []).append(callback)
             if callback:
                 callback()
             return 0.05
+
+        train = train_curriculum  # a fine-tune trains directly, without the curriculum
 
     component = LoadMLComponent.__new__(LoadMLComponent)
     component.base = FakeBase()
@@ -4198,18 +4193,18 @@ def _test_component_marks_itself_alive_during_training():
     component.last_train_time = None
     component.initial_training_done = False
 
-    # Both paths, because _do_training picks a different train_curriculum call site for each - the
-    # initial curriculum or the fine-tune - and wiring only one of them up leaves the other able to
-    # blow past the liveness window unnoticed
+    # Both paths, because _do_training makes a different call for each - train_curriculum for the
+    # initial training, train for a fine-tune - and wiring only one of them up leaves the other able
+    # to blow past the liveness window unnoticed
     for is_initial in (False, True):
         recorded.clear()
         component.last_success_timestamp = None
         asyncio.run(component._do_training(is_initial=is_initial))
 
         calls = recorded.get("calls", [])
-        assert len(calls) == 1, f"is_initial={is_initial}: expected exactly 1 train_curriculum call, got {len(calls)}"
+        assert len(calls) == 1, f"is_initial={is_initial}: expected exactly 1 training call, got {len(calls)}"
         for n, callback in enumerate(calls):
-            assert callback is not None, f"_do_training(is_initial={is_initial}) call {n + 1} must pass a progress_callback to train_curriculum"
+            assert callback is not None, f"_do_training(is_initial={is_initial}) call {n + 1} must pass a progress_callback to the predictor"
             assert callback == component.update_success_timestamp, f"is_initial={is_initial} call {n + 1}: the callback must be the component's own update_success_timestamp, not some other hook"
         assert component.last_success_timestamp is not None, f"is_initial={is_initial}: firing the callback must move last_success_timestamp so components.is_alive() sees a recent success"
 

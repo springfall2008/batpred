@@ -761,6 +761,7 @@ def run_embedding_lifecycle_tests(my_predbat):
     calls = []
     probe = SimpleNamespace(
         auto_config=lambda **kwargs: calls.append(("auto", kwargs)),
+        count_wired_car=lambda: calls.append(("count car", {})),
         load_user_config=lambda **kwargs: calls.append(("load", kwargs)),
         load_grid_down=lambda: calls.append(("grid_down", {})),
         validate_config=lambda: calls.append(("validate", {})) or False,
@@ -775,6 +776,7 @@ def run_embedding_lifecycle_tests(my_predbat):
             ("auto", {}),
             ("load", {"quiet": True, "register": False, "load_config": True}),
             ("grid_down", {}),
+            ("count car", {}),
             ("load", {"quiet": True, "register": True}),
             ("host", True),
             ("auto", {"final": True}),

@@ -284,7 +284,7 @@ def test_telemetry_is_not_cached_at_all():
 
     Caching it would mean 1440 writes a day to save at most one tick's gap at startup.
     Ratings come from the same poll but ARE cached, because they are static and are what
-    lets automatic_config() map soc_max/inverter_limit before the first poll returns.
+    lets the discovery record bind soc_max/inverter_limit before the first poll returns.
     """
     failed = False
     d = StorageDeye()
@@ -549,10 +549,9 @@ def test_fresh_applied_payload_suppresses_a_redundant_write():
 def test_first_run_fails_when_telemetry_is_unavailable():
     """A first cycle with no telemetry returns False so ComponentBase retries startup.
 
-    automatic_config() runs on the first cycle alone, so completing startup without
-    telemetry would permanently skip the energy args (import_today and friends) until the
-    next process restart. Failing the run leaves first set and the driver backs off and
-    retries instead.
+    Completing startup without telemetry would opt in on a report holding only what the
+    cached ratings back, with no energy totals (import_today and friends) to configure.
+    Failing the run leaves first set and the driver backs off and retries instead.
     """
     failed = False
     d = StorageDeye(auth_method="oauth")

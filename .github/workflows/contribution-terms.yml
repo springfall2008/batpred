@@ -1,0 +1,102 @@
+name: contribution terms
+# Holds a PR until its author has accepted the contribution terms in License.md clause 8 by ticking the
+# checkbox in the PR description (.github/pull_request_template.md adds it). The decision lives in
+# tools/contribution_terms.py, which tools/test_contribution_terms.py tests. The repository owner (the
+# Licensor, whose account the triage bot also opens PRs under) and bot accounts are exempt.
+#
+# Like the owner gate, the job never fails on an unticked box: it records a contribution-terms commit
+# status, pending until the box is ticked and success after, so contributors do not get a "run failed"
+# email on every edit. The job is named differently from the status so its own green tick cannot satisfy
+# a ruleset that requires the status. The status only blocks merging once main's ruleset requires
+# contribution-terms.
+#
+# A PR opened without the template (with gh, or by a coding agent) has no box to tick, and the pending
+# status is easy to miss, so the job also comments once on an open PR whose description lacks the box,
+# giving the author the lines to paste. The comment's marker stops later runs repeating it.
+#
+# A status belongs to a commit, so a push (synchronize) needs a fresh one on the new head, and an edit to
+# the description (edited) re-checks the box. Runs for one PR are queued in a concurrency group, where
+# GitHub keeps only the newest pending run; each run reads the PR as it is now rather than from its event,
+# so the last run to finish records the current state on the current head commit.
+#
+# pull_request_target so fork PRs get a token that can write the status and the comment. The checkout is
+# main's copy of the script, never the PR's code, and the PR description is untrusted input that only the
+# script reads, from a file - it never passes through the shell.
+#
+# GitHub only runs pull_request_target workflows on this repo that are on the include list of the repo's
+# Actions policy "Allow pull_request_target for the label-only bot workflows" (Settings -> Actions ->
+# Policies); an unlisted one ends in startup_failure and records nothing. Add this file to that list
+# before main's ruleset requires contribution-terms, or every PR waits for a status that never comes.
+#
+# A PR opened before this workflow reached main has no contribution-terms status until it is next edited,
+# reopened or pushed to, so requiring the status leaves it at "Expected - waiting for status to be
+# reported", with no message saying why. A contributor's PR records its status when they add and tick the
+# box (that edit fires edited), so ask the authors of the open PRs to do that; an owner or bot PR records
+# success on its next push. That policy only allows pull_request_target and pull_request_review for the
+# workflows it lists, which is why there is no workflow_dispatch here to record the status for them all.
+on:
+  pull_request_target:
+    types:
+      - opened
+      - edited
+      - reopened
+      - synchronize
+
+permissions:
+  contents: read
+  # For the comment that asks for a missing box
+  pull-requests: write
+  statuses: write
+
+concurrency:
+  group: contribution-terms-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  evaluate:
+    # Not "contribution-terms": this job's own check must not be the one the ruleset requires
+    name: contribution terms evaluator
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/contribution_terms.py
+          sparse-checkout-cone-mode: false
+      - name: Record whether the contribution terms are accepted, and ask for a missing checkbox
+        run: |
+          gh api "repos/$GH_REPO/pulls/$PR_NUMBER" > "$RUNNER_TEMP/pr.json"
+          head_sha=$(jq -r '.head.sha' "$RUNNER_TEMP/pr.json")
+          python3 tools/contribution_terms.py "$RUNNER_TEMP/pr.json" "$GITHUB_REPOSITORY_OWNER" > "$RUNNER_TEMP/verdict.json"
+          state=$(jq -r '.state' "$RUNNER_TEMP/verdict.json")
+          description=$(jq -r '.description' "$RUNNER_TEMP/verdict.json")
+          echo "$state: $description"
+
+          post_status() {
+            gh api "repos/$GH_REPO/statuses/$head_sha" -f state="$state" -f context=contribution-terms \
+              -f description="$description" -f target_url="$TERMS_URL" > /dev/null
+          }
+          post_status || { sleep 2; post_status; } \
+            || echo "::warning::Could not record the contribution-terms status - the next edit or push will record it"
+
+          jq -r '.comment // empty' "$RUNNER_TEMP/verdict.json" > "$RUNNER_TEMP/comment.md"
+          if [ ! -s "$RUNNER_TEMP/comment.md" ]; then
+            exit 0
+          fi
+          # Without the list of earlier comments there is no telling whether it has already asked, so ask next time
+          if ! bodies=$(gh api --paginate "repos/$GH_REPO/issues/$PR_NUMBER/comments" --jq '.[].body'); then
+            echo "::warning::Could not read the PR's comments - the next edit or push will ask for the checkbox"
+            exit 0
+          fi
+          marker=$(python3 tools/contribution_terms.py --marker)
+          if grep -qF -- "$marker" <<<"$bodies"; then
+            echo "Already asked for the checkbox"
+            exit 0
+          fi
+          gh api "repos/$GH_REPO/issues/$PR_NUMBER/comments" -F body=@"$RUNNER_TEMP/comment.md" > /dev/null \
+            || echo "::warning::Could not post the comment - the next edit or push will ask for the checkbox"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          TERMS_URL: ${{ github.server_url }}/${{ github.repository }}/blob/main/License.md
