@@ -431,6 +431,7 @@ class TestHAInterface:
 class TestInverter:
     def __init__(self):
         self.id = 0
+        self.full_hysteresis_active = None  # as Inverter._init_attribute_defaults(): not computed until update_status() has run
         self.inv_battery_export_permitted = True
         self.inv_min_export_minutes = 5
         self.inv_reserve_full_only_above_80 = False

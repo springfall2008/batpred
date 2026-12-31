@@ -70,7 +70,8 @@
 // ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
 // ABI 17: calculate_export_on_pv is removed from PkContext, so set_export_low_power is followed by inverter_can_charge_during_export (GH#6841).
 // ABI 18: export_charge_slot_minutes follows has_iboost_plan in PkContext (#6553).
-#define PK_ABI_VERSION 18
+// ABI 19: battery_full_hysteresis_active follows export_charge_slot_minutes in PkContext (battery_soc_full_hysteresis).
+#define PK_ABI_VERSION 19
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
 // loop (see the ABI 6 note); the floor a target exports to now reads the target field, matching
@@ -102,7 +103,7 @@
 // Parity 29: the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
 // Parity 30: with export-on-charge off, each active export clips charge windows out to whole plan slots, so no
 // slot both charges and exports (#6553).
-#define PK_PARITY_REVISION 30
+#define PK_PARITY_REVISION 31
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -381,6 +382,7 @@ struct PkContext {
     double iboost_min_soc;
     double iboost_rate_threshold;
     double iboost_rate_threshold_export;
+    double battery_soc_full_hysteresis; // % SoC must drop below 100 before charging resumes; 0 = feature off
 
     int32_t n_steps;
     int32_t minutes_now;
@@ -412,6 +414,7 @@ struct PkContext {
     int32_t has_rate_gas;
     int32_t has_iboost_plan;
     int32_t export_charge_slot_minutes; // > 0: a charge never shares a plan slot this long with an active export (#6553)
+    int32_t battery_full_hysteresis_active; // seed state: 1 if the real battery is currently within the hysteresis band
 };
 
 // Per-scenario inputs; field order MUST match the ctypes Structure in prediction_kernel.py.
@@ -1089,6 +1092,11 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
     int32_t iboost_running = 0;
     int32_t iboost_running_solar = 0;
     int32_t iboost_running_full = 0;
+    // Battery full hysteresis - prediction.py: "Simulate each forward minute" pre-loop init. Seeded from
+    // the live state on the base object, then re-evaluated every step as soc moves, mirroring utils.py
+    // find_charge_rate's early-return clamp to battery_rate_min while active.
+    const double battery_soc_full_hysteresis = c->battery_soc_full_hysteresis;
+    bool full_hysteresis_active = battery_soc_full_hysteresis > 0.0 && c->battery_full_hysteresis_active != 0;
 
     // Battery behaviour - prediction.py:501-521
     const double inverter_loss = c->inverter_loss;
@@ -1130,6 +1138,21 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
         double reserve_expected = reserve;
         bool band_hold = false;
         bool force_charging = false;
+
+        // Battery full hysteresis - mirrors prediction.py's per-minute update, evaluated before the
+        // step's own charge-rate computation so it applies to this step immediately if it is the one
+        // where soc first reaches (or drops below) the threshold. Uses a precise float percent (not
+        // calc_percent_limit's integer rounding, which mirrors Python's round(soc,1)+int(+0.5) curve
+        // lookup convention but would make a sub-1% hysteresis band meaningless) - matches
+        // prediction.py's equivalent fix.
+        if (battery_soc_full_hysteresis > 0.0) {
+            const double soc_percent_now = (soc_max > 0.0) ? (soc / soc_max * 100.0) : 0.0;
+            if (soc_percent_now >= 100.0) {
+                full_hysteresis_active = true;
+            } else if (soc_percent_now <= (100.0 - battery_soc_full_hysteresis)) {
+                full_hysteresis_active = false;
+            }
+        }
 
         // Rates - prediction.py:577-580
         double import_rate = c->rate_import[k];
@@ -1412,7 +1435,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
         // The step's battery ceiling curves, picked for its forecast temperature (rate grid rows)
         const double *charge_row = c->charge_curves + PK_CURVE_WIDTH * static_cast<size_t>(c->charge_curve_row[k]);
         const double *discharge_row = c->discharge_curves + PK_CURVE_WIDTH * static_cast<size_t>(c->discharge_curve_row[k]);
-        double charge_rate_now_curve = rate_curve_pct(soc_percent_round1, charge_rate_now, battery_rate_max_charge, charge_row, battery_rate_min) * battery_rate_max_scaling;
+        double charge_rate_now_curve = full_hysteresis_active ? 0.0 : rate_curve_pct(soc_percent_round1, charge_rate_now, battery_rate_max_charge, charge_row, battery_rate_min) * battery_rate_max_scaling;
         double charge_rate_now_curve_step = charge_rate_now_curve * step;
         double discharge_rate_now_curve = rate_curve_pct(soc_percent_round1, discharge_rate_now, battery_rate_max_discharge, discharge_row, battery_rate_min) * battery_rate_max_scaling_discharge;
         double discharge_rate_now_curve_step = discharge_rate_now_curve * step;
@@ -1465,7 +1488,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
                         reduce_by = reduce_by - battery_draw * inverter_loss;
                         if (inverter_hybrid) {
                             // Note: Python passes the un-rounded soc for the DC-rate lookup here
-                            const double charge_rate_now_curve_dc = rate_curve(soc, battery_rate_max_charge_dc, battery_rate_max_charge_dc, charge_row, soc_max, battery_rate_min) * battery_rate_max_scaling;
+                            const double charge_rate_now_curve_dc = full_hysteresis_active ? 0.0 : rate_curve(soc, battery_rate_max_charge_dc, battery_rate_max_charge_dc, charge_row, soc_max, battery_rate_min) * battery_rate_max_scaling;
                             const double charge_rate_now_curve_dc_step = charge_rate_now_curve_dc * step;
                             battery_draw = std::max({-reduce_by * inverter_loss_recp, -battery_to_max, -charge_rate_now_curve_dc_step});
                         } else {
@@ -1494,7 +1517,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
                         reduce_by = reduce_by - battery_draw;
                         battery_draw = 0;
                         if (c->inverter_can_charge_during_export) {
-                            const double charge_rate_now_curve_dc = rate_curve(soc, battery_rate_max_charge_dc, battery_rate_max_charge_dc, charge_row, soc_max, battery_rate_min) * battery_rate_max_scaling;
+                            const double charge_rate_now_curve_dc = full_hysteresis_active ? 0.0 : rate_curve(soc, battery_rate_max_charge_dc, battery_rate_max_charge_dc, charge_row, soc_max, battery_rate_min) * battery_rate_max_scaling;
                             const double charge_rate_now_curve_dc_step = charge_rate_now_curve_dc * step;
                             battery_draw = std::max({-reduce_by, -battery_to_max, -charge_rate_now_curve_dc_step});
                         }
@@ -1527,8 +1550,17 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             }
             // find_charge_rate with set_charge_low_power off (always the case for scenario runs)
             // reduces to the max rate and its curve value - utils.py:1145,1237-1238
-            charge_rate_now = battery_rate_max_charge_combined;
-            charge_rate_now_curve = rate_curve_pct(soc_percent_round1, battery_rate_max_charge_combined, battery_rate_max_charge_combined, charge_row, battery_rate_min) * battery_rate_max_scaling;
+            // Battery full hysteresis short-circuits find_charge_rate to 0.0 before that - utils.py
+            // find_charge_rate's early return when full_hysteresis_active. Not battery_rate_min:
+            // that models a different, unrelated inverter quirk (trickle current even when
+            // commanded to 0), the opposite of what is being modelled here.
+            if (full_hysteresis_active) {
+                charge_rate_now = 0.0;
+                charge_rate_now_curve = 0.0;
+            } else {
+                charge_rate_now = battery_rate_max_charge_combined;
+                charge_rate_now_curve = rate_curve_pct(soc_percent_round1, battery_rate_max_charge_combined, battery_rate_max_charge_combined, charge_row, battery_rate_min) * battery_rate_max_scaling;
+            }
             charge_rate_now_curve_step = charge_rate_now_curve * step;
             if (site_import_limit > 0) {
                 // Site import limit: the battery charges with whatever import is left after the house and car (#5490)
@@ -1593,7 +1625,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
                 if (inverter_hybrid) {
                     const double charge_rate_now_dc = battery_rate_max_charge_dc;
                     // Note: Python passes the un-rounded soc for the DC-rate lookup here
-                    const double charge_rate_now_curve_dc = rate_curve(soc, charge_rate_now_dc, battery_rate_max_charge_dc, charge_row, soc_max, battery_rate_min) * battery_rate_max_scaling;
+                    const double charge_rate_now_curve_dc = full_hysteresis_active ? 0.0 : rate_curve(soc, charge_rate_now_dc, battery_rate_max_charge_dc, charge_row, soc_max, battery_rate_min) * battery_rate_max_scaling;
                     const double charge_rate_now_curve_dc_step = charge_rate_now_curve_dc * step * charge_rate_scale;
 
                     const double virtual_inverter_limit = inverter_limit + pv_now;
@@ -1619,7 +1651,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
                 if (diff < 0 && std::fabs(diff) > export_limit && c->inverter_can_charge_during_export && c->inverter_support_feedin_first) {
                     const double over_limit = std::fabs(diff) - export_limit;
                     if (inverter_hybrid) {
-                        const double charge_rate_now_curve_dc = rate_curve(soc, battery_rate_max_charge_dc, battery_rate_max_charge_dc, charge_row, soc_max, battery_rate_min) * battery_rate_max_scaling;
+                        const double charge_rate_now_curve_dc = full_hysteresis_active ? 0.0 : rate_curve(soc, battery_rate_max_charge_dc, battery_rate_max_charge_dc, charge_row, soc_max, battery_rate_min) * battery_rate_max_scaling;
                         const double charge_rate_now_curve_dc_step = charge_rate_now_curve_dc * step;
                         battery_draw = std::max({-over_limit * inverter_loss_recp, -battery_to_max, -charge_rate_now_curve_dc_step});
                     } else {

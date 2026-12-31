@@ -39,7 +39,8 @@ from utils import in_car_slot, in_iboost_slot
 # ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
 # ABI 17: calculate_export_on_pv is removed from PkContext (GH#6841).
 # ABI 18: export_charge_slot_minutes follows has_iboost_plan in PkContext (#6553).
-KERNEL_ABI_VERSION = 18
+# ABI 19: battery_full_hysteresis_active follows export_charge_slot_minutes in PkContext (battery_soc_full_hysteresis).
+KERNEL_ABI_VERSION = 19
 # Parity 22 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted -
 # merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
 # Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
@@ -48,7 +49,8 @@ KERNEL_ABI_VERSION = 18
 # Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
 # Parity 29: the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
 # Parity 30: with export-on-charge off, active exports clip charge windows out to whole plan slots (#6553).
-KERNEL_PARITY_REVISION = 30
+# Parity 31: a battery_soc_full_hysteresis latch zeroes the charge rate until the SoC falls out of the band.
+KERNEL_PARITY_REVISION = 31
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
@@ -136,6 +138,7 @@ class PkContext(ctypes.Structure):
         ("iboost_min_soc", ctypes.c_double),
         ("iboost_rate_threshold", ctypes.c_double),
         ("iboost_rate_threshold_export", ctypes.c_double),
+        ("battery_soc_full_hysteresis", ctypes.c_double),
         ("n_steps", ctypes.c_int32),
         ("minutes_now", ctypes.c_int32),
         ("forecast_minutes", ctypes.c_int32),
@@ -166,6 +169,7 @@ class PkContext(ctypes.Structure):
         ("has_rate_gas", ctypes.c_int32),
         ("has_iboost_plan", ctypes.c_int32),
         ("export_charge_slot_minutes", ctypes.c_int32),
+        ("battery_full_hysteresis_active", ctypes.c_int32),
     ]
 
 
@@ -909,6 +913,7 @@ def create_kernel_context(pred, static_cache=None):
         ctx.iboost_min_soc = pred.iboost_min_soc
         ctx.iboost_rate_threshold = pred.iboost_rate_threshold
         ctx.iboost_rate_threshold_export = pred.iboost_rate_threshold_export
+        ctx.battery_soc_full_hysteresis = pred.battery_soc_full_hysteresis
 
         ctx.n_steps = n_steps
         ctx.minutes_now = minutes_now
@@ -940,6 +945,7 @@ def create_kernel_context(pred, static_cache=None):
         ctx.has_rate_gas = 1 if pred.rate_gas else 0
         ctx.has_iboost_plan = 1 if pred.iboost_plan else 0
         ctx.export_charge_slot_minutes = pred.export_charge_slot_minutes
+        ctx.battery_full_hysteresis_active = 1 if pred.battery_full_hysteresis_active else 0
 
         handle = lib.pk_context_create(ctypes.byref(ctx))
         if handle:
