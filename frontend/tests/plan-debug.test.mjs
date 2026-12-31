@@ -965,8 +965,8 @@ test('Cards name each value on a small screen and are never shrunk to fit', () =
 })
 
 test('a phone card puts Import above Export, PV above Load, SOC above Target and Cost above Total', () => {
-  const places = stored => {
-    const html = renderPlanTable(false, plan, {
+  const places = (stored, shown = plan) => {
+    const html = renderPlanTable(false, shown, {
       window: { matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }) },
       localStorage: { getItem: key => ({ 'predbat-plan-view': 'cards', ...stored })[key] ?? null, setItem() {} },
     })
@@ -974,6 +974,8 @@ test('a phone card puts Import above Export, PV above Load, SOC above Target and
     return Object.fromEntries([...html.matchAll(/\.plan-row > :nth-child\((\d+)\)[^{}]*\{ grid-area: (\d+ \/ \d+)/g)].map(match => [names[match[1]], match[2]]))
   }
   assert.deepEqual(places({}), { Import: '1 / 2', Export: '2 / 2', PV: '1 / 3', Load: '2 / 3', SOC: '1 / 4', Target: '2 / 4', Cost: '1 / 5', Total: '2 / 5' })
+  const extra = places({ 'predbat-plan-columns': '{"car":true,"co2":true,"co2-total":true}' }, { ...plan, num_cars: 1, carbon_enable: true })
+  assert.deepEqual([extra.Car, extra['CO₂ g'], extra['CO₂ kg']], ['3 / 2', '3 / 4', '4 / 2'], 'other values follow in lines of two')
   assert.deepEqual(places({ 'predbat-plan-columns': '{"pv":false}' }).Load, '1 / 3', 'a value whose partner is hidden moves up')
 })
 

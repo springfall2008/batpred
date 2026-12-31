@@ -1521,6 +1521,11 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
     padding: 0.375rem;
   }
 
+  .plan-table.is-cards {
+    /* Leaves space around a rate such as 34.27p */
+    font-size: 1rem;
+  }
+
   .plan-table.is-cards,
   .plan-table.is-cards :is(tbody, tfoot) {
     display: block;
@@ -1546,7 +1551,7 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
 
   .plan-table.is-cards :is(.plan-row, .plan-totals-row) {
     display: grid;
-    grid-template-columns: 5.4rem repeat(4, minmax(0, 1fr));
+    grid-template-columns: 5rem repeat(4, minmax(0, 1fr));
     gap: 3px;
     margin-bottom: 5px;
     padding: 4px;
@@ -1658,6 +1663,12 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
   .plan-table.is-cards .plan-action-badges {
     flex-direction: column;
     align-items: stretch;
+  }
+
+  .plan-table.is-cards .plan-action-badge {
+    padding-inline: 0.35rem;
+    font-size: 0.75rem;
+    white-space: normal;
   }
 }
 
