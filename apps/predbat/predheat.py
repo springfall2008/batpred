@@ -178,6 +178,7 @@ class PredHeat:
         self.heat_cop = None
         # Plan-axis minute of the real start of today: 0 except on a clock-change day (GH#5760), set by update_pred()
         self.day_start_minute = 0
+        self.midnight_utc = None  # Set by update_pred(), so None until the first run
         self.hysteresis_on = abs(self.get_arg("hysteresis", 0.5, domain="predheat"))
         self.hysteresis_off = abs(self.get_arg("hysteresis_off", 0.1, domain="predheat"))
 

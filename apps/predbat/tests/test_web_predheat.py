@@ -62,8 +62,8 @@ def make_page(args, switches):
         """Record that the switch was saved, and whether apps.yaml, which restarts Predbat, was still to be written."""
         switches.append(("saved", os.path.exists("apps.yaml.backup")))
 
-    base = SimpleNamespace(save_current_config=save_current_config, get_arg=get_arg, get_arg_bool=lambda value: value in (True, "on", "true"))
-    return WebPredheat(SimpleNamespace(args=args, base=base, prefix="predbat", log=print, set_state_external=set_state_external))
+    base = SimpleNamespace(save_current_config=save_current_config, get_arg_bool=lambda value: value in (True, "on", "true"))
+    return WebPredheat(SimpleNamespace(args=args, base=base, get_arg=get_arg, prefix="predbat", log=print, set_state_external=set_state_external))
 
 
 def save(page, payload):
@@ -272,8 +272,8 @@ def check_summary():
     config = {"heat_delivered": "sensor.heat", "heating_energy": ["sensor.used"], "hot_water_temperature": "sensor.cylinder"}
     page = make_page({"predheat": config}, [])
     enabled, calls, replies = [True], [], []
-    get_arg = page.interface.base.get_arg
-    page.interface.base.get_arg = lambda name, default=None, domain=None: enabled[0] if name == "predheat_enable" else get_arg(name, default, domain)
+    get_arg = page.interface.get_arg
+    page.interface.get_arg = lambda name, default=None, domain=None: enabled[0] if name == "predheat_enable" else get_arg(name, default, domain)
     page.interface.base.predheat = SimpleNamespace(prefix="predheat", mode="pump", display_unit="°C", midnight_utc=datetime(2026, 1, 5, tzinfo=timezone.utc))
     page.interface.get_state_wrapper = lambda entity, attribute=None, required_unit=None: states.get(entity, (None, {}))[1].get(attribute) if attribute else states.get(entity, (None, {}))[0]
     page.interface.read_temperature = lambda entity, unit: float(states[entity][0]) if states.get(entity, ("unavailable",))[0] != "unavailable" else None
@@ -342,6 +342,11 @@ def check_summary():
     assert set(cards()) == {"Indoors"}
     enabled[0] = False
     assert cards() == {}, "old values must not show while it is off"
+    enabled[0] = True
+    page.interface.base.predheat.midnight_utc = None
+    assert cards() == {}, "old values must not show before its first run"
+    page.interface.base.predheat = None
+    assert cards() == {}, "Predheat is not set up"
 
 
 def run_web_predheat_tests(my_predbat):

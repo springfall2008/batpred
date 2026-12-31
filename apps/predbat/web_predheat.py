@@ -185,20 +185,20 @@ class WebPredheat:
                 value = [str(entry) for entry in (value if isinstance(value, list) else [value]) if entry is not None]
             elif item["type"] == "boolean":
                 # Can be on/off text or an entity, so show what it currently means
-                value = bool(config) and self.interface.base.get_arg_bool(self.interface.base.get_arg(name, False, domain="predheat"))
+                value = bool(config) and self.interface.base.get_arg_bool(self.interface.get_arg(name, False, domain="predheat"))
             elif value is not None:
                 value = str(value)
             settings.append({"name": name, "value": value, **item})
         return web.json_response(
-            {"configured": bool(config), "enabled": bool(self.interface.base.get_arg("predheat_enable", False)), "sections": [{"id": key, "title": title} for key, title in PREDHEAT_SECTIONS.items()], "settings": settings},
+            {"configured": bool(config), "enabled": bool(self.interface.get_arg("predheat_enable", False)), "sections": [{"id": key, "title": title} for key, title in PREDHEAT_SECTIONS.items()], "settings": settings},
             headers={"Cache-Control": "no-store"},
         )
 
     async def summary(self, request):
         """Return what Predheat has worked out, as short cards for the top of the page."""
-        predheat = getattr(self.interface.base, "predheat", None)
+        predheat = self.interface.base.predheat
         # Its sensors keep their last values in Home Assistant when it is turned off or has yet to run
-        if not getattr(predheat, "midnight_utc", None) or not self.interface.base.get_arg("predheat_enable", False):
+        if predheat is None or predheat.midnight_utc is None or not self.interface.get_arg("predheat_enable", False):
             return web.json_response({"cards": []})
         try:
             cards = await asyncio.to_thread(self.cards, predheat)
@@ -291,7 +291,7 @@ class WebPredheat:
         changes = [[{day["start"]: day["change"] for day in statistics.get(entity, []) if day.get("change") is not None} for entity in entities] for entities in sensors]
         days = set.intersection(*(set(series) for entities in changes for series in entities))
         heat, used = [sum(series[day] for series in entities for day in days) / len(entities) for entities in changes]
-        used *= self.interface.base.get_arg("heating_energy_scaling", 1.0, domain="predheat")
+        used *= self.interface.get_arg("heating_energy_scaling", 1.0, domain="predheat")
         cop = heat / used if used > 0 else 0
         if not days:
             return None, 0, "Home Assistant has no statistics for both energy sensors yet"
