@@ -4957,7 +4957,45 @@ class TestGatewayUnitControlBinding:
         self._deliver_fragment(gw, status, doc)
         gw._process_telemetry(status.SerializeToString())
         assert gw._inverter_slot_serials == [gateway.serial]
+        doc["nodes"][1]["attributes"]["configuredChildren"] = 0
+        self._deliver_fragment(gw, status, doc)
+        gw._process_telemetry(status.SerializeToString())
+        assert gw._inverter_slot_serials == [gateway.serial]
         self._deliver_fragment(gw, status)
+        gw._process_telemetry(status.SerializeToString())
+        assert gw._inverter_slot_serials == [aio.serial]
+
+    def test_gateway_pv_multiple_children_and_partial_first_status(self):
+        """On a cold start the Gateway can report two batteries before or after the first partial status."""
+        for order in ("conflict_first", "status_first", "exact_then_conflict"):
+            gw = self._writable(self._listed_gateway([]))
+            status, gateway, aio, solar = self._gateway_aio_solar()
+            doc = self._solar_fragment(status)
+            doc["nodes"][1]["attributes"]["configuredChildren"] = 2
+            del status.inverters[-1]
+            if order == "exact_then_conflict":
+                self._deliver_fragment(gw, status)
+            if order == "status_first":
+                gw._process_telemetry(status.SerializeToString())
+            self._deliver_fragment(gw, status, doc)
+            if order != "status_first":
+                gw._process_telemetry(status.SerializeToString())
+            asyncio.run(gw.number_event("number.predbat_gateway_14g318_target_soc", 73))
+            assert not gw._published, order
+            status.inverters.add().CopyFrom(solar)
+            gw._process_telemetry(status.SerializeToString())
+            assert gw._inverter_slot_serials == [gateway.serial]
+
+    def test_gateway_pv_old_gateway_does_not_block_replacement(self):
+        """Multi-battery information for an old Gateway never selects or blocks a different serial."""
+        gw = self._listed_gateway([])
+        status, gateway, aio, solar = self._gateway_aio_solar()
+        doc = self._solar_fragment(status)
+        doc["nodes"][1]["attributes"]["configuredChildren"] = 2
+        self._deliver_fragment(gw, status, doc)
+        gateway.serial = "GW2347G088"
+        del status.inverters[-1]
+        status.dongle_count = 2
         gw._process_telemetry(status.SerializeToString())
         assert gw._inverter_slot_serials == [aio.serial]
 

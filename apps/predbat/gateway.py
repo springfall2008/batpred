@@ -2208,18 +2208,36 @@ class GatewayMQTT(ComponentBase):
         match = self._lattice_battery_and_pv(doc)
         previous = self._active_plant or self._verified_plant or self._lattice_plant
         # A retained fragment can arrive before there are serials to compare it with.
-        self._startup_topology = doc if not previous and not match else None
+        if previous or match:
+            self._startup_topology = None
+        elif not self._multiple_child_gateway(self._startup_topology) or self._multiple_child_gateway(doc):
+            self._startup_topology = doc
+        conflict = None
+        retire = None
         if previous and match != previous and (match or self._topology_conflicts(doc, previous)):
+            conflict = previous[0]
+            if self._active_plant or previous[1] in self._inverter_slot_serials:
+                retire = previous[1]
+        elif not previous and not match and not self._conflicted_gateway:
+            # A Gateway can report multiple children before the first complete
+            # status. A later unknown count must not cancel that observation.
+            gateway = self._multiple_child_gateway(doc)
+            if gateway and self._last_status and len(self._inverter_slot_serials) == 1:
+                units = {inv.serial: inv.type for inv in self._last_status.inverters}
+                bound = self._inverter_slot_serials[0]
+                if units.get(gateway) == pb.INVERTER_TYPE_GIVENERGY_GATEWAY and units.get(bound) == pb.INVERTER_TYPE_GIVENERGY:
+                    conflict, retire = gateway, bound
+        if conflict:
             self._remember_plant(None)
             self._awaiting_plant_status = True
-            self._conflicted_gateway = previous[0]
+            self._conflicted_gateway = conflict
             self._discovery_dirty = True
-            if self._active_plant or previous[1] in self._inverter_slot_serials:
+            if retire:
                 # Even a partial first status may have bound the saved AIO.
                 # Retire the command route immediately. The existing staged-disable
                 # exception still addresses the original unit. Never re-elect that
                 # AIO from just the remaining two entries of a partial status.
-                self._retired_aio = previous[1]
+                self._retired_aio = retire
                 self._active_plant = None
                 self._auto_configured = False
                 self._suffix_to_serial = {}
@@ -2235,6 +2253,22 @@ class GatewayMQTT(ComponentBase):
             self._conflicted_gateway = None
             self._discovery_dirty = True
         self._lattice_plant = match
+
+    @staticmethod
+    def _multiple_child_gateway(doc):
+        """Only a positively identified Gateway can veto a cold single-battery election."""
+        if not doc:
+            return None
+        nodes = doc.get("nodes")
+        for node in nodes if isinstance(nodes, list) else ():
+            if not isinstance(node, dict) or node.get("kind") != "gateway" or not isinstance(node.get("id"), str):
+                continue
+            attrs = node.get("attributes")
+            if isinstance(attrs, dict):
+                dtc, count = attrs.get("dtc"), attrs.get("configuredChildren")
+                if type(dtc) is int and dtc >> 8 == 0x70 and type(count) is int and count > 1:
+                    return node["id"]
+        return None
 
     def _lattice_battery_and_pv(self, doc):
         """Match a Gateway with one AIO and a separate GivEnergy PV inverter by their hardware codes and wiring."""
@@ -2368,6 +2402,9 @@ class GatewayMQTT(ComponentBase):
         if self._solar_has_battery(solar) or self._conflicted_gateway == plant[0]:
             return False
         if solar.model == "PV":
+            multiple = self._multiple_child_gateway(self._startup_topology)
+            if multiple:
+                return multiple != plant[0]
             return not (self._startup_topology and self._topology_conflicts(self._startup_topology, plant))
         return status.device_id == self.gateway_device_id and (not solar.model or solar.model.startswith("GivEnergy ")) and self._lattice_plant == plant
 
@@ -3081,7 +3118,9 @@ class GatewayMQTT(ComponentBase):
         # An omitted peer alone tells us nothing about how many batteries there
         # are. Keep a previously elected coordinator or a positive Hub election.
         coordinated = any(inv.serial in self._inverter_slot_serials or inv.serial.upper() in serial_set or (inv.primary and not any_primary) for inv in gateway_units)
-        gateway_coordinates = self._conflicted_gateway is not None or len(candidate_aios) - len(stored_solar) > 1 or (incomplete and coordinated)
+        multiple = self._multiple_child_gateway(self._startup_topology)
+        confirmed = self._conflicted_gateway is not None or any(inv.serial == multiple for inv in gateway_units)
+        gateway_coordinates = confirmed or len(candidate_aios) - len(stored_solar) > 1 or (incomplete and coordinated)
         if single:
             if len(status.inverters) == 3:
                 solar = next(inv.serial for inv in status.inverters if inv.type == pb.INVERTER_TYPE_GIVENERGY and inv.serial != single)
