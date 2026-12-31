@@ -8,7 +8,8 @@ on:
   # Nightly on main (scheduled runs use the default branch), so a failure that comes from the date or from a new
   # dependency release, rather than from a merge, shows on main before it shows up on the next unrelated PR (#6244).
   # Just after midnight UTC, when a test written against "today" first goes wrong. kernel-binaries only runs on a PR
-  # from this repo, so a scheduled run skips it.
+  # from this repo, so a scheduled run skips it. A fork inherits this schedule, so the other jobs check the repository:
+  # there the nightly run would only email the fork's owner when it fails (#7105).
   schedule:
   - cron: "17 0 * * *"
   workflow_dispatch:
@@ -16,6 +17,7 @@ jobs:
   pre-commit:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    if: github.event_name != 'schedule' || github.repository == 'springfall2008/batpred'
     steps:
     - uses: actions/checkout@v4
     - uses: actions/setup-python@v5
@@ -91,7 +93,7 @@ jobs:
   coverage-floor:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' && github.repository == 'springfall2008/batpred'
     steps:
     - uses: actions/checkout@v4
     - uses: actions/setup-python@v5
