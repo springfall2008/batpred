@@ -901,5 +901,20 @@ def run_web_page_refresh_tests(my_predbat):
         print("  ERROR: refresh=0 should not add any page refresh")
         failed += 1
 
+    print("Test: every classic page says the interface is being removed, once, and links to the new one")
+    notice = header[header.find('<div class="classic-removal-notice"') :]
+    if header.count('<div class="classic-removal-notice"') != 1 or "will be removed in a future release" not in notice or 'href="./ui/"' not in notice:
+        print("  ERROR: the classic header should carry one removal notice with a link to the new interface")
+        failed += 1
+
+    print("Test: the apps.yaml editor is laid out below the notice rather than fixed over it")
+    from web_helper import get_editor_css
+
+    body = get_css_rule(get_editor_css(), "body") or {}
+    container = get_css_rule(get_editor_css(), ".editor-container")
+    if body.get("display") != "flex" or body.get("flex-direction") != "column" or container is None or any(name.endswith("position") for name in container):
+        print("  ERROR: the editor should be a flex item in the page's column, got body {} and .editor-container {}".format(body, container))
+        failed += 1
+
     print("**** Web page refresh tests completed ****")
     return failed

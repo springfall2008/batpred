@@ -3196,7 +3196,7 @@ class OctopusAPI(ComponentBase):
                     for error in response_body.get("errors", []):
                         error_code = error.get("extensions", {}).get("errorCode")
                         if error_code in ("KT-CT-1139", "KT-CT-1111", "KT-CT-1143"):
-                            self.log(f"OctopusAPI: Kraken token invalid (error {error_code}), forcing refresh and retry")
+                            self.log(f"Warn: OctopusAPI: Kraken token invalid (error {error_code}), forcing refresh and retry")
                             record_api_call("octopus", False, "auth_error")
                             self.graphql_token = None
                             retry_token = await self.async_refresh_token()

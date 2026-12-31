@@ -357,9 +357,13 @@ Predbat writes detailed logging, status and progress activity information to a l
 
 ![image](images/web-interface-log-view.png)
 
-By default the Log view opens in the Warnings tab which shows a filtered list of Warnings and Errors in the Predbat logfile.
+In the classic interface, the Log view opens in the Warnings tab which shows a filtered list of Warnings and Errors in the Predbat logfile.
 
-The Errors tab shows a filtered list of logfile Errors, the Info tab shows a filtered list of Info logfile entries, and the All tab shows all entries in the Predbat logfile.
+The Errors tab shows a filtered list of logfile Errors, the Info tab shows a filtered list of Info and Error logfile entries, and the All tab shows all entries in the Predbat logfile.
+
+In the modern interface, select **Info**, **Warnings** and **Errors** in any combination to show only those levels. The page opens with **Warnings** and **Errors** selected. Select **All** to show every entry, including those with no level.
+
+Select **Exclude** to hide entries containing certain text, such as a message that repeats often. Enter one phrase per line. The button then shows how many phrases are hiding entries. **Clear** removes them all. Phrases are saved in this browser only, and downloaded logs still contain every entry.
 
 Normal and info log messages are coloured Green, Warnings are Orange, and Errors in Red.  The Logfile view shows newest entries at the top and auto-refreshes so as Predbat is executing the most recent logs will appear at the top and the log will scroll downwards.
 
@@ -370,6 +374,8 @@ In the modern interface, open **Log** to download files for a [bug report](custo
 - **Download log** saves `predbat.log`.
 - **Download debug YAML** generates a snapshot of the current state and saves it as `predbat_debug.yaml.txt`.
 - **Download debug history** saves recent snapshots as `predbat_debug_history.tgz.dmp`.
+
+On a phone held sideways, the buttons stay on one row to leave more room for the log. Swipe the row sideways to reach the ones that do not fit.
 
 Further details about the Predbat logfile and its location is [described in the output data document](output-data.md#predbat-logfile).
 
@@ -493,11 +499,13 @@ As it says, toggles the Predbat web interface between light and dark mode.
 
 ## Use the modern interface
 
-Both interfaces are available together. The classic interface is the default; select **Try the new interface** in its menu to open the modern interface at `./ui/`.
+Predbat has two web interfaces. The modern interface is the default, and opens at `./ui/`.
 
-The modern interface includes the Overview, Dashboard, Plan, Charts, Compare, configuration and system pages in one responsive interface. Its **Classic interface** link returns to the original interface.
+**The classic interface will be removed in a future release.** Every classic page shows a notice saying so, with a link to the modern interface. If the modern interface is missing something you need, please raise a [Predbat GitHub issue](https://github.com/springfall2008/batpred/issues).
 
-Your browser remembers the interface you choose for this Predbat installation. Opening the main address uses that preference. No configuration change or restart is needed. If browser storage is unavailable, the main address uses the classic interface. Existing classic page links continue to work.
+The modern interface includes the Overview, Dashboard, Plan, Charts, Compare, configuration and system pages in one responsive interface. Until the classic interface is removed, **Classic interface** in the menu opens it, and **New interface** in the classic menu takes you back.
+
+Your browser remembers the interface you choose for this Predbat installation. Opening the main address uses that preference. If you haven't chosen one, or browser storage is unavailable, it opens the modern interface. No configuration change or restart is needed. Links to individual classic pages, such as `/plan`, still open the classic page for now; change saved ones to the modern address, such as `/ui/plan`.
 
 Open **Theme & UI** from the modern interface's menu to change how it looks. **Appearance** chooses light, dark or automatic mode (following your device), puts the menu along the top or down the side, and offers a larger text size. **Plan** chooses whether the Detailed Plan colours each slot with dots or fills whole cells, and, under **On phones and tablets**, how it fits screens up to 1024 px wide: **Fit to width** (the default) shrinks the whole table to fit the screen; on a touch screen you can then press anywhere in an action, rate, load or target cell to change it, **Compact** keeps only the Time, Action, Import, Export, SOC, Cost and Total columns (and Billed on the History view) at full size, and **Scroll** keeps every column at full size and scrolls sideways. These choices apply straight away and are saved in this browser only. The page also holds the theme colours, the battery SOC levels and the [Overview settings](#overview-settings). Theme colours and battery levels preview until you press **Save** in the bar at the top, which stays in view as you scroll.
 

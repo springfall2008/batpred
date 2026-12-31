@@ -19,6 +19,7 @@ from datetime import timedelta, datetime
 from functools import partial
 from const import (
     MINUTE_WATT,
+    CAR_CHARGING_POWER_NEGATIVE_W,
     RUN_EVERY,
     INVERTER_QUICK_UPDATE_SECONDS,
     EXPORT_LIMIT_IDLE,
@@ -2163,15 +2164,23 @@ class Execute:
         # auto_config(final=True) deletes the key when nothing matched, but until it has run the
         # literal "re:" string is still here - treat it as unconfigured so a household with no
         # charger never gets a car drawn on the power flow diagram.
-        sensors = [sensor for sensor in sensors if sensor and not (isinstance(sensor, str) and sensor.startswith("re:"))]
+        # Each sensor keeps its position in the list, which is the index its car_charging_power_invert entry is read at.
+        sensors = [(index, sensor) for index, sensor in enumerate(sensors) if sensor and not (isinstance(sensor, str) and sensor.startswith("re:"))]
 
         if not sensors:
             self.car_charging_power_configured = False
             self.car_charging_power = 0
             return
 
+        # car_charging_power_invert is one true/false for every charger, or a list matching
+        # car_charging_power by position. Read once and looked up here rather than with
+        # get_arg(index=...), which warns every cycle about a single value read at a later index
+        # and about a list shorter than the sensor list; a missing entry means not inverted.
+        invert_setting = self.get_arg("car_charging_power_invert", False, indirect=False)
+
         car_charging_power = 0.0
-        for sensor in sensors:
+        negative_sensors = []
+        for index, sensor in sensors:
             # Resolved one entity at a time rather than by index, as auto_config() leaves a None
             # in place of a list entry whose regular expression found nothing and an index-based
             # read would then stop at the hole instead of the chargers after it.
@@ -2181,9 +2190,44 @@ class Execute:
             # leave the whole run flagged with errors - which is normal for a charger, not a fault.
             value = self.resolve_arg("car_charging_power", sensor, default=None, required_unit="W")
             try:
-                car_charging_power += float(value)
+                value = float(value)
             except (ValueError, TypeError):
-                pass
+                continue
+            # Predbat's convention is positive while the car charges, as its own charger
+            # integrations report. Some sensors use the battery convention instead (negative while
+            # charging, #6587); car_charging_power_invert flips those, as battery_power_invert and
+            # grid_power_invert do for the inverter sensors.
+            if isinstance(invert_setting, list):
+                invert = invert_setting[index] if index < len(invert_setting) else False
+            else:
+                invert = invert_setting
+            invert = self.get_arg_bool(invert)
+            reading = value
+            if invert:
+                value = -value
+            # Every consumer would read a negative value differently: the new power flow card
+            # clamps it to idle, the Overview card shows its magnitude and the House figure grows
+            # by it. Clamp each charger at zero here, so all of them agree and a wrongly-signed
+            # charger cannot cancel out another one, and warn so the sensor gets fixed. Discharging
+            # a car into the house (V2H) is not modelled; it would need its own setting.
+            # Warned once per sensor rather than every cycle. A wrongly-signed sensor still reads 0
+            # whenever the car is idle, so only a genuine positive charging reading re-arms it -
+            # proof the sensor has been fixed - and a fixed sensor that later breaks is reported again.
+            if value <= -CAR_CHARGING_POWER_NEGATIVE_W:
+                if sensor not in self.car_charging_power_negative_warned:
+                    # The sensor's own reading, as the user will see it in Home Assistant, and which way the setting is now
+                    negative_sensors.append("{} (reads {} W, car_charging_power_invert is {})".format(sensor, dp0(reading), "true" if invert else "false"))
+                    self.car_charging_power_negative_warned.add(sensor)
+            elif value >= CAR_CHARGING_POWER_NEGATIVE_W:
+                self.car_charging_power_negative_warned.discard(sensor)
+            car_charging_power += max(0.0, value)
+
+        if negative_sensors:
+            self.log(
+                "Warn: car_charging_power reads negative for {}. Predbat expects the charger power to be positive while the car is charging, so the negative reading is treated as zero; set car_charging_power_invert in apps.yaml the other way for that charger".format(
+                    ", ".join(negative_sensors)
+                )
+            )
 
         # Published together, after every sensor has been read, so the web server - which runs in
         # its own thread and reads the pair independently - can never see a car declared but its
