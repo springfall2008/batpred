@@ -44,8 +44,7 @@ class MockSolaxAPI(SolaxAPI):
         self.realtime_device_data = {}
         self.realtime_plant_failed = set()  # Plants whose last realtime read failed
         self.realtime_device_failed = set()  # Devices whose last realtime read failed
-        self.plant_pv_from_devices = set()  # Plants whose PV energy has been built from their inverters
-        self.zero_yield_plants = set()
+        self.plant_pv_from_devices = {}  # Last measured sum by plant
         self.counter_last = {}  # Last value published for each lifetime counter
         self.counter_dip_since = {}  # When a lifetime counter first read lower than its last published value
         self.counter_stored = {}  # Last values restored from storage, used when the sensor is gone
@@ -2367,9 +2366,9 @@ async def test_counter_dip_main(my_predbat):
             restarted = storage_plant()
             restarted.storage = api.storage
             await restarted.load_counter_state()
-            restarted.dashboard_items = {key: dict(item) for key, item in api.dashboard_items.items()}
+            restarted.realtime_data[test_plant_id]["totalImported"] = 107.0
             await restarted.publish_plant_info()
-            if state_of(restarted, entity("pv_yield")) != 1.0 or state_of(restarted, entity("total_load")) != 92.0:
+            if state_of(restarted, entity("pv_yield")) != 1.0 or state_of(restarted, entity("total_load")) != 94.0:
                 print("**** ERROR: Partial discovery after restart must hold an earlier positive sum ****")
                 failed = True
 
@@ -2377,6 +2376,11 @@ async def test_counter_dip_main(my_predbat):
     await api.publish_plant_info()
     api.plant_inverters[test_plant_id].append(inv_b)
     api.realtime_device_data[inv_b]["totalYield"] = None
+    api.realtime_data[test_plant_id]["totalYield"] = 39.0
+    await api.publish_plant_info()
+    if state_of(api, entity("pv_yield")) != 0.0 or not any("without a yield counter" in msg for msg in api.log_messages):
+        print("**** ERROR: Alert on an unmetered producer rather than counting mixed AC output as solar ****")
+        failed = True
     for value in (5.0, 6.0):
         api.realtime_device_data[inv_a]["totalYield"] = value
         await api.publish_plant_info()
