@@ -962,6 +962,7 @@ test('Cards name each value on a small screen and are never shrunk to fit', () =
   assert.doesNotMatch(small, /is-fit/)
   const labels = [...small.matchAll(/\.plan-row > :nth-child\((\d+)\)::before \{ content: (?:"|&quot;)(.*?)(?:"|&quot;)/g)].map(match => [Number(match[1]), match[2]])
   assert.deepEqual(labels.slice(0, 4), [[3, 'Import c'], [4, 'Export c'], [5, 'PV'], [6, 'Load']], 'prices have their unit in the label')
+  assert.match(small, /content: (?:"|&quot;)Import c(?:"|&quot;) \/ (?:"|&quot;)Import(?:"|&quot;);/, 'screen readers get the unit with the value only')
   assert.match(small, /display: none !important/, 'a hidden column stays hidden, although cards lay out their cells')
   assert.doesNotMatch(render(false), /plan-card-time/)
   const now = { ...plan, rows: [{ ...plan.rows[0], time: new Date().toISOString() }] }

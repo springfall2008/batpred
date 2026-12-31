@@ -1475,7 +1475,11 @@ export default function PlanTable({
     ...columnKeys.slice(2).filter((key) => !isHidden(key) && !CARD_PAIRS.flat().includes(key))
       .map((key, index) => ({ key, place: `grid-area: ${3 + Math.floor(index / 2)} / ${index % 2 * 2 + 2} / auto / span 2; flex-direction: row; gap: 0.4rem;` })),
   ]
-  const cardLabel = (key: string) => JSON.stringify([CARD_LABELS[key], ['import', 'export', 'cost', 'billed', 'billing-diff'].includes(key) ? currencyMinor : key === 'total' ? currencyMajor : ''].join(' ').trim())
+  const cardLabel = (key: string) => {
+    const label = JSON.stringify([CARD_LABELS[key], ['import', 'export', 'cost', 'billed', 'billing-diff'].includes(key) ? currencyMinor : key === 'total' ? currencyMajor : ''].join(' ').trim())
+    // The value already gives screen readers its unit. Browsers that can't have separate words for them use the first.
+    return `content: ${label}; content: ${label} / "${CARD_LABELS[key]}";`
+  }
   const cardCss = !cards ? '' : [
     // The action fills the left side of every line
     ...(actionSheetLayout ? [`${tableSelector}.is-cards.plan-table .plan-row > :nth-child(2) { grid-row-end: span ${2 + Math.ceil((cardPlaces.length - cardPlaces.filter(({ key }) => CARD_PAIRS.flat().includes(key)).length) / 2)}; }`] : []),
@@ -1485,8 +1489,8 @@ export default function PlanTable({
       return `${tableSelector}.is-cards.plan-table .plan-row > :nth-child(${column})${column > 4 ? `, ${tableSelector}.is-cards.plan-table .plan-totals-row > :nth-child(${column - 3})` : ''} { ${place} }`
     }) : []),
     ...(smallScreen ? columnKeys.slice(2).flatMap((key, index) => [
-      `${tableSelector} .plan-row > :nth-child(${index + 3})::before { content: ${cardLabel(key)}; }`,
-      ...(index < 2 ? [] : [`${tableSelector} .plan-totals-row > :nth-child(${index})::before { content: ${cardLabel(key)}; }`]),
+      `${tableSelector} .plan-row > :nth-child(${index + 3})::before { ${cardLabel(key)} }`,
+      ...(index < 2 ? [] : [`${tableSelector} .plan-totals-row > :nth-child(${index})::before { ${cardLabel(key)} }`]),
     ]) : [
       // The last column shown closes the card; CSS can't find it, as hidden columns stay in the row
       `${tableSelector}.is-cards.plan-table .plan-row > :nth-child(${columnKeys.findLastIndex((key) => !isHidden(key)) + 1}) { border-right-width: 1px; border-radius: 0 10px 10px 0; }`,

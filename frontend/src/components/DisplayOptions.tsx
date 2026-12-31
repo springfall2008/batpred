@@ -117,7 +117,7 @@ export function PlanOptions({ offerDebug = true, offerSections = true }: { offer
       <VisibleColumns />
       <Choice label="Row height" help="Compact makes the Detailed Plan's rows shorter, so more of the day fits on the screen." {...rowHeight} options={[['comfortable', 'Comfortable'], ['compact', 'Compact']]} />
       <Choice label="Table width on desktop" help={<>For screens wider than 1024 px. <strong>Fit content</strong> makes the Detailed Plan only as wide as its columns need, and <strong>Fit page</strong> stretches it across the page.</>} {...tableWidth} options={[['content', 'Fit content'], ['page', 'Fit page']]} />
-      <Choice label="Layout on phones and tablets" help={<>How the Table view fits screens up to 1024 px wide. <strong>Fit to width</strong> shrinks the whole table to fit, and you can pinch to enlarge it. <strong>Scroll</strong> keeps full size and scrolls sideways.</>} {...phoneLayout} options={[['fit', 'Fit to width'], ['scroll', 'Scroll']]} />
+      {view.value === 'table' && <Choice label="Layout on phones and tablets" help={<>How the Table view fits screens up to 1024 px wide. <strong>Fit to width</strong> shrinks the whole table to fit, and you can pinch to enlarge it. <strong>Scroll</strong> keeps full size and scrolls sideways.</>} {...phoneLayout} options={[['fit', 'Fit to width'], ['scroll', 'Scroll']]} />}
     </div>
   )
 }

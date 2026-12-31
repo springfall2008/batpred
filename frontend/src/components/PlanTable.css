@@ -1593,10 +1593,9 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
   }
 
   .plan-table.is-cards :is(.plan-row, .plan-totals-row) td::before {
-    font-size: 0.7rem;
+    font-size: 0.75rem;
     font-weight: 500;
     line-height: 1.2;
-    opacity: 0.85;
   }
 
   .plan-table.is-cards.is-compact .plan-row td {
@@ -1627,7 +1626,8 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
 
   .plan-table.is-cards .plan-now-label {
     display: block;
-    margin: 0;
+    width: fit-content;
+    margin: 0 auto;
     line-height: 1.2;
   }
 
@@ -1669,6 +1669,22 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
     position: absolute;
     inset: 0;
     content: '';
+  }
+
+  /* Around the whole cell, as it is all the button; around the value it would cross the name above */
+  .plan-table.is-cards :is(.plan-action, .plan-rate-button, .plan-load-button, .plan-target-button):focus-visible {
+    outline: none;
+  }
+
+  .plan-table.is-cards :is(.plan-action, .plan-rate-button, .plan-load-button, .plan-target-button):focus-visible::after {
+    border-radius: inherit;
+    outline: 2px solid currentColor;
+    outline-offset: -2px;
+  }
+
+  /* Inside the fill, as a white ring at its edge would be lost against the card */
+  .plan-table.is-cards .plan-action:focus-visible::after {
+    outline-offset: -5px;
   }
 
   .plan-table.is-cards .plan-rate-button .plan-tooltip-trigger {
