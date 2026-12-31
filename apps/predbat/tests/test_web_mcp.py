@@ -45,7 +45,7 @@ from web_mcp import (
     parse_number_argument,
     compile_filter_argument,
 )
-from utils import mask_secret_args, is_secret_key, is_debug_excluded_key, read_predbat_log, classify_log_line, log_line_included, parse_log_timestamp
+from utils import mask_secret_args, is_secret_key, is_debug_excluded_key, read_predbat_log, classify_log_line, log_entry_start, log_line_included, parse_log_timestamp
 
 
 class FakeRequest:
@@ -212,12 +212,31 @@ def test_log_filter_helpers(my_predbat):
         ("2026-08-27 09:00:00.000000: Warn: something odd", "warning"),
         ("2026-08-27 09:00:00.000000: Info: something happened", "info"),
         ("2026-08-27 09:00:00.000000: just a line", "log"),
+        # The level is the label, not a word further along (#7064)
+        ("2026-08-27 09:00:00.000000: Warn: Web Socket closed, will try to reconnect in 5 seconds - error count 3", "warning"),
+        ("2026-08-27 09:00:00.000000: Warn: Error downloading data", "warning"),
+        ("2026-08-27 09:00:00: Info: Config validation retry succeeded, previous errors have now cleared", "info"),
+        ("2026-08-27 09:00:00.000000: Starting Octopus interface with no errors", "log"),
+        # Some components put their name before the label, and some messages have no colon after it
+        ("2026-08-27 09:00:00.000000: GECloud: Warn: Inverter reports status Error", "warning"),
+        ("2026-08-27 09:00:00.000000: Storage: Error: Failed to write", "error"),
+        ("2026-08-27 09:00:00.000000: ERROR: something broke", "error"),
+        ("2026-08-27 09:00:00.000000: Warning: something odd", "warning"),
+        ("2026-08-27 09:00:00.000000: Error loading comparisons: x", "error"),
     ]
     for line, expected in cases:
         line_type = classify_log_line(line)
         if line_type != expected:
             print("  ERROR: expected {!r} to classify as {}, got {}".format(line, expected, line_type))
             failed = True
+
+    entry = ["2026-08-27 09:00:00.000000: Warn: Traceback (most recent call last):", "  File x", "KeyError: 'x'", "2026-08-27 09:00:01.000000: next"]
+    if [classify_log_line(log_entry_start(entry, index)) for index in range(4)] != ["warning", "warning", "warning", "log"]:
+        print("  ERROR: lines with no timestamp should take the level of the entry they continue")
+        failed = True
+    if log_entry_start(["no stamp"], 0) != "no stamp":
+        print("  ERROR: a line with no entry above it should stand alone")
+        failed = True
 
     # Errors show everywhere; warnings on all/warnings; info on all/info; plain lines on all only
     expected_matrix = {
@@ -417,7 +436,7 @@ def test_mcp_get_log(my_predbat):
             failed = True
 
         print("Test: lines come back oldest-first")
-        stamps = [parse_log_timestamp(line["line"]) for line in data["lines"]]
+        stamps = [stamp for stamp in (parse_log_timestamp(line["line"]) for line in data["lines"]) if stamp]
         if stamps != sorted(stamps):
             print("  ERROR: expected oldest-first ordering, got {}".format(stamps))
             failed = True
@@ -425,11 +444,11 @@ def test_mcp_get_log(my_predbat):
         print("Test: the errors view drops warnings")
         result, _ = _call_tool(mcp, "get_log", {"filter": "errors"})
         types = [line["type"] for line in result["data"]["lines"]]
-        if types != ["error"]:
-            print("  ERROR: expected a single error line, got {}".format(types))
+        if types != ["error", "error"]:
+            print("  ERROR: expected the error line and its traceback, got {}".format(types))
             failed = True
 
-        print("Test: the all view includes untyped lines such as tracebacks")
+        print("Test: the all view includes lines with no level")
         result, _ = _call_tool(mcp, "get_log", {"filter": "all"})
         if not any(line["type"] == "log" for line in result["data"]["lines"]):
             print("  ERROR: expected plain log lines in the all view")
@@ -1005,8 +1024,8 @@ def test_web_api_log_unchanged(my_predbat):
         if data["status"] != "success":
             print("  ERROR: expected a successful response, got {}".format(data))
             return True
-        if [line["type"] for line in data["lines"]] != ["error"]:
-            print("  ERROR: expected only the error line on the errors tab, got {}".format([line["type"] for line in data["lines"]]))
+        if [line["type"] for line in data["lines"]] != ["error", "error"]:
+            print("  ERROR: expected only the error line and its traceback on the errors tab, got {}".format([line["type"] for line in data["lines"]]))
             failed = True
 
         response = asyncio.run(w.html_api_get_log(FakeRequest({"filter": "warnings"})))
@@ -1014,6 +1033,21 @@ def test_web_api_log_unchanged(my_predbat):
         if types != ["error", "warning"]:
             print("  ERROR: expected warnings and errors on the warnings tab, got {}".format(types))
             failed = True
+
+        for levels, expected in (("info", ["info"]), ("warning", ["warning"]), ("info,error", ["error", "info"])):
+            response = asyncio.run(w.html_api_get_log(FakeRequest({"filter": "all", "levels": levels})))
+            types = sorted(set(line["type"] for line in json.loads(response.text)["lines"]))
+            if types != expected:
+                print("  ERROR: expected levels={} to return only {}, got {}".format(levels, expected, types))
+                failed = True
+
+        # Excluding text in any line of an entry drops all of it, including its traceback; phrases are one per line, and blank lines exclude nothing (#7066)
+        for exclude, search, expected in (("WRITE charge window\n\n iboost target ", "", 6), ("Traceback (most", "", 7), ("\n \n", "", 9), ("iboost", "warn", 2)):
+            response = asyncio.run(w.html_api_get_log(FakeRequest({"filter": "all", "exclude": exclude, "search": search})))
+            data = json.loads(response.text)
+            if len(data["lines"]) != expected or data.get("search_matches", expected) != expected:
+                print("  ERROR: expected {} lines with exclude={!r} search={!r}, got {}".format(expected, exclude, search, [line["raw_full_line"] for line in data["lines"]]))
+                failed = True
 
         response = asyncio.run(w.html_api_get_log(FakeRequest({"filter": "all"})))
         data = json.loads(response.text)
