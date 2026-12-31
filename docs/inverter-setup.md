@@ -704,6 +704,11 @@ The Predbat Gateway (also called the Predbat Hub) is a small device that connect
 The Gateway is for Predbat.com users: when you pair a Gateway there, its device ID and the MQTT connection settings are supplied for you.
 
 Once paired, Predbat configures the inverters the Gateway reports for you. Per-inverter and site settings you give in `apps.yaml` are kept, except `inverter_type` and `num_inverters`, and Predbat also clears `givtcp_rest` and turns off `ge_cloud_data` and `ge_cloud_direct`. With `gateway_display_only` on, Predbat configures nothing, and all these settings stay as you set them.
+
+With a GivEnergy Gateway, Predbat normally controls one All in One (AIO) directly. For two or more AIOs it controls the GivEnergy Gateway. A separate solar inverter can look like another battery. To identify it, Predbat needs a complete Hub status and either the `PV` model or a matching Lattice topology message. A missing solar reading alone does not change an established choice. Check the battery percentage in the plan against the AIO if the two disagree.
+
+Including the GivEnergy Gateway's own serial in `gateway_inverter_serial` keeps the Gateway selected on a mixed AIO and solar installation. With automatic selection, Predbat adds the separate inverter's live PV power. List both the AIO and solar serials to include the separate daily solar counter too, after checking that the AIO does not already include it.
+
 See [Predbat Gateway (gateway)](components-inverters.md#predbat-gateway-gateway) for the options and what they do.
 
 ## Sigenergy
