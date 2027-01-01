@@ -3371,12 +3371,15 @@ def test_fixed_battery_routes():
     base.components.coordinator.allow_automatic("gecloud")
     base.components.coordinator.report("gecloud", {"automatic": True, "inverters": cloud})
     assert resets(gw) == [local]
+    _check_mixed_startup_rejections(base, gw, local, remote)
     gw.gateway_device_id = "other"
     assert resets(gw) == []
     gw.gateway_device_id = status.device_id
     ge = SimpleNamespace(base=base)
     from battery_routes import assignments
 
+    assert not assignments(dict(config, ge_cloud_automatic=False))
+    assert not assignments(dict(config, battery_routes=dict(inventory, local=["bad"])))
     assert not assignments(dict(config, ge_cloud_inverter_control=False))
     assert not assignments(dict(config, gateway_display_only=True))
     assert not assignments(dict(config, battery_routes=dict(inventory, local=[common, "AB00000002"])))
@@ -3385,6 +3388,41 @@ def test_fixed_battery_routes():
         assert resets(gw) == []
         assert not can_write(ge, "gecloud", remote)
     return 0
+
+
+def _check_mixed_startup_rejections(base, gw, local, remote):
+    """A change in the observed fleet must not allow either side to take over."""
+    from battery_routes import allow_publish, can_write, hub_message_allowed
+    from unittest.mock import patch
+
+    coordinator = base.components.coordinator
+    assert can_write(gw, "gateway", local) and can_write(gw, "gecloud", remote)
+    assert not hub_message_allowed(gw, "set_commanded_serials", {"serials": []})
+    assert not allow_publish(gw, gw.topic_command, "{")
+    gw.topic_schedule = "test/hub/plan"
+    assert not allow_publish(gw, gw.topic_schedule, "{}")
+    assert allow_publish(gw, "test/hub/display", "{}")
+    assert hub_message_allowed(gw, "ev", {})
+    with patch.object(gw, "gateway_display_only", True):
+        assert not can_write(gw, "gateway", local)
+        assert hub_message_allowed(gw, "set_read_only", {"enable": True})
+    with patch.dict(coordinator.reports["gecloud"], automatic=False):
+        assert not can_write(gw, "gateway", local)
+    for source, change in (("gateway", {"info": {"vendor": "other"}}), ("gecloud", {"composition": "ems"}),
+                           ("gecloud", {"device_id": "gecloud:unknown"}), ("gecloud", {"inverter_type": "other"})):
+        with patch.dict(coordinator.reports[source]["inverters"][0], change):
+            assert not can_write(gw, "gateway", local)
+            assert not can_write(gw, "gecloud", remote)
+    report = coordinator.reports["gecloud"]
+    with patch.dict(report, inverters=[*report["inverters"], {"inverter_type": None}]):
+        assert can_write(gw, "gateway", local), "solar sensors must not count as batteries"
+    slot = next(row for row in coordinator.bindings["inverters"] if local.casefold() in row["serials"])
+    for change in ({"origin": "manual"}, {"device_id": "gateway:unknown"}, {"source": "gecloud", "device_id": "gecloud:" + local}):
+        with patch.dict(slot, change):
+            assert not can_write(gw, "gateway", local)
+            assert not can_write(gw, "gecloud", remote)
+    with patch.dict(base.args_from_apps_yaml, clear=True):
+        assert hub_message_allowed(gw, "set_commanded_serials", {"serials": []})
 
 
 def test_discovery_automatic_all(my_predbat=None):
