@@ -130,6 +130,10 @@ test('the picture covers the slots asked for, leaves out tips and other parts of
   assert.deepEqual(rows.map(row => options.filter(row)), rows.map((_, index) => index < 4))
   assert.equal(options.filter(totals), false, 'the totals are for the whole plan')
 
+  scroll.scrollWidth = 2500
+  await planImage(card, 4)
+  assert.equal(options.scale, 1, 'a wide table is not shrunk')
+
   const heading = new Element(), box = new Element(), day = new Element({ textContent: 'Thu', dataset: { first: 'Tue' } })
   options.onCloneNode(new Element({ querySelector: selector => selector === '.plan-table-scroll' ? box : day, querySelectorAll: () => [heading] }))
   assert.equal(heading.style.position, 'static')

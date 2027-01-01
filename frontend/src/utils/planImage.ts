@@ -3,7 +3,7 @@ import { createContext, domToBlob } from 'modern-screenshot'
 /** iOS leaves a canvas with more pixels than this blank. */
 const MAX_PIXELS = 4096 * 4096
 
-/** Wide enough to read easily, without making the file larger than it needs to be. */
+/** Wide enough to read easily, without making the file larger than it needs to be. A wider table keeps its own size. */
 const IMAGE_WIDTH = 1500
 
 /** Draw the first slots of a plan's table as a PNG, including the parts outside the screen or its scroll box. */
@@ -23,7 +23,7 @@ export async function planImage(card: HTMLElement, slots: number): Promise<Blob>
     autoDestruct: true,
     width,
     height,
-    scale: Math.min(3, IMAGE_WIDTH / width, Math.sqrt(MAX_PIXELS / (width * height))),
+    scale: Math.min(3, Math.max(1, IMAGE_WIDTH / width), Math.sqrt(MAX_PIXELS / (width * height))),
     backgroundColor: getComputedStyle(card).backgroundColor,
     style: { margin: '0', border: '0', borderRadius: '0', boxShadow: 'none' },
     // These don't change a still picture, and leaving them out takes less than half the time
