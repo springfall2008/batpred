@@ -193,13 +193,14 @@ while you are away, with the default of 7 days:
 - For about a week after you get home, it forecasts your holiday temperatures, and under-predicts your heating. Predbat
   may then plan to export energy that the heating will need.
 
-To avoid this, set **days_previous** under `predheat:` in `apps.yaml` to 1 while you are away and for a week after you get
-home. This is Predheat's own setting, not Predbat's setting of the same name:
+To avoid this, change the existing **days_previous** entry in the `predheat:` section of `apps.yaml` (inside `pred_bat:`)
+to 1 while you are away and for a week after you get home. This is Predheat's own setting, not Predbat's setting of the
+same name:
 
 ```yaml
-predheat:
-  days_previous:
-    - 1
+  predheat:
+    days_previous:
+      - 1
 ```
 
 Predheat then copies yesterday's target temperatures, so the forecast is right again 24 hours after each change of
@@ -220,9 +221,9 @@ integration to control your thermostat, you can optionally use its future
 setpoint changes in the Predheat forecast instead:
 
 ```yaml
-predheat:
-  target_temperature: sensor.my_heating_setpoint
-  target_temperature_schedule: climate.my_thermostat
+  predheat:
+    target_temperature: sensor.my_heating_setpoint
+    target_temperature_schedule: climate.my_thermostat
 ```
 
 Keep `target_temperature` pointing to the **current effective setpoint** (including
