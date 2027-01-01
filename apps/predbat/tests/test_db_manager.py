@@ -124,8 +124,9 @@ def test_db_manager(my_predbat=None):
     - Error handling: database errors, corrupted files, missing directories
     - Persistence: data survival across restarts, state recovery
     - Commit throttling: 5-second interval enforcement
+    - Entity id case: one entity whatever capitals its id is given with
 
-    Total: 10 sub-tests
+    Total: 11 sub-tests
     """
 
     # Registry of all Database Manager tests
@@ -138,6 +139,7 @@ def test_db_manager(my_predbat=None):
         ("persistence", _test_db_manager_persistence, "Data persistence across restarts"),
         ("commit_throttle", _test_db_manager_commit_throttling, "Commit throttling (5 second interval)"),
         ("page_cache", _test_db_engine_page_cache, "SQLite page cache capped, results unchanged"),
+        ("entity_id_case", _test_db_engine_entity_id_case, "Entity ids match whatever their case, including rows from older versions"),
         ("stop_race", _test_db_manager_stop_race, "Stop returns when the bridge thread exits before stop's signal"),
         ("bridge_closed_loop", _test_db_manager_bridge_closed_loop, "The bridge thread's last wake is safe once start()'s loop is closed"),
     ]
@@ -195,6 +197,72 @@ def _test_db_engine_page_cache(my_predbat=None):
         read = engine.db_cursor.execute("SELECT state FROM cache_probe ORDER BY datetime ASC").fetchall()
         assert [int(state[0]) for state in read] == list(range(1999, -1, -1)), "History read back in the wrong order or incomplete"
         print("✓ {} rows larger than the cache read back complete and in order".format(len(read)))
+    finally:
+        if engine is not None:
+            engine._close()
+        shutil.rmtree(mock_base.config_root, ignore_errors=True)
+    return False
+
+
+def _test_db_engine_entity_id_case(my_predbat=None):
+    """
+    An id with capitals (a capitalised prefix, or an entity named so in apps.yaml) is one entity for every read and write.
+
+    Older versions stored such an id as given and read its state back by the lower-case id, so the state was never restored.
+    Rows they left behind must still be found, or upgrading would lose the history kept under them.
+    """
+    print("\n=== Testing DatabaseEngine entity id case ===")
+    from db_engine import DatabaseEngine
+
+    mock_base = MockBase()
+    engine = None
+    try:
+        engine = DatabaseEngine(mock_base, 30)
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+
+        def history(entity_id):
+            """The states recorded for an entity, oldest first."""
+            result = engine._get_history_db(entity_id, now, days=2)
+            return [item["state"] for item in result[0]] if result else None
+
+        def add_old_row(entity_name, state, hours_ago):
+            """Store a state under the name exactly as given, as older versions did."""
+            when = (now - timedelta(hours=hours_ago)).strftime(TIME_FORMAT_DB)
+            engine.db_cursor.execute("INSERT INTO entities (entity_name) VALUES (?)", (entity_name,))
+            entity_index = engine.db_cursor.lastrowid
+            engine.db_cursor.execute("INSERT INTO states (datetime, entity_index, state, attributes, system, keep) VALUES (?, ?, ?, '{}', '{}', 'D')", (when, entity_index, state))
+            engine.db_cursor.execute("INSERT INTO latest (entity_index, datetime, state, attributes, system, keep) VALUES (?, ?, ?, '{}', '{}', 'D')", (entity_index, when, state))
+
+        # A new entity is stored in lower case, and read by either form
+        engine._set_state_db("sensor.House_status", "Idle", {}, now - timedelta(hours=2))
+        engine._set_state_db("sensor.house_status", "Charging", {}, now - timedelta(hours=1))
+        assert engine._get_all_entities_db() == ["sensor.house_status"], "Expected one lower-case entity, got {}".format(engine._get_all_entities_db())
+        for entity_id in ("sensor.House_status", "sensor.house_status"):
+            state = engine._get_state_db(entity_id)
+            assert state and state["state"] == "Charging", "Expected {} to read back Charging, got {}".format(entity_id, state)
+            assert history(entity_id) == ["Idle", "Charging"], "Expected both states in the history of {}, got {}".format(entity_id, history(entity_id))
+        print("✓ An id with capitals is stored in lower case and read by either form")
+
+        # A row from an older version is still found, and carries on in place
+        add_old_row("sensor.House_soc", "40", 3)
+        state = engine._get_state_db("sensor.House_soc")
+        assert state and state["state"] == "40", "Expected the older row's state 40 to be restored, got {}".format(state)
+        engine._set_state_db("sensor.House_soc", "50", {}, now - timedelta(hours=1))
+        for entity_id in ("sensor.House_soc", "sensor.house_soc"):
+            assert history(entity_id) == ["40", "50"], "Expected {} to keep its older history, got {}".format(entity_id, history(entity_id))
+        assert engine._delete_state_db("sensor.house_soc"), "Expected the older row's current state to be deleted"
+        assert engine._get_state_db("sensor.House_soc") is None, "Expected no state after the delete"
+        print("✓ A row stored with capitals by an older version keeps its state and history")
+
+        # With both forms stored, the lower-case one is used, whichever came first
+        add_old_row("select.My_Mode", "Old", 3)
+        add_old_row("select.my_mode", "Current", 2)
+        add_old_row("select.other_mode", "Current", 2)
+        add_old_row("select.Other_Mode", "Old", 1)
+        for entity_id in ("select.My_Mode", "select.Other_Mode"):
+            state = engine._get_state_db(entity_id)
+            assert state and state["state"] == "Current", "Expected the lower-case row for {}, got {}".format(entity_id, state)
+        print("✓ The lower-case row is preferred when both exist")
     finally:
         if engine is not None:
             engine._close()

@@ -235,7 +235,7 @@ class TeslemetryHoldHarness:
         my_predbat.expose_config("set_reserve_min", self.reserve_min)
         for arg in TEMPLATE_INVERTER_ARGS:
             my_predbat.args.pop(arg, None)
-        for arg in [arg for arg, value in my_predbat.args.items() if "givtcp" in str(value) or "predbat_GE_0" in str(value)]:
+        for arg in [arg for arg, value in my_predbat.args.items() if "givtcp" in str(value) or "predbat_ge_0" in str(value).lower()]:
             del my_predbat.args[arg]
         my_predbat.args.update(self.extra_args)
         # What is left is the user's apps.yaml: the snapshot the discovery coordinator keeps user values from

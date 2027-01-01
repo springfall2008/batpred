@@ -14,8 +14,38 @@ Unit tests for HAInterface state management operations.
 Tests cover get_state, update_state, update_states, set_state, and db_mirror_list tracking.
 """
 
+import tempfile
+from datetime import datetime, timezone
 from unittest.mock import patch
+from db_engine import DatabaseEngine
+from inverter import Inverter
 from tests.test_hainterface_common import MockBase, MockDatabaseManager, create_mock_requests_response, create_ha_interface
+
+
+class EngineDatabaseManager:
+    """
+    The DatabaseManager calls HAInterface makes, run directly on a real DatabaseEngine without the IPC thread.
+
+    MockDatabaseManager reads an id back exactly as it was written, so it can't show the engine's own handling of case.
+    """
+
+    def __init__(self, base):
+        """Open the database in base.config_root."""
+        self.engine = DatabaseEngine(base, 30)
+
+    def get_state_db(self, entity_id):
+        """Read the current state of one entity."""
+        return self.engine._get_state_db(entity_id)
+
+    def get_all_entities_db(self):
+        """List every entity with a current state."""
+        return self.engine._get_all_entities_db()
+
+    def set_state_db(self, entity_id, state, attributes, timestamp=None):
+        """Write a state and return it in the form the HAInterface caches."""
+        now_utc = (timestamp or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(tzinfo=None)
+        self.engine._set_state_db(entity_id, state, attributes, now_utc)
+        return {"last_changed": now_utc.isoformat(), "state": state, "attributes": attributes}
 
 
 def test_hainterface_get_state_no_entity(my_predbat=None):
@@ -468,6 +498,68 @@ def test_hainterface_update_states_db_primary(my_predbat=None):
     return failed
 
 
+def test_hainterface_dummy_restored_after_restart_db_primary(my_predbat=None):
+    """
+    A create_entity() dummy keeps its value over a restart when Predbat's own database is the data source.
+
+    The engine used to write an id as given but read a state back by its lower-case form, so a dummy named with the
+    capitals of its inverter type was never restored, and every restart put it back to its default. Lower-case dummy
+    ids and the engine ignoring case now each prevent that; the engine's own cases are in test_db_manager.py.
+    """
+    print("\n=== Testing HAInterface dummy entity restored after a restart, DB primary ===")
+    failed = 0
+
+    with tempfile.TemporaryDirectory() as config_root:
+
+        def start():
+            """Start Predbat on the database: a fresh HAInterface with its states read in, and an SK inverter using it."""
+            base = MockBase()
+            base.config_root = config_root
+            base.now_utc_real = datetime.now(timezone.utc)
+            ha_interface = create_ha_interface(base, ha_key=None, db_enable=True, db_mirror_ha=False, db_primary=True)
+            ha_interface.db_manager = EngineDatabaseManager(base)
+            ha_interface.state_data = {}
+            ha_interface.update_states()
+            base.get_state_wrapper = ha_interface.get_state
+            base.set_state_wrapper = ha_interface.set_state
+            inverter = object.__new__(Inverter)
+            inverter.base = base
+            inverter.log = base.log
+            inverter.id = 0
+            inverter.inverter_type = "SK"
+            inverter.created_attributes = {}
+            return ha_interface, inverter
+
+        ha_interface, inverter = start()
+        try:
+            entity_id = inverter.create_entity("charge_rate", 0)
+            created = ha_interface.get_state(entity_id)
+            ha_interface.set_state(entity_id, 2600, {})
+        finally:
+            ha_interface.db_manager.engine._close()
+        if str(created) != "0":
+            print("ERROR: A new dummy should start at its default of 0, got {}".format(created))
+            failed += 1
+
+        ha_interface, inverter = start()
+        try:
+            restored = ha_interface.get_state(entity_id)
+            entity_id_again = inverter.create_entity("charge_rate", 0)
+            kept = ha_interface.get_state(entity_id_again)
+        finally:
+            ha_interface.db_manager.engine._close()
+        if str(restored) != "2600":
+            print("ERROR: {} should be restored from the database as 2600, got {}".format(entity_id, restored))
+            failed += 1
+        if str(kept) != "2600":
+            print("ERROR: {} should not be put back to its default on a restart, got {}".format(entity_id_again, kept))
+            failed += 1
+
+    if not failed:
+        print("✓ Dummy entity kept its value over a restart")
+    return failed
+
+
 def test_hainterface_set_state_basic(my_predbat=None):
     """Test set_state() with API only"""
     print("\n=== Testing HAInterface set_state() basic ===")
@@ -699,6 +791,7 @@ def run_hainterface_state_tests(my_predbat):
     # update_states tests
     failed += test_hainterface_update_states_bulk(my_predbat)
     failed += test_hainterface_update_states_db_primary(my_predbat)
+    failed += test_hainterface_dummy_restored_after_restart_db_primary(my_predbat)
 
     # set_state tests
     failed += test_hainterface_set_state_basic(my_predbat)

@@ -336,6 +336,7 @@ def test_custom_type_respects_configured_time_entity(my_predbat):
     saved_raw = copy.deepcopy(getattr(my_predbat, "args_from_apps_yaml", None))
     # Each construction also writes its dummy entities into the shared HA mock
     saved_items = dict(getattr(my_predbat.ha_interface, "dummy_items", {}))
+    saved_prefix = my_predbat.prefix
     test_types = ["TEST_TIME_ENTITY", "TEST_TIME_ENTITY_2"]
     saved_defs = {name: copy.deepcopy(INVERTER_DEF.get(name)) for name in test_types}
     time_args = ["charge_start_time", "charge_end_time", "discharge_start_time", "discharge_end_time"]
@@ -349,7 +350,7 @@ def test_custom_type_respects_configured_time_entity(my_predbat):
 
     def dummy(arg, inverter_type="TEST_TIME_ENTITY", inverter_id=0):
         """The entity id create_entity() gives this inverter's dummy."""
-        return "sensor.{}_{}_{}_{}".format(my_predbat.prefix, inverter_type, inverter_id, arg)
+        return "sensor.{}_{}_{}_{}".format(my_predbat.prefix, inverter_type, inverter_id, arg).lower()
 
     def check(case, arg, expected, inverter_id=0):
         """Report a mismatch in the live args slot."""
@@ -477,7 +478,21 @@ def test_custom_type_respects_configured_time_entity(my_predbat):
         inv = Inverter(my_predbat, 0, quiet=True)
         inv.refresh_config()
         failed |= check("matched re:", "discharge_start_time", "time.matched_x")
+
+        # Case 12: create_entity() lower-cases the whole id (#7094), so with capitals in the prefix the
+        # dummy no longer has the prefix as configured - it must still be recognised as Predbat's own
+        configure({})
+        my_predbat.args_from_apps_yaml = {"discharge_start_time": "re:(time\\.nothing_.*)"}
+        my_predbat.prefix = "House"
+        inv = Inverter(my_predbat, 0, quiet=True)
+        failed |= check("prefix with capitals", "discharge_start_time", "sensor.house_test_time_entity_0_discharge_start_time")
+        my_predbat.ha_interface.dummy_items.pop(dummy("discharge_start_time"), None)
+        inv.refresh_config()
+        if my_predbat.get_state_wrapper(dummy("discharge_start_time")) is None:
+            print("ERROR: test_custom_type_respects_configured_time_entity: prefix with capitals: the dummy was read back as configured and its lost state not re-created")
+            failed = True
     finally:
+        my_predbat.prefix = saved_prefix
         my_predbat.args.clear()
         my_predbat.args.update(saved_args)
         if had_raw:
@@ -619,7 +634,7 @@ def test_ems_discharge_slot_kept_at_whole_day(my_predbat):
         inv = build("12:00:00", "16:00:00", inverter_type="GE")
         inv.ems_discharge_slot_reset()
         failed |= check("not an EMS", ("12:00:00", "16:00:00"))
-        if my_predbat.args["idle_start_time"][0] != "sensor.{}_GE_0_idle_start_time".format(my_predbat.prefix):
+        if my_predbat.args["idle_start_time"][0] != "sensor.{}_ge_0_idle_start_time".format(my_predbat.prefix):
             print("ERROR: test_ems_discharge_slot_kept_at_whole_day: a GE inverter should have a dummy idle_start_time, got {}".format(my_predbat.args["idle_start_time"][0]))
             failed = True
 
@@ -630,7 +645,7 @@ def test_ems_discharge_slot_kept_at_whole_day(my_predbat):
         my_predbat.args_from_apps_yaml = {}
         inv = Inverter(my_predbat, 0, quiet=True)
         inv.ems_discharge_slot_reset()
-        dummies = tuple("sensor.{}_GEE_0_{}".format(my_predbat.prefix, arg) for arg in ("idle_start_time", "idle_end_time"))
+        dummies = tuple("sensor.{}_gee_0_{}".format(my_predbat.prefix, arg) for arg in ("idle_start_time", "idle_end_time"))
         for arg, dummy in zip(("idle_start_time", "idle_end_time"), dummies):
             if my_predbat.args[arg][0] != dummy or my_predbat.get_state_wrapper(dummy) != "00:00:00":
                 print("ERROR: test_ems_discharge_slot_kept_at_whole_day: with nothing in apps.yaml {} should stay the dummy at 00:00:00, got {} at {}".format(arg, my_predbat.args[arg][0], my_predbat.get_state_wrapper(dummy)))
@@ -1227,7 +1242,7 @@ def test_reserve_dummy_percent(test_name, my_predbat, ha, stale_state=None):
     saved_args = copy.deepcopy(my_predbat.args)
     saved_reserve_min = my_predbat.get_arg("set_reserve_min")
     saved_items = dict(ha.dummy_items)
-    entity_id = "sensor.{}_HU_0_reserve".format(my_predbat.prefix)
+    entity_id = "sensor.{}_hu_0_reserve".format(my_predbat.prefix)
     try:
         my_predbat.args["inverter_type"] = ["HU"]
         my_predbat.args["battery_min_soc"] = 3
@@ -1591,7 +1606,7 @@ def test_adjust_force_export(test_name, ha, inv, dummy_rest, prev_start, prev_en
 
     ha.dummy_items["select.discharge_start_time"] = prev_start
     ha.dummy_items["select.discharge_end_time"] = prev_end
-    ha.dummy_items["sensor.predbat_GE_0_scheduled_discharge_enable"] = prev_force_export
+    ha.dummy_items["sensor.predbat_ge_0_scheduled_discharge_enable"] = prev_force_export
     ha.dummy_items["number.discharge_target_soc"] = prev_discharge_target
     ha.dummy_items["select.inverter_mode"] = prev_mode
     ha.dummy_items["switch.inverter_button"] = "off"
@@ -1600,8 +1615,8 @@ def test_adjust_force_export(test_name, ha, inv, dummy_rest, prev_start, prev_en
     new_end_timestamp = datetime.strptime(new_end, "%H:%M:%S")
     inv.adjust_force_export(new_force_export, new_start_timestamp, new_end_timestamp)
 
-    if ha.get_state("sensor.predbat_GE_0_scheduled_discharge_enable") != export_schedule_discharge:
-        print("ERROR: scheduled discharge enable should be {} got {}".format(export_schedule_discharge, ha.get_state("sensor.predbat_GE_0_scheduled_discharge_enable")))
+    if ha.get_state("sensor.predbat_ge_0_scheduled_discharge_enable") != export_schedule_discharge:
+        print("ERROR: scheduled discharge enable should be {} got {}".format(export_schedule_discharge, ha.get_state("sensor.predbat_ge_0_scheduled_discharge_enable")))
         failed = True
     if ha.get_state("select.discharge_start_time") != expect_start:
         print("ERROR: Discharge start time should be {} got {}".format(new_start, ha.get_state("select.discharge_start_time")))
@@ -1855,7 +1870,7 @@ def test_create_missing_arg_keeps_inverter_0_single_value(test_name, my_predbat)
         inv0 = Inverter(my_predbat, 0, quiet=True)
         Inverter(my_predbat, 1, quiet=True)
 
-        expected = ["number.inv0_charge_limit", "sensor.{}_GS_1_charge_limit".format(my_predbat.prefix), None, None]
+        expected = ["number.inv0_charge_limit", "sensor.{}_gs_1_charge_limit".format(my_predbat.prefix), None, None]
         if my_predbat.args["charge_limit"] != expected:
             print("ERROR: {} expected charge_limit {} got {}".format(test_name, expected, my_predbat.args["charge_limit"]))
             failed = True
@@ -3227,9 +3242,9 @@ def test_inverter_update(
     dummy_items["switch.scheduled_discharge_enable"] = "on" if expect_discharge_enable else "off"
     dummy_items["number.discharge_target_soc"] = 4
     dummy_items["sensor.battery_capacity"] = expect_battery_capacity
-    dummy_items["sensor.predbat_GE_0_scheduled_discharge_enable"] = "on" if expect_discharge_enable else "off"
+    dummy_items["sensor.predbat_ge_0_scheduled_discharge_enable"] = "on" if expect_discharge_enable else "off"
     dummy_items["switch.inverter_button"] = "off"
-    print("sensor.predbat_GE_0_scheduled_discharge_enable = {}".format(dummy_items["sensor.predbat_GE_0_scheduled_discharge_enable"]))
+    print("sensor.predbat_ge_0_scheduled_discharge_enable = {}".format(dummy_items["sensor.predbat_ge_0_scheduled_discharge_enable"]))
     if not has_discharge_enable_time:
         dummy_items["switch.scheduled_discharge_enable"] = "n/a"
 
@@ -4353,7 +4368,7 @@ def test_short_per_inverter_list_gets_its_dummy_entity(test_name, my_predbat):
         elif enable[0] != "switch.predbat_givtcp_0_scheduled_charge_enable":
             print("ERROR: inverter 0's own entry was disturbed, got {}".format(enable[0]))
             failed = True
-        elif enable[1] != "sensor.predbat_GS_1_scheduled_charge_enable":
+        elif enable[1] != "sensor.predbat_gs_1_scheduled_charge_enable":
             print("ERROR: expected inverter 1 to get its dummy entity, got {}".format(enable[1]))
             failed = True
     finally:
@@ -4722,7 +4737,7 @@ def test_discharge_target_tracks_reserve(test_name, ha, inv, dummy_rest):
         ha.dummy_items["select.discharge_start_time"] = start_time
         ha.dummy_items["select.discharge_end_time"] = end_time
         ha.dummy_items["switch.scheduled_discharge_enable"] = "on"
-        ha.dummy_items["sensor.predbat_GE_0_scheduled_discharge_enable"] = "on"
+        ha.dummy_items["sensor.predbat_ge_0_scheduled_discharge_enable"] = "on"
         ha.dummy_items["number.discharge_target_soc"] = current_target
         ha.dummy_items["select.inverter_mode"] = "Timed Export"
         ha.dummy_items["switch.inverter_button"] = "off"
@@ -4868,7 +4883,7 @@ def test_discharge_target_read_back(test_name, ha, inv, dummy_rest):
         ha.dummy_items["select.discharge_start_time"] = start_time
         ha.dummy_items["select.discharge_end_time"] = end_time
         ha.dummy_items["switch.scheduled_discharge_enable"] = "on"
-        ha.dummy_items["sensor.predbat_GE_0_scheduled_discharge_enable"] = "on"
+        ha.dummy_items["sensor.predbat_ge_0_scheduled_discharge_enable"] = "on"
         ha.dummy_items["number.discharge_target_soc"] = None
         ha.dummy_items["select.inverter_mode"] = "Timed Export"
         ha.dummy_items["switch.inverter_button"] = "off"
@@ -5663,7 +5678,7 @@ def test_time_entity_hour_write(test_name, ha, inv, dummy_rest, direction, new_s
         ha.dummy_items["select.discharge_end_time"] = "00:00:00"
         ha.dummy_items["time.discharge_start_hour"] = "00:00:00"
         ha.dummy_items["time.discharge_end_hour"] = "00:00:00"
-        ha.dummy_items["sensor.predbat_GE_0_scheduled_discharge_enable"] = "off"
+        ha.dummy_items["sensor.predbat_ge_0_scheduled_discharge_enable"] = "off"
         ha.dummy_items["number.discharge_target_soc"] = inv.reserve_percent
         ha.dummy_items["select.inverter_mode"] = "Eco"
         ha.dummy_items["switch.inverter_button"] = "off"
@@ -5775,7 +5790,7 @@ def test_input_datetime_charge_window(test_name, ha, inv, dummy_rest, direction,
     else:
         ha.dummy_items["input_datetime.discharge_start_time"] = "00:00:00"
         ha.dummy_items["input_datetime.discharge_end_time"] = "00:00:00"
-        ha.dummy_items["sensor.predbat_GE_0_scheduled_discharge_enable"] = "off"
+        ha.dummy_items["sensor.predbat_ge_0_scheduled_discharge_enable"] = "off"
         ha.dummy_items["number.discharge_target_soc"] = inv.reserve_percent
         ha.dummy_items["select.inverter_mode"] = "Eco"
         ha.dummy_items["switch.inverter_button"] = "off"
@@ -7191,7 +7206,7 @@ def run_inverter_tests(my_predbat_dummy):
         "select.charge_end_time": "02:22:00",
         "select.discharge_start_time": "03:33:00",
         "select.discharge_end_time": "04:44:00",
-        "sensor.predbat_GE_0_scheduled_discharge_enable": "off",
+        "sensor.predbat_ge_0_scheduled_discharge_enable": "off",
         "number.discharge_target_soc": 4,
         "switch.inverter_button": False,
         "number.timed_charge_current": 0.0,

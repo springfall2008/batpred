@@ -572,6 +572,7 @@ NESO
 newtok
 njpwerner
 nobat
+nocase
 nocharge
 nocreated
 NODETAIL
@@ -988,4 +989,5 @@ zcat
 zeroline
 zigbee
 zoneinfo
+zoomable
 ümlaut

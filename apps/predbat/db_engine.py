@@ -78,7 +78,6 @@ class DatabaseEngine:
         """
         Get entity current state from the SQLLite database
         """
-        entity_id = entity_id.lower()
         entity_index = self._get_entity_index_db(entity_id)
         if not entity_index:
             return None
@@ -98,12 +97,16 @@ class DatabaseEngine:
 
     def _get_entity_index_db(self, entity_id):
         """
-        Get the entity index from the SQLLite database
+        Get the entity index from the SQLLite database, ignoring the case of the id
+
+        New entities are stored in lower case, as in Home Assistant. Older versions stored an id as given, so
+        a row with capitals is still matched, keeping its state and history; a lower-case row is preferred.
         """
+        entity_id = entity_id.lower()
         if entity_id in self.entity_id_cache:
             return self.entity_id_cache[entity_id]
 
-        self.db_cursor.execute("SELECT entity_index FROM entities WHERE entity_name=?", (entity_id,))
+        self.db_cursor.execute("SELECT entity_index FROM entities WHERE entity_name = ? COLLATE NOCASE ORDER BY entity_name = ? DESC, entity_index DESC LIMIT 1", (entity_id, entity_id))
         res = self.db_cursor.fetchone()
         if res:
             self.entity_id_cache[entity_id] = res[0]
@@ -123,7 +126,6 @@ class DatabaseEngine:
         """
         Delete the current state for an entity while retaining its history.
         """
-        entity_id = entity_id.lower()
         entity_index = self._get_entity_index_db(entity_id)
         if entity_index is None:
             return False
@@ -146,7 +148,7 @@ class DatabaseEngine:
         # Put the entity_id into entities table if its not in already
         entity_index = self._get_entity_index_db(entity_id)
         if entity_index is None:
-            self.db_cursor.execute("INSERT OR IGNORE INTO entities (entity_name) VALUES (?)", (entity_id,))
+            self.db_cursor.execute("INSERT OR IGNORE INTO entities (entity_name) VALUES (?)", (entity_id.lower(),))
             self.db.commit()  # Commit to ensure the entity is added
             entity_index = self._get_entity_index_db(entity_id)
 
