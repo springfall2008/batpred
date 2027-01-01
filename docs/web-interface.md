@@ -2,7 +2,7 @@
 
 The Predbat Web Interface provides an easy to use way to see and change different aspects of your Predbat system including viewing the current plan, adjusting the configuration, viewing the charts, checking your apps.yaml and viewing the logfiles.
 
-The modern Plan view, the Overview clock, the Dashboard's control failures, the Entities view and the charts show times in Predbat’s configured time zone (`timezone`), even when you travel. If the plan omits the time zone or your browser does not recognise it, they use your browser’s time zone. The Solar chart still uses your browser’s time zone, and the Savings and Battery degradation charts show calendar dates, which don’t depend on a time zone. Overrides still use the local time recorded in the selected plan slot.
+The modern Plan view, the Overview clock, the Dashboard's control failures, the Entities view and the charts show times in Predbat’s configured time zone (`timezone`), even when you travel. If the plan omits the time zone or your browser does not recognise it, they use your browser’s time zone. The Savings and Battery degradation charts show calendar dates, which don’t depend on a time zone. Overrides still use the local time recorded in the selected plan slot.
 
 ![image](images/web-interface-plan-view.png)
 
@@ -165,7 +165,8 @@ An actual line only appears if Home Assistant's recorder keeps that sensor's his
 - **Rates** - Shows historic and future import and export rates along with historic hourly and today pence per kWh so you can see where you have earned or spent the most on electricity during today.
   Where a rate source forecasts a low/high range around its prices ([AgilePredict](energy-rates.md#agilepredict-forecast), or `low` / `high` keys on a [spot rate sensor](energy-rates.md#forecast-range-optional)), the range is shaded behind the rate. In the modern interface, point at the chart to see the low and high. It is for information only: the plan uses the rate itself
 - **InDay** - Shows Predbat's predicted house load for today, the actual house load that has occurred so far today, and then Predbat's adjusted house load prediction based on the variance of today's actual load to predicted load
-- **PV** - Shows today's predicted solar power generation under the PV, PV10 and PV90 scenarios alongside today's actual solar power generation
+- **PV** - Shows today's predicted solar power generation under the PV, PV10 and PV90 scenarios alongside today's actual solar power generation.
+  In the modern interface this is the **Solar** chart. Its **1d** range shows today since midnight and the next 24 hours, and **3d** and **7d** cover more days
 - **PV7** - Similar to the PV chart, but shows actual solar power generation and forecast for the last 7 days including today
 - **PVCalibration** - Shows how PV calibration is working: whether it is on, the day factor applied (and before it was limited by the evidence), the settings in use and when the history was last scanned, then a chart of every stored day's actual / forecast ratio for each half hour against the calibration, the same for whole days, and a short table in two-hour bands. It replaces the PVAccuracy chart; old PVAccuracy links open it
 - **Load ML** - Shows the correlation between your actual house load and the [Load ML predictions](load-ml.md), charting current prediction, the 1 hour in the future prediction, and the 8 hours future prediction

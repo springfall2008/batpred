@@ -25,6 +25,7 @@ import {
   actionAtTime,
   formatPlanAction,
   getChartWindow,
+  heldPointsInWindow,
   hasSeriesData,
   pointsInWindow,
   predictionEndTime,
@@ -190,12 +191,12 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
 
   const generatedAt = Date.parse(data.generated_at)
   const window = useMemo(
-    () => getChartWindow(data.generated_at, forecastHours),
-    [data.generated_at, forecastHours]
+    () => getChartWindow(data.generated_at, forecastHours, plan.timezone),
+    [data.generated_at, forecastHours, plan.timezone]
   )
   const actualPoints = useMemo(() => toChartPoints(data.series.actual), [data.series.actual])
   const optimizedPoints = useMemo(
-    () => pointsInWindow(toChartPoints(data.series.optimized), window),
+    () => heldPointsInWindow(toChartPoints(data.series.optimized), window),
     [data.series.optimized, window]
   )
 
@@ -277,7 +278,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
       },
       {
         label: 'Charge limit',
-        data: pointsInWindow(toChartPoints(data.series.charge_limit_optimized), window),
+        data: heldPointsInWindow(toChartPoints(data.series.charge_limit_optimized), window),
         borderColor: chargeColour,
         backgroundColor: chargeColour,
         borderWidth: 1.5,
@@ -287,7 +288,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
       },
       {
         label: 'Export limit',
-        data: pointsInWindow(toChartPoints(data.series.export_limit_optimized), window),
+        data: heldPointsInWindow(toChartPoints(data.series.export_limit_optimized), window),
         borderColor: exportColour,
         backgroundColor: exportColour,
         borderWidth: 1.5,
@@ -304,7 +305,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
 
       datasets.push({
         label,
-        data: pointsInWindow(toChartPoints(data.series[key] as BatteryChartSeries[ComparisonKey]), window),
+        data: heldPointsInWindow(toChartPoints(data.series[key] as BatteryChartSeries[ComparisonKey]), window),
         borderColor: colour,
         backgroundColor: colour,
         borderWidth: 1.5,
