@@ -9,7 +9,8 @@
 // PARITY RULE: This file must produce bit-identical results to the Python engine
 // for the scenarios it supports (see prediction_kernel.py capability check). The one
 // documented exception is the 4dp rounding of the scalar results (round4_fast), which can
-// differ from Python's round(x, 4) by one unit in the 4th decimal place.
+// differ from Python's round(x, 4) by one unit in the 4th decimal place. Monetary results
+// at non-unit currency_scale are rounded at the Python boundary.
 // Any behavioural change to the hot loop in prediction.py MUST be mirrored here
 // and PK_PARITY_REVISION below AND KERNEL_PARITY_REVISION in prediction_kernel.py must
 // both be bumped. A mismatch at load time disables the kernel (Python fallback).
@@ -70,7 +71,8 @@
 // ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
 // ABI 17: calculate_export_on_pv is removed from PkContext, so set_export_low_power is followed by inverter_can_charge_during_export (GH#6841).
 // ABI 18: export_charge_slot_minutes follows has_iboost_plan in PkContext (#6553).
-#define PK_ABI_VERSION 18
+// ABI 19: add currency_scale to PkContext.
+#define PK_ABI_VERSION 19
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
 // loop (see the ABI 6 note); the floor a target exports to now reads the target field, matching
@@ -102,7 +104,8 @@
 // Parity 29: the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
 // Parity 30: with export-on-charge off, each active export clips charge windows out to whole plan slots, so no
 // slot both charges and exports (#6553).
-#define PK_PARITY_REVISION 30
+// Parity 31: calibrate monetary floors and result precision to currency_scale.
+#define PK_PARITY_REVISION 31
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -412,6 +415,7 @@ struct PkContext {
     int32_t has_rate_gas;
     int32_t has_iboost_plan;
     int32_t export_charge_slot_minutes; // > 0: a charge never shares a plan slot this long with an active export (#6553)
+    double currency_scale;
 };
 
 // Per-scenario inputs; field order MUST match the ctypes Structure in prediction_kernel.py.
@@ -1775,7 +1779,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
         // Metric keep - prediction.py:1100-1102
         if (best_soc_keep > 0 && soc <= best_soc_keep) {
             // A manual or alert floor still costs something to miss at a free or negative rate (#5162)
-            const double keep_rate = (alert_keep > 0) ? std::max(import_rate, PK_KEEP_TARGET_MIN_RATE) : import_rate;
+            const double keep_rate = (alert_keep > 0) ? std::max(import_rate, PK_KEEP_TARGET_MIN_RATE * c->currency_scale) : import_rate;
             metric_keep += (best_soc_keep - soc) * keep_rate * keep_minute_scaling * step / 60.0;
         }
 
@@ -1783,7 +1787,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
         // of held - mirrors prediction.py's best_soc_max block right after the floor.
         if (best_soc_max >= 0 && soc >= best_soc_max) {
             // Likewise a ceiling still costs something to break at a free or negative export rate (#5162)
-            metric_keep += (soc - best_soc_max) * std::max(export_rate, PK_KEEP_TARGET_MIN_RATE) * keep_minute_scaling * step / 60.0;
+            metric_keep += (soc - best_soc_max) * std::max(export_rate, PK_KEEP_TARGET_MIN_RATE * c->currency_scale) * keep_minute_scaling * step / 60.0;
         }
 
         // Import/export accounting - prediction.py:1104-1143
@@ -1854,15 +1858,16 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
         }
     }
 
-    // Returned rounded to 4dp (see round4_fast and ABI 11), so the Python side copies them as they are
-    out->final_metric = round4_fast(final_metric);
+    // Most fields are pre-rounded to 4dp. At non-unit currency_scale, final_metric and metric_keep
+    // remain unrounded until Python applies round_currency() to avoid losing fine monetary boundaries.
+    out->final_metric = (c->currency_scale == 1.0) ? round4_fast(final_metric) : final_metric;
     out->import_kwh_battery = round4_fast(final_import_kwh_battery);
     out->import_kwh_house = round4_fast(final_import_kwh_house);
     out->export_kwh = round4_fast(final_export_kwh);
     out->soc_min = round4_fast(soc_min);
     out->final_soc = round4_fast(final_soc);
     out->battery_cycle = round4_fast(final_battery_cycle);
-    out->metric_keep = round4_fast(final_metric_keep);
+    out->metric_keep = (c->currency_scale == 1.0) ? round4_fast(final_metric_keep) : final_metric_keep;
     out->final_iboost = round4_fast(final_iboost_kwh);
     out->final_carbon_g = round4_fast(final_carbon_g);
     for (int32_t car_n = 0; car_n < PK_MAX_CARS; car_n++) {

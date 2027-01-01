@@ -91,7 +91,7 @@ def _expected_credit(my_predbat, run_end):
     half hour, halved for the next, a third for the one after and so on.
     """
     period_start = (my_predbat.minutes_now // 30) * 30
-    return {minute: IO_CONFIRMED_CREDIT / (1 + (minute - period_start) // 30) for minute in range(my_predbat.minutes_now, run_end)}
+    return {minute: IO_CONFIRMED_CREDIT * my_predbat.currency_scale / (1 + (minute - period_start) // 30) for minute in range(my_predbat.minutes_now, run_end)}
 
 
 def run_credit_map_tests(my_predbat):
@@ -114,8 +114,8 @@ def run_credit_map_tests(my_predbat):
     changed = my_predbat.io_confirmed_credit_update()
     expected = _expected_credit(my_predbat, run_end)
     failed |= _check("b1 dispatch run gets the credit", my_predbat.io_confirmed_credit == expected, "got {} entries, first {}".format(len(my_predbat.io_confirmed_credit), sorted(my_predbat.io_confirmed_credit.items())[:2]))
-    failed |= _check("b1 current half hour full credit", my_predbat.io_confirmed_credit.get(now) == IO_CONFIRMED_CREDIT)
-    failed |= _check("b1 next half hour half credit", abs(my_predbat.io_confirmed_credit.get(1170, 0) - IO_CONFIRMED_CREDIT / 2) < 1e-9)
+    failed |= _check("b1 current half hour full credit", my_predbat.io_confirmed_credit.get(now) == IO_CONFIRMED_CREDIT * my_predbat.currency_scale)
+    failed |= _check("b1 next half hour half credit", abs(my_predbat.io_confirmed_credit.get(1170, 0) - IO_CONFIRMED_CREDIT * my_predbat.currency_scale / 2) < 1e-9)
     failed |= _check("b1 nothing after the run", run_end not in my_predbat.io_confirmed_credit)
     failed |= _check("b1 newly boosted asks for a replan", changed is True, "returned {}".format(changed))
     failed |= _check("b1 the incumbent plan is kept for should_replace_plan() to judge", my_predbat.plan_valid is True)
@@ -196,7 +196,7 @@ def _scenario(my_predbat, name, battery_soc, losses=LOSSLESS, boosted=True, firm
     windows = []
     for n in range(IOG_SLOTS + FIRM_SLOTS):
         start = now + 30 * n
-        windows.append({"start": start, "end": start + 30, "average": LOW_RATE if n < IOG_SLOTS else firm_rate})
+        windows.append({"start": start, "end": start + 30, "average": (LOW_RATE if n < IOG_SLOTS else firm_rate) * my_predbat.currency_scale})
     run_end = now + 30 * IOG_SLOTS
 
     def prepare():
@@ -222,6 +222,8 @@ def _scenario(my_predbat, name, battery_soc, losses=LOSSLESS, boosted=True, firm
         load_amount=load_kw,
         load_scaling=LOAD_SCALING,
         losses=losses,
+        rate_import_base=30.0 * my_predbat.currency_scale,
+        rate_export=1.0 * my_predbat.currency_scale,
         prepare=prepare,
         kernel=True,
     )
@@ -398,7 +400,11 @@ def run_iog_bird_in_hand_tests(my_predbat):
     saved_extra = {field: copy.deepcopy(getattr(my_predbat, field)) for field in STATE_FIELDS if hasattr(my_predbat, field)}
     failed = False
     try:
-        failed |= run_credit_map_tests(my_predbat)
+        for scale in (1, 8.5, 29):
+            print("  Currency scale {}".format(scale))
+            my_predbat.currency_scale = scale
+            failed |= run_credit_map_tests(my_predbat)
+        my_predbat.currency_scale = 1
         failed |= run_prediction_tests(my_predbat)
         failed |= run_confirmed_hedge_tests(my_predbat)
         failed |= run_planner_tests(my_predbat)

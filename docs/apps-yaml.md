@@ -348,6 +348,9 @@ The defaults and the values you have already set stay as they are, so you still 
 to what suits you - multiplying the defaults by the same factor is a good starting point.
 Values below 1 are ignored, as they would narrow the ranges and cut back settings you have already made.
 
+The factor also calibrates Predbat's built-in monetary planning thresholds, price grouping and scoring precision.
+Tariff inputs stay in local minor units. Physical power, energy and battery state-of-charge settings are unaffected.
+
 ### template
 
 Initially set to `true`, this is used to stop Predbat from operating until you have finished configuring your `apps.yaml`.

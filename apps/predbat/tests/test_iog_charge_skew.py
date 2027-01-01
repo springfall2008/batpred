@@ -17,6 +17,7 @@ from prediction import Prediction
 # entry and restored on exit so this test does not pollute state for later tests in the suite.
 _SNAPSHOT_ATTRS = [
     "io_adjusted",
+    "currency_scale",
     "minutes_now",
     "calculate_best_charge",
     "calculate_best_export",
@@ -187,7 +188,7 @@ def run_io_rate_adjustment_tests(my_predbat):
     ]
     for name, ws, rs, exp in cases:
         got = my_predbat._io_rate_adjustment(ws, rs)
-        failed = _check(failed, name, got, exp)
+        failed = _check(failed, name, got, exp * my_predbat.currency_scale)
 
     my_predbat.minutes_now = saved_now
     return failed
@@ -337,10 +338,10 @@ def run_iog_sort_wiring_tests(my_predbat):
     charge_windows = []
     for n in range(16):
         start = 30 * n
-        charge_windows.append({"start": start, "end": start + 30, "average": base_rate})
+        charge_windows.append({"start": start, "end": start + 30, "average": base_rate * my_predbat.currency_scale})
     my_predbat.io_adjusted = {30 * n: True for n in range(8)}
 
-    avg = _charge_averages_by_index(my_predbat, charge_windows)
+    avg = {index: price / my_predbat.currency_scale for index, price in _charge_averages_by_index(my_predbat, charge_windows).items()}
     print("  effective averages by index: {}".format({k: avg[k] for k in sorted(avg)}))
 
     firm = avg[8]  # a firm slot, should be unchanged at the base rate
@@ -411,8 +412,12 @@ def run_iog_charge_skew_tests(my_predbat):
     saved = _snapshot_state(my_predbat)
     try:
         failed += run_io_run_starts_tests(my_predbat)
-        failed += run_io_rate_adjustment_tests(my_predbat)
-        failed += run_iog_sort_wiring_tests(my_predbat)
+        for scale in (1, 8.5, 29):
+            print("  Currency scale {}".format(scale))
+            my_predbat.currency_scale = scale
+            failed += run_io_rate_adjustment_tests(my_predbat)
+            failed += run_iog_sort_wiring_tests(my_predbat)
+        my_predbat.currency_scale = 1
         failed += run_iog_integration_tests(my_predbat)
     finally:
         _restore_state(my_predbat, saved)
