@@ -8,6 +8,11 @@
 # pylint: disable=line-too-long
 # pylint: disable=attribute-defined-outside-init
 
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from component_base import ComponentBase
+
 
 def _run_guard(my_predbat, loop):
     """Run a run-loop callback that is expected to refuse to run, returning the exception it raised."""
@@ -32,6 +37,8 @@ def test_time_loop_guard(my_predbat):
         # Each test gets its own PredBat, so clearing the interface here cannot reach another test
         my_predbat.ha_interface = None
         my_predbat.fatal_error = False
+        my_predbat.fatal_error_reason = None
+        my_predbat.fatal_error_reported = False
 
         error = _run_guard(my_predbat, getattr(my_predbat, loop_name))
 
@@ -52,5 +59,29 @@ def test_time_loop_guard(my_predbat):
             failed = 1
         else:
             print("OK: {} set fatal_error when ha_interface is None".format(loop_name))
+
+        component = SimpleNamespace(base=my_predbat)
+        ComponentBase.fatal_error_occurred(component, "Later component failure")
+        if my_predbat.fatal_error_reason != "HA interface not active":
+            print("ERROR: {} recorded fatal cause {!r}".format(loop_name, my_predbat.fatal_error_reason))
+            failed = 1
+            continue
+
+        my_predbat.set_status_notify = True
+        my_predbat.previous_status = None
+        with patch.object(my_predbat, "dashboard_item") as dashboard_item, patch.object(my_predbat, "call_notify") as call_notify:
+            my_predbat.report_fatal_error()
+            my_predbat.report_fatal_error()
+            message = "Error: Predbat stopping due to a fatal error (HA interface not active)"
+            dashboard_item.assert_called_once()
+            assert dashboard_item.call_args.kwargs["state"] == message
+            call_notify.assert_called_once_with(f"{my_predbat.prefix.capitalize()} status change to: {message}")
+
+        my_predbat.fatal_error = False
+        my_predbat.fatal_error_reason = None
+        my_predbat.ha_interface = SimpleNamespace(websocket_active=False, db_primary=False)
+        ComponentBase.fatal_error_occurred(component, "Earlier component failure")
+        assert _run_guard(my_predbat, getattr(my_predbat, loop_name)) is not None
+        assert my_predbat.fatal_error_reason == "Earlier component failure", loop_name
 
     return failed

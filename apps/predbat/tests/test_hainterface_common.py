@@ -125,7 +125,7 @@ class MockBase:
         """Mock trigger_watch_list - tracks calls"""
         self.watch_list_calls.append({"entity_id": entity_id, "attribute": attribute, "old_state": old_state, "new_state": new_state})
 
-    def fatal_error_occurred(self):
+    def fatal_error_occurred(self, reason=None):
         """Mock fatal_error_occurred - tracks calls"""
         self.fatal_error_occurred_called = True
 

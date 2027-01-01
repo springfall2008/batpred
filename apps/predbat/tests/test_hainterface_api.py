@@ -346,7 +346,7 @@ def test_hainterface_api_call_outage_tolerated(my_predbat=None):
     mock_base = MockBase()
     ha_interface = create_ha_interface(mock_base, ha_key="test_key", db_enable=False, db_mirror_ha=False, db_primary=False)
     fatal_called = [False]
-    ha_interface.fatal_error_occurred = lambda: fatal_called.__setitem__(0, True)
+    ha_interface.fatal_error_occurred = lambda reason: fatal_called.__setitem__(0, True)
 
     clock = [1000.0]
     with patch("ha.http_get") as mock_get, patch("ha.time", make_fake_time(clock)):
@@ -392,7 +392,7 @@ def test_hainterface_api_call_outage_cleared(my_predbat=None):
     mock_base = MockBase()
     ha_interface = create_ha_interface(mock_base, ha_key="test_key", db_enable=False, db_mirror_ha=False, db_primary=False)
     fatal_called = [False]
-    ha_interface.fatal_error_occurred = lambda: fatal_called.__setitem__(0, True)
+    ha_interface.fatal_error_occurred = lambda reason: fatal_called.__setitem__(0, True)
 
     clock = [1000.0]
     with patch("ha.http_get") as mock_get, patch("ha.time", make_fake_time(clock)):
@@ -661,7 +661,7 @@ def test_hainterface_api_call_outage_gap_starts_new_outage(my_predbat=None):
     mock_base = MockBase()
     ha_interface = create_ha_interface(mock_base, ha_key="test_key", db_enable=False, db_mirror_ha=False, db_primary=False)
     fatal_called = [False]
-    ha_interface.fatal_error_occurred = lambda: fatal_called.__setitem__(0, True)
+    ha_interface.fatal_error_occurred = lambda reason: fatal_called.__setitem__(0, True)
 
     clock = [1000.0]
     with patch("ha.http_get") as mock_get, patch("ha.time", make_fake_time(clock)):
@@ -729,7 +729,7 @@ def test_hainterface_api_call_auth_rejected_repeatedly_is_fatal(my_predbat=None)
     mock_base = MockBase()
     ha_interface = create_ha_interface(mock_base, ha_key="test_key", db_enable=False, db_mirror_ha=False, db_primary=False)
     fatal_called = [False]
-    ha_interface.fatal_error_occurred = lambda: fatal_called.__setitem__(0, True)
+    ha_interface.fatal_error_occurred = lambda reason: fatal_called.__setitem__(0, True)
 
     with patch("ha.http_get") as mock_get:
         mock_get.return_value = create_mock_requests_response(401, {"message": "Unauthorized"})

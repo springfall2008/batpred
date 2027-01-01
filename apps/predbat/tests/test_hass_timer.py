@@ -67,6 +67,7 @@ class _StandaloneMainStub:
     and raises the fatal-error exit after fatal_after ticks."""
 
     instances = []
+    restart_requested = False
 
     def __init__(self, *args, **kwargs):
         _StandaloneMainStub.instances.append(self)
@@ -97,7 +98,7 @@ class _StandaloneMainInitFailStub(_StandaloneMainStub):
 
 
 def test_hass_standalone_main(my_predbat):
-    """hass.main()'s own control flow: construction, initialisation, and both restart exits.
+    """Exercise construction, initialisation and the standalone restart paths.
 
     main() is the standalone entry point - the dev hot-reload loop that watches the .py files and
     restarts Predbat when one changes or when the engine raises a fatal error. It runs here against
@@ -128,6 +129,21 @@ def test_hass_standalone_main(my_predbat):
         print("ERROR: the fatal-error exit was not announced: {!r}".format(buffer.getvalue()))
         failed = True
 
+    # A web restart request stops the engine without waiting for a fatal error.
+    _StandaloneMainStub.instances.clear()
+    buffer = io.StringIO()
+    with (
+        patch("hass.predbat.PredBat", _StandaloneMainStub),
+        patch.object(_StandaloneMainStub, "restart_requested", True),
+        patch("hass.collect_watch_files", no_watch),
+        patch("hass.time", fake_time),
+        contextlib.redirect_stdout(buffer),
+    ):
+        run_async(hass.main())
+    instance = _StandaloneMainStub.instances[0]
+    assert instance.ticks == 1 and instance.stop_calls == 1 and not instance.fatal_error
+    assert "Stopping Predbat due to restart request" in buffer.getvalue()
+
     # The file-change exit: the watcher sees a change on the first count and restarts.
     _StandaloneMainStub.instances.clear()
     buffer = io.StringIO()
@@ -139,6 +155,7 @@ def test_hass_standalone_main(my_predbat):
     if "Stopping Predbat due to file changes" not in buffer.getvalue():
         print("ERROR: the file-change exit was not announced: {!r}".format(buffer.getvalue()))
         failed = True
+    assert _StandaloneMainStub.instances[0].restart_requested
 
     # A PredBat that cannot be constructed is reported, not raised.
     buffer = io.StringIO()

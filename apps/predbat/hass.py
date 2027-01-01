@@ -171,15 +171,18 @@ async def main():
     while True:
         time.sleep(1)
         await p_han.timer_tick()
-        if (count % 5 == 0) and check_modified(py_files, start_time):
-            print("Stopping Predbat due to file changes....")
-            await p_han.stop_all()
-            break
         if p_han.fatal_error:
             print("Stopping Predbat due to fatal error....")
-            await p_han.stop_all()
-            break
-        count += 1
+        elif p_han.restart_requested:
+            print("Stopping Predbat due to restart request....")
+        elif (count % 5 == 0) and check_modified(py_files, start_time):
+            p_han.restart_requested = True
+            print("Stopping Predbat due to file changes....")
+        else:
+            count += 1
+            continue
+        await p_han.stop_all()
+        break
 
 
 if __name__ == "__main__":
