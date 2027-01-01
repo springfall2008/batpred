@@ -425,6 +425,7 @@ class GatewayMQTT(ComponentBase):
     _integrated_energy = None
     _unavailable_inverters = ((), ())
     _discovery = {}  # replaced, never changed in place, so this default is not shared state
+    _unlisted_batteries = frozenset()
     _discovery_dirty = False
     _discovery_save_retry_at = 0
     _pv_only_serials = ()
@@ -611,6 +612,7 @@ class GatewayMQTT(ComponentBase):
         self._assumed_ratings = frozenset()  # entity suffixes of inverters whose maximum rate has never been reported
         self._reserve_before_zero = {}  # entity suffix -> the last real reserve, set aside when Predbat wrote a reserve of 0
         self._discovery = {}  # upper-case serial -> what the hub last reported it to be (see _update_discovery)
+        self._unlisted_batteries = frozenset()
         self._discovery_dirty = False
         self._discovery_save_retry_at = 0
         self._unavailable_inverters = ((), ())
@@ -1335,7 +1337,7 @@ class GatewayMQTT(ComponentBase):
 
         try:
             if topic == self.topic_status:
-                self._process_telemetry(message.payload)
+                self._process_telemetry(message.payload, expected_device_id=self.gateway_device_id)
                 await self._save_discovery()
             elif topic == self.topic_topology:
                 self._update_topology(message.payload)
@@ -1389,11 +1391,12 @@ class GatewayMQTT(ComponentBase):
         except Exception as e:
             self.log(f"Warn: GatewayMQTT: failed to dump {label}: {e}")
 
-    def _process_telemetry(self, data):
+    def _process_telemetry(self, data, expected_device_id=None):
         """Decode telemetry protobuf and inject per-inverter entities.
 
         Args:
             data: Raw protobuf bytes from the /status topic.
+            expected_device_id: Hub identity from the subscribed MQTT topic.
         """
         try:
             status = pb.GatewayStatus()
@@ -1403,6 +1406,9 @@ class GatewayMQTT(ComponentBase):
             self.log(f"Warn: GatewayMQTT: Failed to decode telemetry: {e}")
             return
 
+        if expected_device_id is not None and status.device_id != expected_device_id and (status.device_id or (status.inverters and not self.gateway_display_only)):
+            self.log("Warn: GatewayMQTT: ignored status with missing or mismatched Hub identity")
+            return
         self._debug_dump("RX telemetry", status, raw=data)
 
         if self.gateway_display_only:
@@ -2134,6 +2140,9 @@ class GatewayMQTT(ComponentBase):
         """
         if not self._auto_configured or self._ev_register_failed:
             return True
+        # A queued status for the previous Gateway can arrive after a rewire.
+        if self._conflicted_gateway and not any(inv.serial == self._conflicted_gateway for inv in status.inverters) and self._confirmed_rewire(status):
+            return True
         sized = sorted(inv.serial for inv in status.inverters if inv.serial in self._slots_without_capacity and inv.battery.capacity_wh > 0)
         if sized:
             self.log(f"Info: GatewayMQTT: inverter(s) {sized} now report a battery size — re-running auto-config")
@@ -2236,6 +2245,7 @@ class GatewayMQTT(ComponentBase):
                 if units.get(gateway) == pb.INVERTER_TYPE_GIVENERGY_GATEWAY and units.get(bound) == pb.INVERTER_TYPE_GIVENERGY:
                     conflict, retire = gateway, bound
         if conflict:
+            self._startup_topology = doc
             self._remember_plant(None)
             self._awaiting_plant_status = True
             self._conflicted_gateway = conflict
@@ -2354,10 +2364,16 @@ class GatewayMQTT(ComponentBase):
                 return True
         return False
 
-    @staticmethod
-    def _aio_unread(inv):
+    def _aio_unread(self, inv):
         """A primary AIO may still report PV or cached readings after losing its battery link."""
-        return not inv.active or not inv.connected or not inv.battery.capacity_wh
+        if not inv.active or not inv.connected or not inv.battery.capacity_wh:
+            return True
+        # Proto3 cannot distinguish a real 0% from an omitted SOC. Preserve
+        # zero on the elected AIO, but a default election and only a rating
+        # cannot refresh the last reading after the election disappears.
+        if self._solar_has_battery(inv):
+            return False
+        return not inv.primary or not self._last_status or sum(peer.primary for peer in self._last_status.inverters) != 1
 
     def _remember_plant(self, plant):
         """Persist only an exact hardware match confirmed by both topology and status."""
@@ -2369,14 +2385,20 @@ class GatewayMQTT(ComponentBase):
         """Use a positive PV classification only when the Hub also elects the sole battery in this status."""
         # A partial report can maintain a verified election, never create one.
         # In particular a missing AIO must not promote the remaining PV unit.
-        if self._active_plant and status.dongle_count <= 3 and (len(status.inverters) < 3 or status.dongle_count < 3):
+        # The publisher marks *every* entry primary if it has no election.
+        # Treat that like an unmarked report only for the same unread AIO.
+        hold_lost = False
+        if self._active_plant and len(status.inverters) == 3:
+            marked = sum(inv.primary for inv in status.inverters)
+            hold_lost = marked in (0, 3) and any(inv.serial == self._active_plant[1] and self._aio_unread(inv) for inv in status.inverters)
+        if self._active_plant and status.dongle_count <= 3 and (hold_lost or len(status.inverters) < 3 or status.dongle_count < 3):
             gateway, aio, solar = self._active_plant
             units = {inv.serial: inv for inv in status.inverters}
             if len(units) != len(status.inverters) or not set(units).issubset(self._active_plant):
                 return None
             for serial, inv in units.items():
                 expected = pb.INVERTER_TYPE_GIVENERGY_GATEWAY if serial == gateway else pb.INVERTER_TYPE_GIVENERGY
-                if inv.type != expected or inv.primary != (serial == aio):
+                if inv.type != expected or (not hold_lost and inv.primary != (serial == aio)):
                     return None
             if solar in units and not self._solar_evidence(units[solar], self._active_plant, status):
                 return None
@@ -2417,9 +2439,10 @@ class GatewayMQTT(ComponentBase):
 
     def _excluded_solar(self, inv):
         """A positive solar identity can rule out a target even on an incomplete report."""
-        if inv.type != pb.INVERTER_TYPE_GIVENERGY or self._solar_has_battery(inv):
+        if inv.type != pb.INVERTER_TYPE_GIVENERGY or inv.battery.soc_percent or inv.battery.power_w:
             return False
-        return inv.model == "PV" or inv.serial == self._last_solar_serial or bool(self._lattice_plant and inv.serial == self._lattice_plant[2])
+        stored = self._discovery.get(inv.serial.upper(), {})
+        return inv.model == "PV" or stored.get("model") == "PV" or inv.serial == self._last_solar_serial or bool(self._lattice_plant and inv.serial == self._lattice_plant[2])
 
     def _stored_solar(self, record):
         """A known solar peer has no battery to coordinate or monitor while absent."""
@@ -2453,6 +2476,8 @@ class GatewayMQTT(ComponentBase):
                 usable.add(inv.serial)
             elif inv.battery.ByteSize() > 0 and (inv.primary or not any_primary):
                 usable.add(inv.serial)
+                if inv.type == pb.INVERTER_TYPE_GIVENERGY and self._solar_has_battery(inv):
+                    usable.add(inv.serial + ":battery")
         if self.gateway_inverter_serial:
             for record in self._discovery.values():
                 usable.add(record["serial"] if record.get("battery") else record["serial"] + ":pv")
@@ -2523,8 +2548,16 @@ class GatewayMQTT(ComponentBase):
                 "inverter_rate_max_w": int(inv.inverter.rate_max_w) or int(known.get("inverter_rate_max_w", 0)),
                 # The hub's own value: 1 means a limit of zero, 0 means it has never reported one
                 "export_limit_w": int(inv.control.export_limit_w) or int(known.get("export_limit_w", 0)),
-                "model": inv.model or known.get("model", ""),
+                # A scanner label cannot demote a DTC-confirmed meter on restart.
+                "model": "PV" if self._excluded_solar(inv) else inv.model or known.get("model", ""),
             }
+            # "battery" includes a nominal HR55 capacity, so it cannot
+            # distinguish a proven battery from a scanner-labelled meter.
+            # Keep evidence across serial-list changes, but never promote a
+            # nominal rating or a disconnected or foreign device's data.
+            reading = status.device_id and status.device_id == self.gateway_device_id and inv.active and inv.connected and self._solar_has_battery(inv)
+            if inv.type == pb.INVERTER_TYPE_GIVENERGY and record["model"] != "PV" and (known.get("battery_read") or reading or key in self._unlisted_batteries):
+                record["battery_read"] = True
             if record != known:
                 self._discovery = {**self._discovery, key: record}
                 self._discovery_dirty = True
@@ -2556,10 +2589,15 @@ class GatewayMQTT(ComponentBase):
         if isinstance(conflict, str) and conflict.strip():
             self._conflicted_gateway = conflict
             self._awaiting_plant_status = True
+            self.log(f"Warn: GatewayMQTT: stored topology conflict for {conflict}, waiting for matching Gateway status or verified replacement wiring")
         plant = saved.get("verified_plant")
         if isinstance(plant, list) and len(plant) == 3 and all(isinstance(serial, str) and serial.strip() for serial in plant) and len({serial.upper() for serial in plant}) == 3:
             self._verified_plant = tuple(plant)
             self._last_solar_serial = plant[2]
+        # A temporary serial filter must not erase evidence for an omitted
+        # battery. Keep only its identity, never a dormant control binding.
+        prior = saved.get("unlisted_batteries", [])
+        witnesses = {s.upper() for s in prior if isinstance(s, str) and s.strip()} if isinstance(prior, list) else set()
         loaded = {}
         for key, stored in records.items():
             record = self._valid_record(stored)
@@ -2567,6 +2605,9 @@ class GatewayMQTT(ComponentBase):
                 self.log(f"Warn: GatewayMQTT: ignoring unreadable stored discovery for inverter {key}")
             elif not listed or record["serial"].upper() in listed:
                 loaded[record["serial"].upper()] = record
+            elif record.get("battery_read"):
+                witnesses.add(record["serial"].upper())
+        self._unlisted_batteries = frozenset(witnesses.difference(loaded))
         # Anything already learned from live telemetry is newer than the stored copy
         self._discovery = {**loaded, **self._discovery}
         if loaded:
@@ -2597,6 +2638,8 @@ class GatewayMQTT(ComponentBase):
                 "export_limit_w": max(int(stored.get("export_limit_w") or 0), 0),
                 "model": str(stored.get("model") or ""),
             }
+            if stored.get("battery_read") is True and record["battery"] and record["model"] != "PV":
+                record["battery_read"] = True
         except (AttributeError, KeyError, TypeError, ValueError):
             return None
         return record if serial else None
@@ -2615,6 +2658,9 @@ class GatewayMQTT(ComponentBase):
         self._discovery_dirty = False
         try:
             data = {"inverters": self._discovery}
+            omitted = self._unlisted_batteries.difference(self._discovery)
+            if omitted:
+                data["unlisted_batteries"] = sorted(omitted)
             if self._startup_multiple:
                 data["multiple_child_gateway"] = self._startup_multiple
             if self._conflicted_gateway:
@@ -3042,6 +3088,75 @@ class GatewayMQTT(ComponentBase):
         self.log(f"Info: GatewayMQTT: auto-config complete: {num_inverters} inverter(s) registered")
         return num_inverters
 
+    def _unproven_peer(self, inv):
+        """A different, unidentified GivEnergy unit needs more than a nominal battery size."""
+        if inv.type != pb.INVERTER_TYPE_GIVENERGY or (inv.model and not inv.model.startswith("GivEnergy ")):
+            return False
+        if inv.serial in self._inverter_slot_serials or self._solar_has_battery(inv):
+            return False
+        if not self._last_status.device_id or self._last_status.device_id != self.gateway_device_id:
+            return True
+        return not self._discovery.get(inv.serial.upper(), {}).get("battery_read")
+
+    def _confirmed_rewire(self, status):
+        """Require matching positive wiring and live election before retiring an absent Gateway."""
+        doc = self._startup_topology
+        if not doc or status.device_id != self.gateway_device_id or status.dongle_count != len(status.inverters):
+            return False
+        units = {inv.serial: inv for inv in status.inverters}
+        elected = [inv for inv in status.inverters if inv.primary]
+        if len(elected) != 1 or len(units) != len(status.inverters) or not all(units):
+            return False
+        target = elected[0]
+        if not target.active or not target.connected:
+            return False
+        try:
+            nodes = {node["id"]: node for node in doc["nodes"]}
+            if len(nodes) != len(doc["nodes"]) or nodes[self.gateway_device_id]["kind"] != "structural":
+                return False
+            if any(node.get("attributes", {}).get("stale") for node in nodes.values()):
+                return False
+            packs = {key for key, node in nodes.items() if node["kind"] == "battery"}
+            if set(nodes) != {self.gateway_device_id, *units, *packs}:
+                return False
+            # A new Gateway must explicitly own both batteries. With no Gateway,
+            # the AIO itself must be directly attached to the Hub and readable.
+            root = self.gateway_device_id
+            coordinated = target.type == pb.INVERTER_TYPE_GIVENERGY_GATEWAY
+            if coordinated:
+                if self._gateway_child_count(doc) != (target.serial, 2) or len(units) != 3:
+                    return False
+                root = target.serial
+            elif len(units) > 2 or self._aio_unread(target) or not self._solar_has_battery(target):
+                return False
+            expected = {(self.gateway_device_id, target.serial)}
+            batteries = set()
+            for serial, inv in units.items():
+                node = nodes[serial]
+                dtc = node["attributes"]["dtc"]
+                if type(dtc) is not int:
+                    return False
+                if coordinated and serial == root:
+                    continue
+                if node["kind"] != "inverter" or inv.type != pb.INVERTER_TYPE_GIVENERGY:
+                    return False
+                if coordinated or serial == target.serial:
+                    if dtc >> 8 != 0x80 or inv.model == "PV":
+                        return False
+                    batteries.add(serial)
+                elif dtc >> 8 != 0x23 or self._solar_has_battery(inv):
+                    return False
+                expected.add((root, serial))
+            edges = {(edge["from"], edge["to"]) for edge in doc["relationships"] if edge["type"] == "contains"}
+            for pack in packs:
+                parents = [parent for parent, child in edges if child == pack]
+                if len(parents) != 1 or parents[0] not in batteries:
+                    return False
+                expected.add((parents[0], pack))
+            return edges == expected
+        except (KeyError, TypeError, AttributeError):
+            return False
+
     def _choose_units(self):
         """Choose the units the hub drives, by the rules automatic_config() has always used.
 
@@ -3062,12 +3177,24 @@ class GatewayMQTT(ComponentBase):
             return False
 
         status = self._last_status
-        minimum = 2 if self._conflicted_gateway else 3
-        if self._awaiting_plant_status and (len(status.inverters) < minimum or status.dongle_count != len(status.inverters)):
-            return False
-        # After a confirmed wiring change a partial report can omit even the
-        # Gateway. Keep its binding (or keep waiting) until topology proves a replacement.
-        if self._conflicted_gateway and not any(inv.serial == self._conflicted_gateway and inv.type == pb.INVERTER_TYPE_GIVENERGY_GATEWAY for inv in status.inverters):
+        if self._conflicted_gateway:
+            old = next((inv for inv in status.inverters if inv.serial == self._conflicted_gateway and inv.type == pb.INVERTER_TYPE_GIVENERGY_GATEWAY), None)
+            if old is None:
+                if not self._confirmed_rewire(status):
+                    return False
+                # Retire only the superseded discovery record. A sticky coordinator
+                # otherwise hides the direct solar meter after a physical removal.
+                self._discovery = {key: record for key, record in self._discovery.items() if key != self._conflicted_gateway.upper()}
+                self._conflicted_gateway = next((inv.serial for inv in status.inverters if inv.type == pb.INVERTER_TYPE_GIVENERGY_GATEWAY), None)
+                self._coordinator_seen = bool(self._conflicted_gateway)
+                if not self._conflicted_gateway:
+                    self._last_solar_serial = next((inv.serial for inv in status.inverters if not inv.primary), None)
+                self._awaiting_plant_status = False
+                self._discovery_dirty = True
+            elif self._awaiting_plant_status and (len(status.inverters) < 2 or status.dongle_count != len(status.inverters)):
+                if not (status.device_id == self.gateway_device_id and old.active and old.connected and old.primary and sum(inv.primary for inv in status.inverters) == 1):
+                    return False
+        elif self._awaiting_plant_status and (len(status.inverters) < 3 or status.dongle_count != len(status.inverters)):
             return False
         all_inverters = list(status.inverters)
 
@@ -3175,6 +3302,11 @@ class GatewayMQTT(ComponentBase):
             # An unelected peer reporting only a nominal capacity on a partial
             # Gateway plant is ambiguous until the Hub supplies a usable role.
             aios = [inv for inv in aios if not self._excluded_solar(inv)]
+            # A returning scanner-labelled meter can be the only visible
+            # peer, even alongside a Gateway. A nominal HR55 rating and
+            # default primary flags do not identify a battery.
+            if not serial_set and not ems_units:
+                aios = [inv for inv in aios if not self._unproven_peer(inv)]
             if incomplete and gateway_units and not any_primary:
                 aios = [inv for inv in aios if self._solar_has_battery(inv) or inv.serial in self._inverter_slot_serials or inv.serial.upper() in serial_set]
             self._active_plant = None
