@@ -21,6 +21,7 @@ from utils import calc_percent_limit, export_mode_of, export_target_of, export_p
 from const import EXPORT_MODE_FREEZE, EXPORT_MODE_IDLE, MINUTE_WATT, PREDBAT_MODE_OPTIONS, PREDBAT_MODE_MONITOR
 import pytz as _pytz
 
+from battery_routes import allow_plan, allow_publish, can_write, hub_message_allowed
 from component_base import ComponentBase, writes
 from bindings import BINDING_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS, slot_value
 from coordinator import charger_with_stub_car, inverter_record
@@ -2686,10 +2687,12 @@ class GatewayMQTT(ComponentBase):
             self.log(f"Info: GatewayMQTT: EMS mode with {inv0.ems.num_inverters} sub-inverters")
 
         self.set_arg("givtcp_rest", None)
-        # Gateway provides all inverter data directly — disable GE Cloud to
-        # prevent double-counting (cloud API + MQTT would sum the same energy).
+        # The standalone Cloud history can cover just part of a mixed home.
+        # Keep direct discovery for fixed routes and use the coordinator's totals.
         self.set_arg("ge_cloud_data", False)
-        self.set_arg("ge_cloud_direct", False)
+        snapshot = getattr(self.base, "args_from_apps_yaml", None)
+        if not isinstance(snapshot, dict) or "battery_routes" not in snapshot:
+            self.set_arg("ge_cloud_direct", False)
 
         # AC-coupled vs hybrid is not set here either: build_discovery() reports hybrid on each record from
         # inv.model and the discovery coordinator sets the inverter_hybrid switch from the records
@@ -3332,7 +3335,8 @@ class GatewayMQTT(ComponentBase):
         if read_only and reset_pending and self._last_read_only and self._read_only_held_since is None:
             # The switch went off and on again between two cycles, so the Hub is still read-only from the
             # earlier enable and would reject the new handover reset's writes: reopen it, then hold as usual.
-            await self.publish_command("set_read_only", enable=False)
+            if await self.publish_command("set_read_only", enable=False) is False:
+                return
             self._last_read_only = False
             self._last_read_only_sent_time = now
             self.log("Info: GatewayMQTT: set_read_only command sent (read_only=False) so the inverter can be reset to a safe state")
@@ -3342,7 +3346,8 @@ class GatewayMQTT(ComponentBase):
             return
         if read_only and self._hold_read_only_for_reset(now):
             return
-        await self.publish_command("set_read_only", enable=read_only)
+        if await self.publish_command("set_read_only", enable=read_only) is False:
+            return
         self._last_read_only = read_only
         self._last_read_only_sent_time = now
         self.log(f"Info: GatewayMQTT: set_read_only command sent (read_only={read_only})")
@@ -3402,8 +3407,12 @@ class GatewayMQTT(ComponentBase):
         if not self.is_alive() or not self._auto_configured:
             return
         for _suffix, serial in self._suffix_to_serial.items():
+            if not can_write(self, "gateway", serial):
+                self._inverter_reset_done.discard(serial)
+                continue
             if serial not in self._inverter_reset_done:
-                await self.publish_command("inverter_reset", serial=serial)
+                if await self.publish_command("inverter_reset", serial=serial) is False:
+                    continue
                 self._inverter_reset_done.add(serial)
                 self.log(f"Info: GatewayMQTT: inverter_reset sent for inverter {serial}")
 
@@ -3422,6 +3431,8 @@ class GatewayMQTT(ComponentBase):
         except Exception:
             slot_of = {}
         placed = {slot: device_id[len("gateway:") :] for device_id, slot in slot_of.items() if isinstance(device_id, str) and device_id.startswith("gateway:") and device_id[len("gateway:") :] in chosen and isinstance(slot, int)}
+        if getattr(self.base, "args_from_apps_yaml", None) and "battery_routes" in self.base.args_from_apps_yaml:
+            return {slot: serial for slot, serial in placed.items() if can_write(self, "gateway", serial)}
         if placed:
             return placed
         return dict(enumerate(self._inverter_slot_serials))
@@ -3513,7 +3524,8 @@ class GatewayMQTT(ComponentBase):
         now = self.monotonic()
         if serials == self._commanded_serials_sent and self._commanded_serials_sent_time and now - self._commanded_serials_sent_time < 30 * 60:
             return
-        await self.publish_command("set_commanded_serials", serials=serials)
+        if await self.publish_command("set_commanded_serials", serials=serials) is False:
+            return
         self._commanded_serials_sent = serials
         self._commanded_serials_sent_time = now
         self.log(f"Info: GatewayMQTT: set_commanded_serials sent: {', '.join(serials)}")
@@ -3567,7 +3579,7 @@ class GatewayMQTT(ComponentBase):
             plan_entries: List of plan entry dicts.
             timezone_str: IANA timezone string (e.g. "Europe/London").
         """
-        if self.gateway_display_only:
+        if self.gateway_display_only or not allow_plan(self):
             return
         if not self._plan_changed(plan_entries):
             return  # No change, skip publish
@@ -3603,7 +3615,7 @@ class GatewayMQTT(ComponentBase):
         stale. The version is left unchanged because the plan content has not changed.
         Gated on an active MQTT connection and a previously built plan.
         """
-        if self._last_plan_entries is None or self._last_plan_timezone is None or not self._mqtt_connected:
+        if self._last_plan_entries is None or self._last_plan_timezone is None or not self._mqtt_connected or not allow_plan(self):
             return
         if self._last_plan_publish_time and self.monotonic() - self._last_plan_publish_time <= _PLAN_REPUBLISH_INTERVAL:
             return
@@ -3636,6 +3648,8 @@ class GatewayMQTT(ComponentBase):
         """
         if command_id is None:
             command_id = self._next_command_id()
+        if not hub_message_allowed(self, command, kwargs):
+            return False
         cmd_json = self.build_command(command, command_id=command_id, **kwargs)
 
         self.log("Info: GatewayMQTT: publish_command: command={}, payload={}".format(command, cmd_json))
@@ -3735,6 +3749,8 @@ class GatewayMQTT(ComponentBase):
 
         async def publish():
             """Send the message, reporting it as sent."""
+            if not allow_publish(self, topic, payload):
+                return False
             await client.publish(topic, payload, qos=1, retain=retain)
             return True
 

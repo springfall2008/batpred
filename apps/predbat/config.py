@@ -3607,6 +3607,7 @@ APPS_SCHEMA = {
     "gateway_inverter_serial": {"type": "string|string_list|integer_list", "description": "Limits the Predbat Gateway to the inverters with these serial numbers."},
     "gateway_display_enabled": {"type": "boolean", "description": "Sends display data to the Gateway in display-only mode; false turns its screen off (default true)."},
     "gateway_display_visibility": {"type": "dict", "description": "Display preference set by Predbat.com. Leave it unset."},
+    "battery_routes": {"type": "dict", "description": "Fixed direct battery assignments supplied by Predbat.com. Leave unset."},
     "gateway_display_only": {"type": "boolean", "description": "Only sends prices, costs and the plan to the Gateway's display, while another integration controls the battery."},
     "gateway_live_display": {"type": "boolean", "description": "Shows live power on the Gateway's display. Needs gateway_display_only and gateway_display_enabled."},
     "gateway_live_display_binding": {"type": "dict", "description": "Live display link issued by Predbat.com. Leave it unset."},

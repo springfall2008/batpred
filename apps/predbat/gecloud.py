@@ -27,6 +27,7 @@ import math
 import json
 import random
 from urllib.parse import urlsplit
+from battery_routes import can_write
 from component_base import ComponentBase, writes
 from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS, slot_value
 from coordinator import ONLINE_MAX_AGE, charger_with_stub_car, inverter_record
@@ -4188,6 +4189,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin, EMSLoadReset):
         """
         Write a setting to the inverter
         """
+        if not can_write(self, "gecloud", serial):
+            return None
         if self.device_held(serial):
             self.log("GECloud: Warn: Device {} is held off ({}), not writing setting id {} to {}".format(serial, self.device_hold[serial]["code"], setting_id, value))
             return None
@@ -4195,6 +4198,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin, EMSLoadReset):
         data = None
         timeouts = 0
         for retry in range(RETRIES):
+            if not can_write(self, "gecloud", serial):
+                return None
             try:
                 data = await self.async_get_inverter_data(
                     GE_API_INVERTER_WRITE_SETTING,
@@ -5603,6 +5608,9 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin, EMSLoadReset):
         retry_after = None
         try:
             async with self.http_session(timeout=timeout) as session:
+                # OAuth refresh and retry backoff can outlive a discovery pass.
+                if endpoint == GE_API_INVERTER_WRITE_SETTING and not can_write(self, "gecloud", serial):
+                    return {}
                 if post:
                     if datain:
                         async with session.post(url, headers=headers, json=datain) as response:

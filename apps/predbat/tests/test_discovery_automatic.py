@@ -3283,9 +3283,114 @@ def test_accept_gateway_beats_gecloud_same_serial():
     return 0
 
 
+def test_fixed_battery_routes():
+    """Exercise real discovery plus mock transports, without a broker or a running service."""
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from gecloud import GECloudDirect
+
+    status = _hub_status()
+    common, local, remote = "CE00000002", "CE00000003", "CE00000004"
+    for serial in (common, local):
+        _hub_unit(status, serial, primary=True, battery=True)
+    cloud = [_ge_record(s, composition="direct") for s in (common, remote)]
+    config = {"gateway_device_id": status.device_id, "ge_cloud_direct": True, "ge_cloud_data": True, "ge_cloud_automatic": True}
+    inventory = {"version": 1, "device_id": status.device_id, "local": [common, local], "cloud": [common, remote]}
+    config["battery_routes"] = inventory
+
+    def resets(gw):
+        """Run the startup reset path and return the serials the broker would see."""
+        gw._mqtt_connected = gw._gateway_online = True
+        gw._last_telemetry_time = gw.monotonic()
+        gw._inverter_reset_done = set()
+        gw._publish_raw = AsyncMock(return_value=True)
+        gw._next_command_id = lambda: "test"
+        gw.topic_command = "test/hub/command"
+        asyncio.run(gw._check_inverter_resets())
+        return [json.loads(c.args[1])["serial"] for c in gw._publish_raw.await_args_list]
+
+    ems = _ge_record("EM00000001", composition="ems", serials=[common, local])
+    base, gw, _ = _gateway_site(status, config, {"gecloud": [ems]})
+    assert resets(gw) == [], "standby Hub reset a child of the Cloud controller"
+    assert base.args["ge_cloud_direct"] and not base.args["ge_cloud_data"]
+
+    from battery_routes import allow_plan, allow_publish, can_write, hub_message_allowed
+
+    # No slot fallback for an all-Cloud choice, even on the same two devices.
+    route = dict(inventory, cloud=[common, local], writers={common: "gecloud", local: "gecloud"})
+    both = [_ge_record(s, composition="direct") for s in (common, local)]
+    base, gw, _ = _gateway_site(status, dict(config, battery_routes=route), {"gecloud": both}, gateway_device_id=status.device_id)
+    assert gw._slot_serials() == {} and resets(gw) == []
+    assert not hub_message_allowed(gw, "set_read_only", {"enable": False})
+    assert can_write(SimpleNamespace(base=base), "gecloud", common)
+
+    for preferred in (None, "gateway", "gecloud"):
+        writers = {common: preferred or "gateway", remote: "gecloud", local: "gateway"}
+        config["battery_routes"] = dict(inventory, writers=writers) if preferred else inventory
+        base, gw, _ = _gateway_site(status, config, gateway_device_id=status.device_id)
+        assert not can_write(gw, "gateway", local)
+        ge = _AutoGECloud(base)
+        base.components.register("gecloud", ge)
+        devices = {"ems": None, "gateway": None, "battery": inventory["cloud"], "pv": [], "battery_meters": {}}
+        _install(ge, devices, {s: {} for s in inventory["cloud"]}, {}, None)
+        asyncio.run(ge.async_automatic_config(ge.devices_dict))
+        ge.refresh_discovery()
+        base.components.coordinator.configure()
+        expected = {s for s, source in writers.items() if source == "gateway"}
+        assert set(resets(gw)) == expected
+        assert set(gw._slot_serials().values()) == expected
+        assert not allow_plan(gw)
+        assert not hub_message_allowed(gw, "set_commanded_serials", {"serials": [remote]})
+        assert hub_message_allowed(gw, "set_commanded_serials", {"serials": sorted(expected)})
+        for serial, source in writers.items():
+            assert can_write(gw, "gateway", serial) == (source == "gateway")
+            assert can_write(ge, "gecloud", serial) == (source == "gecloud")
+        assert len(base.components.coordinator.bindings["inverters"]) == 3
+        assert asyncio.run(GECloudDirect.async_write_inverter_setting(ge, local, 56, 1)) is None
+        ge.pending_writes = {s: [] for s in inventory["cloud"]}
+        ge.async_get_inverter_data = AsyncMock(return_value={"value": 1})
+        for serial in (common, local, remote):
+            result = asyncio.run(GECloudDirect.async_write_inverter_setting(ge, serial, 56, 1))
+            assert result == (None if serial in expected else {"value": 1})
+        assert [c.args[1] for c in ge.async_get_inverter_data.await_args_list] == [s for s in (common, local, remote) if s not in expected]
+        gw._publish_raw.reset_mock()
+        for serial in (common, remote, local):
+            assert asyncio.run(gw.publish_command("set_charge_rate", serial=serial, power_w=100)) == (serial in expected)
+        assert {json.loads(c.args[1])["serial"] for c in gw._publish_raw.await_args_list} == expected
+        queued = json.dumps({"command": "inverter_reset", "serial": local})
+        assert allow_publish(gw, gw.topic_command, queued)
+        base.components.coordinator.report("gecloud", {"automatic": True, "inverters": []})
+        assert not allow_publish(gw, gw.topic_command, queued)
+        assert not can_write(ge, "gecloud", remote)
+
+    # Hub reports first. An absent Cloud report cannot promote its standby.
+    base, gw, _ = _gateway_site(status, config, gateway_device_id=status.device_id)
+    assert resets(gw) == []
+    assert not hub_message_allowed(gw, "set_read_only", {"enable": False})
+    base.components.coordinator.allow_automatic("gecloud")
+    base.components.coordinator.report("gecloud", {"automatic": True, "inverters": cloud})
+    assert resets(gw) == [local]
+    gw.gateway_device_id = "other"
+    assert resets(gw) == []
+    gw.gateway_device_id = status.device_id
+    ge = SimpleNamespace(base=base)
+    from battery_routes import assignments
+
+    assert not assignments(dict(config, ge_cloud_inverter_control=False))
+    assert not assignments(dict(config, gateway_display_only=True))
+    assert not assignments(dict(config, battery_routes=dict(inventory, local=[common, "AB00000002"])))
+    for bad in (None, {}, dict(inventory, device_id="other"), dict(inventory, local=[local, local]), dict(inventory, writers={common: "gateway"}), dict(inventory, writers=dict(writers, **{remote: "gateway"}))):
+        base.args_from_apps_yaml["battery_routes"] = bad
+        assert resets(gw) == []
+        assert not can_write(ge, "gecloud", remote)
+    return 0
+
+
 def test_discovery_automatic_all(my_predbat=None):
     """Run every automatic configuration test, returning the number of failures."""
     failures = 0
+    failures += test_fixed_battery_routes()
     failures += test_configures_on_report()
     failures += test_standby_info_logged_once()
     failures += test_standby_records_exposed()

@@ -16,6 +16,7 @@ import math
 import re
 from functools import lru_cache
 
+from battery_routes import assignments, choose_source
 from utils import is_entity_id
 
 # Slots the coordinator will allocate; a record with no slot left below this is not configured
@@ -466,12 +467,15 @@ def _group(items):
     return [groups[key] for key in sorted(groups)]
 
 
-def _choose(group):
+def _choose(group, writers=None):
     """(active, standby) items of one group: the highest-ranked composition, then local before cloud, then source name, decides the active source."""
     ranked = [(COMPOSITION_RANK.get(_item_fields(item)[4], 0), item) for item in group]
     top = max(rank for rank, _ in ranked)
     candidates = sorted({(CONNECTION_ORDER.get(_item_fields(item)[3], 2), _item_fields(item)[0]) for rank, item in ranked if rank == top}, key=lambda key: (key[0], str(key[1])))
-    active_source = candidates[0][1]
+    preferred = choose_source(candidates, {serial for _, item in ranked for serial in _item_fields(item)[2]}, writers)
+    # Preserve discovery for diagnostics if the pinned transport is missing.
+    # Neither transport can write until every slot matches the fixed route.
+    active_source = (preferred or candidates)[0][1]
     active = [item for rank, item in ranked if rank == top and _item_fields(item)[0] == active_source]
     standby = [item for rank, item in ranked if not (rank == top and _item_fields(item)[0] == active_source)]
     return active, standby
@@ -775,8 +779,9 @@ def build_bindings(apps_yaml: dict, args: dict, sources: list[dict], previous: d
     # rest stand by. A group with a single source loses only what ranks below its top composition
     standby = []
     kept = []
+    writers = assignments(apps_yaml)
     for group in _group([item for item in fresh] + retained):
-        active, waiting = _choose(group)
+        active, waiting = _choose(group, writers)
         active_source = _item_fields(active[0])[0]
         standby.extend((item, active_source) for item in waiting)
         kept.extend(active)
