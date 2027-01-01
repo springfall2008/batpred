@@ -7136,6 +7136,24 @@ def test_balance_preserves_zero_rate_readback(my_predbat):
     return failed
 
 
+def test_live_load_power(my_predbat):
+    """The car reads the Solis main and bypass load before each scan, including the first (#5463)."""
+    print("Test: live load power")
+    my_predbat.args.update(inverter_type=["GS"], load_power=["sensor.main"], load_power_1=["sensor.bypass"], load_power_invert=[True], soc_max=[10.0])
+    states = my_predbat.ha_interface.dummy_items
+    # An unavailable bypass leaves the inverter's main reading intact but gives the car no evidence.
+    for main_w, bypass_kw, live_kw, load_w in [(-400, -7.2, 7.6, 7600), (-400, "unavailable", None, 400), (0, 0, 0.0, 0)]:
+        states["sensor.main"] = main_w
+        states["sensor.bypass"] = {"state": bypass_kw, "unit_of_measurement": "kW"}
+        live = my_predbat.dynamic_load_car_live_load()
+        assert live == (True, live_kw), (bypass_kw, live)
+        my_predbat.control_ledger.begin_cycle()
+        assert my_predbat.fetch_inverter_data()
+        assert my_predbat.inverters[0].load_power == load_w, my_predbat.inverters[0].load_power
+        assert my_predbat.load_power == load_w, my_predbat.load_power
+    return False
+
+
 def run_inverter_tests(my_predbat_dummy):
     """
     Test the inverter functions
@@ -7157,6 +7175,7 @@ def run_inverter_tests(my_predbat_dummy):
 
     failed = False
     print("**** Running Inverter tests ****")
+    failed |= test_live_load_power(my_predbat_dummy)
     failed |= test_foxess_support_discharge_freeze_matches_foxcloud()
     failed |= test_support_feedin_first_is_opt_in()
     failed |= test_has_solis_energy_control_is_opt_in()
