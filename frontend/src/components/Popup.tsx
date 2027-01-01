@@ -39,9 +39,42 @@ function positionPopup(popup: HTMLElement, trigger: HTMLElement, show: (visible:
     : !fitsAbove && (fitsBelow || roomBelow > roomAbove)
   const height = Math.min(box.height, Math.max(0, openBelow ? roomBelow : roomAbove))
   if (height < box.height) popup.style.maxHeight = `${height}px`
-  popup.style.left = `${Math.max(left, Math.min(anchor.left + (anchor.width - box.width) / 2, left + width - box.width))}px`
+  const wantedLeft = popup.dataset.align === 'start' ? anchor.left : anchor.left + (anchor.width - box.width) / 2
+  popup.style.left = `${Math.max(left, Math.min(wantedLeft, left + width - box.width))}px`
   popup.style.top = `${Math.max(top, Math.min(openBelow ? anchor.bottom + 8 : anchor.top - 8 - height, bottom - height))}px`
   return true
+}
+
+/** Ref for an open menu or editor: places it by its parent in the top layer, above or below, so a scrolling card can't cut it off. */
+export function anchorToParent(element: HTMLElement | null) {
+  const trigger = element?.parentElement
+  // On a phone the CSS fixes it to the top or bottom of the screen
+  if (!trigger || getComputedStyle(element!).position === 'fixed') return
+  const menu = element!
+  menu.popover = 'manual'
+  menu.dataset.placement = 'below'
+  menu.dataset.align = 'start'
+  const show = (visible: boolean) => { menu.togglePopover?.(visible) }
+  const update = (event?: Event) => {
+    // Its own scrolling must not re-measure it
+    if (event?.target !== menu && !positionPopup(menu, trigger, show)) show(false)
+  }
+  update()
+  // New content, such as an error, changes its height
+  const observer = new ResizeObserver(() => update())
+  observer.observe(menu)
+  window.addEventListener('scroll', update, true)
+  window.addEventListener('resize', update)
+  window.visualViewport?.addEventListener('resize', update)
+  window.visualViewport?.addEventListener('scroll', update)
+  return () => {
+    observer.disconnect()
+    window.removeEventListener('scroll', update, { capture: true })
+    window.removeEventListener('resize', update)
+    window.visualViewport?.removeEventListener('resize', update)
+    window.visualViewport?.removeEventListener('scroll', update)
+    menu.popover = null
+  }
 }
 
 // Passive tips never take the pointer. Hovering a new trigger replaces even a keyboard-opened tip.

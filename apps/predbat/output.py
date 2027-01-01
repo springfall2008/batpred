@@ -293,6 +293,7 @@ HISTORY_DAY_FAKED_STATE = (
     "rate_export",
     "rate_import_replicated",
     "rate_export_replicated",
+    "alert_active_keep",
     "cost_today_sofar",
     "import_today_now",
     "export_today_now",
@@ -310,6 +311,8 @@ HISTORY_DAY_FAKED_STATE = (
     "predict_metric_best",
     "predict_clipped_best",
     "predict_export_best",
+    "predict_battery_power_best",
+    "predict_grid_power_best",
     "predict_iboost_best",
     "predict_carbon_best",
 )
@@ -2212,6 +2215,9 @@ class Output:
             import_rate_adjust_type = self.rate_import_replicated.get(minute)
             if import_rate_adjust_type is not None:
                 json_row["import_rate_adjust_type"] = import_rate_adjust_type
+            # Live plan only: the other views draw another day or tariff, which io_adjusted doesn't describe (#5567)
+            if publish and self.io_adjusted.get(minute):
+                json_row["import_rate_dispatch"] = True
             export_rate_adjust_type = self.rate_export_replicated.get(minute)
             if export_rate_adjust_type is not None:
                 json_row["export_rate_adjust_type"] = export_rate_adjust_type
@@ -2268,6 +2274,13 @@ class Output:
             if self.predict_export_best:
                 export_amount = self.predict_export_best.get(minute_relative_start, 0)
                 json_row["export_kwh"] = dp3(max(self.predict_export_best.get(minute_relative_slot_end, export_amount) - export_amount, 0))
+
+            # Average battery and grid power (kW) over the slot, signed as in predbat.battery_power_best and grid_power_best (#6715)
+            stamps = [(self.midnight_utc + timedelta(minutes=self.minutes_now + step)).strftime(TIME_FORMAT) for step in range(minute_relative_start, minute_relative_slot_end, PREDICT_STEP)]
+            for name, series in (("battery_power", self.predict_battery_power_best), ("grid_power", self.predict_grid_power_best)):
+                power = [series[stamp] for stamp in stamps if stamp in series]
+                if power:
+                    json_row[name] = dp2(sum(power) / len(power))
 
             # Add color information for client-side rendering
             json_row["rate_color_import"] = rate_color_import
@@ -4050,6 +4063,7 @@ class Output:
         carbon_enable = self.carbon_enable
         rate_import_replicated = self.rate_import_replicated
         rate_export_replicated = self.rate_export_replicated
+        alert_active_keep = self.alert_active_keep
         car_charging_slots_backup = copy.deepcopy(self.car_charging_slots)
         car_charging_soc = list(self.car_charging_soc)
 
@@ -4073,6 +4087,8 @@ class Output:
         self.carbon_enable = False
         self.rate_import_replicated = {}
         self.rate_export_replicated = {}
+        # The live alerts are on today's minutes; the History view shows the recorded ones
+        self.alert_active_keep = self.history_events_in_view(self.history_recorded_alerts(2), self.midnight_utc, end_record + minutes_now)[0]
         # Reset car SOC to 0 so the prediction can add back the full car energy from IOG slots.
         # The current car_charging_soc reflects today's state; if the car is already at its limit
         # the Prediction would compute car_load_scale=0 and omit all car energy from the metric.
@@ -4123,7 +4139,11 @@ class Output:
         # Now show what really happened yesterday (and today so far). There is no recorded export series, so the
         # baseline run's must not be shown as the day's export; build_history_days() clears it the same way
         saved_export_best = self.predict_export_best
+        saved_battery_power_best = self.predict_battery_power_best
+        saved_grid_power_best = self.predict_grid_power_best
         self.predict_export_best = {}
+        self.predict_battery_power_best = {}
+        self.predict_grid_power_best = {}
         plan_html_yesterday, plan_json_yesterday = self.replay_history_day(
             view_minutes=end_record + minutes_now,
             status_offset=minutes_now + end_record,
@@ -4136,6 +4156,8 @@ class Output:
             refresh_minutes=self.history_refresh_minutes(),
         )
         self.predict_export_best = saved_export_best
+        self.predict_battery_power_best = saved_battery_power_best
+        self.predict_grid_power_best = saved_grid_power_best
         self.forecast_minutes = end_record
 
         # Events recorded on the event entities, which outlast the rates' own tags (a restart clears those)
@@ -4362,6 +4384,7 @@ class Output:
         self.carbon_enable = carbon_enable
         self.rate_import_replicated = rate_import_replicated
         self.rate_export_replicated = rate_export_replicated
+        self.alert_active_keep = alert_active_keep
         self.car_charging_slots = car_charging_slots_backup
         self.car_charging_soc = car_charging_soc
 
@@ -4746,28 +4769,56 @@ class Output:
             history = self.get_history_wrapper(entity_id=entity_id, days=days, required=False, tracked=False)
             if not history or not history[0]:
                 continue
-            on_since = None
-            on_tag = None
-            for point in history[0]:
-                try:
-                    when = datetime.fromisoformat(str(point.get("last_changed") or point.get("last_updated")).replace("Z", "+00:00"))
-                except (TypeError, ValueError):
-                    continue
-                if when.tzinfo is None:
-                    continue
-                active = str(point.get("state")).lower() in ("on", "true")
+
+            def event_tag(point, default_tag=default_tag):
+                """The tag of the event a history point records as on, or None for one that is off."""
+                if str(point.get("state")).lower() not in ("on", "true"):
+                    return None
                 # The rate override sensors say which kind of override in their tag attribute
                 tag = (point.get("attributes") or {}).get("tag")
-                tag = tag if tag in BILLING_EVENT_LABELS else default_tag
-                if on_since is not None and (not active or tag != on_tag):
-                    spans.append((on_since, max(self.history_slot_floor(when), on_since + timedelta(minutes=30)), on_tag))
-                    on_since = None
-                if active and on_since is None:
-                    on_since = self.history_slot_floor(when)
-                    on_tag = tag
-            if on_since is not None:
-                spans.append((on_since, max(self.now_utc.astimezone(timezone.utc), on_since + timedelta(minutes=30)), on_tag))
+                return tag if tag in BILLING_EVENT_LABELS else default_tag
+
+            spans += self.history_tag_spans(history[0], event_tag)
         return spans
+
+    def history_tag_spans(self, points, tag_of):
+        """The [(start_utc, end_utc, tag)] spans of recorded history points for which tag_of(point) gives a tag, in whole half-hours."""
+        spans = []
+        on_since = None
+        on_tag = None
+        for point in points:
+            try:
+                when = datetime.fromisoformat(str(point.get("last_changed") or point.get("last_updated")).replace("Z", "+00:00"))
+            except (TypeError, ValueError):
+                continue
+            if when.tzinfo is None:
+                continue
+            tag = tag_of(point)
+            if on_since is not None and tag != on_tag:
+                spans.append((on_since, max(self.history_slot_floor(when), on_since + timedelta(minutes=30)), on_tag))
+                on_since = None
+            if tag is not None and on_since is None:
+                on_since = self.history_slot_floor(when)
+                on_tag = tag
+        if on_since is not None:
+            spans.append((on_since, max(self.now_utc.astimezone(timezone.utc), on_since + timedelta(minutes=30)), on_tag))
+        return spans
+
+    def history_recorded_alerts(self, days):
+        """The weather alerts recorded over the last days as [(start_utc, end_utc, 1)], from the alert feed's status sensor, whose state is the active alert's text (#3345)."""
+        if not (self.components and self.components.get_component("alert_feed")):
+            return []
+        entity_id = "sensor." + self.prefix + "_alertfeed_status"
+        ha_history = self.components.get_component("ha_history")
+        if ha_history:
+            # As in history_recorded_events: an empty read lasts until the next rebuild rather than being repeated on it
+            ha_history.allow_empty_cache(entity_id, recheck_seconds=(self.history_refresh_minutes() + RUN_EVERY) * 60)
+        history = self.get_history_wrapper(entity_id=entity_id, days=days, required=False, tracked=False)
+        if not history or not history[0]:
+            return []
+        # Home Assistant restarting says nothing about the alert, so what was recorded before it still holds
+        points = [point for point in history[0] if point.get("state") not in (None, "unknown", "unavailable")]
+        return self.history_tag_spans(points, lambda point: 1 if point.get("state") else None)
 
     @staticmethod
     def history_events_in_view(spans, view_midnight, view_minutes):
@@ -4860,6 +4911,7 @@ class Output:
         status_data = self.get_history_wrapper(entity_id=self.prefix + ".status", days=history_days, required=False)
         import_cost_data = self.history_minute_data(".cost_today_import", history_days) if billing and (billing.get("legs") or {}).get("export") is None else None
         event_spans = self.history_recorded_events(history_days)
+        alert_spans = self.history_recorded_alerts(history_days)
 
         saved = {name: getattr(self, name) for name in HISTORY_DAY_FAKED_STATE}
         saved["car_charging_slots"] = copy.deepcopy(self.car_charging_slots)
@@ -4890,6 +4942,7 @@ class Output:
                 self.rate_export = {minute: rates_export_data.get(status_offset - minute, 0.0) for minute in range(0, view_minutes + self.plan_interval_minutes)}
                 self.rate_import_replicated = {}
                 self.rate_export_replicated = {}
+                self.alert_active_keep = self.history_events_in_view(alert_spans, view_midnight, view_minutes)[0]
                 self.cost_today_sofar = 0
                 self.import_today_now = 0
                 self.export_today_now = 0
@@ -4906,6 +4959,8 @@ class Output:
                 # Simulated values with no recorded history behind them: show nothing rather than another day's
                 self.predict_clipped_best = {}
                 self.predict_export_best = {}
+                self.predict_battery_power_best = {}
+                self.predict_grid_power_best = {}
                 self.predict_iboost_best = {}
                 self.predict_carbon_best = {}
 
