@@ -5,6 +5,8 @@ export type PowerFlowData = {
   pv_power: number
   load_power: number
   house_power: number
+  // Load, grid and battery power sensors are all set up
+  losses_available?: boolean
 
   soc_percent: number
 

@@ -23,8 +23,7 @@ import {
   actionAtTime,
   formatPlanAction,
   getChartWindow,
-  hasSeriesData,
-  pointsInWindow,
+  heldPointsInWindow,
   toChartPoints,
   type ChartPoint
 } from '../utils/batteryChart'
@@ -109,24 +108,24 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
   const themeRevision = useThemeRevision()
   const generatedAt = Date.parse(data.generated_at)
   const window = useMemo(
-    () => getChartWindow(data.generated_at, forecastHours),
-    [data.generated_at, forecastHours]
+    () => getChartWindow(data.generated_at, forecastHours, plan.timezone),
+    [data.generated_at, forecastHours, plan.timezone]
   )
   const importPoints = useMemo(
-    () => withRange(pointsInWindow(toChartPoints(data.series.import), window), data.series.import_range),
+    () => heldPointsInWindow(withRange(toChartPoints(data.series.import), data.series.import_range), window),
     [data.series.import, data.series.import_range, window]
   )
   const exportPoints = useMemo(
-    () => withRange(pointsInWindow(toChartPoints(data.series.export), window), data.series.export_range),
+    () => heldPointsInWindow(withRange(toChartPoints(data.series.export), data.series.export_range), window),
     [data.series.export, data.series.export_range, window]
   )
   const currentImport = currentRate(importPoints, generatedAt)
   const currentExport = currentRate(exportPoints, generatedAt)
   const extremes = upcomingRateExtremes(importPoints, exportPoints, generatedAt, window.end)
-  const comparisonAvailability = useMemo<Record<ComparisonKey, boolean>>(() => ({
-    gas: hasSeriesData(data.series.gas, window),
-    actual_hourly: hasSeriesData(data.series.actual_hourly, window),
-    actual_today: hasSeriesData(data.series.actual_today, window)
+  const comparisonPoints = useMemo<Record<ComparisonKey, ChartPoint[]>>(() => ({
+    gas: heldPointsInWindow(toChartPoints(data.series.gas), window),
+    actual_hourly: heldPointsInWindow(toChartPoints(data.series.actual_hourly), window),
+    actual_today: heldPointsInWindow(toChartPoints(data.series.actual_today), window)
   }), [data.series, window])
 
 
@@ -164,13 +163,13 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
     ]
 
     comparisonOptions.forEach(({ key, label, colour }) => {
-      if (!comparisons.has(key) || !comparisonAvailability[key]) {
+      if (!comparisons.has(key) || !comparisonPoints[key].length) {
         return
       }
 
       datasets.push({
         label,
-        data: pointsInWindow(toChartPoints(data.series[key]), window),
+        data: comparisonPoints[key],
         borderColor: colour,
         backgroundColor: colour,
         borderWidth: 1.5,
@@ -263,7 +262,7 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
 
     const chart = new Chart(canvasRef.current, configuration)
     return () => chart.destroy()
-  }, [comparisonAvailability, comparisons, data, exportPoints, generatedAt, importPoints, plan, themeRevision, window])
+  }, [comparisonPoints, comparisons, data, exportPoints, generatedAt, importPoints, plan, themeRevision, window])
 
   function toggleComparison(key: ComparisonKey) {
     setComparisons((currentComparisons) => {
@@ -313,7 +312,7 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
           .filter(({ key }) => hasRange(key === 'import_range' ? importPoints : exportPoints))
           .map((item) => <RateLegend square item={item} key={item.key} />)}
         {comparisonOptions
-          .filter(({ key }) => comparisons.has(key) && comparisonAvailability[key])
+          .filter(({ key }) => comparisons.has(key) && comparisonPoints[key].length)
           .map((item) => <RateLegend item={item} key={item.key} />)}
       </div>
 
@@ -326,18 +325,18 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
         <div>
           {comparisonOptions.map((item) => (
             <label
-              className={comparisonAvailability[item.key] ? '' : 'is-unavailable'}
+              className={comparisonPoints[item.key].length ? '' : 'is-unavailable'}
               key={item.key}
-              title={comparisonAvailability[item.key] ? item.description : 'No data in this range'}
+              title={comparisonPoints[item.key].length ? item.description : 'No data in this range'}
             >
               <input
                 type="checkbox"
                 checked={comparisons.has(item.key)}
-                disabled={!comparisonAvailability[item.key]}
+                disabled={!comparisonPoints[item.key].length}
                 onChange={() => toggleComparison(item.key)}
               />
               <span>{item.label}</span>
-              {!comparisonAvailability[item.key] && <small>No data in this range</small>}
+              {!comparisonPoints[item.key].length && <small>No data in this range</small>}
             </label>
           ))}
         </div>
