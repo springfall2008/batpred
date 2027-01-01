@@ -17,7 +17,7 @@ import { useStoredState } from '../hooks/useStoredState'
 import type { CarbonChartData, TimestampSeries } from '../types/charts'
 import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
-import { latestValueAt as latestCostValue, pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
+import { latestValueAt as latestCostValue, heldPointsInWindow, pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
 import { getCostChartWindow } from '../utils/costChart'
 import { chartNowMarker } from '../utils/chartNowMarker'
 
@@ -51,8 +51,8 @@ export default function CarbonChart({ data, timezone }: { data: CarbonChartData;
   const window = useMemo(() => getCostChartWindow(actual, data.generated_at, forecastHours), [actual, data.generated_at, forecastHours])
   const points = useMemo(() => ({
     actual: pointsInWindow(actual, window),
-    optimized: pointsInWindow(inKg(data.series.optimized), window),
-    base: pointsInWindow(inKg(data.series.base), window),
+    optimized: heldPointsInWindow(inKg(data.series.optimized), window),
+    base: heldPointsInWindow(inKg(data.series.base), window),
     intensity: pointsInWindow(toChartPoints(data.series.intensity), window)
   }), [actual, data.series, window])
 
