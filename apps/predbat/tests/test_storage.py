@@ -69,7 +69,7 @@ def _test_save_error_paths():
 
         # A naive expiry datetime is warned about and stored timezone-aware
         log_messages.clear()
-        naive_expiry = datetime(2026, 12, 31, 0, 0, 0)
+        naive_expiry = datetime.now() + timedelta(days=2)  # Relative to now, as load() below discards an expired entry
         assert run_async(storage.save("mod", "naive", {"a": 1}, format="json", expiry=naive_expiry)) is True
         assert any("Naive expiry" in m for m in log_messages), log_messages
         with open(os.path.join(cache_dir, "mod_naive.meta")) as f:

@@ -966,6 +966,111 @@ def _test_recorded_events_read_untracked(my_predbat, failed):
     return failed
 
 
+def _alert_history(points):
+    """A recorded alert feed status: [(UTC instant, state)] as history points."""
+    return [[{"state": state, "last_updated": when.strftime("%Y-%m-%dT%H:%M:%S+00:00")} for when, state in points]]
+
+
+class _AlertComponents:
+    """Components stub with only the alert feed and the history cache, which notes the entities allowed to be cached as empty."""
+
+    def __init__(self):
+        """Nothing is allowed yet."""
+        self.empty_cacheable = {}
+
+    def get_component(self, name):
+        """The alert feed and history cache are present, nothing else is."""
+        return self if name in ("alert_feed", "ha_history") else None
+
+    def allow_empty_cache(self, entity_id, recheck_seconds=None):
+        """Note the entity and its recheck."""
+        self.empty_cacheable[entity_id] = recheck_seconds
+
+
+def _test_history_marks_recorded_alerts(my_predbat, failed):
+    """Both History views mark the slots a weather alert was recorded in, not today's live alert's minutes (#3345)."""
+    print("history_days: history marks recorded weather alerts")
+    from tests.test_calculate_yesterday import _make_mock_step_data
+
+    utc = timezone.utc
+    entity_id = "sensor." + my_predbat.prefix + "_alertfeed_status"
+    saved_components = my_predbat.components
+    saved_keep = my_predbat.alert_active_keep
+    live_keep = {minute: 100 for minute in range(20 * 60, 21 * 60)}
+    try:
+        my_predbat.components = _AlertComponents()
+
+        # An older day: seen a few minutes late, through a restart and a change of its text, then cleared
+        _setup_base(my_predbat, minutes_now=360)
+        now_utc = _set_clock(my_predbat, datetime(2026, 11, 2, 6, 0))
+        my_predbat.step_data_history = _make_mock_step_data(my_predbat.pv_today)
+        day = datetime(2026, 10, 30, tzinfo=utc)
+        alerts = _alert_history(
+            [
+                (now_utc - timedelta(days=10), ""),
+                (day + timedelta(hours=13, minutes=2), "Wind until 15:00"),
+                (day + timedelta(hours=13, minutes=40), "unavailable"),
+                (day + timedelta(hours=13, minutes=45), "Wind until 14:30"),
+                (day + timedelta(hours=14, minutes=32), ""),
+            ]
+        )
+        my_predbat.get_history_wrapper = _with_event_histories(_realistic_histories(my_predbat, now_utc), {entity_id: alerts})
+        my_predbat.max_days_previous = 8
+        my_predbat.plan_interval_minutes = 30
+        my_predbat.history_days_built_for = None
+        my_predbat.history_days_billing_mark = None
+        my_predbat.alert_active_keep = live_keep
+        my_predbat.calculate_history_days()
+        days = my_predbat.get_state_wrapper(my_predbat.prefix + ".plan_history", attribute="days") or {}
+        del my_predbat.step_data_history
+        del my_predbat.get_history_wrapper
+        for name, expected in (("2026-10-30", ["13:00", "13:30", "14:00"]), ("2026-10-31", [])):
+            marked = [str(row["time"])[11:16] for row in (days.get(name) or {}).get("rows") or [] if row.get("alert")]
+            if name not in days or marked != expected:
+                print("ERROR: {} should mark alerts at {}, got {}".format(name, expected, marked))
+                failed = True
+        if my_predbat.alert_active_keep is not live_keep:
+            print("ERROR: the older days did not put the live alerts back")
+            failed = True
+
+        # Yesterday + today, whose minutes start at yesterday's midnight. The alert runs 10:04 to 11:03 yesterday
+        captured = {}
+        replay = my_predbat.replay_history_day
+
+        def _capture(*args, **kwargs):
+            """Note the alert minutes the replay would draw."""
+            captured["alerts"] = dict(my_predbat.alert_active_keep)
+            return replay(*args, **kwargs)
+
+        my_predbat.replay_history_day = _capture
+        alerts = _alert_history([(datetime(2024, 10, 1, tzinfo=utc), ""), (datetime(2024, 10, 3, 10, 4, tzinfo=utc), "Wind"), (datetime(2024, 10, 3, 11, 3, tzinfo=utc), "")])
+        _run_yesterday_with_rows(my_predbat, events={entity_id: alerts})
+        marked = sorted(captured.get("alerts") or {})
+        if marked != list(range(10 * 60, 11 * 60)):
+            print("ERROR: yesterday should mark its alert from 10:00 to 11:00, got {} to {}".format(marked[:1], marked[-1:]))
+            failed = True
+        if my_predbat.alert_active_keep is not live_keep:
+            print("ERROR: calculate_yesterday did not put the live alerts back")
+            failed = True
+
+        # An empty read must still be cached at the next rebuild
+        if my_predbat.components.empty_cacheable.get(entity_id, 0) <= my_predbat.history_refresh_minutes() * 60:
+            print("ERROR: an empty alert history should be cached past the next rebuild, got {}".format(my_predbat.components.empty_cacheable))
+            failed = True
+
+        # No alert feed: nothing is read
+        my_predbat.components = None
+        if my_predbat.history_recorded_alerts(2) != []:
+            print("ERROR: no alerts should be read without the alert feed")
+            failed = True
+    finally:
+        my_predbat.components = saved_components
+        my_predbat.alert_active_keep = saved_keep
+        for name in ("step_data_history", "get_history_wrapper", "replay_history_day"):
+            my_predbat.__dict__.pop(name, None)
+    return failed
+
+
 def run_history_days_tests(my_predbat):
     """Run the History replay and 7-day History tests."""
     failed = False
@@ -995,4 +1100,5 @@ def run_history_days_tests(my_predbat):
     failed = _test_rate_override_sensors(my_predbat, failed)
     failed = _test_older_days_mark_rate_overrides(my_predbat, failed)
     failed = _test_recorded_events_read_untracked(my_predbat, failed)
+    failed = _test_history_marks_recorded_alerts(my_predbat, failed)
     return failed
