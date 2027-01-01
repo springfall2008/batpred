@@ -5589,6 +5589,47 @@ class TestGatewayUnitControlBinding:
             if not restart:
                 assert gw._inverter_slot_serials == [aio.serial]
 
+    def test_gateway_pv_sole_gateway_cannot_elect_itself(self):
+        """A Hub with no election can mark its only visible device primary."""
+        for source in ("model", "fragment", "neither"):
+            gw = self._writable(self._listed_gateway([]))
+            status, gateway, aio, solar = self._gateway_aio_solar()
+            gw.gateway_device_id = status.device_id
+            if source == "model":
+                solar.model = "PV"
+                gw._process_telemetry(status.SerializeToString())
+                gw = self._pv_restart(gw, status)
+            elif source == "fragment":
+                self._deliver_fragment(gw, status)
+            partial = type(status)()
+            partial.CopyFrom(status)
+            del partial.inverters[1:]
+            partial.inverters[0].primary = True
+            gw._process_telemetry(partial.SerializeToString())
+            asyncio.run(gw.number_event("number.predbat_gateway_47g077_target_soc", 73))
+            assert not gw._published and not gw._inverter_slot_serials, source
+            if source == "model":
+                aio.connected = False
+                aio.ClearField("battery")
+                gw._process_telemetry(status.SerializeToString())
+                assert not gw._inverter_slot_serials
+
+    def test_gateway_pv_pinned_stop_when_only_gateway_reports(self):
+        status, gateway, aio, solar = self._gateway_aio_solar()
+        first = self._listed_gateway([aio.serial])
+        self._deliver_fragment(first, status)
+        first._process_telemetry(status.SerializeToString())
+        asyncio.run(first._save_discovery())
+        gw = self._writable(self._listed_gateway([aio.serial]))
+        gw.gateway_device_id = status.device_id
+        gw._saved.update(first._saved)
+        asyncio.run(gw._load_discovery())
+        del status.inverters[1:]
+        gateway.primary = True
+        gw._process_telemetry(status.SerializeToString())
+        asyncio.run(gw.number_event("number.predbat_gateway_14g318_discharge_rate", 0))
+        assert gw._published == [("set_discharge_rate", {"power_w": 0, "serial": aio.serial})]
+
     def test_gateway_pv_dark_pinned_aio_after_restart(self):
         for primary in (False, True):
             status, gateway, aio, solar = self._gateway_aio_solar()

@@ -3308,7 +3308,8 @@ class GatewayMQTT(ComponentBase):
         incomplete = status.dongle_count >= 3 and status.dongle_count > len(status.inverters)
         # An omitted peer alone tells us nothing about how many batteries there
         # are. Keep a previously elected coordinator or a positive Hub election.
-        coordinated = any(inv.serial in self._inverter_slot_serials or inv.serial.upper() in serial_set or (inv.primary and not any_primary) for inv in gateway_units)
+        # With no election the Hub marks every reported unit primary, even a lone Gateway.
+        coordinated = any(inv.serial in self._inverter_slot_serials or inv.serial.upper() in serial_set or (len(status.inverters) > 1 and inv.primary and not any_primary) for inv in gateway_units)
         confirmed = self._conflicted_gateway is not None or any(inv.serial == self._startup_multiple for inv in gateway_units)
         gateway_coordinates = confirmed or len(candidate_aios) - len(stored_solar) > 1 or (incomplete and coordinated)
         if single:
