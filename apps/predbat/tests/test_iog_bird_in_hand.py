@@ -24,7 +24,7 @@ is never touched, so a genuinely cheaper slot still wins.
 import copy
 from datetime import timedelta
 
-from const import PREDBAT_MAX_CARS, PV_SCENARIO_NOMINAL, PV_SCENARIO_PV10, RUN_EVERY
+from const import PREDBAT_MAX_CARS, PV_SCENARIO_PV10
 from plan import IO_CONFIRMED_CREDIT
 from prediction import Prediction
 from tests.test_infra import reset_inverter
@@ -39,6 +39,7 @@ STATE_FIELDS = (
     "dynamic_load_car_effective",
     "io_confirmed_credit",
     "io_confirmed_active",
+    "io_confirmed_period",
     "io_confirmed_tiebreak",
     "plan_valid",
     "pv_metric10_weight",
@@ -121,17 +122,19 @@ def run_credit_map_tests(my_predbat):
     failed |= _check("b1 the incumbent plan is kept for should_replace_plan() to judge", my_predbat.plan_valid is True)
     failed |= _check("b1 newly boosted arms the one-off tie-break", my_predbat.io_confirmed_tiebreak is True)
 
-    # Later cycles of the same dispatch, including across half-hour boundaries: still boosted, but no fresh replan
-    # and the tie-break is not re-armed once a replan has spent it, so the plan is not up for replacement every cycle
-    for minute in [1150, 1170, 1171, 1175, 1200, 1201]:
+    # Later cycles of the same dispatch: still boosted. Within a half hour there is no fresh replan and the
+    # tie-break is not re-armed once a replan has spent it, so the plan is not up for replacement every cycle.
+    # The first cycle of each new half hour asks for a replan and re-arms it once: the charge windows split
+    # there and the full credit moves to it, so the plan can extend its charge into the new half hour (#6158)
+    for minute, new_half_hour in [(1150, False), (1170, True), (1171, False), (1175, False), (1200, True), (1201, False)]:
         _at(my_predbat, minute)
         _dispatch(my_predbat, 1140, run_end)
         my_predbat.plan_valid = True
         my_predbat.io_confirmed_tiebreak = False
         changed = my_predbat.io_confirmed_credit_update()
         failed |= _check(
-            "b2 at {} still boosted, no replan or tie-break".format(my_predbat.time_abs_str(minute)),
-            my_predbat.io_confirmed_credit == _expected_credit(my_predbat, run_end) and changed is False and my_predbat.plan_valid is True and my_predbat.io_confirmed_tiebreak is False,
+            "b2 at {} still boosted, replan and tie-break {}".format(my_predbat.time_abs_str(minute), new_half_hour),
+            my_predbat.io_confirmed_credit == _expected_credit(my_predbat, run_end) and changed is new_half_hour and my_predbat.plan_valid is True and my_predbat.io_confirmed_tiebreak is new_half_hour,
             "entries {} returned {} plan_valid {} tiebreak {}".format(len(my_predbat.io_confirmed_credit), changed, my_predbat.plan_valid, my_predbat.io_confirmed_tiebreak),
         )
     _at(my_predbat, now)
@@ -180,11 +183,14 @@ def run_credit_map_tests(my_predbat):
     return failed
 
 
-def _scenario(my_predbat, name, battery_soc, losses=LOSSLESS, boosted=True, firm_rate=LOW_RATE, model_car=False, load_kw=LOAD_KW):
+def _scenario(my_predbat, name, battery_soc, losses=LOSSLESS, boosted=True, firm_rate=LOW_RATE, model_car=False, load_kw=LOAD_KW, split_windows=False):
     """
     The motivating case: the dispatch runs from now (19:00) to 23:30, the fixed off-peak window from 23:30 to
     05:30, the house draws about 1 kW in between and nothing else is cheap. With boosted the car is in its
     dispatch and it is not cancelled; without, no car dispatch is known. Returns the optimised charge limits.
+
+    The charge windows are one per half hour, or with split_windows the three split_confirmed_dispatch_windows() builds for a
+    confirmed run at one rate (#6158): the current half hour, the rest of the run, and the off-peak window.
 
     The car's dispatch decides the credit, but the prediction models the house alone unless model_car is set:
     a modelled car adds its own load and holds the battery while it charges, which is a different evening.
@@ -198,6 +204,12 @@ def _scenario(my_predbat, name, battery_soc, losses=LOSSLESS, boosted=True, firm
         start = now + 30 * n
         windows.append({"start": start, "end": start + 30, "average": LOW_RATE if n < IOG_SLOTS else firm_rate})
     run_end = now + 30 * IOG_SLOTS
+    if split_windows:
+        windows = [
+            {"start": now, "end": now + 30, "average": LOW_RATE},
+            {"start": now + 30, "end": run_end, "average": LOW_RATE},
+            {"start": run_end, "end": run_end + 30 * FIRM_SLOTS, "average": firm_rate},
+        ]
 
     def prepare():
         """Set up the car's dispatch (or none) once the harness has stamped io_adjusted, before the Prediction is built."""
@@ -262,12 +274,12 @@ def run_planner_tests(my_predbat):
     limits = _scenario(my_predbat, "boosted cheaper firm soc=6.0", 6.0, firm_rate=6.5)
     failed |= _check("p4 cheaper later slot still wins", all(limit <= 6.0 for limit in limits[:IOG_SLOTS]) and any(limit > 6.0 for limit in limits[IOG_SLOTS:]), "limits {}".format(limits))
 
-    # Nearly full with losses: once the run is confirmed PV10 no longer prices the house's evening import at the
-    # worst-case rate, so letting the house import at the dispatch rate beats cycling the battery through its
-    # losses, and the plan fills the battery and holds it through the run. With the run assumed gone in PV10 it
-    # used to discharge through the evening and refill after 23:30.
+    # Nearly full with losses: PV10 assumes the run beyond the half hour in hand goes away (#6158), and the house
+    # would then import at the worst-case rate, so the battery carries the evening and refills after 23:30 rather
+    # than charging later in the run, which may not happen
     limits = _scenario(my_predbat, "boosted lossy soc=9.0", 9.0, losses=LOSSY)
-    failed |= _check("p4 with losses a confirmed run holds the battery full rather than cycling it", all(limit >= 10.0 for limit in limits[:IOG_SLOTS]), "limits {}".format(limits))
+    failed |= _check("p4 with losses nothing charges after the half hour in hand", all(limit <= 9.0 for limit in limits[1:IOG_SLOTS]), "limits {}".format(limits))
+    failed |= _check("p4 with losses the off-peak window refills", limits[-1] >= 10.0, "limits {}".format(limits))
 
     # A full battery with no load to draw it down has nothing to take, so the credit changes nothing
     limits_off = _scenario(my_predbat, "no boost full", 10.0, boosted=False, load_kw=0.0)
@@ -277,6 +289,30 @@ def run_planner_tests(my_predbat):
     # With the car modelled too (its own load, and the battery held while it charges) the slot in hand is still used
     limits = _scenario(my_predbat, "boosted car modelled soc=5.0", 5.0, model_car=True)
     failed |= _check("p6 with the car modelled charges in the current slot", limits[0] > 5.0, "limit {}".format(limits[0]))
+
+    # The windows split_confirmed_dispatch_windows() builds for a confirmed run (#6158): the plan charges in the half hour in
+    # hand, then waits for the off-peak window rather than charging in the rest of the run, which could still vanish
+    limits = _scenario(my_predbat, "boosted split windows soc=5.0", 5.0, split_windows=True)
+    failed |= _check("p7 split windows charge in the current half hour", limits[0] > 5.0, "limits {}".format(limits))
+    failed |= _check("p7 split windows do not charge in the rest of the run", limits[1] == 0, "limits {}".format(limits))
+    failed |= _check("p7 split windows fill in the off-peak window", limits[2] >= 10.0, "limits {}".format(limits))
+
+    # A battery that would run short before the off-peak window if the dispatch went away: the half hour in hand is
+    # worth the worst-case import it saves in PV10, so charging there wins by more than metric_min_improvement_plan -
+    # outright, not only through the one-off tie-break (#6158)
+    _scenario(my_predbat, "boosted split windows soc=4.0", 4.0, split_windows=True)
+    now = my_predbat.minutes_now
+    run_end = now + 30 * IOG_SLOTS
+    windows = [{"start": now, "end": now + 30, "average": LOW_RATE}, {"start": now + 30, "end": run_end, "average": LOW_RATE}, {"start": run_end, "end": run_end + 30 * FIRM_SLOTS, "average": LOW_RATE}]
+    metric_now = my_predbat.run_prediction_metric([10.0, 0, 10.0], windows, [], [], end_record=my_predbat.forecast_minutes)
+    metric_wait = my_predbat.run_prediction_metric([0, 0, 10.0], windows, [], [], end_record=my_predbat.forecast_minutes)
+    print("     charge now metric {} cost {}, wait metric {} cost {}".format(metric_now[0], metric_now[2], metric_wait[0], metric_wait[2]))
+    failed |= _check("p8 charging in the half hour in hand costs no more", metric_now[2] <= metric_wait[2] + 1e-6, "cost {} vs {}".format(metric_now[2], metric_wait[2]))
+    failed |= _check(
+        "p8 charging in the half hour in hand wins by more than metric_min_improvement_plan",
+        metric_wait[0] - metric_now[0] > my_predbat.metric_min_improvement_plan,
+        "metric {} vs {}, min improvement {}".format(metric_now[0], metric_wait[0], my_predbat.metric_min_improvement_plan),
+    )
     return failed
 
 
@@ -330,9 +366,9 @@ def run_prediction_tests(my_predbat):
 def run_confirmed_hedge_tests(my_predbat):
     """
     The PV10 hedge for a confirmed run. In PV10 a dispatch minute more than 30 minutes ahead is assumed gone and
-    paid at the worst-case rate. Once the car is charging in the run, a dispatch that goes away is seen within one
-    Predbat cycle, so a confirmed minute keeps its dispatch and pays only RUN_EVERY minutes of every 30 at the
-    worst-case rate, on what the house and battery import - the car stops with its dispatch.
+    paid at the worst-case rate, the car's confirmed run included (#6158): if the dispatch goes, the car stops
+    holding the battery and the house runs on what the battery stored, which is the value of charging in the half
+    hour in hand. Only the current half hour is certain.
 
     No house load, so the only import is what each plan's charge window takes: 1.5 kWh in its half hour, scaled
     by charge_scaling10 in PV10.
@@ -372,21 +408,20 @@ def run_confirmed_hedge_tests(my_predbat):
 
     for kernel in (False, True):
         engine = "kernel" if kernel else "python"
-        # A half hour of the run beyond the first 30 minutes
+        # A half hour of the run beyond the first 30 minutes is assumed gone, confirmed or not (#6158)
         confirmed = cost(3, PV_SCENARIO_PV10, True, kernel)
         unconfirmed = cost(3, PV_SCENARIO_PV10, False, kernel)
-        expected = stored10 * (LOW_RATE + (rate_max - LOW_RATE) * RUN_EVERY / 30)
-        failed |= _check("h1 {} confirmed PV10 pays RUN_EVERY of 30 minutes at the worst-case rate".format(engine), abs(confirmed - expected) < 1e-3, "PV10 {} expected {}".format(confirmed, expected))
-        failed |= _check("h1 {} unconfirmed PV10 still pays the worst-case rate".format(engine), abs(unconfirmed - stored10 * rate_max) < 1e-3, "PV10 {} expected {}".format(unconfirmed, stored10 * rate_max))
+        failed |= _check("h1 {} confirmed PV10 pays the worst-case rate".format(engine), abs(confirmed - stored10 * rate_max) < 1e-3, "PV10 {} expected {}".format(confirmed, stored10 * rate_max))
+        failed |= _check("h1 {} unconfirmed PV10 pays the worst-case rate".format(engine), abs(unconfirmed - stored10 * rate_max) < 1e-3, "PV10 {} expected {}".format(unconfirmed, stored10 * rate_max))
 
         # The current half hour was never assumed gone
         confirmed = cost(0, PV_SCENARIO_PV10, True, kernel)
         failed |= _check("h2 {} current half hour pays no premium".format(engine), abs(confirmed - stored10 * LOW_RATE) < 1e-3, "PV10 {} expected {}".format(confirmed, stored10 * LOW_RATE))
 
-        # The car's own import pays no premium: it stops with its dispatch
-        nominal = cost(None, PV_SCENARIO_NOMINAL, True, kernel, model_car=True)
+        # With the car modelled, confirming the run changes nothing in PV10
         confirmed = cost(None, PV_SCENARIO_PV10, True, kernel, model_car=True)
-        failed |= _check("h3 {} the car's import pays no premium".format(engine), abs(confirmed - nominal) < 1e-3, "PV10 {} nominal {}".format(confirmed, nominal))
+        unconfirmed = cost(None, PV_SCENARIO_PV10, False, kernel, model_car=True)
+        failed |= _check("h3 {} the car's dispatch is assumed gone whether or not it is confirmed".format(engine), abs(confirmed - unconfirmed) < 1e-3, "confirmed {} unconfirmed {}".format(confirmed, unconfirmed))
     return failed
 
 

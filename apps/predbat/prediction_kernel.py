@@ -48,7 +48,8 @@ KERNEL_ABI_VERSION = 18
 # Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
 # Parity 29: the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
 # Parity 30: with export-on-charge off, active exports clip charge windows out to whole plan slots (#6553).
-KERNEL_PARITY_REVISION = 30
+# Parity 31: in PV10 a confirmed run's dispatch minute is assumed gone like any other (#6158).
+KERNEL_PARITY_REVISION = 31
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
