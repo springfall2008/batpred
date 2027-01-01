@@ -121,10 +121,9 @@ SUNSYNK_CAPABILITIES = {
 }
 
 
-# Settings whose apps.yaml value wins over the inverter's: battery_size_power was previously bound with
-# set_arg_auto(overwrite=False).
-# soc_max_fallback was bound that way too, but is reported tuning (bindings.WRITTEN_TUNING), whose user value the
-# coordinator keeps already.
+# Settings whose apps.yaml value wins over the inverter's, as the previous automatic configuration bound them with
+# set_arg_auto(overwrite=False). soc_max_fallback was bound that way too, but is reported tuning
+# (bindings.WRITTEN_TUNING), whose user value the coordinator keeps already.
 SUNSYNK_KEEP_USER_SETTINGS = ("battery_size_power",)
 # inverter_type values of a slot written by hand for a Sunsynk inverter (compared ignoring case): the HA template's SK, or SunsynkCloud
 SUNSYNK_INVERTER_TYPES = ("SK", "SunsynkCloud")
