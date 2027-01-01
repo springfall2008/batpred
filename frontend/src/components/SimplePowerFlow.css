@@ -89,3 +89,6 @@
   .simple-node-soc-icon { transform: translateY(-1.5px); }
   .simple-node-caption { font-size: 15px; transform: translateY(10px); }
 }
+
+.simple-flow-losses { margin: 0.5rem 0 0; text-align: center; color: var(--color-text-muted); font-size: 0.8rem; }
+.simple-flow-losses > span { cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; }
