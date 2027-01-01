@@ -1688,8 +1688,10 @@ class OhmeApiClient:
 
         Upstream moved this from a PUT against the now-dead /v1/chargeSessions/{id}/rule (which
         served both an in-progress session and the next scheduled one, chosen by
-        _charge_in_progress()) to a single PATCH against /v2/users/me/charge-rules/{id} that works
-        for either case - the id itself already resolves to whichever rule is live (issue #4719).
+        _charge_in_progress()) to a single PATCH against /v2/users/me/charge-rules/{id} (issue
+        #4719). The request is the same for either case, but the id is not: it still has to be
+        chosen by _charge_in_progress(), as the /v1 code did - the rule applied to this plug-in
+        while a charge is in progress, the next session's rule otherwise.
         async_update_schedule (PUT /v1/chargeRules/{id}) is untouched upstream and still used for
         the next-session case elsewhere, so it is kept as-is alongside this.
         """
@@ -1708,7 +1710,11 @@ class OhmeApiClient:
                 "temperature": None,
             }
 
-        session_id = self._last_rule.get("id")
+        # _last_rule is the rule applied at the last SMART_CHARGE poll of this plug-in (it is
+        # cleared when the car is seen unplugged). Ohme drops that rule once the car is unplugged,
+        # so a PATCH against its id then returns 404. With no charge in progress, or no smart-charge
+        # rule seen in this plug-in, the rule that applies is the next session's
+        session_id = self._last_rule.get("id") if self._charge_in_progress() else None
         if session_id is None:
             session_id = self._next_session.get("id")
 
@@ -1756,6 +1762,11 @@ class OhmeApiClient:
         # Store last rule
         if resp["mode"] == "SMART_CHARGE" and "appliedRule" in resp:
             self._last_rule = resp["appliedRule"]
+        elif resp["mode"] == "DISCONNECTED":
+            # The rule belongs to the plug-in it was read in. Keeping it past the unplug would let
+            # a later plug-in that is never polled in SMART_CHARGE (max charge, already finished)
+            # write to a rule from an earlier session
+            self._last_rule = {}
 
         # Get energy reading
         if self._charge_in_progress() and resp.get("batterySoc") is not None:
