@@ -174,6 +174,20 @@ def _scan(block, discharge=False, setup=None, temperature_default=15.0):
     return my_predbat, inv.find_rate_grid_samples(discharge)
 
 
+def _count_reads(my_predbat):
+    """Record the entity of each history read from now on in the returned list."""
+    reads = []
+    installed = my_predbat.ha_interface.get_history
+
+    def counting(entity_id, now=None, days=30):
+        """Count the history reads."""
+        reads.append(entity_id)
+        return installed(entity_id, now=now, days=days)
+
+    my_predbat.ha_interface.get_history = counting
+    return reads
+
+
 def run_battery_rate_grid_scan_tests(my_predbat_unused=None):
     """Run the rate grid evidence scan tests."""
     failed = False
@@ -311,8 +325,55 @@ def run_battery_rate_grid_scan_tests(my_predbat_unused=None):
         """No grid_power sensor."""
         my_predbat.args.pop("grid_power", None)
 
-    _, samples = _scan(_export(25), discharge=True, setup=no_grid)
-    failed |= _check("t7c", samples is None, samples)
+    # Not None (missing history, retried every hour over the full window) but no evidence, found before the battery history read (#6311)
+    my_predbat, inv = _make()
+    no_grid(my_predbat)
+    _install(my_predbat, _export(25))
+    inv.curve_scan_coverage = {"grid_discharge": "2000-01-01"}  # left from an earlier scan that had grid_power history
+    reads = _count_reads(my_predbat)
+    samples = inv.find_rate_grid_samples(True)
+    failed |= _check("t7c no evidence", samples == {}, samples)
+    failed |= _check("t7c no battery history read", reads == [], reads)
+    failed |= _check("t7c coverage cleared, so the merge keeps the stored days", inv.curve_scan_coverage.get("grid_discharge") is None, inv.curve_scan_coverage)
+    my_predbat, inv = _make()
+    my_predbat.args["grid_power"] = ["sensor.grid_power_missing"]
+    _install(my_predbat, _export(25))
+    samples = inv.find_rate_grid_samples(True)
+    failed |= _check("t7c a grid_power sensor with no history is the same", samples == {}, samples)
+
+    # A sensor HAHistory has found has no history reads as [[]] (a read that found nothing), which gives {} not None
+    my_predbat, inv = _make()
+    _install(my_predbat, _export(25))
+    installed = my_predbat.ha_interface.get_history
+
+    def empty_grid(entity_id, now=None, days=30):
+        """sensor.grid_power has no history."""
+        if entity_id == "sensor.grid_power":
+            return [[]]
+        return installed(entity_id, now=now, days=days)
+
+    my_predbat.ha_interface.get_history = empty_grid
+    inv.curve_scan_coverage = {"grid_discharge": "2000-01-01"}
+    reads = _count_reads(my_predbat)
+    samples = inv.find_rate_grid_samples(True)
+    failed |= _check("t7c empty grid_power history: no evidence", samples == {}, samples)
+    failed |= _check("t7c empty grid_power history: no battery history read", reads == ["sensor.grid_power"], reads)
+    failed |= _check("t7c empty grid_power history: coverage cleared", inv.curve_scan_coverage.get("grid_discharge") is None, inv.curve_scan_coverage)
+
+    # A charge scan does not need grid_power: with an empty history it gathers what it would without the sensor
+    my_predbat, inv = _make()
+    _install(my_predbat, _charge(25))
+    installed = my_predbat.ha_interface.get_history
+    my_predbat.ha_interface.get_history = empty_grid
+    samples = inv.find_rate_grid_samples(False)
+    failed |= _check("t7c empty grid_power history: charge evidence is still gathered", len(_segments(samples)) == 3, samples)
+    failed |= _check("t7c empty grid_power history: charge coverage recorded", inv.curve_scan_coverage.get("grid_charge") is not None, inv.curve_scan_coverage)
+    my_predbat, inv = _make()
+    inv.export_limit = 2000 / 60000
+    _install(my_predbat, _export(25, grid=2000))
+    reads = _count_reads(my_predbat)
+    segments = _segments(inv.find_rate_grid_samples(True))
+    failed |= _check("t7c with an export limit, grid_power is still read once", reads.count("sensor.grid_power") == 1 and len(segments) == 3, (reads, segments))
 
     print("Test 7d: a charge command the inverter ignored (battery charging from PV, nothing imported) is not evidence")
     _, samples = _scan([("Charging", RATED_W, -1560, 40, 15.3, 0) for _ in range(25)])
@@ -462,15 +523,7 @@ def run_battery_rate_grid_scan_tests(my_predbat_unused=None):
     failed |= _check("t15 cap is 0", inv.battery_rate_max_export == 0, inv.battery_rate_max_export)
     _install(my_predbat, _charge(25) + _export(25, power=1560, rate=0))
     inv.curve_scan_coverage = {"grid_discharge": "2000-01-01"}  # left from an earlier scan when the cap was not 0
-    reads = []
-    installed = my_predbat.ha_interface.get_history
-
-    def counting(entity_id, now=None, days=30):
-        """Count the history reads."""
-        reads.append(entity_id)
-        return installed(entity_id, now=now, days=days)
-
-    my_predbat.ha_interface.get_history = counting
+    reads = _count_reads(my_predbat)
     samples = inv.find_rate_grid_samples(True)
     failed |= _check("t15 no evidence", samples == {}, samples)
     failed |= _check("t15 no history read", reads == [], reads)
