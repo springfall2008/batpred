@@ -441,7 +441,7 @@ class GatewayMQTT(ComponentBase):
     _active_plant = None
     _awaiting_plant_status = False
     _conflicted_gateway = None
-    _retired_aio = None
+    _retired_aios = ()
     _last_solar_serial = None
     _configured_inverter_serials = frozenset()
     _automatic_unavailable_warned = False
@@ -569,7 +569,7 @@ class GatewayMQTT(ComponentBase):
         self._active_plant = None
         self._awaiting_plant_status = False
         self._conflicted_gateway = None
-        self._retired_aio = None
+        self._retired_aios = ()
         self._last_solar_serial = None
         self._topology_subscribe_warned = False
         self.topic_online = f"{self._topic_base}/online"
@@ -1583,7 +1583,7 @@ class GatewayMQTT(ComponentBase):
         Returns:
             bool: True if the unit's entities are published.
         """
-        return inv.primary or self._is_bound_target(inv) or inv.serial in self._pv_only_serials or inv.serial == self._retired_aio
+        return inv.primary or self._is_bound_target(inv) or inv.serial in self._pv_only_serials or inv.serial in self._retired_aios
 
     def _publish_inverter(self, inv):
         """Publish one unit's entities from its status entry.
@@ -2261,13 +2261,9 @@ class GatewayMQTT(ComponentBase):
             replacement = previous and any(serial not in previous and self._discovery.get(serial.upper(), {}).get("type") == pb.INVERTER_TYPE_GIVENERGY for serial in self._inverter_slot_serials)
             if retire or provisional or replacement:
                 # Status can precede topology and bind the Gateway provisionally.
-                # Preserve the stop-only exception for the sole replacement
-                # battery that could already have received a positive rate.
-                if replacement and not retire and len(self._inverter_slot_serials) == 1:
-                    bound = self._inverter_slot_serials[0]
-                    if self._discovery[bound.upper()].get("battery_read") or bound.upper() in self._listed_serials():
-                        retire = bound
-                self._retired_aio = retire
+                # Keep only previously writable battery routes for explicit
+                # stops. The original suffix map also resolves suffix collisions.
+                self._retired_aios = tuple(serial for serial in self._suffix_to_serial.values() if serial == retire or self._discovery.get(serial.upper(), {}).get("type") == pb.INVERTER_TYPE_GIVENERGY)
                 self._active_plant = None
                 self._auto_configured = False
                 self._suffix_to_serial = {}
@@ -2773,8 +2769,9 @@ class GatewayMQTT(ComponentBase):
         """
         reported = set(inv.serial.upper() for inv in status.inverters)
         # The previous plan can still read a retired primary while a new binding is pending.
-        if self._retired_aio and self._retired_aio.upper() not in reported:
-            self._inject_unread_inverter(_serial_suffix(self._retired_aio))
+        for serial in self._retired_aios:
+            if serial.upper() not in reported:
+                self._inject_unread_inverter(_serial_suffix(serial))
         for serial in list(self._inverter_slot_serials) + list(self._pv_only_serials):
             if serial.upper() in reported:
                 continue
@@ -3470,7 +3467,7 @@ class GatewayMQTT(ComponentBase):
 
         # A failed serial filter must not re-enable the retired AIO on a partial report.
         self._awaiting_plant_status = False
-        self._retired_aio = None
+        self._retired_aios = ()
         self._suffix_to_serial = {_serial_suffix(inv.serial): inv.serial for inv in inverters}
         slots_without_capacity = []
         for inv in inverters:
@@ -4534,12 +4531,12 @@ class GatewayMQTT(ComponentBase):
             return
 
         # Until the replacement is known the previous AIO accepts only explicit stops.
-        retired = self._retired_aio
-        if retired and float(value) == 0:
-            for side in ("charge", "discharge"):
-                if entity_id == f"number.{self.prefix}_gateway_{_serial_suffix(retired)}_{side}_rate":
-                    await self._send_control(entity_id, f"set_{side}_rate", power_w=0, serial=retired)
-                    return
+        if self._retired_aios and float(value) == 0:
+            for retired in self._retired_aios:
+                for side in ("charge", "discharge"):
+                    if entity_id == f"number.{self.prefix}_gateway_{_serial_suffix(retired)}_{side}_rate":
+                        await self._send_control(entity_id, f"set_{side}_rate", power_w=0, serial=retired)
+                        return
         serial = self._serial_from_entity_id(entity_id)
         if serial is None:
             self.log(f"Warn: GatewayMQTT: number_event: cannot resolve serial for entity '{entity_id}' — command not sent")
@@ -4608,13 +4605,13 @@ class GatewayMQTT(ComponentBase):
             self.log("Warn: GatewayMQTT: switch_event: Unsupported service={} for entity_id={}".format(service, entity_id))
             return
 
-        retired = self._retired_aio
-        if retired and service == "turn_off":
-            for side in ("charge", "discharge"):
-                if entity_id == f"switch.{self.prefix}_gateway_{_serial_suffix(retired)}_{side}_enabled":
-                    self._clear_staged(retired, side)
-                    await self._send_control(entity_id, f"set_{side}_enable", enable=False, serial=retired)
-                    return
+        if self._retired_aios and service == "turn_off":
+            for retired in self._retired_aios:
+                for side in ("charge", "discharge"):
+                    if entity_id == f"switch.{self.prefix}_gateway_{_serial_suffix(retired)}_{side}_enabled":
+                        self._clear_staged(retired, side)
+                        await self._send_control(entity_id, f"set_{side}_enable", enable=False, serial=retired)
+                        return
         serial = self._serial_from_entity_id(entity_id)
         if serial is None:
             self.log(f"Warn: GatewayMQTT: switch_event: cannot resolve serial for entity '{entity_id}' — command not sent")

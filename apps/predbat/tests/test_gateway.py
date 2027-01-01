@@ -5593,6 +5593,48 @@ class TestGatewayUnitControlBinding:
             if not restart:
                 assert gw._inverter_slot_serials == [aio.serial]
 
+    def test_gateway_pv_withdrawn_batteries_keep_exact_stops(self):
+        """Only the previously writable battery routes may be stopped during a rewire."""
+        for pair in (False, True):
+            gw, status, doc = self._pv_rewired("direct_pv")
+            first, solar = status.inverters
+            second = status.inverters.add()
+            second.CopyFrom(first)
+            second.serial = "CH2414G319"
+            second.model = "All-in-One"
+            if not pair:
+                second.battery.soc_percent = 0
+                del status.inverters[0]
+            status.dongle_count = len(status.inverters)
+            doc["nodes"][-1]["attributes"]["stale"] = True
+            if pair:
+                doc["nodes"].append(dict(doc["nodes"][1], id=second.serial))
+                doc["relationships"].append(dict(doc["relationships"][1], to=second.serial))
+            else:
+                doc["nodes"][1]["id"] = doc["relationships"][1]["to"] = doc["relationships"][2]["from"] = second.serial
+            gw._process_telemetry(status.SerializeToString())
+            targets = [first.serial, second.serial] if pair else [second.serial]
+            assert gw._inverter_slot_serials == targets
+            for target in targets:
+                asyncio.run(gw.number_event(f"number.predbat_gateway_{target[-6:].lower()}_charge_rate", 500))
+            assert [args["serial"] for _, args in gw._published] == targets
+            self._deliver_fragment(gw, status, doc)
+            gw._process_telemetry(status.SerializeToString())
+            assert not gw._inverter_slot_serials
+            gw._published.clear()
+            for suffix in ("14g318", "14g319", "000001", "47g077"):
+                rate = f"number.predbat_gateway_{suffix}_charge_rate"
+                enable = f"switch.predbat_gateway_{suffix}_charge_enabled"
+                asyncio.run(gw.number_event(rate, 500))
+                asyncio.run(gw.switch_event(enable, "turn_on"))
+                asyncio.run(gw.number_event(rate, 0))
+                asyncio.run(gw.switch_event(enable, "turn_off"))
+            expected = []
+            for target in targets:
+                expected.append(("set_charge_rate", {"power_w": 0, "serial": target}))
+                expected.append(("set_charge_enable", {"enable": False, "serial": target}))
+            assert gw._published == expected, (pair, gw._published)
+
     def test_gateway_pv_replacement_protective_stop(self):
         """A previously writable replacement may be stopped but never started on conflicting evidence."""
         gw = self._writable(self._listed_gateway([]))
