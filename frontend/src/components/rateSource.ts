@@ -50,6 +50,13 @@ const RATE_SOURCES: Record<string, RateSource> = {
   }
 }
 
+const DISPATCH_SOURCE: RateSource = {
+  kind: 'adjusted',
+  marker: 'D',
+  label: 'Dispatch rate',
+  description: 'Cheaper because of a smart-charge dispatch, such as Intelligent Octopus. A planned dispatch can still move or be withdrawn.'
+}
+
 const UNKNOWN_SOURCE: RateSource = {
   kind: 'estimated',
   marker: '?',
@@ -58,7 +65,11 @@ const UNKNOWN_SOURCE: RateSource = {
 }
 
 /** Return how a rate was obtained, or null for a published tariff rate (or a saving-session or manual rate). */
-export function getRateSource(adjustType?: string | null): RateSource | null {
+export function getRateSource(adjustType?: string | null, dispatch = false): RateSource | null {
+  if (!adjustType && dispatch) {
+    return DISPATCH_SOURCE
+  }
+
   if (!adjustType || adjustType === 'saving' || adjustType === 'manual') {
     return null
   }

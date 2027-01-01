@@ -202,6 +202,7 @@ dischargefreeze
 Dischg
 Dise
 Disf
+dishcare
 diverter
 dlimit
 dlopen
@@ -987,4 +988,5 @@ zcat
 zeroline
 zigbee
 zoneinfo
+zoomable
 ümlaut

@@ -83,6 +83,8 @@ from utils import (
     mask_secret_yaml_text,
     read_predbat_log,
     classify_log_line,
+    log_entry_start,
+    log_entry_text,
     log_line_included,
     predbat_log_file_prev,
     is_secret_key,
@@ -3202,9 +3204,11 @@ chart.render();
             # Get query parameters
             args = request.query
             filter_type = args.get("filter", "warnings")  # all, info, warnings, errors
+            levels = [level for level in args.get("levels", "").split(",") if level]  # error, warning, info: only these, in place of filter
             since_line = int(args.get("since", 0))  # Line number to start from
             max_lines = int(args.get("max_lines", 1024))  # Maximum lines to return
             search_term = args.get("search", "").lower().strip()  # Search term
+            excludes = [phrase.strip() for phrase in args.get("exclude", "").lower().split("\n") if phrase.strip()]  # Phrases to leave out, one per line
 
             loglines = logdata.split("\n")
             total_lines = len(loglines)
@@ -3225,21 +3229,23 @@ chart.render();
                 line = loglines[lineno]
                 line_lower = line.lower()
 
-                # Skip empty lines
-                if not line.strip():
+                # Skip empty lines, and lines the search leaves out before the slower checks below
+                if not line.strip() or search_term not in line_lower:
                     lineno -= 1
                     continue
 
                 # Apply log level filtering first - shared with the get_log MCP tool so the
                 # two views of the same log can't drift apart (#4768)
-                line_type = classify_log_line(line)
-                include_line = log_line_included(line_type, filter_type)
+                line_type = classify_log_line(log_entry_start(loglines, lineno))
+                include_line = line_type in levels if levels else log_line_included(line_type, filter_type)
 
-                # Apply search filter if search term is provided
+                # A phrase anywhere in an entry, such as the last line of its traceback, leaves out the whole entry
+                if include_line and excludes:
+                    entry_lower = log_entry_text(loglines, lineno).lower()
+                    include_line = not any(phrase in entry_lower for phrase in excludes)
+
                 if include_line and search_term:
-                    include_line = search_term in line_lower
-                    if include_line:
-                        total_search_matches += 1
+                    total_search_matches += 1
 
                 # Check if we've reached the max lines limit
                 if count_lines >= max_lines:
@@ -3646,6 +3652,11 @@ chart.render();
             battery_charging = battery_power <= -10
             pv_generating = pv_power > 0
 
+            # These sensors are optional and read 0 when not set up, or when their re: pattern matched nothing ([None]),
+            # which would show the missing power as losses
+            sensors = [self.base.args.get(name) for name in ("load_power", "grid_power", "battery_power")]
+            losses_available = all(any(sensor) if isinstance(sensor, list) else sensor for sensor in sensors)
+
             return web.json_response(
                 {
                     "grid_power": grid_power,
@@ -3654,6 +3665,7 @@ chart.render();
                     "pv_power": pv_power,
                     "load_power": load_power,
                     "house_power": house_power,
+                    "losses_available": bool(losses_available),
                     "soc_percent": self.base.soc_percent,
                     "grid_importing": grid_importing,
                     "battery_charging": battery_charging,

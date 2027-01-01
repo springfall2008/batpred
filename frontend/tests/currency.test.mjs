@@ -96,3 +96,14 @@ test('a negative value that rounds to zero has no minus sign', () => {
   assert.equal(formatRate(-0.004, 'p'), '0.00p/kWh')
   assert.equal(formatSmallMoney(-0.0001, { major: '£', minor: 'p' }), '0.0p')
 })
+
+test('a number without its symbol keeps the separators it has with one', () => {
+  class German extends Intl.NumberFormat { constructor(_locale, options) { super('de-DE', options) } }
+  const { formatMajorNumber } = runTs(fs.readFileSync(utilityPath, 'utf8'), { Intl: { NumberFormat: German } })
+
+  assert.equal(formatMajorNumber(1234.56, '€', 'EUR'), '1.234,56')
+  assert.equal(formatMajorNumber(-1.5, '€', 'EUR'), '-1,50')
+  // No code, or one that isn't the configured symbol, has no locale format to follow
+  assert.equal(formatMajorNumber(1234.56, '€'), '1234.56')
+  assert.equal(formatMajorNumber(-1.5, '£', 'EUR'), '-1.50')
+})
