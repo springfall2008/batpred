@@ -4390,6 +4390,8 @@ class Plan:
                 if self.debug_enable:
                     self.log("Keep charge slot {} - target soc {} kWh slot {} start {} end {} limit {}".format(window_n, limit, window, start, end, limit))
             else:
+                if start in self.manual_freeze_charge_times:
+                    self.log("Warn: Manual freeze charge time {} was dropped from the plan as its charge limit is {}kWh, the slot will be planned as demand".format(self.time_abs_str(start), limit))
                 if self.debug_enable:
                     self.log("Clip off charge slot window {} limit {}".format(window_n, limit))
         return new_limit_best, new_window_best

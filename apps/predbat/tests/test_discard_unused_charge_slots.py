@@ -7,7 +7,9 @@
 # pylint: disable=consider-using-f-string
 # pylint: disable=line-too-long
 # pylint: disable=attribute-defined-outside-init
+from tests.test_execute import ActiveTestInverter
 from tests.test_infra import reset_inverter
+from utils import dp3
 
 
 def run_discard_unused_charge_slots_tests(my_predbat):
@@ -27,6 +29,8 @@ def run_discard_unused_charge_slots_tests(my_predbat):
     failed |= test_combine_low_power_reserve(my_predbat)
     failed |= test_mixed_slots(my_predbat)
     failed |= test_target_set_from_predict_soc(my_predbat)
+    failed |= test_zero_reserve_keeps_freeze_drops_unused(my_predbat)
+    failed |= test_warns_when_manual_freeze_dropped(my_predbat)
     return failed
 
 
@@ -348,6 +352,73 @@ def test_target_set_from_predict_soc(my_predbat):
     elif result_windows2[0]["target"] != soc_below[30]:
         print("ERROR: Expected target set to end_soc ({}) when SoC < limit, but got {}".format(soc_below[30], result_windows2[0]["target"]))
         failed = True
+
+    if not failed:
+        print("PASS")
+    return failed
+
+
+def fetch_zero_reserve(my_predbat):
+    """Set the plan reserve as a real run does for an inverter with a 0% reserve"""
+    saved = (my_predbat.inverters, my_predbat.args.get("num_inverters"))
+    try:
+        my_predbat.args["num_inverters"] = 1
+        my_predbat.inverters = [ActiveTestInverter(0, soc_kw=5.0, soc_max=10.0, now_utc=my_predbat.now_utc)]
+        my_predbat.fetch_inverter_data()
+    finally:
+        my_predbat.inverters, num_inverters = saved
+        if num_inverters is None:
+            my_predbat.args.pop("num_inverters", None)
+        else:
+            my_predbat.args["num_inverters"] = num_inverters
+
+
+def test_zero_reserve_keeps_freeze_drops_unused(my_predbat):
+    """With a 0% reserve a freeze (limit at the reserve) is kept while an unused slot (limit 0) is dropped (#7073)"""
+    print("**** test_zero_reserve_keeps_freeze_drops_unused ****")
+    failed = False
+    setup(my_predbat)
+    fetch_zero_reserve(my_predbat)
+    # The limits as calculate_plan() stores them, at 3 decimal places
+    freeze = dp3(my_predbat.reserve)
+
+    windows = [make_window(720, 750), make_window(780, 810), make_window(840, 870)]
+    result_limits, result_windows = my_predbat.discard_unused_charge_slots([0.0, freeze, 0.0], windows, my_predbat.reserve)
+
+    if [window["start"] for window in result_windows] != [780]:
+        print("ERROR: Expected only the freeze slot at 780 but got {} limits {}".format(result_windows, result_limits))
+        failed = True
+    elif not my_predbat.is_freeze_charge(result_limits[0]):
+        print("ERROR: Expected the kept slot to still be a freeze charge but got limit {}".format(result_limits[0]))
+        failed = True
+
+    if not failed:
+        print("PASS")
+    return failed
+
+
+def test_warns_when_manual_freeze_dropped(my_predbat):
+    """A manual freeze slot that is dropped logs a warning; one that is kept, or an unused slot nobody asked for, does not"""
+    print("**** test_warns_when_manual_freeze_dropped ****")
+    failed = False
+    setup(my_predbat)
+    saved_manual = my_predbat.manual_freeze_charge_times
+    saved_log = my_predbat.log
+    messages = []
+    my_predbat.log = lambda message, *args, **kwargs: messages.append(message)
+    try:
+        my_predbat.manual_freeze_charge_times = [780]
+        windows = [make_window(720, 750), make_window(780, 810)]
+        for limits, expected in (([0.0, 0.0], 1), ([0.0, my_predbat.reserve], 0)):
+            messages.clear()
+            my_predbat.discard_unused_charge_slots(limits, windows, my_predbat.reserve)
+            warnings = [message for message in messages if message.startswith("Warn: Manual freeze charge time")]
+            if len(warnings) != expected:
+                print("ERROR: Expected {} warning(s) for limits {} but got {}".format(expected, limits, warnings))
+                failed = True
+    finally:
+        my_predbat.manual_freeze_charge_times = saved_manual
+        my_predbat.log = saved_log
 
     if not failed:
         print("PASS")

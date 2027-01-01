@@ -47,7 +47,23 @@ from const import (
     RESERVE_HOLD_HYSTERESIS_PERCENT,
 )
 from battery_rate_grid import COLUMNS, rate_grid_curve
-from utils import services_send_power, dp0, dp2, dp3, calc_percent_limit, find_charge_rate, balance_inverters, learn_rate_ceilings, allocate_export_rates, export_mode_of, export_power_of, export_target_of, get_charge_rate_curve, get_discharge_rate_curve
+from utils import (
+    services_send_power,
+    dp0,
+    dp2,
+    dp3,
+    calc_percent_limit,
+    floor_plan_reserve,
+    find_charge_rate,
+    balance_inverters,
+    learn_rate_ceilings,
+    allocate_export_rates,
+    export_mode_of,
+    export_power_of,
+    export_target_of,
+    get_charge_rate_curve,
+    get_discharge_rate_curve,
+)
 from predbat_metrics import metrics
 from inverter import Inverter, calibration_reported
 import time
@@ -1982,7 +1998,9 @@ class Execute:
         self.current_charge_limit_kwh = current_charge_limit_kwh
         self.soc_max = dp3(soc_max)
         self.soc_kw = dp3(soc_kw)
-        self.reserve = dp3(reserve)
+        # Never exactly 0, which the plan reads as an unused charge window rather than a freeze charge. Only the plan's
+        # reserve is raised: each inverter keeps its own, so what is written to it does not change (GH#7073)
+        self.reserve = floor_plan_reserve(reserve, self.soc_max)
         self.reserve_current = dp3(reserve_current)
         self.battery_rate_max_charge = battery_rate_max_charge
         self.battery_rate_max_charge_dc = battery_rate_max_charge_dc

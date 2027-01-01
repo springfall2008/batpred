@@ -2790,6 +2790,24 @@ def calc_percent_limit(charge_limit, soc_max):
             return min(int((float(charge_limit) / soc_max * 100.0) + 0.5), 100)
 
 
+# The least a plan-level reserve can be: this many kWh, or this fraction of a small battery so it still rounds to 0%
+RESERVE_FLOOR_KWH = 0.01
+RESERVE_FLOOR_FRACTION = 0.004
+
+
+def floor_plan_reserve(reserve, soc_max):
+    """
+    Return the reserve (kWh) the plan uses, raised to a tiny amount when the user's reserve is 0%
+
+    The plan stores a freeze charge as a charge limit equal to the reserve, and an unused charge window as a limit
+    of 0, so with a reserve of exactly 0 the two are the same and every freeze is lost (GH#7073). The floor is
+    small enough that calc_percent_limit() still gives 0%, and is cut (not rounded) to the 3 decimal places plan
+    limits are stored at, so a freeze limit still equals the reserve after rounding.
+    """
+    floor = int(min(RESERVE_FLOOR_KWH, soc_max * RESERVE_FLOOR_FRACTION) * 1000) / 1000.0
+    return max(dp3(reserve), floor)
+
+
 # ---------------------------------------------------------------------------
 # Export limit encoding
 #
