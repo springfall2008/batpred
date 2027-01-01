@@ -3378,7 +3378,7 @@ APPS_SCHEMA = {
     "solis_parallel_slot_current_max": {"type": "float", "description": "The most, in amps, a parallel Solis master's slot current may be set to for the whole group, from the battery bank's rating."},
     "solis_keep_grid_charging": {
         "type": "boolean",
-        "description": "Keeps Solis Allow Grid Charging set while Predbat is idle or holding, so the inverter's Battery Reserve can still import if standby drain takes the battery to it. On by default; set false if the inverter must never import outside Predbat's plan.",
+        "description": "Keeps Solis Allow Grid Charging set while Predbat is idle or holding, so the inverter's Battery Reserve can still import if standby drain takes the battery to it. Not set: on for TOU V2 firmware only. true or false applies to every inverter; false restores the previous storage modes, though V1 firmware may still import at the reserve.",
     },
     "solis_auth_method": {"type": "string", "allowed": ["api_key", "oauth"], "empty": False, "description": "Authentication method currently used for Solis Cloud. This is normally managed automatically after sign-in."},
     "solis_access_token": {"type": "string", "empty": False, "description": "Saved Solis Cloud access token. Predbat normally creates and refreshes this automatically."},

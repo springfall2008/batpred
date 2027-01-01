@@ -5897,16 +5897,20 @@ async def test_storage_mode_always_sets_battery_reserve():
 
 
 def test_solis_keep_grid_charging_config():
-    """solis_keep_grid_charging is on unless apps.yaml turns it off (#7061)."""
-    default = _init_solis_component({"solis_api_key": "k", "solis_api_secret": "s"})
-    disabled = _init_solis_component({"solis_api_key": "k", "solis_api_secret": "s", "solis_keep_grid_charging": False})
-    if default is None or disabled is None:
+    """solis_keep_grid_charging is left to the firmware unless apps.yaml sets it (#7061)."""
+    base = {"solis_api_key": "k", "solis_api_secret": "s"}
+    default = _init_solis_component(dict(base))
+    empty = _init_solis_component(dict(base, solis_keep_grid_charging=None))
+    enabled = _init_solis_component(dict(base, solis_keep_grid_charging=True))
+    disabled = _init_solis_component(dict(base, solis_keep_grid_charging=False))
+    if None in (default, empty, enabled, disabled):
         print("ERROR: Solis should activate with api_key + api_secret")
         return True
-    if default.keep_grid_charging is not True or disabled.keep_grid_charging is not False:
-        print("ERROR: solis_keep_grid_charging expected default True and configured False, got {} and {}".format(default.keep_grid_charging, disabled.keep_grid_charging))
+    got = (default.keep_grid_charging, empty.keep_grid_charging, enabled.keep_grid_charging, disabled.keep_grid_charging)
+    if got != (None, None, True, False):
+        print("ERROR: solis_keep_grid_charging expected (None, None, True, False) for unset, empty, true and false, got {}".format(got))
         return True
-    print("PASSED: solis_keep_grid_charging is on by default and can be turned off")
+    print("PASSED: solis_keep_grid_charging is left to the firmware unless set")
     return False
 
 
@@ -5943,28 +5947,34 @@ async def test_storage_mode_keep_grid_charging_bits():
 
 
 async def test_storage_mode_for_keeps_grid_charging_when_idle_or_holding():
-    """set_storage_mode_for asks to keep grid charging for a hold or no slot, unless solis_keep_grid_charging is off."""
+    """set_storage_mode_for asks to keep grid charging for a hold or no slot: by default on TOU V2 only, or as apps.yaml says."""
     print("\n=== Test: set_storage_mode_for keeps grid charging when idle or holding ===")
-    for enabled, mode, slot_active, expected in [
-        (True, INVERTER_MODE_DEMAND, False, True),
-        (True, INVERTER_MODE_FREEZE_EXPORT, False, True),
-        (True, INVERTER_MODE_HOLD, True, True),
-        (True, INVERTER_MODE_HOLD, False, True),
-        (True, INVERTER_MODE_DEMAND, True, False),
-        (True, INVERTER_MODE_CHARGING, True, False),
-        (True, INVERTER_MODE_EXPORTING, True, False),
-        (True, INVERTER_MODE_FREEZE_EXPORT, True, False),
-        (False, INVERTER_MODE_DEMAND, False, False),
-        (False, INVERTER_MODE_HOLD, True, False),
+    for setting, v2, mode, slot_active, expected in [
+        (None, True, INVERTER_MODE_DEMAND, False, True),
+        (None, True, INVERTER_MODE_FREEZE_EXPORT, False, True),
+        (None, True, INVERTER_MODE_HOLD, True, True),
+        (None, True, INVERTER_MODE_HOLD, False, True),
+        (None, True, INVERTER_MODE_DEMAND, True, False),
+        (None, True, INVERTER_MODE_CHARGING, True, False),
+        (None, True, INVERTER_MODE_EXPORTING, True, False),
+        (None, True, INVERTER_MODE_FREEZE_EXPORT, True, False),
+        (None, False, INVERTER_MODE_DEMAND, False, False),
+        (None, False, INVERTER_MODE_HOLD, True, False),
+        (True, False, INVERTER_MODE_DEMAND, False, True),
+        (True, False, INVERTER_MODE_HOLD, True, True),
+        (False, True, INVERTER_MODE_DEMAND, False, False),
+        (False, True, INVERTER_MODE_HOLD, True, False),
     ]:
         api = MockSolisAPI()
         api._mock_storage_mode = True
-        api.keep_grid_charging = enabled
+        api.keep_grid_charging = setting
         inverter_sn = "KEEP02"
         api.inverter_sn = [inverter_sn]
+        api.cached_values[inverter_sn] = {SOLIS_CID_TOU_V2_MODE: "43605" if v2 else "0"}
+        api.is_tou_v2_mode = SolisAPI.is_tou_v2_mode.__get__(api)
         await api.set_storage_mode_for(inverter_sn, mode, slot_active)
         calls = [call.get("keep_grid_charging", False) for call in api.set_storage_mode_calls]
-        assert calls == [expected], "enabled={} {} slot_active={}: expected [{}], got {}".format(enabled, mode, slot_active, expected, calls)
+        assert calls == [expected], "setting={} v2={} {} slot_active={}: expected [{}], got {}".format(setting, v2, mode, slot_active, expected, calls)
 
     print("PASSED: set_storage_mode_for keeps grid charging when idle or holding")
     return False

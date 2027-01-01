@@ -270,7 +270,7 @@ SOLIS_BIT_FEED_IN_PRIORITY = 6  # Feed-in priority mode
 SOLIS_BIT_PEAK_SHAVING = 11  # Peak-shaving mode
 
 # The modes that clear the grid charging bit. solis_keep_grid_charging keeps it set for them when Predbat picks them (#7061):
-# without it the Battery Reserve cannot import, so standby drain can take the battery through the reserve
+# on TOU V2 the Battery Reserve cannot import without it, so standby drain can take the battery through the reserve
 SOLIS_MODES_WITHOUT_GRID_CHARGING = (ENUM_SELF_USE_NO_GRID_CHARGING, ENUM_FEED_IN_PRIORITY_NO_GRID_CHARGING, ENUM_SELF_USE_HOLD)
 
 # Battery SOC limit numbers the component publishes: (CID, entity field, friendly name, icon)
@@ -661,7 +661,7 @@ class SolisAPIError(Exception):
 class SolisAPI(ComponentBase, OAuthMixin):
     """Solis Cloud API integration component"""
 
-    def initialize(self, api_key=None, api_secret=None, inverter_sn=None, automatic=False, base_url=SOLIS_BASE_URL, control_enable=True, auth_method=None, access_token=None, token_expires_at=None, token_hash=None, nominal_voltage=None, parallel_slaves=None, parallel_slot_current_max=None, keep_grid_charging=True):
+    def initialize(self, api_key=None, api_secret=None, inverter_sn=None, automatic=False, base_url=SOLIS_BASE_URL, control_enable=True, auth_method=None, access_token=None, token_expires_at=None, token_hash=None, nominal_voltage=None, parallel_slaves=None, parallel_slot_current_max=None, keep_grid_charging=None):
         """Initialise the Solis API component"""
         self.api_key = api_key
         self.api_secret = api_secret
@@ -703,8 +703,9 @@ class SolisAPI(ComponentBase, OAuthMixin):
         self.nominal_pack_voltage = configured_pack_v
         self.control_enable = control_enable
         # Keep Allow Grid Charging set when idle and in a hold (#7061), so the Battery Reserve can still import if standby
-        # drain takes the battery to it and Predbat or Solis Cloud is not there to recharge it. apps.yaml can turn it off
-        self.keep_grid_charging = bool(keep_grid_charging)
+        # drain takes the battery to it and Predbat or Solis Cloud is not there to recharge it. None (not set in apps.yaml)
+        # means on for TOU V2 only, where the drain was measured; true or false applies to every inverter
+        self.keep_grid_charging = None if keep_grid_charging is None else bool(keep_grid_charging)
         # Parallel groups (issue #5556): each master's slot current is shared by the whole group, so its
         # slots are written with the group's total, up to a limit only the user can vouch for
         self.parallel_slaves = self.parse_parallel_slaves(parallel_slaves)
@@ -1753,7 +1754,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
         and discharging on only when there is a slot.
 
         The names here are the modes as SOLIS_STORAGE_MODES defines them. set_storage_mode_for() then keeps the grid
-        charging bit set for the hold and the two no-slot modes unless solis_keep_grid_charging is off (#7061).
+        charging bit set for the hold and the two no-slot modes when keep_grid_charging_for() allows it (#7061).
 
         Args:
             mode: One of INVERTER_MODES
@@ -1766,12 +1767,23 @@ class SolisAPI(ComponentBase, OAuthMixin):
         base = "Feed-in priority" if mode == INVERTER_MODE_FREEZE_EXPORT else "Self-Use"
         return base if slot_active else base + " - No Timed Charge/Discharge"
 
+    def keep_grid_charging_for(self, inverter_sn):
+        """Whether to keep Allow Grid Charging set at idle and in a hold on this inverter (#7061).
+
+        solis_keep_grid_charging decides when apps.yaml sets it. Otherwise it is on for TOU V2 only: the standby drain
+        through the reserve was measured on V2, and on V1 it is untested, so V1 keeps its previous storage modes.
+        """
+        if self.keep_grid_charging is not None:
+            return self.keep_grid_charging
+        return self.is_tou_v2_mode(inverter_sn)
+
     @writes
     async def set_storage_mode_for(self, inverter_sn, mode, slot_active):
         """Set the storage mode that delivers one of Predbat's modes, see storage_mode_for()."""
         storage_mode = self.storage_mode_for(mode, slot_active)
-        keep_grid_charging = self.keep_grid_charging and SOLIS_STORAGE_MODES.get(storage_mode) in SOLIS_MODES_WITHOUT_GRID_CHARGING
-        suffix = " with grid charging kept allowed (solis_keep_grid_charging)" if keep_grid_charging else ""
+        keep_grid_charging = self.keep_grid_charging_for(inverter_sn) and SOLIS_STORAGE_MODES.get(storage_mode) in SOLIS_MODES_WITHOUT_GRID_CHARGING
+        shown = "Feed-in priority" if storage_mode.startswith("Feed-in") else "Self-Use"
+        suffix = f" with grid charging kept allowed (solis_keep_grid_charging), so the storage mode select shows '{shown}'" if keep_grid_charging else ""
         self.log(f"Solis API: Predbat mode is {mode} for {inverter_sn}, setting storage mode to '{storage_mode}'{suffix}")
         await self.set_storage_mode_if_needed(inverter_sn, storage_mode, keep_grid_charging=keep_grid_charging)
 
