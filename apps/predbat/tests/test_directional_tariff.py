@@ -108,3 +108,9 @@ class DirectionalTariffTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.pb.fetch_export_rates()
         self.post.assert_not_called()
+
+
+def run_directional_tariff_tests(my_predbat):
+    """Run the independent pricing regressions in the standard quick suite."""
+    result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(DirectionalTariffTest))
+    return not result.wasSuccessful()
