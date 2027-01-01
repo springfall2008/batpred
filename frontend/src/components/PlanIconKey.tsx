@@ -1,7 +1,7 @@
 import { FontAwesomeIcon, FontAwesomeLayers } from '@fortawesome/react-fontawesome'
 import {
   faArrowRight, faArrowDown, faArrowUp, faArrowUpFromBracket, faArrowTrendUp,
-  faBatteryThreeQuarters, faBan, faBolt, faCar, faCircleInfo, faClock,
+  faBatteryThreeQuarters, faBan, faBolt, faCar, faCircleInfo, faClock, faCoins,
   faCloudBolt, faCrosshairs, faGaugeSimpleHigh, faHouse, faPause, faPlay, faSolarPanel,
   faSnowflake, faWater, faFlag, faChevronDown, faCheck, faRotateLeft
 } from '@fortawesome/free-solid-svg-icons'
@@ -20,6 +20,19 @@ const groups = [
       [icon(faCrosshairs), 'Target', 'The battery charge or export target.'],
       [icon(faBatteryThreeQuarters), 'State of charge', 'The predicted battery charge level.'],
       [icon(faGaugeSimpleHigh), 'Carbon', 'Grid carbon intensity or cumulative emissions.']
+    ]
+  },
+  {
+    title: 'Colours',
+    entries: [
+      [icon(faPlay), 'Action', 'Strong for charging or exporting, pale for a hold or freeze. Demand has no colour.'],
+      [icon(faArrowDown), 'Import price', 'Green is cheap, yellow is average and red is expensive. Blue is free or negative.'],
+      [icon(faArrowUp), 'Export price', 'Red pays the most, then yellow, then blue. Grey pays the least.'],
+      [icon(faSolarPanel), 'Solar', 'Pink is 0.2 kWh or more in the slot, yellow is 0.1 kWh or more.'],
+      [icon(faHouse), 'Load', 'Red is 0.5 kWh or more in the slot, yellow is 0.25 kWh or more and green is less.'],
+      [icon(faBatteryThreeQuarters), 'State of charge', 'The low, medium and high battery colours from Theme & UI.'],
+      [icon(faCoins), 'Cost', 'Green is money back, yellow is a small cost and red is a larger one.'],
+      [icon(faGaugeSimpleHigh), 'Carbon intensity', 'From green for the cleanest electricity, through yellow and orange, to red for the most polluting.']
     ]
   },
   {

@@ -1,5 +1,7 @@
+import { useState } from 'react'
 import type { ThemePreference } from './theme'
-import { useStoredState } from '../hooks/useStoredState'
+import { resolveStoredValue } from '../hooks/useStoredState'
+import { chosenPhoneLayout, PHONE_QUERY, type PhoneLayout } from '../utils/plan'
 
 export type Appearance = {
   theme: ThemePreference
@@ -10,8 +12,7 @@ export type Appearance = {
   setTextSize: (size: 'standard' | 'large') => void
 }
 
-const PLAN_COLOUR_STYLES = ['dots', 'cells'] as const
-const PLAN_PHONE_LAYOUTS = ['fit', 'compact', 'scroll'] as const
+const PLAN_COLOUR_STYLES = ['cells', 'dots'] as const
 
 function Choice<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: readonly (readonly [T, string])[]; onChange: (value: T) => void }) {
   return (
@@ -37,17 +38,42 @@ export function AppearanceOptions({ theme, setTheme, layout, setLayout, textSize
   )
 }
 
+/** Save a choice in this browser. Only for a real choice: a saved default would stay when the default changes. */
+function saveChoice(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // Browsers may disable storage; nothing else can keep the choice
+  }
+}
+
 /** Plan page display options. */
 export function PlanOptions() {
   // The plan tables read the same key when they mount
-  const [colourStyle, setColourStyle] = useStoredState('predbat-plan-colour-style', 'dots', PLAN_COLOUR_STYLES)
-  const [phoneLayout, setPhoneLayout] = useStoredState('predbat-plan-phone-layout', 'fit', PLAN_PHONE_LAYOUTS)
+  // Not the old 'predbat-plan-colour-style' key: opening this page saved its default, dots, there even when nobody chose it
+  const [colourStyle, setColourStyle] = useState(() => {
+    try {
+      return resolveStoredValue(localStorage.getItem('predbat-plan-colours'), 'cells', PLAN_COLOUR_STYLES)
+    } catch {
+      return 'cells'
+    }
+  })
+  const [chosenLayout, setChosenLayout] = useState(chosenPhoneLayout)
+  const phoneLayout = chosenLayout ?? (window.matchMedia(PHONE_QUERY).matches ? 'compact' : 'fit')
+  const chooseColours = (style: typeof colourStyle) => {
+    setColourStyle(style)
+    saveChoice('predbat-plan-colours', style)
+  }
+  const chooseLayout = (layout: PhoneLayout) => {
+    setChosenLayout(layout)
+    saveChoice('predbat-plan-small-screen-layout', layout)
+  }
   return (
     <section id="plan-options" className="theme-section">
       <h2>Plan</h2>
-      <p>Choose how the Detailed Plan shows each slot's colours, and how it fits a phone or tablet screen (up to 1024 px wide): <strong>Fit to width</strong> shrinks the whole table to fit, <strong>Compact</strong> shows only Time, Action, Import, Export, SOC, Cost and Total, and <strong>Scroll</strong> keeps full size and scrolls sideways. These apply on this device only.</p>
-      <Choice label="Plan colours" value={colourStyle} options={[['dots', 'Dots'], ['cells', 'Cells']]} onChange={setColourStyle} />
-      <Choice label="On phones and tablets" value={phoneLayout} options={[['fit', 'Fit to width'], ['compact', 'Compact'], ['scroll', 'Scroll']]} onChange={setPhoneLayout} />
+      <p>Choose how the Detailed Plan shows each slot's colours, and how it fits a phone or tablet screen (up to 1024 px wide): <strong>Compact</strong> shows only Time, Action, Import, Export, SOC, Cost and Total, <strong>Fit to width</strong> shrinks the whole table to fit, and you can pinch to enlarge it, and <strong>Scroll</strong> keeps full size and scrolls sideways. Until you choose, phones use Compact and wider screens use Fit to width. These apply on this device only.</p>
+      <Choice label="Plan colours" value={colourStyle} options={[['cells', 'Cells'], ['dots', 'Dots']]} onChange={chooseColours} />
+      <Choice label="On phones and tablets" value={phoneLayout} options={[['compact', 'Compact'], ['fit', 'Fit to width'], ['scroll', 'Scroll']]} onChange={chooseLayout} />
     </section>
   )
 }

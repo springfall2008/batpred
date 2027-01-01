@@ -95,6 +95,16 @@ export default function PlanPage({
 
           <p>Predbat's planned battery and energy behaviour.</p>
         </div>
+
+        {selectedPlan && (
+          <button type="button" className="button" onClick={() => {
+            const heading = document.querySelector<HTMLElement>('.plan-table-header h2')
+            heading?.scrollIntoView()
+            heading?.focus({ preventScroll: true })
+          }}>
+            Detailed Plan
+          </button>
+        )}
       </header>
 
       <PlanSummary plan={plan} mode={mode} batterySoc={batterySoc} batteryStale={batteryStale} socBoundaries={socBoundaries} showPlanLink={false} />

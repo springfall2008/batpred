@@ -1,5 +1,6 @@
 .plan-table-card {
-  overflow: hidden;
+  /* Keeps the last row's background off the rounded corners */
+  padding-bottom: 10px;
   border: 1px solid var(--color-border);
   border-radius: 10px;
   background: var(--color-surface);
@@ -27,29 +28,66 @@
 }
 
 /*
- * Preserve readable columns on narrow screens by scrolling the table horizontally.
- * The box scrolls vertically too, inside a viewport-high window, because sticky
- * headers stick to their nearest scroll container: without a height limit this box
- * never scrolls and the column names scroll away with the page (#6862).
+ * The page scrolls the plan, with the column names sticking below the app's top bar. No box around the table may
+ * hide its overflow: the names would stick to that box instead, and the last rows' menus would be cut off.
  */
 .plan-table-scroll {
   width: 100%;
   /* iOS automatic text sizing enlarges the zoomed text past its table cells */
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
-  max-height: calc(100dvh - 5rem);
+}
+
+/*
+ * A table too wide for its box scrolls sideways in it. That makes the box the names' scroll container, so there it
+ * scrolls vertically too, inside a viewport-high window, or the names would scroll away with the page (#6862).
+ */
+.plan-table-scroll.is-wide {
+  max-height: calc(var(--page-height) - 5rem);
   overflow: auto;
+  /* Clear of the top bar when a pinch brings the box into view */
+  scroll-margin-top: calc(100dvh - var(--page-height));
 }
 
 .plan-table {
   width: max-content;
   min-width: 100%;
   table-layout: auto;
+  font-weight: 500;
   border-collapse: collapse;
   font-size: 0.85rem;
 }
 
+/*
+ * On a wide screen the card is only as wide as its contents, because stretched columns are hard to read across (#7047).
+ * Not on small screens: Fit to width measures this box, which would then never grow back after the screen is rotated.
+ */
+@media (min-width: 1025px) {
+  .plan-table-card:has(.plan-table) {
+    width: fit-content;
+    max-width: 100%;
+  }
+
+  .plan-table {
+    min-width: 0;
+  }
+}
+
+/* What the columns are in, on phones, whose cells leave out currency symbols and % */
+.plan-units {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.9rem;
+  margin: 0;
+  padding: 0.6rem 0.8rem;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+  font-size: 0.75rem;
+}
+
 .plan-debug-notice {
+  /* Wraps to the table's width instead of widening the card */
+  contain: inline-size;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -65,7 +103,8 @@
 
 .plan-table thead th {
   position: sticky;
-  top: 0;
+  /* The height of the app's top bar, undoing the zoom of Fit to width */
+  top: calc((100dvh - var(--page-height)) / var(--plan-fit-zoom, 1));
   z-index: 20;
   padding: 0.65rem 0.7rem;
   background: var(--color-surface);
@@ -78,6 +117,10 @@
   letter-spacing: normal;
   white-space: nowrap;
   overflow: visible;
+}
+
+.plan-table-scroll.is-wide thead th {
+  top: 0;
 }
 
 .plan-table td {
@@ -93,7 +136,7 @@
 
 /* Every other slot, over whatever colour its cells have; the current and picked slots keep their own */
 .plan-row:nth-child(even of .plan-row):not(.is-current, .is-batch-selected) td {
-  background-image: linear-gradient(color-mix(in srgb, var(--color-text) 5%, transparent) 0 0);
+  background-image: linear-gradient(color-mix(in srgb, var(--plan-stripe, var(--color-text)) 5%, transparent) 0 0);
 }
 
 /*
@@ -139,6 +182,10 @@
   white-space: nowrap;
 }
 
+.plan-weekday {
+  font-weight: 500;
+}
+
 .plan-now-label {
   display: inline-block;
   margin-left: 0.4rem;
@@ -179,8 +226,33 @@
   display: none;
 }
 
+/* Near the classic plan's solid blocks, as far as the text stays readable */
 .plan-table.is-cell-colours td.has-plan-cell-colour {
-  background: color-mix(in srgb, var(--plan-cell-colour) 24%, var(--color-surface));
+  --plan-cell-text: var(--color-text);
+  /* The softer text colours are too faint on these */
+  --color-text-muted: var(--plan-cell-text);
+  --color-current: var(--plan-cell-text);
+  --color-car: var(--plan-cell-text);
+  --color-solar-text: var(--plan-cell-text);
+  /* The usual blue ring is too faint on the pale colours in dark mode */
+  --focus-ring: var(--plan-cell-text);
+  background: color-mix(in srgb, var(--plan-cell-colour) var(--plan-cell-strength, 60%), var(--color-surface));
+}
+
+.plan-table.is-cell-colours .plan-row td.has-plan-cell-colour {
+  color: var(--plan-cell-text);
+}
+
+/* Retro's light text colour is paler, so its reds need less behind it */
+:root[data-preset='retro'][data-theme='light'] .plan-table.is-cell-colours td.has-plan-cell-colour {
+  --plan-cell-strength: 50%;
+}
+
+/* The most that keeps white text at 4.5:1 on the palest yellow. The stripe darkens, as a lighter one would lose that. */
+:root[data-theme='dark'] .plan-table.is-cell-colours td.has-plan-cell-colour {
+  --plan-cell-strength: 37%;
+  --plan-cell-text: #fff;
+  --plan-stripe: #000;
 }
 
 .plan-totals-row td {
@@ -245,6 +317,8 @@
 .plan-target-button {
   min-height: 32px;
   min-width: 32px;
+  /* Clear of the app's top bar and the column names when reached by keyboard */
+  scroll-margin-top: calc((100dvh - var(--page-height)) / var(--plan-fit-zoom, 1) + 4rem);
 }
 
 @media (pointer: coarse) {
@@ -267,7 +341,8 @@
   }
 
   .plan-table.is-fit :is(.plan-action, .plan-rate-button, .plan-load-button, .plan-target-button) {
-    min-width: 68px;
+    /* Any wider only widens the table, which makes Fit to width shrink all its text (#7044) */
+    min-width: 30px;
   }
 
   .plan-table.is-fit :is(.plan-action, .plan-rate-button, .plan-load-button, .plan-target-button)::after {
@@ -340,6 +415,84 @@
   color: var(--color-text-secondary);
 }
 
+/*
+ * Cells fills the action's cell too, except while its slot is picked in a batch. Light mode's charge and export are
+ * solid so white text shows up on them; hold and freeze stay pale, so they keep dark text.
+ */
+.plan-table.is-cell-colours {
+  --plan-action-strength: 100%;
+  --plan-action-secondary-strength: 30%;
+  --plan-charge-fill: color-mix(in srgb, var(--color-charge) var(--plan-action-strength), var(--color-surface));
+  --plan-export-fill: color-mix(in srgb, var(--color-export) var(--plan-action-strength), var(--color-surface));
+}
+
+:root[data-theme='dark'] .plan-table.is-cell-colours {
+  --plan-action-strength: 37%;
+  --plan-action-secondary-strength: 18%;
+}
+
+.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) td:has(> .plan-action-control > .plan-action-charge),
+.plan-table.is-cell-colours .plan-action-badge.plan-action-charge {
+  background-color: var(--plan-charge-fill);
+}
+
+.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) td:has(> .plan-action-control > .plan-action-export),
+.plan-table.is-cell-colours .plan-action-badge.plan-action-export {
+  background-color: var(--plan-export-fill);
+}
+
+.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) td:has(> .plan-action-control > .plan-action-charge-secondary),
+.plan-table.is-cell-colours .plan-action-badge.plan-action-charge-secondary {
+  background-color: color-mix(in srgb, var(--color-charge) var(--plan-action-secondary-strength), var(--color-surface));
+}
+
+.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) td:has(> .plan-action-control > .plan-action-export-secondary),
+.plan-table.is-cell-colours .plan-action-badge.plan-action-export-secondary {
+  background-color: color-mix(in srgb, var(--color-export) var(--plan-action-secondary-strength), var(--color-surface));
+}
+
+.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action {
+  background: transparent;
+  /* The usual blue ring would not show on the charge colour */
+  outline-color: currentColor;
+  /* Fading a past slot's text would make it too faint here */
+  opacity: 1;
+}
+
+.plan-table.is-cell-colours .plan-row:not(.is-past, .is-batch-selected) .plan-action:hover {
+  background: color-mix(in srgb, var(--color-text) 10%, transparent);
+}
+
+.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action:is(.plan-action-charge, .plan-action-export),
+.plan-table.is-cell-colours .plan-action-badge:is(.plan-action-charge, .plan-action-export) {
+  color: #fff;
+}
+
+/* White suits the built-in themes, but a custom charge or export colour can be too light for it */
+@supports (color: contrast-color(red)) {
+  .plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action.plan-action-charge,
+  .plan-table.is-cell-colours .plan-action-badge.plan-action-charge {
+    color: contrast-color(var(--plan-charge-fill));
+  }
+
+  .plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action.plan-action-export,
+  .plan-table.is-cell-colours .plan-action-badge.plan-action-export {
+    color: contrast-color(var(--plan-export-fill));
+  }
+}
+
+.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action:is(.plan-action-charge-secondary, .plan-action-export-secondary),
+.plan-table.is-cell-colours .plan-action-badge:is(.plan-action-charge-secondary, .plan-action-export-secondary) {
+  color: var(--color-text);
+}
+
+/* Its red is lost on the charge and export colours, so there it gets its own background */
+.plan-table.is-cell-colours .plan-row:not(.is-batch-selected) .plan-action:is(.plan-action-charge, .plan-action-export) .plan-warning-flag {
+  padding: 0.15rem;
+  border-radius: 4px;
+  background: var(--color-surface);
+}
+
 .plan-table-empty {
   padding: 2rem;
   color: var(--color-text-muted);
@@ -364,7 +517,8 @@
   color: var(--color-current);
 }
 
-.plan-column-label-mobile {
+.plan-column-label-mobile,
+.plan-day-in-view {
   display: none;
 }
 
@@ -473,6 +627,7 @@
 .plan-table .popup,
 .plan-action-menu,
 .plan-cell-popover {
+  font-weight: 400;
   zoom: calc(1 / var(--plan-fit-zoom, 1));
 }
 
@@ -533,8 +688,10 @@
   padding: 0.12rem 0.32rem;
   border: 1px solid color-mix(in srgb, var(--event-colour) 45%, transparent);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--event-colour) 14%, transparent);
-  color: var(--event-colour);
+  /* Solid, as a filled action cell can be the badge's own colour */
+  background: color-mix(in srgb, var(--event-colour) 14%, var(--color-surface));
+  /* Not the event's colour, which is too faint on its own tint */
+  color: var(--color-text);
   font-size: 0.75rem;
   font-weight: 700;
   line-height: 1;
@@ -1152,19 +1309,18 @@ body:has(.plan-batch-bar, .plan-save-error) :is(.plan-calculating-overlay.is-non
   }
 
   .plan-cell-popover {
+    /* At the top, where no keyboard can cover it: iOS can report the keyboard's height late or not at all. Not animated, so the input is in place when it takes focus. */
     position: fixed;
-    inset: auto 0 var(--plan-mobile-keyboard-offset, 0px);
+    inset: calc(100dvh - var(--page-height)) 0 auto;
     z-index: 110;
     width: auto;
     max-width: none;
-    max-height: calc(100vh - var(--plan-mobile-keyboard-offset, 0px));
+    max-height: var(--page-height);
     overflow-y: auto;
     padding: 0.8rem;
-    padding-bottom: max(0.8rem, env(safe-area-inset-bottom));
-    border-radius: 1rem 1rem 0 0;
-    box-shadow: 0 -12px 36px color-mix(in srgb, var(--color-text) 26%, transparent);
+    border-radius: 0 0 1rem 1rem;
+    box-shadow: 0 12px 36px color-mix(in srgb, var(--color-text) 26%, transparent);
     transform: none;
-    animation: plan-action-sheet-enter 0.18s ease-out;
   }
 
   .plan-cell-popover-title {

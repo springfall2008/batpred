@@ -43,7 +43,7 @@ function loadPlanTable(globals = {}) {
       }
 
       if (specifier.endsWith('/utils/plan')) {
-        return loadTypeScriptModule(planUtilityPath)
+        return runTs(fs.readFileSync(planUtilityPath, 'utf8'), globals)
       }
 
       if (specifier.endsWith('/utils/numberInput')) {
@@ -161,6 +161,30 @@ test('daily cost resets at each new day while the forecast total stays unchanged
   assert.deepEqual(totals(normal), ['€1.23', '€1.50', '€1.75', '€2.00'])
   assert.deepEqual(totals(daily), ['€1.23', '€0.00', '€0.25', '€0.00'])
   assert.match(daily, /€2.34/)
+})
+
+test('phones leave the units out of the cells and list them under the table', () => {
+  const window = { matchMedia: query => ({ matches: query !== '(orientation: landscape)' && query.startsWith('(max-width'), addEventListener() {}, removeEventListener() {} }) }
+  const selected = { ...plan, num_cars: 1, carbon_enable: true }
+  const cells = html => [...html.match(/<tr[^>]*class="[^"]*plan-row[\s\S]*?<\/tr>/)[0].matchAll(/<td[\s\S]*?<\/td>/g)].map(([cell]) => cell.replace(/<span class="visually-hidden">.*?<\/span>/g, '').replace(/<[^>]+>/g, ''))
+  const units = html => html.match(/<p class="plan-units">(.*?)<\/p>/)?.[1].replace(/<\/strong>/g, '; ').replace(/<[^>]+>/g, '')
+  const fit = { window, localStorage: { getItem: key => key === 'predbat-plan-small-screen-layout' ? 'fit' : null, setItem() {}, removeItem() {} } }
+  const desktop = renderPlanTable(false, selected)
+  const phone = renderPlanTable(false, selected, fit)
+
+  assert.ok(cells(desktop).includes('+12c') && cells(desktop).includes('€1.23') && cells(desktop).includes('60%'))
+  assert.equal(units(desktop), undefined)
+  assert.ok(cells(phone).includes('+12') && cells(phone).includes('1.23') && cells(phone).includes('60'))
+  assert.doesNotMatch(cells(phone).join('|'), /[€%]|\dc/)
+  assert.equal(units(phone), 'Import, Export: c/kWh; PV, Load, Car: kWh; Target, SOC: %; Cost: c; Total: €; CO₂ intensity: g/kWh; CO₂ total: kg; ')
+  // Compact only lists the columns it shows
+  assert.equal(units(renderPlanTable(false, selected, { window })), 'Import, Export: c/kWh; SOC: %; Cost: c; Total: €; ')
+  // The Time heading has an icon, so it gets no short label for the day to run into
+  assert.doesNotMatch(phone.match(/<thead>.*?<\/th>/)[0], /plan-column-label-mobile/)
+  // Screen readers still hear them, in the cells and on the buttons
+  assert.deepEqual([...phone.matchAll(/<span aria-hidden="true">([^<]*)<\/span><span class="visually-hidden">([^<]*)<\/span>/g)].map(match => match.slice(1)).slice(0, 3), [['60', '60%'], ['12', '12c'], ['1.23', '€1.23']])
+  assert.match(phone, /import rate \d+\.\d\dc/i)
+  assert.match(phone, /aria-label="Target SOC 60%/)
 })
 
 test('historical warnings show a flag and all errors in the action tooltip', () => {
@@ -369,7 +393,7 @@ test('normal mode keeps diagnostic plan values hidden', () => {
   assert.match(html, /background-color:#3AEE85/)
   assert.match(html, /background-color:#F18261/)
   assert.match(html, /background-color:#FFFF00/)
-  assert.match(html, /\+€0\.12/)
+  assert.match(html, /\+12c/)
   assert.match(html, /plan-column-label">Total<\/span>/)
   assert.match(html, /Plan total/)
   assert.match(html, /€2\.34/)
@@ -424,15 +448,18 @@ test('plan view selection maps history and baseline data', () => {
   assert.equal(getEffectivePlanState({ state: 'Demand', reasons: [] }), 'Demand')
 })
 
-test('plan rows show local slot times and mark only weather alerts', () => {
+test('plan rows show local weekdays and slot times and mark only weather alerts', () => {
   const rows = [
     { ...row, time: '2099-01-01T23:30:00Z', alert: true },
     { ...row, time: '2099-01-02T00:00:00Z', alert: false }
   ]
   const render = timezone => renderPlanTable(false, { ...plan, rows, timezone })
   const html = render('Europe/London')
-  assert.match(html, /class="plan-time">23:30/)
-  assert.match(render('Europe/Madrid'), /class="plan-time">00:30/)
+  assert.match(html, /class="plan-time"><span class="plan-weekday">Thu <\/span>23:30/)
+  // The phone heading names the day in view, which starts as the first row's and follows these
+  assert.match(html, /class="plan-day-in-view" aria-hidden="true">Thu</)
+  assert.deepEqual([...html.matchAll(/data-day="(\w+)"/g)].map(match => match[1]), ['Thu', 'Fri'])
+  assert.match(render('Europe/Madrid'), /class="plan-time"><span class="plan-weekday">Fri <\/span>00:30/)
   assert.match(html, /class="plan-number plan-soc[^"]*"[^>]*>(?:(?!<\/td>).)*<span>\d+%<\/span><svg[^>]*data-icon="cloud-bolt"/)
   assert.equal(html.match(/data-icon="cloud-bolt"/g)?.length, 1)
 })
@@ -547,7 +574,7 @@ test('plan cells explain what each scenario gives, and stay quiet where the scen
     ['Expected 1.20 kWh', 'Pessimistic 0.80 kWh', 'Optimistic 2.40 kWh'],
     // The load is the same in every scenario, so it has no tip
     ['Expected 60%', 'Pessimistic 48%', 'Optimistic 75%'],
-    ['Expected +€0.12', 'Pessimistic +€0.20', 'Optimistic -€0.05'],
+    ['Expected +12c', 'Pessimistic +20c', 'Optimistic -5c'],
     ['Expected €1.23', 'Pessimistic €1.50', 'Optimistic €1.10']
   ])
   // Field order comes from the plan, and a scenario the plan does not name is still shown
@@ -624,6 +651,47 @@ test('phone layout hides action labels by class, so layered icons and split badg
   assert.doesNotMatch(css, /\.plan-action > span:first-of-type/)
 })
 
+test('plan cells are filled with colour unless dots were chosen', () => {
+  const stored = value => ({ localStorage: { getItem: key => key === 'predbat-plan-colours' ? value : null } })
+  assert.match(renderPlanTable(false, plan, stored(null)), /class="plan-table is-cell-colours/)
+  assert.doesNotMatch(renderPlanTable(false, plan, stored('dots')), /is-cell-colours/)
+})
+
+test('the phone layout hides the weekday on each slot, and the words after a debug rate', () => {
+  const css = fs.readFileSync(fileURLToPath(new URL('../src/pages/PlanPage.css', import.meta.url)), 'utf8')
+  assert.match(css, /\.plan-table \.plan-weekday,\s*\.plan-table \.plan-with-loss,\s*\.plan-table \.plan-now-label \{\s*display: none;/)
+})
+
+test('the phone layout stacks a slot\'s two actions, which side by side would shrink the text (#7044)', () => {
+  const css = fs.readFileSync(fileURLToPath(new URL('../src/pages/PlanPage.css', import.meta.url)), 'utf8')
+  assert.match(css, /\.plan-table :is\(\.plan-action, \.plan-action-badges\) \{\s*flex-direction: column;/)
+})
+
+test('PV cells use the classic plan colours, and none when there is too little solar', () => {
+  const pvCell = colour => renderPlanTable(false, { ...plan, rows: [{ ...row, pv_forecast: 0.4, pv_color: colour }] }).match(/<td class="plan-number plan-pv-value[^>]*>/)[0]
+  assert.match(pvCell('#FFAAAA'), /has-plan-cell-colour" style="--plan-cell-colour:#FFAAAA"/)
+  assert.doesNotMatch(pvCell('#FFFFFF'), /has-plan-cell-colour/)
+})
+
+test('a slot with no load has no cell colour', () => {
+  const loadCell = (load_forecast, load_color) => renderPlanTable(false, { ...plan, rows: [{ ...row, load_forecast, load_color }] }).match(/<td class="plan-number plan-load[^>]*>/)[0]
+  assert.match(loadCell(0.4, '#F18261'), /has-plan-cell-colour" style="--plan-cell-colour:#F18261"/)
+  assert.equal(loadCell(0, '#FFFFFF'), '<td class="plan-number plan-load">')
+})
+
+test('very high carbon is filled more lightly, so its text stays readable', () => {
+  const html = carbon_intensity_color => renderPlanTable(false, { ...plan, carbon_enable: true, rows: [{ ...row, carbon_intensity: 460, carbon_intensity_color }] })
+  assert.match(html('#8B0000'), /style="--plan-cell-colour:#8B0000;--plan-cell-strength:40%"/)
+  assert.match(html('#FF0000'), /style="--plan-cell-colour:#FF0000"/)
+})
+
+test('on a wide screen the plan is only as wide as its contents', () => {
+  const read = path => fs.readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8')
+  assert.match(read('../src/components/PlanTable.css'), /@media \(min-width: 1025px\) \{\s*\.plan-table-card:has\(\.plan-table\) \{\s*width: fit-content;/)
+  // PlanPage.css loads later, so a width there would stretch the table again
+  assert.doesNotMatch(read('../src/pages/PlanPage.css'), /^\.plan-table \{[^}]*width:/m)
+})
+
 test('a past slot is described by its explanation instead of being disabled', () => {
   const html = renderPlanTable(false, {
     ...plan,
@@ -655,8 +723,7 @@ test('in the sheet layout a past slot opens a dialog, and the layout query match
   assert.match(pastButton[0], /aria-expanded="false"/)
 
   // The component's sheet-layout query must be the one under which the CSS hides the tooltip.
-  const source = fs.readFileSync(componentPath, 'utf8')
-  const query = source.match(/const ACTION_SHEET_QUERY = '([^']+)'/)?.[1]
+  const { PHONE_QUERY: query } = loadTypeScriptModule(planUtilityPath)
   assert.equal(query, '(max-width: 700px)')
   const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
   const sheetBlock = css.split(`@media ${query} {`).slice(1).find(block => /\.plan-action-tooltip \{\s*display: none;/.test(block.split(/\n\}/)[0]))
@@ -698,12 +765,115 @@ test('SOC cells use the theme battery colours and the UI Settings boundaries', (
   assert.match(custom, /class="plan-value-indicator" style="background-color:var\(--color-battery-medium\)"/)
 })
 
-test('the plan scroll box is height-bounded so its sticky column headers stay in view (#6862)', () => {
+test('the plan column headers stay in view while the page scrolls, or the box when the table is too wide (#6862)', () => {
+  const read = path => fs.readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8')
+  const css = read('../src/components/PlanTable.css')
+  const block = selector => css.match(new RegExp(`^${selector.replaceAll('.', '\\.')} \\{([^}]*)\\}`, 'm'))?.[1] ?? assert.fail(selector)
+  // Any overflow but visible on these would make the headers stick to a box that never scrolls
+  assert.doesNotMatch(block('.plan-table-card'), /overflow/)
+  assert.doesNotMatch(block('.plan-table-scroll'), /overflow|max-height/)
+  assert.doesNotMatch(read('../src/pages/ComparePage.css').match(/\.compare-plans details \{ min-width[^}]*\}/)[0], /overflow/)
+  assert.match(block('.plan-table thead th'), /position: sticky;[^}]*top: calc\(\(100dvh - var\(--page-height\)\)/)
+  assert.match(block('.plan-table-scroll.is-wide'), /max-height:[^}]*overflow: auto;/)
+  assert.match(block('.plan-table-scroll.is-wide thead th'), /top: 0;/)
+})
+
+/** Call PlanTable with real hooks and stand-ins for the page; returns its tree and the callbacks it registered. */
+function mountPlanTable(globals = {}) {
+  const hooks = fakeHooks()
+  const react = { ...React, ...hooks.react }
+  const observers = []
+  const target = { addEventListener() {}, removeEventListener() {} }
+  const { default: PlanTable } = loadTs(new URL('../src/components/PlanTable.tsx', import.meta.url), {
+    mocks: { react },
+    document: target, window: target,
+    ResizeObserver: class { constructor(callback) { observers.push(callback) } observe() {} disconnect() {} },
+    ...globals
+  })
+  const rows = [{ ...row, time: '2099-01-01T23:30:00Z' }, { ...row, time: '2099-01-02T00:00:00Z' }]
+  const render = () => {
+    hooks.begin()
+    return PlanTable({ plan: { ...plan, rows, timezone: 'UTC' }, overrides, debugEnabled: false, onOverrideSubmitted() {} })
+  }
+  return { hooks, react, observers, render, tree: render() }
+}
+
+test('only a table wider than its box gets a scroll box, and loses it once it fits (#7047)', () => {
+  const { hooks, observers, tree } = mountPlanTable()
+  const classes = new Set()
+  const scroll = { offsetWidth: 800, classList: { toggle: (name, on) => on ? classes.add(name) : classes.delete(name) } }
+  const table = { offsetWidth: 900, style: { removeProperty() {} } }
+  nodes(tree).find(node => node.props?.className === 'plan-table-scroll').props.ref.current = scroll
+  nodes(tree).find(node => node.type === 'table').props.ref.current = table
+  hooks.flush()
+  assert.deepEqual([...classes], ['is-wide'])
+  scroll.offsetWidth = 900
+  observers.forEach(callback => callback())
+  assert.deepEqual([...classes], [])
+  table.offsetWidth = 901
+  observers.forEach(callback => callback())
+  assert.deepEqual([...classes], ['is-wide'])
+})
+
+test('on a phone the edited row stays just below the editor, even when an error makes it taller (#7044)', () => {
+  const target = { addEventListener() {}, removeEventListener() {} }
+  const { hooks, observers, render, tree } = mountPlanTable({ window: { ...target, matchMedia: query => ({ ...target, matches: query === '(max-width: 700px)' }) } })
+  let bottom = 213, placed = 0
+  const editedRow = { style: {}, scrollIntoView() { placed++ } }
+  const editor = { getBoundingClientRect: () => ({ bottom }), closest: () => editedRow }
+  nodes(tree).find(node => node.type === 'table').props.ref.current = { style: { removeProperty() {} }, querySelector: () => editor }
+  hooks.flush()
+  assert.equal(placed, 0)
+  nodes(tree).find(node => node.type?.name === 'LoadCell').props.onToggle()
+  render()
+  hooks.flush()
+  assert.equal(placed, 1)
+  assert.match(editedRow.style.scrollMarginTop, /^calc\(213px/)
+  bottom = 254
+  observers.forEach(callback => callback())
+  assert.equal(placed, 2)
+  assert.match(editedRow.style.scrollMarginTop, /^calc\(254px/)
+})
+
+test('a slot reached by keyboard scrolls clear of the column names', () => {
   const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
-  const block = css.match(/\.plan-table-scroll \{([^}]*)\}/)?.[1] ?? ''
-  assert.match(block, /max-height:/)
-  assert.match(block, /overflow: auto;/)
-  assert.match(css, /\.plan-table thead th \{[^}]*position: sticky;[^}]*top: 0;/)
+  assert.match(css, /\.plan-action,\s*\.plan-rate-button,\s*\.plan-load-button,\s*\.plan-target-button \{[^}]*scroll-margin-top: calc\(\(100dvh - var\(--page-height\)\)/)
+})
+
+test('the phone heading follows the day in view, both ways', () => {
+  const listeners = {}
+  const { react, tree } = mountPlanTable({ window: { addEventListener: (name, listener) => { listeners[name] = listener }, removeEventListener() {} } })
+  const { type: DayInView, props } = nodes(tree).find(node => node.type?.name === 'DayInView')
+  const hooks = fakeHooks()
+  Object.assign(react, hooks.react)
+  let scrolled = 0, visible = true
+  // The heading's bottom edge is at 50, the day rows start at 100 and 500
+  const days = [['Thu', 100], ['Fri', 500]].map(([day, top]) => ({ dataset: { day }, getBoundingClientRect: () => ({ top: top - scrolled }) }))
+  const heading = { getBoundingClientRect: () => ({ bottom: 50 }), closest: () => ({ querySelectorAll: () => days }) }
+  const label = { closest: () => heading, getClientRects: () => visible ? [{}] : [] }
+  const render = () => { hooks.begin(); const span = DayInView(props); span.props.ref.current = label; hooks.flush(); return text(span) }
+  const at = position => { scrolled = position; listeners.scroll(); return render() }
+  assert.equal(render(), 'Thu')
+  assert.equal(at(449), 'Thu')
+  assert.equal(at(451), 'Fri')
+  assert.equal(at(200), 'Thu')
+  // Not worked out while the heading is hidden, as on a desktop
+  visible = false
+  assert.equal(at(451), 'Thu')
+})
+
+test('on a phone the value editor sits at the top of the screen, where the keyboard cannot cover it (#7044)', () => {
+  const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
+  const editor = css.match(/^  \.plan-cell-popover \{([^}]*)\}/m)[1]
+  assert.match(editor, /position: fixed;\s*inset: calc\(100dvh - var\(--page-height\)\) 0 auto;/)
+  // iOS scrolls to where the input is when it takes focus, which would be off screen
+  assert.doesNotMatch(editor, /animation:/)
+})
+
+test('Fit to width does not widen the table for its touch targets, which would shrink the text (#7044)', () => {
+  const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
+  const width = css.match(/\.plan-table\.is-fit :is\(\.plan-action, [^{]*\) \{[^}]*min-width: (\d+)px/)?.[1]
+  assert.ok(width && Number(width) <= 44)
 })
 
 test('the Compact phone layout hides every column but Time, Action, Import, Export, SOC, Cost and Total', () => {
@@ -722,8 +892,17 @@ test('the Compact phone layout hides every column but Time, Action, Import, Expo
   assert.deepEqual([...billedStyle.matchAll(/:is\(thead, tbody\) > tr > :nth-child\((\d+)\)/g)].map(match => Number(match[1])), [5, 6, 7, 11])
   assert.equal([...renderPlanTable(false, { ...plan, rows: [{ ...row, billed: 0.1, billing_diff: 0 }] }, { window, localStorage }).match(/<colgroup>(.*?)<\/colgroup>/)[1].matchAll(/<col/g)].length, 8)
 
-  // Fit to width is the default and adds no column rules.
-  assert.doesNotMatch(renderPlanTable(false, plan, { window }), /is-compact|<style>/)
+  // Compact is the default on phones and Fit to width on tablets, unless another layout was chosen
+  const storing = stored => ({ getItem: key => stored[key] ?? null, setItem() {} })
+  const layoutOf = (query, stored = {}) => renderPlanTable(false, plan, { window: { ...window, matchMedia: q => ({ ...window.matchMedia(q), matches: query.includes(q) }) }, localStorage: storing(stored) }).match(/class="plan-table (?:is-cell-colours )?(is-compact|is-fit)?/)?.[1]
+  const phone = ['(max-width: 700px)', '(max-width: 1024px)'], tablet = ['(max-width: 1024px)']
+  assert.equal(layoutOf(phone), 'is-compact')
+  assert.equal(layoutOf(tablet), 'is-fit')
+  assert.equal(layoutOf([]), undefined)
+  assert.equal(layoutOf(phone, { 'predbat-plan-small-screen-layout': 'fit' }), 'is-fit')
+  assert.equal(layoutOf(phone, { 'predbat-plan-phone-layout': 'fit' }), 'is-compact', 'the old default, saved without a choice, does not count')
+  assert.equal(layoutOf(tablet, { 'predbat-plan-phone-layout': 'compact' }), 'is-compact', 'an old choice is kept')
+  assert.equal(layoutOf(phone, { 'predbat-plan-phone-layout': 'scroll' }), undefined)
 })
 
 test('Fit to width zooms the table into its scroll box, correcting text that shrinks less than the zoom', () => {
@@ -745,6 +924,58 @@ test('Fit to width zooms the table into its scroll box, correcting text that shr
 
   const narrow = fake(300, 364, 3)
   assert.equal(fitTableToWidth(narrow.scroll, narrow.table), 1, 'a table that already fits is never enlarged')
+})
+
+test('two fingers enlarge a fitted plan, and a refresh keeps it enlarged until they pinch back in (#7044)', () => {
+  const visualViewport = { scale: 1 }
+  const { pinchToZoom } = loadTs(planUtilityPath, { window: { visualViewport, scrollBy() {} } })
+  const classes = new Set()
+  const listeners = {}
+  // A table 800px wide in a 400px box, so it is fitted at 0.5
+  const table = { style: { zoom: '', setProperty() {} }, get offsetWidth() { return 800 * Number(this.style.zoom) }, getBoundingClientRect: () => ({ left: 0, top: 0 }) }
+  const scroll = {
+    clientWidth: 400, scrollWidth: 400, scrollLeft: 0, scrollTop: 0, scrollBy() {}, scrollIntoView() {},
+    classList: { contains: name => classes.has(name), toggle: (name, on) => (on ? classes.add(name) : classes.delete(name), on) },
+    addEventListener: (type, listener) => { listeners[type] = listener },
+    removeEventListener: type => { delete listeners[type] },
+  }
+  const pinch = { current: 1 }
+  let prevented = 0, saved = 0
+  const { fit, stop } = pinchToZoom(scroll, table, pinch, () => { saved++ })
+  const touch = (type, ...xs) => listeners[type]({ touches: xs.map(clientX => ({ clientX, clientY: 0 })), cancelable: true, preventDefault() { prevented++ } })
+  const zoom = () => Number(table.style.zoom)
+  fit()
+  assert.equal(zoom(), 0.5)
+
+  touch('touchstart', 100)
+  touch('touchmove', 150)
+  assert.equal(prevented, 0, 'one finger still scrolls')
+  assert.equal(zoom(), 0.5)
+
+  touch('touchstart', 100, 200)
+  touch('touchmove', 50, 250)
+  assert.equal(zoom(), 1)
+  assert.equal(prevented, 1, 'the browser does not zoom or scroll as well')
+  assert.ok(classes.has('is-wide'), 'an enlarged table can be scrolled sideways')
+  fit()
+  assert.equal(zoom(), 1, 'a refreshed plan stays enlarged')
+  touch('touchmove', 0, 1000)
+  assert.equal(zoom(), 2, 'there is a largest size')
+  touch('touchend')
+  touch('touchend')
+  assert.equal(saved, 1, 'the size is saved once, when the fingers lift')
+
+  touch('touchstart', 0, 400)
+  touch('touchmove', 100, 110)
+  assert.equal(zoom(), 0.5, 'never smaller than fitted')
+  assert.ok(!classes.has('is-wide'))
+
+  visualViewport.scale = 2
+  touch('touchstart', 100, 200)
+  touch('touchmove', 50, 250)
+  assert.equal(zoom(), 0.5, 'a page the browser has zoomed itself is left to the browser')
+  stop()
+  assert.deepEqual(Object.keys(listeners), [])
 })
 
 test('a predicted rate tells keyboard and screen-reader users, as its icon cannot take focus', () => {
@@ -859,7 +1090,7 @@ test('history billing adds Billed and Diff columns with the classic markers', ()
   assert.match(html, /plan-column-label">Diff</)
   const billed = [...html.matchAll(/<td class="plan-number plan-billed(?: has-billing-event)?"[^>]*>(.*?)<\/td>/g)].map(match => match[1].replace(/<[^>]+>/g, ''))
   assert.equal(billed.length, 5)
-  assert.match(billed[0], /^€0.15$/)
+  assert.match(billed[0], /^15c$/)
   assert.match(html, /title="Day: 0.5 kWh 15c"/)
   assert.match(billed[1], /\*.*not posted yet/)
   assert.match(billed[2], /import, export not billed yet/)
@@ -867,7 +1098,7 @@ test('history billing adds Billed and Diff columns with the classic markers', ()
   assert.equal(billed[4], '—')
   assert.match(html, /plan-billed has-billing-event/)
   const diffs = [...html.matchAll(/<td class="plan-number plan-billed-diff([^"]*)">(.*?)<\/td>/g)].map(match => [match[1].trim(), match[2].replace(/<!-- -->/g, '')])
-  assert.deepEqual(diffs, [['is-more', '+€0.03'], ['is-less', '-€0.02'], ['', '—'], ['', '€0.00'], ['', '—']])
+  assert.deepEqual(diffs, [['is-more', '+3c'], ['is-less', '-2c'], ['', '—'], ['', '0c'], ['', '—']])
   // The totals row gains a cell per billing column, so it still lines up
   const totals = html.match(/<tr class="plan-totals-row">(.*?)<\/tr>/)[1]
   assert.equal([...totals.matchAll(/<td/g)].length, 9)

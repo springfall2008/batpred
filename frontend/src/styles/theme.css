@@ -193,7 +193,7 @@
   --color-surface: #f7fbf4; --color-border: #a9c4ae; --color-border-soft: #c9dbca;
   --color-text-muted: #38594a; --color-text-secondary: #38594a; --color-text-subtle: #627f6e;
   --color-current: #137a4c; --focus-ring: #137a4c; --color-field-border: #5d7e69;
-  --color-charge-text: #12633f; --color-export-text: #29566b; --color-solar-text: #805100;
+  --color-charge-text: #12633f; --color-export-text: #29566b; --color-solar-text: #805100; --color-car: #a04908;
 }
 :root[data-preset='retro'][data-theme='dark'] {
   --color-surface: #1a2212; --color-border: #2b4e33; --color-border-soft: #448053;
