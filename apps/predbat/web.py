@@ -3649,6 +3649,11 @@ chart.render();
             battery_charging = battery_power <= -10
             pv_generating = pv_power > 0
 
+            # These sensors are optional and read 0 when not set up, or when their re: pattern matched nothing ([None]),
+            # which would show the missing power as losses
+            sensors = [self.base.args.get(name) for name in ("load_power", "grid_power", "battery_power")]
+            losses_available = all(any(sensor) if isinstance(sensor, list) else sensor for sensor in sensors)
+
             return web.json_response(
                 {
                     "grid_power": grid_power,
@@ -3657,6 +3662,7 @@ chart.render();
                     "pv_power": pv_power,
                     "load_power": load_power,
                     "house_power": house_power,
+                    "losses_available": bool(losses_available),
                     "soc_percent": self.base.soc_percent,
                     "grid_importing": grid_importing,
                     "battery_charging": battery_charging,

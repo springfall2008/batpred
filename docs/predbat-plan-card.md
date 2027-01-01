@@ -138,11 +138,11 @@ A negative-price slot whose solar is all used is not coloured Lilac.
 If the load forecast is 0.5kWh or above for the slot it will be coloured Orangey-Red, from 0.25kWh to 0.5 it will be coloured Yellow,
 above 0 to 0.25, it will be Light Green, and if zero, it will be coloured White.
 
-- **Clip kWh** - (Only shown if **switch.predbat_plan_debug** is turned on), shows the total amount of energy predicted to be lost due to clipping either due to your inverter not being able to handle all the PV that
+- **Clip kWh** - (Only shown if **switch.predbat_plan_debug** or the web interface's [Show debug](#debug-mode-for-predbat-plan) is turned on), shows the total amount of energy predicted to be lost due to clipping either due to your inverter not being able to handle all the PV that
 has been generated (due to lack of AC capacity or DC charging), or due to an export limit being set.<BR>
 If the amount of solar clipping predicted to occur in that slot is more than 0.1kWh then the kWh will be coloured Orange, if its more than 0.01kWh it will be coloured Yellow, otherwise, it will be White.
 
-- **XLoad kWh** - (Only shown if **switch.predbat_plan_debug** is turned on), shows the load forecasts that feed into **Load kWh**, before load scaling and other adjustments.
+- **XLoad kWh** - (Only shown if **switch.predbat_plan_debug** or the web interface's [Show debug](#debug-mode-for-predbat-plan) is turned on), shows the load forecasts that feed into **Load kWh**, before load scaling and other adjustments.
 This is ML load prediction's forecast when **load_ml_source** is on, or the automatic forecast from past days (**days_previous_auto**), plus any sensors set in **load_forecast**, such as PredAI or PredHeat.
 If there is more than one, they are shown separated by commas
 
@@ -196,6 +196,7 @@ A tooltip only appears when a scenario changes that cell's value as shown, and a
 If [Predbat expert mode](customisation.md#expert-mode) is turned on then a number of additional controls and switches are made available in Home Assistant.
 
 If **switch.predbat_plan_debug** is then turned on then the Predbat plan shows additional 'debugging' information for the import rate, export rate, load and PV columns, and the clip kWh column described above.
+In the web interface you can show the same information without expert mode: see [Show debug](web-interface.md#restart-predbat-and-use-the-debug-panel) for the modern interface, or tick **Show Debug** on the classic plan page.
 
 The Predbat plan will now look like this with plan_debug turned on:
 

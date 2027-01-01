@@ -19,11 +19,11 @@ export function selectPlanView(
 }
 
 /**
- * Debug columns follow switch.predbat_plan_debug (HTML Plan Debug), as the classic plan does,
- * not the developer switch.predbat_debug_enable.
+ * Debug columns show when Show debug is on in this browser, or for everyone while switch.predbat_plan_debug
+ * (HTML Plan Debug) is on. The developer switch.predbat_debug_enable has no effect on them.
  */
 export function shouldShowPlanDebug(view: PlanView, plan: Plan) {
-  return view === 'plan' && plan.plan_debug === true
+  return view === 'plan' && (plan.plan_debug === true || storedPlanOption('predbat-plan-debug') === 'on')
 }
 
 export type ActionType = 'charge' | 'hold-charge' | 'freeze-charge' | 'export' | 'hold-export' | 'freeze-export' | 'hold-car' | 'hold-car-export' | 'hold-iboost' | 'no-charge' | 'demand' | 'unknown'
@@ -189,9 +189,120 @@ export function fitTableToWidth(scroll: Pick<HTMLElement, 'clientWidth' | 'scrol
     zoom *= (scroll.clientWidth - 1) / scroll.scrollWidth
     table.style.zoom = String(zoom)
   }
-  // The action menu and pop-ups sit inside the table, so they undo the zoom to stay readable
-  table.style.setProperty('--plan-fit-zoom', String(zoom))
+  setTableZoom(table, zoom)
   return zoom
+}
+
+/** Sets the plan table's zoom. The action menu and pop-ups sit inside the table, so they use the variable to undo it and stay readable. */
+function setTableZoom(table: Pick<HTMLElement, 'style'>, zoom: number) {
+  table.style.zoom = String(zoom)
+  table.style.setProperty('--plan-fit-zoom', String(zoom))
+}
+
+/** Phones: PlanTable.css hides the action tooltip and shows the action menu as a bottom sheet. Keep the two in step. */
+export const PHONE_QUERY = '(max-width: 700px)'
+
+/** The choices on the Theme & UI page's Plan section by storage key, with the default first. */
+const PLAN_OPTIONS = {
+  'predbat-plan-view': ['table', 'cards'],
+  // Not the old 'predbat-plan-colour-style' key: opening that page saved its default, dots, there even when nobody chose it
+  'predbat-plan-colours': ['cells', 'dots', 'underline'],
+  'predbat-plan-row-height': ['comfortable', 'compact'],
+  'predbat-plan-table-width': ['content', 'page'],
+  'predbat-plan-phone-layout': ['fit', 'scroll'],
+  'predbat-plan-debug': ['off', 'on'],
+  'predbat-plan-summary': ['on', 'off'],
+  'predbat-plan-timeline': ['on', 'off'],
+} as const
+
+export type PlanOptionKey = keyof typeof PLAN_OPTIONS
+export type PlanOption<K extends PlanOptionKey> = (typeof PLAN_OPTIONS)[K][number]
+
+/** What was chosen for a plan option in this browser, or its default. */
+export function storedPlanOption<K extends PlanOptionKey>(key: K): PlanOption<K> {
+  const options: readonly PlanOption<K>[] = PLAN_OPTIONS[key]
+  try {
+    const stored = localStorage.getItem(key)
+    return options.find((option) => option === stored) ?? options[0]
+  } catch {
+    return options[0]
+  }
+}
+
+/** How far a pinch can enlarge the plan: twice its full size. */
+const MAX_PINCH_ZOOM = 2
+
+/**
+ * Lets two fingers enlarge a plan shrunk by Fit to width, because Home Assistant's own page turns the browser's pinch zoom off.
+ * `pinch` holds how many times larger than its fitted size the table is, so it outlives a refresh of the plan.
+ * `onPinched` runs when the fingers lift. Returns a function that fits the table again and keeps the pinch, and one that stops listening.
+ */
+export function pinchToZoom(scroll: HTMLElement, table: HTMLElement, pinch: { current: number }, onPinched: () => void) {
+  let fitted = 1
+  let start: { distance: number; zoom: number; x: number; y: number } | null = null
+
+  const fit = () => {
+    const { scrollLeft, scrollTop } = scroll
+    fitted = fitTableToWidth(scroll, table)
+    if (pinch.current > 1) setTableZoom(table, Math.min(MAX_PINCH_ZOOM, fitted * pinch.current))
+    scroll.classList.toggle('is-wide', pinch.current > 1)
+    scroll.scrollLeft = scrollLeft
+    scroll.scrollTop = scrollTop
+  }
+
+  const fingers = ({ touches: [one, two] }: TouchEvent) => ({
+    distance: Math.hypot(one.clientX - two.clientX, one.clientY - two.clientY),
+    x: (one.clientX + two.clientX) / 2,
+    y: (one.clientY + two.clientY) / 2,
+  })
+
+  const onStart = (event: TouchEvent) => {
+    start = null
+    // Where the browser has zoomed the whole page itself, leave the pinch to it so the page can be zoomed out again
+    if (event.touches.length !== 2 || (window.visualViewport?.scale ?? 1) > 1.01) return
+    const { distance, x, y } = fingers(event)
+    const box = table.getBoundingClientRect()
+    const zoom = Number(table.style.zoom)
+    start = { distance, zoom, x: (x - box.left) / zoom, y: (y - box.top) / zoom }
+  }
+
+  const onMove = (event: TouchEvent) => {
+    if (!start || event.touches.length !== 2) return
+    if (event.cancelable) event.preventDefault()
+    const { distance, x, y } = fingers(event)
+    const zoom = Math.min(MAX_PINCH_ZOOM, (start.zoom * distance) / start.distance)
+    // Close to the fitted size counts as fitted, so pinching back in ends without a sliver to scroll
+    pinch.current = zoom < fitted * 1.05 ? 1 : zoom / fitted
+    const wide = pinch.current > 1
+    setTableZoom(table, fitted * pinch.current)
+    // The first time, the plan gets a scroll box, which may start off screen
+    const wasWide = scroll.classList.contains('is-wide')
+    if (scroll.classList.toggle('is-wide', wide) && !wasWide) scroll.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+    // Keep the slot that was between the fingers there
+    const box = table.getBoundingClientRect()
+    const left = box.left + start.x * fitted * pinch.current - x
+    const top = box.top + start.y * fitted * pinch.current - y
+    if (wide) scroll.scrollBy({ left, top, behavior: 'instant' })
+    else window.scrollBy({ top, behavior: 'instant' })
+  }
+
+  const onEnd = () => {
+    if (start) onPinched()
+    start = null
+  }
+
+  // Not passive, or the browser scrolls or zooms the page as well
+  scroll.addEventListener('touchstart', onStart, { passive: true })
+  scroll.addEventListener('touchmove', onMove, { passive: false })
+  scroll.addEventListener('touchend', onEnd)
+  return {
+    fit,
+    stop: () => {
+      scroll.removeEventListener('touchstart', onStart)
+      scroll.removeEventListener('touchmove', onMove)
+      scroll.removeEventListener('touchend', onEnd)
+    },
+  }
 }
 
 /**
@@ -213,4 +324,39 @@ export function scenarioText(plan: Pick<Plan, 'scenario_fields' | 'scenario_name
 export function debugSnapshotAt(snapshots: DebugSnapshot[], time: string): DebugSnapshot | null {
   const start = Date.parse(time)
   return snapshots.find((snapshot) => Math.abs(Date.parse(snapshot.timestamp) - start) <= 1000) ?? null
+}
+
+/** The Detailed Plan columns that can be hidden, in table order, and whether each shows until the user chooses. */
+export const PLAN_COLUMNS = [
+  { key: 'export', label: 'Export', shown: true, phone: true },
+  { key: 'pv', label: 'PV', shown: true, phone: false },
+  { key: 'car', label: 'Car', shown: true, phone: false },
+  { key: 'iboost', label: 'iBoost', shown: true, phone: false },
+  { key: 'battery-power', label: 'Battery kW', shown: false, phone: false },
+  { key: 'grid-power', label: 'Grid kW', shown: false, phone: false },
+  { key: 'cost', label: 'Cost', shown: true, phone: true },
+  { key: 'co2', label: 'CO₂ intensity', shown: true, phone: false },
+  { key: 'co2-total', label: 'CO₂ total', shown: true, phone: false }
+] as const
+
+/** Local storage key for the choices, as JSON: { column key: shown }. */
+export const PLAN_COLUMNS_KEY = 'predbat-plan-columns'
+
+/** The columns ticked or unticked on the Theme & UI page. Only those that were changed. */
+export function savedPlanColumns(): Record<string, unknown> {
+  try {
+    return { ...JSON.parse(localStorage.getItem(PLAN_COLUMNS_KEY) ?? 'null') }
+  } catch {
+    // Storage is disabled, or the choices are damaged: use the defaults
+    return {}
+  }
+}
+
+/** Whether each optional column shows: the saved choice, or its default, which is fewer columns on a phone to keep the text large. */
+export function planColumnChoices(onPhone: boolean, saved = savedPlanColumns()): Record<string, boolean> {
+  return Object.fromEntries(PLAN_COLUMNS.map(({ key, shown, phone }) => {
+    const choice = saved[key]
+    // A phone's cards have room for PV, over Load
+    return [key, typeof choice === 'boolean' ? choice : onPhone ? phone || (key === 'pv' && storedPlanOption('predbat-plan-view') === 'cards') : shown]
+  }))
 }

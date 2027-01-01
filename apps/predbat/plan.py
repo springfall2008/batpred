@@ -6660,6 +6660,8 @@ class Plan:
                 self.predict_carbon_best = pred.predict_carbon_best
                 self.predict_clipped_best = pred.predict_clipped_best
                 self.predict_export_best = pred.predict_export_best
+                self.predict_battery_power_best = predict_battery_power
+                self.predict_grid_power_best = predict_grid_power
                 self.predict_car_hold_best = pred.predict_car_hold_best
             elif save == "best10":
                 self.predict_soc_best10 = pred.predict_soc_best

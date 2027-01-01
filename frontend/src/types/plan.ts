@@ -14,6 +14,8 @@ export type PlanRow = {
   export_rate_adjusted: number
   import_rate_adjust_type?: string
   export_rate_adjust_type?: string
+  // The import rate is lowered by a planned smart-charge dispatch
+  import_rate_dispatch?: boolean
   rate_event_type?: 'octopus_power_down' | 'octopus_power_up' | 'octopus_happy_hour' | 'octopus_free_electricity' | 'axle_import' | 'axle_export' | 'axle_event' | 'energy_event'
   rate_color_import?: string
   rate_color_export?: string
@@ -40,14 +42,17 @@ export type PlanRow = {
   load_forecast: number
   load_forecast10?: number
   load_color?: string
+  // White when there is too little solar to mark, lilac when the plan holds solar back
+  pv_color?: string
   clipped?: number
   /** Curtailment calls for the slot (curtail_on_negative_export_price), live plan only */
   curtail_export?: 'off' | 'filling' | 'block'
   curtail_solar?: 'off' | 'headroom' | 'off_full'
-  /** PV cell colour; lilac when the plan holds solar back */
-  pv_color?: string
   // Grid export energy in this slot (kWh)
   export_kwh?: number
+  // Average power in this slot (kW): battery is positive when discharging, grid when importing
+  battery_power?: number
+  grid_power?: number
   extra_load?: string
   show_limit?: string
 
