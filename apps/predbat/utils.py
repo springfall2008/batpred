@@ -81,6 +81,16 @@ BLAS_THREAD_VARIABLES = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THR
 BLAS_THREADS_MAX = 4
 
 
+TRUE_WORDS = ("on", "true", "yes", "enabled", "enable", "connected")
+
+
+def arg_to_bool(value):
+    """Convert an apps.yaml or HA value to a boolean; text is true only for one of TRUE_WORDS, in any case."""
+    if isinstance(value, str):
+        return value.lower() in TRUE_WORDS
+    return bool(value)
+
+
 def normalise_currency_code(code):
     """Return code as an upper-case three-letter ISO 4217 currency code, or None when it isn't one."""
     if isinstance(code, str) and re.fullmatch(r"[A-Za-z]{3}", code.strip()):

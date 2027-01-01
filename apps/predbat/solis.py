@@ -27,7 +27,7 @@ from const import INVERTER_MODES, INVERTER_MODE_CHARGING, INVERTER_MODE_DEMAND, 
 from coordinator import inverter_record
 from mock_base import MockBase
 from oauth_mixin import OAuthMixin
-from utils import load_apps_yaml
+from utils import arg_to_bool, load_apps_yaml
 
 
 # The keys the previous automatic configuration bound with set_arg_auto(..., overwrite=False), so a value in apps.yaml won
@@ -705,7 +705,8 @@ class SolisAPI(ComponentBase, OAuthMixin):
         # Keep Allow Grid Charging set when idle and in a hold (#7061), so the Battery Reserve can still import if standby
         # drain takes the battery to it and Predbat or Solis Cloud is not there to recharge it. None (not set in apps.yaml)
         # means on for TOU V2 only, where the drain was measured; true or false applies to every inverter
-        self.keep_grid_charging = None if keep_grid_charging is None else bool(keep_grid_charging)
+        # Text such as "false" reaches here unconverted, as get_arg() only converts it when given a boolean default
+        self.keep_grid_charging = None if keep_grid_charging is None or keep_grid_charging == "" else arg_to_bool(keep_grid_charging)
         # Parallel groups (issue #5556): each master's slot current is shared by the whole group, so its
         # slots are written with the group's total, up to a limit only the user can vouch for
         self.parallel_slaves = self.parse_parallel_slaves(parallel_slaves)

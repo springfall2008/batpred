@@ -5910,6 +5910,12 @@ def test_solis_keep_grid_charging_config():
     if got != (None, None, True, False):
         print("ERROR: solis_keep_grid_charging expected (None, None, True, False) for unset, empty, true and false, got {}".format(got))
         return True
+    # Quoted text arrives unconverted, as the registry default is None rather than a boolean
+    for text, expected in [("false", False), ("off", False), ("no", False), ("False", False), ("true", True), ("on", True), ("", None)]:
+        component = _init_solis_component(dict(base, solis_keep_grid_charging=text))
+        if component is None or component.keep_grid_charging is not expected:
+            print("ERROR: solis_keep_grid_charging {!r} expected {}, got {}".format(text, expected, None if component is None else component.keep_grid_charging))
+            return True
     print("PASSED: solis_keep_grid_charging is left to the firmware unless set")
     return False
 
