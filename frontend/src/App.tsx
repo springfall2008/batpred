@@ -17,6 +17,7 @@ import { defaultPageStorageKey, lastPageStorageKey, LAST_PAGE, offeredStartPages
 import { planDataQuery, resolvePlanData, type PlanDataResponse } from './utils/planData'
 import { navigatePlanPage, reloadOnChunkError, resolvePage } from './utils/uiNavigation'
 
+const AppliancesPage = lazy(reloadOnChunkError(() => import('./pages/AppliancesPage')))
 const AppsEditorPage = lazy(reloadOnChunkError(() => import('./pages/AppsEditorPage')))
 const ChartsPage = lazy(reloadOnChunkError(() => import('./pages/ChartsPage')))
 const DocsPage = lazy(reloadOnChunkError(() => import('./pages/DocsPage')))
@@ -663,6 +664,8 @@ function App() {
         hasHeatPump={powerFlowData ? powerFlowData.ashp !== null : undefined}
       />
     ),
+    // Fetching the status shows straight away that the plan is being worked out again
+    appliances: <AppliancesPage onPlanned={() => void fetchStatus().catch(() => {})} />,
     apps_editor: <AppsEditorPage />,
     docs: <DocsPage />,
     log: <LogPage />,

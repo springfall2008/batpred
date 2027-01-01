@@ -49,6 +49,8 @@ when changing this behaviour.
 | `GET/POST ./api/apps_yaml` | Raw `apps.yaml` editor. |
 | `GET ./api/apps_schema` | Editor completion, validation and hover descriptions. |
 | `GET ./api/entities?all=1` | Home Assistant entity completion. |
+| `GET/POST ./api/appliances` | Appliances page: the saved list, what is ticked, and the parts of the day on offer. |
+| `POST/DELETE ./api/appliances/plan` | Tick or untick an appliance, or remove another load from the forecast. |
 
 The power-flow response includes `updated_at`, a Unix timestamp in seconds marking the last completed
 inverter-data refresh. It stays unchanged between refreshes and is `null` before the first one.

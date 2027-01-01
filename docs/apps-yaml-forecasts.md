@@ -357,6 +357,8 @@ Set **load_forecast_only** to `true` if you do not wish to use the Predbat forec
 
 In addition to the normal historical or ML load forecast, Predbat can add named future load deltas to the forward plan. This is intended for known loads that may not be represented well by history, such as a dishwasher, cooking, hot water, or heating demand.
 
+For a one-off load at a rough time of day, you can tick the appliance on the modern interface's [Appliances page](web-interface.md#plan-for-the-appliances-you-will-use) instead of editing `apps.yaml`.
+
 Each item in **house_load_additional_forecast** is labelled by **name** and can be updated later from a Home Assistant automation using **select.predbat_load_forecast_delta_api**.
 
 The **energy**, **slot_energy**, **duration**, **start_time**, **end_time**, **enabled**, and **weighting** fields are resolved using the standard Predbat argument resolution, so as well as literal values they may reference a Home Assistant entity (for example `energy: sensor.dishwasher_last_cycle_kwh`).

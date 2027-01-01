@@ -166,6 +166,8 @@ The load adjustment details will be sent to the Predbat manual API and you will 
 
 ## Updating additional house load forecasts
 
+To add one yourself for a rough time of day, use the modern interface's [Appliances page](web-interface.md#plan-for-the-appliances-you-will-use). To add one from an automation, or for an exact time, read on.
+
 Named entries configured with [house_load_additional_forecast](apps-yaml-forecasts.md#additional-house-load-forecast) can be updated from a Home Assistant automation using **select.predbat_load_forecast_delta_api**. This uses Home Assistant's standard **select.select_option** action, so it is visible in Developer Tools and automations.
 
 For example, to schedule a dishwasher load:

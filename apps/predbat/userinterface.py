@@ -20,7 +20,7 @@ service calls) to the appropriate handlers.
 import asyncio
 import os
 from datetime import timedelta
-from utils import get_override_time_from_string, mask_secret_args, is_debug_excluded_key, export_limits_from_stored, export_limits_to_stored, is_secret_key, SECRET_MASK, RepeatLogGate, MinuteArray, PackedRates
+from utils import get_override_time_from_string, mask_secret_args, is_debug_excluded_key, export_limits_from_stored, export_limits_to_stored, is_secret_key, str2time, SECRET_MASK, RepeatLogGate, MinuteArray, PackedRates
 import array
 import functools
 import io
@@ -39,6 +39,7 @@ from const import (
     MANUAL_RATE_MAX_MINUTES,
     MANUAL_TIME_MAX_MINUTES,
     REPEAT_FULL_LOG_SECONDS,
+    STATUS_STATE_MAX_LENGTH,
 )
 from config import APPS_SCHEMA, CONFIG_API_OVERRIDE, CURRENCY_UNITS, PREDBAT_RELEASE_URL
 from control_ledger import ControlLedger
@@ -1025,9 +1026,7 @@ class UserInterface:
                 name = self.additional_load_name_from_entity(entity_id)
                 if name:
                     loop = asyncio.get_running_loop()
-                    if await loop.run_in_executor(None, self.delete_additional_load_forecast, name):
-                        self.update_pending = True
-                        self.plan_valid = False
+                    await loop.run_in_executor(None, self.delete_additional_load_forecast, name)
 
     def get_ha_config(self, name, default):
         """
@@ -1634,6 +1633,28 @@ class UserInterface:
                     ha_value = history[-1].get("state", None)
         return ha_value
 
+    def load_long_value_from_db(self, entity):
+        """
+        Return the last value set for an entity when it is too long for Home Assistant to hold, otherwise None.
+
+        Home Assistant refuses a state over 255 characters and keeps the one it had, so after a restart a long list of
+        manual slots or named loads can not come from there. It is in predbat_config.json, but with db_primary that
+        file is not used and the database has it instead.
+        """
+        if not self.ha_interface.db_primary or not self.ha_interface.ha_key:
+            return None
+        history = self.get_history_wrapper(entity_id=entity, required=False, tracked=False)
+        if not history or not history[0]:
+            return None
+        saved = history[0][-1]
+        if len(saved["state"]) <= STATUS_STATE_MAX_LENGTH:
+            return None
+        # Home Assistant only has a later one if the database missed the last change
+        ha_changed = (self.get_state_wrapper(entity, raw=True) or {}).get("last_changed")
+        if ha_changed and str2time(ha_changed) > str2time(saved["last_updated"]):
+            return None
+        return saved["state"]
+
     async def trigger_watch_list(self, entity_id, attribute, old, new):
         """
         Trigger a watch event for an entity
@@ -1826,6 +1847,8 @@ class UserInterface:
 
             # Get from current state, if not from HA directly
             ha_value = item.get("value", None)
+            if ha_value is None and type == "select":
+                ha_value = self.load_long_value_from_db(entity)
             # The update entity is synthesised after release discovery and is explicitly
             # non-restorable. Looking in history when its current state is absent registers
             # an empty 30-day query with HAHistory, which then retries every two minutes.
@@ -2222,6 +2245,10 @@ class UserInterface:
         if not item_value:
             item_value = "off"
         self.api_select_update(config_item, new_value=item_value)
+
+        # Re-plan now the command is stored, so every caller (select entity, web page) gets it straight away, as in manual_select()
+        self.update_pending = True
+        self.plan_valid = False
 
     def api_select_update(self, config_item, new_value=None):
         """

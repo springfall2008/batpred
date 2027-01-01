@@ -507,7 +507,7 @@ Predbat has two web interfaces. The modern interface is the default, and opens a
 
 **The classic interface will be removed in a future release.** Every classic page shows a notice saying so, with a link to the modern interface. If the modern interface is missing something you need, please raise a [Predbat GitHub issue](https://github.com/springfall2008/batpred/issues).
 
-The modern interface includes the Overview, Dashboard, Plan, Charts, Compare, configuration and system pages in one responsive interface. Until the classic interface is removed, **Classic interface** in the menu opens it, and **New interface** in the classic menu takes you back.
+The modern interface includes the Overview, Dashboard, Plan, Appliances, Charts, Compare, configuration and system pages in one responsive interface. Until the classic interface is removed, **Classic interface** in the menu opens it, and **New interface** in the classic menu takes you back.
 
 Your browser remembers the interface you choose for this Predbat installation. Opening the main address uses that preference. If you haven't chosen one, or browser storage is unavailable, it opens the modern interface. No configuration change or restart is needed. Links to individual classic pages, such as `/plan`, still open the classic page for now; change saved ones to the modern address, such as `/ui/plan`.
 
@@ -558,6 +558,20 @@ The status card at the top of the modern Dashboard shows Predbat's current state
 
 The **Compare** page's **Last compared** column shows when each tariff's results were calculated. If an entry in `compare_list` can't be used, for example because it has no `id` or repeats another tariff's, the page lists it under **Skipped tariffs** with the reason.
 Fix the entry in `apps.yaml` and run the comparison again. See [Comparing Energy Tariffs](compare.md) for how to set up your tariffs.
+
+### Plan for the appliances you will use
+
+Predbat's load forecast comes from your past use, so it can't know that you will put the oven on tonight or start a long 3D print tomorrow. Open **Appliances** from the modern interface's **Predbat** menu to tell it. Tick what you expect to use and roughly when you'll start it, such as **This evening** or **Tomorrow morning**, and Predbat adds the energy to its load forecast and makes a new plan. Untick it if you change your mind.
+
+![Appliances page with the oven and hob ticked for this evening, and a 3D print that ends at 22:30](images/web-interface-appliances-view.webp)
+
+- Tick only what is extra to a normal day. Your usual use is already in the forecast, so an appliance you run at the same time every day would be counted twice.
+- You don't need to know the exact time. Predbat spreads the energy evenly over the part of the day you tick, or over the hours the appliance runs for if that is longer. If that part of the day has already started, it uses the time that is left.
+- A tick is for one use, however long it runs. If it goes on past the part of the day you tick, the box shows when it ends, so you don't need to tick the next part as well. The tick moves on to that part while the appliance is still running, and clears itself at the end.
+- The list starts with some common appliances and typical figures. Select an appliance's pencil to change its name, the energy one use takes in kWh or how long it runs for, or to delete it, and **Add appliance** to add your own. What you have already ticked for the appliance changes with it, except a use that has already started. That keeps its old name and figures until it ends, and if you have changed the name it moves to **Also in the forecast**. Deleting an appliance takes out everything ticked for it. The list is saved with Predbat and shared between browsers.
+- **Also in the forecast** lists the loads that come from somewhere else. You can remove one sent by an automation. One from `apps.yaml` is changed there.
+
+Each tick is a named load on `select.predbat_load_forecast_delta_api`, so it has the same Home Assistant sensor and delete button as one you send from an automation. To use an exact time, or to let Predbat choose the best one, see [Additional House Load Forecast](apps-yaml-forecasts.md#additional-house-load-forecast).
 
 ### Read the Dashboard Power Flow diagram
 

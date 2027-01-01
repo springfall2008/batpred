@@ -226,6 +226,7 @@ from tests.test_web_functions import run_web_functions_tests, run_web_logo_image
 from tests.test_web_power_flow import run_web_power_flow_tests
 from tests.test_web_theme import run_web_theme_tests
 from tests.test_web_house import run_web_house_tests
+from tests.test_web_appliances import run_web_appliances_tests
 from tests.test_web_security import run_web_security_tests
 from tests.test_web_curve_data import run_web_curve_data_tests
 from tests.test_web_discovery import run_web_discovery_tests
@@ -970,6 +971,7 @@ def main():
         ("web_theme", run_web_theme_tests, "Shared theme settings tests", False),
         ("web_security", run_web_security_tests, "Web listener and file security regressions", False),
         ("web_house", run_web_house_tests, "Custom house artwork storage and connector positions tests", False),
+        ("web_appliances", run_web_appliances_tests, "Appliances page load planning tests", False),
         ("web_curve_data", run_web_curve_data_tests, "Battery rate grid curves chart data tests", False),
         ("web_discovery", run_web_discovery_tests, "Discovery catalogue web page tests", False),
         ("web_component_config", run_web_component_config_tests, "Component editor configuration endpoint tests", False),

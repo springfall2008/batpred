@@ -27,6 +27,7 @@ import {
   faKey,
   faList,
   faMicrochip,
+  faPlug,
   faPuzzlePiece,
   faRotateRight,
   faRightLeft,
@@ -113,6 +114,11 @@ const navigationGroups: NavigationGroup[] = [
         label: 'Overview',
         href: './overview',
         icon: faGaugeHigh
+      },
+      {
+        label: 'Appliances',
+        href: './appliances',
+        icon: faPlug
       },
       {
         label: 'Charts',

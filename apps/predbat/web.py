@@ -130,6 +130,7 @@ from web_metrics_dashboard import get_metrics_dashboard_css, get_metrics_dashboa
 from predbat_metrics import metrics_handler, metrics_json_handler, metrics, PROMETHEUS_AVAILABLE
 from web_theme import WebTheme
 from web_house import WebHouse
+from web_appliances import WebAppliances
 from web_pv_calibration_data import pv_calibration_chart_data
 from marginal import MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS
 
@@ -950,6 +951,7 @@ class WebInterface(ComponentBase):
         self.chat_page = LazyPage(lambda: make_chat_page(self))
         self.theme_page = WebTheme(self)
         self.house_page = WebHouse(self)
+        self.appliances_page = WebAppliances(self)
 
     def web_auth_enabled(self):
         """Return True when a web username or password is configured, so the login gate is active."""
@@ -4425,9 +4427,13 @@ chart.render();
         app.router.add_get("/api/house/image/{variant}", self.house_page.get_image)
         app.router.add_put("/api/house/image/{variant}", self.house_page.put_image)
         app.router.add_delete("/api/house/image/{variant}", self.house_page.delete_image)
+        app.router.add_get("/api/appliances", self.appliances_page.get)
+        app.router.add_post("/api/appliances", self.appliances_page.post)
+        app.router.add_post("/api/appliances/plan", self.appliances_page.post_plan)
+        app.router.add_delete("/api/appliances/plan", self.appliances_page.delete_plan)
         app.router.add_get("/ui", self.html_modern_ui_redirect)
         app.router.add_get("/ui/", self.html_modern_ui)
-        for page in ("dash", "plan", "overview", "charts", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme", "kraken_key"):
+        for page in ("dash", "plan", "overview", "appliances", "charts", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme", "kraken_key"):
             app.router.add_get("/ui/" + page, self.html_modern_ui)
         # Plugin pages: a flat /ui/plugin?id=<page_id> keeps relative asset and API URLs one level under /ui/
         app.router.add_get("/ui/plugin", self.html_modern_ui)

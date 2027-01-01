@@ -583,6 +583,32 @@ def test_hainterface_set_state_db_primary(my_predbat=None):
     return failed
 
 
+def test_hainterface_set_state_refused(my_predbat=None):
+    """Test a state HA refuses, one over 255 characters, stays the latest in the database, where load_long_value_from_db() looks for it"""
+    print("\n=== Testing HAInterface set_state() refused by HA ===")
+    failed = 0
+
+    mock_db = MockDatabaseManager()
+    ha_interface = create_ha_interface(MockBase(), ha_key="test_key", db_enable=True, db_mirror_ha=False, db_primary=True)
+    ha_interface.db_manager = mock_db
+    long_state = "+" + "x" * 255
+
+    with patch("ha.http_post") as mock_post, patch("ha.http_get") as mock_get:
+        mock_post.return_value = create_mock_requests_response(400, {"message": "Invalid state specified."})
+        mock_get.return_value = create_mock_requests_response(200, {"state": "off", "attributes": {}, "last_changed": "2025-12-25T10:00:00+00:00"})
+
+        ha_interface.set_state("select.predbat_manual_api", long_state, {})
+
+    # HA's older state is recorded too, at the time it was set
+    if [call["state"] for call in sorted(mock_db.set_state_calls, key=lambda call: call["timestamp"])] != ["off", long_state]:
+        print("ERROR: The refused state should be the latest in the database, got {}".format(mock_db.set_state_calls))
+        failed += 1
+    else:
+        print("✓ Refused state is the latest in the database")
+
+    return failed
+
+
 def test_hainterface_delete_state_db_primary(my_predbat=None):
     """Test delete_state() prevents a DB-primary state from being restored."""
     print("\n=== Testing HAInterface delete_state() DB primary ===")
@@ -704,6 +730,7 @@ def run_hainterface_state_tests(my_predbat):
     failed += test_hainterface_set_state_basic(my_predbat)
     failed += test_hainterface_set_state_db_mirror(my_predbat)
     failed += test_hainterface_set_state_db_primary(my_predbat)
+    failed += test_hainterface_set_state_refused(my_predbat)
     failed += test_hainterface_delete_state_db_primary(my_predbat)
 
     # db_mirror_list tracking

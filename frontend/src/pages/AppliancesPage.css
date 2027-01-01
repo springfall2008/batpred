@@ -1,0 +1,63 @@
+.app-content > main:has(> .appliances-page) { min-width: 0; max-width: none; margin-block: 0; padding: 1.5rem clamp(0.75rem, 2vw, 2rem); }
+.appliances-page { display: flex; flex-direction: column; gap: 1rem; min-width: 0; color: var(--color-text); font-size: 0.85rem; }
+.appliances-page :is(h1, h2, p, ul) { margin: 0; }
+.appliances-page ul { padding: 0; list-style: none; }
+.appliances-page small { display: block; color: var(--color-text-muted); font-size: 0.75rem; font-weight: 400; }
+.appliances-page header h1 { font-size: 1.5rem; }
+.appliances-page header p { margin-top: 0.2rem; color: var(--color-text-muted); font-size: 0.8rem; }
+.appliances-panel { display: grid; gap: 0.75rem; padding: 1rem; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface); box-shadow: var(--shadow-card); }
+.appliances-panel h2 { font-size: 1rem; }
+.appliances-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.appliances-heading .button { flex: none; }
+.appliances-page .appliances-error, .appliance-form .appliances-error { color: var(--color-danger-text); }
+
+/* The headings and every appliance share these columns: its name, then one box for each part of the day. */
+.appliance-columns, .appliance-list li { display: grid; grid-template-columns: minmax(12rem, 1.5fr) repeat(var(--slots), minmax(0, 1fr)); gap: 0.5rem; }
+.appliance-columns { align-items: end; font-weight: 700; text-align: center; }
+.appliance-columns :first-child { grid-column: 2; }
+.appliance-list { display: grid; gap: 0.5rem; }
+.appliance-list li { align-items: center; padding-top: 0.5rem; border-top: 1px solid var(--color-border); }
+.appliance-name { display: flex; align-items: center; gap: 0.75rem; min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
+.appliance-name > :nth-child(2) { flex: 1; }
+.appliance-name .button { flex: none; padding-inline: 0.6rem; }
+.appliance-toggle, .appliances-page .appliance-when { display: none; }
+.appliance-icon { flex: none; width: 1.75rem; color: var(--color-text-secondary); font-size: 1.25rem; text-align: center; }
+
+.appliance-slot { display: flex; align-items: center; justify-content: center; gap: 0.5rem; min-width: 0; min-height: 3rem; padding: 0.4rem 0.5rem; border: 1px solid var(--color-border); border-radius: 7px; background: var(--color-bg); font-weight: 700; cursor: pointer; }
+.appliance-slot:hover { border-color: var(--color-current); }
+.appliance-slot:has(:checked) { border-color: var(--color-success); background: color-mix(in srgb, var(--color-success) 12%, var(--color-surface)); }
+.appliance-slot input { flex: none; width: 1.25rem; height: 1.25rem; margin: 0; accent-color: var(--color-success); cursor: inherit; }
+.appliance-slot-energy { color: var(--color-success-text); line-height: 1.25; white-space: nowrap; }
+
+.appliances-total { padding-top: 0.75rem; border-top: 1px solid var(--color-border); }
+.appliances-note { max-width: 60rem; color: var(--color-text-muted); font-size: 0.8rem; line-height: 1.5; }
+
+.appliance-others li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 3rem; padding-block: 0.4rem; border-top: 1px solid var(--color-border); font-weight: 700; }
+.appliance-others li > :first-child { min-width: 0; overflow-wrap: anywhere; }
+
+.appliance-form { display: grid; gap: 0.8rem; font-size: 0.85rem; }
+.appliance-form p { margin: -0.4rem 0 0; color: var(--color-text-muted); font-size: 0.8rem; line-height: 1.45; }
+.appliance-form label { display: grid; gap: 0.3rem; font-weight: 700; }
+.appliance-form input { width: 100%; padding: 0.55rem 0.65rem; border: 1px solid var(--color-field-border); border-radius: 7px; background: var(--color-bg); color: var(--color-text); font-weight: 400; }
+.modal-footer .appliance-delete { margin-right: auto; }
+
+@media (min-width: 901px) {
+  .appliance-slot-when { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+
+/* Too narrow for a column each: an appliance is one row to press, and opens to show its boxes with the part of the day on each. */
+@media (max-width: 900px) {
+  .appliance-columns, .appliance-list li:not(.is-open) .appliance-slot { display: none; }
+  .appliance-list { gap: 0; }
+  .appliance-list li { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: stretch; padding-block: 0.5rem; }
+  .appliance-name { position: relative; grid-column: 1 / -1; min-height: 3.5rem; font-size: 0.95rem; }
+  .appliance-name .button { z-index: 1; }
+  .appliances-page .appliance-when { display: block; color: var(--color-success-text); font-weight: 700; }
+  .appliance-toggle { display: block; flex: none; width: 2rem; padding: 0; border: 0; background: none; color: var(--color-text-muted); cursor: pointer; }
+  /* The whole row opens it, not only the arrow */
+  .appliance-toggle::after { position: absolute; inset: 0; border-radius: 7px; content: ''; }
+  .appliance-toggle:focus-visible { outline: none; }
+  .appliance-toggle:focus-visible::after { outline: 2px solid var(--focus-ring); }
+  .appliance-slot { flex-wrap: wrap; align-content: center; justify-content: flex-start; min-height: 5.25rem; }
+  .appliance-slot-when { order: 1; flex: 1 0 100%; line-height: 1.25; }
+}
