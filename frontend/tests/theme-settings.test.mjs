@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { test } from 'node:test'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const source = fs.readFileSync(new URL('../src/hooks/useThemeSettings.ts', import.meta.url), 'utf8')
-const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText
 
 test('remote changes preserve a local draft until reload or explicit overwrite', async () => {
   const slots = []
@@ -26,11 +25,9 @@ test('remote changes preserve a local draft until reload or explicit overwrite',
       if (!slots[index] || dependencies.some((value, i) => value !== slots[index][i])) { slots[index] = dependencies; effects.push(effect) }
     }
   }
-  const module = { exports: {} }
-  vm.runInNewContext(compiled, {
-    module, exports: module.exports,
-    require: name => name === 'react' ? react : null,
-    window: { location: { pathname: '/ingress/site/ui/theme' }, setInterval: fn => { timer = fn; return 1 }, clearInterval() {} },
+  const render = () => { cursor = 0; const result = runTs(source, {
+    require: name => name === 'react' ? react : { pollWhileVisible: poll => { timer = poll; return () => {} } },
+    window: { location: { pathname: '/ingress/site/ui/theme' } },
     localStorage: { setItem: (key, value) => { cache[key] = value } },
     document: { documentElement: { dataset: { theme: 'light' }, style: { setProperty() {}, removeProperty() {} }, setAttribute() {} } },
     fetch: async (_url, options) => {
@@ -41,8 +38,7 @@ test('remote changes preserve a local draft until reload or explicit overwrite',
       }
       return { ok: true, status: 200, json: async () => structuredClone(remote) }
     }
-  })
-  const render = () => { cursor = 0; const result = module.exports.useThemeSettings(); while (effects.length) effects.shift()(); return result }
+  }).useThemeSettings(); while (effects.length) effects.shift()(); return result }
   let state = render()
   await new Promise(resolve => setImmediate(resolve))
   state = render()

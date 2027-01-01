@@ -80,6 +80,7 @@ def make_kraken_api(provider="edf", account_id="A-TEST123", auth_method="api_key
     # Not on Flextras by default, so run() tests never reach edfenergy.com; Flextras tests
     # delete this to get the real method back.
     api.async_fetch_flextras_hours = AsyncMock(return_value=None)
+    api.async_fetch_flextras_events = AsyncMock(return_value=None)
     return api
 
 
@@ -3148,6 +3149,191 @@ def _flextras_api():
     return api
 
 
+def test_flextras_locked_event_screen():
+    """Separate EDF event screen: a captured locked banner has no slot metadata."""
+    api = _flextras_api()
+    banner = {"type": "FREE_EVENT_CHRISTMAS", "status": "SUCCESS", "energyEventId": "christmas", "props": {"bookingStatus": "LOCKED", "selectedId": "SLOT-christmas-2026-12-26-08-16"}}
+    body = {"active": True, "components": [banner], "meta": {"energyEvents": []}}
+    expected = {"start": "2026-12-26T08:00:00+0000", "end": "2026-12-26T16:00:00+0000"}
+    now = datetime(2026, 12, 24, tzinfo=timezone.utc)
+    api._merge_flextras_events(body, now)
+    assert api.flextras_event_sessions == {"christmas": expected}
+    api._merge_flextras_events({"active": True, "components": []}, now)
+    assert api.flextras_event_sessions == {"christmas": expected}
+    api.flextras_sessions = [expected]
+    api._publish_free_electricity_sensor()
+    assert len(api.dashboard_item.call_args.kwargs["attributes"]["events"]) == 1
+    banner["props"]["selectedId"] = "unreadable"
+    api._merge_flextras_events(body, now)
+    assert api.flextras_event_sessions == {"christmas": expected}
+    api.flextras_event_sessions = {}
+    api._merge_flextras_events(body, now)
+    assert api.flextras_event_sessions == {}
+    banner["props"]["selectedId"] = "SLOT-christmas-2027-07-01-16-00"
+    api._merge_flextras_events({"active": True, "components": [banner]}, now)
+    assert api.flextras_event_sessions["christmas"] == {"start": "2027-07-01T15:00:00+0000", "end": "2027-07-01T23:00:00+0000"}
+    moved = "SLOT-christmas-2026-12-25-00-08"
+    banner["props"] = {"bookingStatus": "BOOKED", "selectedId": moved}
+    slot = {"slotId": moved, "status": "SELECTED"}
+    body["meta"]["energyEvents"] = [{"id": "christmas", "availableSlots": [slot]}]
+    api._merge_flextras_events(body, now)
+    assert api.flextras_event_sessions["christmas"]["start"] == "2026-12-25T00:00:00+0000"
+    banner["props"] = {}
+    slot["status"] = "AVAILABLE"
+    api._merge_flextras_events(body, now)
+    assert api.flextras_event_sessions == {}
+    api._merge_flextras_events(body, now)
+    assert api.flextras_event_sessions == {}
+
+
+def test_flextras_explicit_non_confirmation_with_stale_selection():
+    """A stale selected ID cannot override an explicit non-confirmed status."""
+    now = datetime(2026, 12, 24, tzinfo=timezone.utc)
+    api = _flextras_api()
+    api.log = MagicMock()
+    selected_id = "SLOT-christmas-2026-12-26-08-16"
+    banner = {"type": "FREE_EVENT_CHRISTMAS", "status": "SUCCESS", "energyEventId": "christmas", "props": {"bookingStatus": "LOCKED", "selectedId": selected_id}}
+    body = {"active": True, "components": [banner]}
+    for status in ("CANCELLED", "NOT_BOOKED"):
+        banner["props"]["bookingStatus"] = "LOCKED"
+        api._merge_flextras_events(body, now)
+        held = api.flextras_event_sessions.copy()
+        assert "christmas" in held
+        banner["props"]["bookingStatus"] = {"malformed": True}
+        api._merge_flextras_events(body, now)
+        assert api.flextras_event_sessions == held
+        banner["props"]["bookingStatus"] = status
+        banner["status"] = "ERROR"
+        api._merge_flextras_events(body, now)
+        assert api.flextras_event_sessions == held
+        banner["status"] = "SUCCESS"
+        api._merge_flextras_events(body, now)
+        assert api.flextras_event_sessions == {}
+        api.flextras_event_sessions = held.copy()
+        api._merge_flextras_events(body, datetime(2026, 12, 26, 10, tzinfo=timezone.utc))
+        assert api.flextras_event_sessions == held
+    assert any("retaining" in str(call).lower() for call in api.log.call_args_list)
+    assert any("removed" in str(call).lower() for call in api.log.call_args_list)
+    assert selected_id not in str(api.log.call_args_list)
+
+
+def test_flextras_unrecognised_event_status_keeps_booking():
+    """A status EDF have not been seen to send is not a cancellation while the slot is still selected."""
+    now = datetime(2026, 12, 24, tzinfo=timezone.utc)
+    api = _flextras_api()
+    api.log = MagicMock()
+    selected_id = "SLOT-christmas-2026-12-26-08-16"
+    banner = {"type": "FREE_EVENT_CHRISTMAS", "status": "SUCCESS", "energyEventId": "christmas", "props": {"bookingStatus": "LOCKED", "selectedId": selected_id}}
+    slot = {"slotId": selected_id, "status": "AVAILABLE"}
+    body = {"active": True, "components": [banner], "meta": {"energyEvents": []}}
+    api._merge_flextras_events(body, now)
+    held = api.flextras_event_sessions.copy()
+    assert "christmas" in held
+
+    banner["props"]["bookingStatus"] = "CONFIRMED"
+    api.log.reset_mock()
+    api._merge_flextras_events(body, now)
+    assert api.flextras_event_sessions == held
+    logged = str(api.log.call_args_list)
+    assert "unrecognised booking status" in logged
+    assert "CONFIRMED" in logged, "the log names the status EDF sent, or a new one cannot be supported"
+    assert "christmas" not in logged and selected_id not in logged
+
+    # Only a short text status is quoted: anything else could carry account data
+    for odd_status, private in (({"account": "PRIVATE_ACCOUNT_MARKER"}, "PRIVATE_ACCOUNT_MARKER"), ("X" * 200, "X" * 41)):
+        banner["props"]["bookingStatus"] = odd_status
+        api.log.reset_mock()
+        api._merge_flextras_events(body, now)
+        assert api.flextras_event_sessions == held
+        logged = str(api.log.call_args_list)
+        assert "unrecognised booking status" in logged and private not in logged, logged
+    banner["props"]["bookingStatus"] = "CONFIRMED"
+
+    # Without a held booking an unrecognised status is not enough to start pricing hours at 0p
+    api.flextras_event_sessions = {}
+    api._merge_flextras_events(body, now)
+    assert api.flextras_event_sessions == {}
+
+    # An unknown status is not a hand-back, even if metadata and the selection are incomplete.
+    api.flextras_event_sessions = held.copy()
+    banner["props"]["selectedId"] = None
+    api._merge_flextras_events(body, now)
+    assert api.flextras_event_sessions == held, "no slots listed, so nothing shows a hand-back"
+    body["meta"]["energyEvents"] = [{"id": "christmas", "availableSlots": [slot]}]
+    api._merge_flextras_events(body, now)
+    assert api.flextras_event_sessions == held
+    # The captured unbooked shape has no booking status or selection and lists available slots.
+    del banner["props"]["bookingStatus"]
+    api._merge_flextras_events(body, now)
+    assert api.flextras_event_sessions == {}
+
+
+def test_flextras_event_whole_day_and_zero_length_slots():
+    """An event slot of 00-00 is the whole UK day, as on the hours screen; any other same-hour slot is unreadable."""
+    now = datetime(2026, 12, 24, tzinfo=timezone.utc)
+    banner = {"type": "FREE_EVENT_TEST", "status": "SUCCESS", "energyEventId": "test", "props": {"bookingStatus": "LOCKED"}}
+    for hours, expected in (("00-00", {"test": {"start": "2026-12-26T00:00:00+0000", "end": "2026-12-27T00:00:00+0000"}}), ("08-08", {}), ("16-08", {})):
+        api = _flextras_api()
+        banner["props"]["selectedId"] = f"SLOT-test-2026-12-26-{hours}"
+        api._merge_flextras_events({"active": True, "components": [banner]}, now)
+        assert api.flextras_event_sessions == expected, (hours, api.flextras_event_sessions)
+
+
+def test_flextras_events_replay_tool():
+    """The --flextras replay shows EDF's raw events response and the bookings read from it, with the account and property ids masked."""
+    from kraken import KRAKEN_FLEXTRAS_EVENTS_URL, print_flextras_events
+
+    day = (datetime.now(timezone.utc) + timedelta(days=2)).date().isoformat()
+    banner = {"type": "FREE_EVENT_TEST", "status": "SUCCESS", "energyEventId": "test", "props": {"bookingStatus": "LOCKED", "selectedId": f"SLOT-test-{day}-08-16"}}
+    for response, expected in (
+        ((200, {"active": True, "components": [banner], "account": "A-TEST123"}), f"0p): {day}T"),
+        ((200, {"active": True, "components": [banner], "path": "/A-TEST123/12345/ui"}), f"SLOT-test-{day}-08-16"),
+        ((200, {"active": False}), "No event bookings"),
+        ((503, "no account A-TEST123 property 12345"), "HTTP 503"),
+        ((503, "no account A-TEST123 property 12345"), "no account <account> property <property>"),
+        ((None, None), "No request was made"),
+    ):
+        api = _flextras_api()
+        api.flextras_property_id = "12345"
+        api._async_get_flextras_screen = AsyncMock(return_value=response)
+        with patch("builtins.print") as printed:
+            asyncio.run(print_flextras_events(api))
+        output = "\n".join(str(call.args[0]) for call in printed.call_args_list)
+        assert expected in output, output
+        assert "12345" not in output and "A-TEST123" not in output, output
+        assert api._async_get_flextras_screen.await_args.args == (KRAKEN_FLEXTRAS_EVENTS_URL,)
+
+
+def test_flextras_midnight_after_uk_clock_changes():
+    """Both screens use next-day local midnight rather than UTC plus 24 hours."""
+    api = _flextras_api()
+    cases = (("2027-03-28", "2027-03-28T15:00:00+0000", "2027-03-28T23:00:00+0000"), ("2027-10-31", "2027-10-31T16:00:00+0000", "2027-11-01T00:00:00+0000"))
+    for day, start, end in cases:
+        expected = {"start": start, "end": end}
+        banner = {"type": "FREE_EVENT_TEST", "status": "SUCCESS", "energyEventId": "test", "props": {"bookingStatus": "LOCKED", "selectedId": f"SLOT-test-{day}-16-00"}}
+        api._merge_flextras_events({"active": True, "components": [banner]}, datetime.fromisoformat(day).replace(tzinfo=timezone.utc))
+        assert api.flextras_event_sessions["test"] == expected
+        hours = _flextras_screen([{"rawTimeSlots": [_flextras_slot(day, "16:00", "00:00")]}])
+        assert api.parse_flextras_booked_hours(hours) == [expected]
+
+
+def test_flextras_locked_event_publishes_on_cold_start():
+    """A failed ordinary-hours fetch does not prevent a confirmed event reaching 0p rates."""
+    api = _flextras_api()
+    from kraken import KRAKEN_FLEXTRAS_EVENTS_URL
+
+    booked_day = (datetime.now(timezone.utc) + timedelta(days=2)).date().isoformat()
+    banner = {"type": "FREE_EVENT_CHRISTMAS", "status": "SUCCESS", "energyEventId": "christmas", "props": {"bookingStatus": "LOCKED", "selectedId": f"SLOT-christmas-{booked_day}-08-16"}}
+    body = {"active": True, "components": [banner]}
+    del api.async_fetch_flextras_events
+    api._async_get_flextras_screen = AsyncMock(side_effect=[(503, "unavailable"), (200, body)])
+    asyncio.run(api.run(120, False))
+    assert api._async_get_flextras_screen.await_args_list[-1].args == (KRAKEN_FLEXTRAS_EVENTS_URL,)
+    events = api.dashboard_item.call_args_list
+    rates = [call.kwargs["attributes"]["events"] for call in events if call.kwargs.get("attributes", {}).get("friendly_name") == "EDF Flextras Free Hours"]
+    assert len(rates) == 1 and len(rates[0]) == 1 and rates[0][0]["rate"] == 0
+
+
 def test_flextras_parse_joins_adjacent_hours_and_keeps_gaps():
     """Back-to-back hours become one window; hours with a gap between them stay separate."""
     from kraken import KrakenAPI
@@ -3389,6 +3575,7 @@ def test_flextras_cache_round_trip():
     storage = attach_fake_storage(api)
     api.flextras_property_id = "12345"
     api.flextras_sessions = [{"start": "2030-01-05T09:00:00+0000", "end": "2030-01-05T10:00:00+0000"}]
+    api.flextras_event_sessions = {"christmas": {"start": "2030-12-26T08:00:00+0000", "end": "2030-12-26T16:00:00+0000"}}
     api.flextras_fetched_at = datetime.now()
     asyncio.run(api.save_kraken_cache())
 
@@ -3400,6 +3587,7 @@ def test_flextras_cache_round_trip():
 
     assert restored.flextras_property_id == "12345"
     assert restored.flextras_sessions == api.flextras_sessions
+    assert restored.flextras_event_sessions == api.flextras_event_sessions
     restored.async_fetch_flextras_hours.assert_not_called()
     restored.set_arg.assert_any_call("octopus_free_electricity", restored.get_entity_name("sensor", "free_electricity"))
 
@@ -3885,6 +4073,8 @@ def test_kraken_flextras_merge_drops_malformed_sessions():
 
 def test_kraken_flextras_screen_failure_paths():
     """The Flextras screen reports (None, None) when no property is known, when auth fails, and on a network error."""
+    from kraken import KRAKEN_FLEXTRAS_EVENTS_URL
+
     api = make_kraken_api(provider="edf")
     api.async_find_property_id = AsyncMock(return_value=None)
     assert asyncio.run(api._async_get_flextras_screen()) == (None, None)
@@ -3898,10 +4088,13 @@ def test_kraken_flextras_screen_failure_paths():
     assert asyncio.run(api._async_get_flextras_screen()) == (None, None)
 
     api.access_token = "jwt-token"
-    with patch("aiohttp.ClientSession", side_effect=aiohttp.ClientError("down")):
+    with patch("aiohttp.ClientSession", side_effect=aiohttp.ClientError("private-account-path")):
         assert asyncio.run(api._async_get_flextras_screen()) == (None, None)
+        assert asyncio.run(api._async_get_flextras_screen(KRAKEN_FLEXTRAS_EVENTS_URL)) == (None, None)
     logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
     assert "Flextras hours request failed" in logged, logged
+    assert "Flextras events request failed" in logged, logged
+    assert "private-account-path" not in logged, logged
 
 
 def test_kraken_flextras_fetch_status_paths():
@@ -3915,6 +4108,44 @@ def test_kraken_flextras_fetch_status_paths():
     assert asyncio.run(api.async_fetch_flextras_hours()) is None
     logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
     assert "screen not recognised" in logged, logged
+
+
+def test_kraken_flextras_events_failure_reasons_logged():
+    """The events screen logs why it could not be read: the HTTP status once per change, and an unrecognised body."""
+
+    def fetch(status, body):
+        """Run one events fetch against a canned response, returning its result and the lines it logged."""
+        api._async_get_flextras_screen = AsyncMock(return_value=(status, body))
+        api.log.reset_mock()
+        result = asyncio.run(api.async_fetch_flextras_events())
+        return result, [str(c.args[0]) for c in api.log.call_args_list]
+
+    api = make_kraken_api(provider="edf")
+    del api.async_fetch_flextras_events  # the harness mocks it; this test drives the real method
+    good = {"active": True, "components": []}
+
+    result, logged = fetch(503, "private-response-text")
+    assert result is None
+    assert len(logged) == 1 and "events" in logged[0] and "HTTP 503" in logged[0], logged
+    assert "private-response-text" not in logged[0], logged
+    assert fetch(503, "down") == (None, []), "an unchanged status is logged once, not every refresh"
+    result, logged = fetch(401, "denied")
+    assert result is None and len(logged) == 1 and "HTTP 401" in logged[0], logged
+
+    assert fetch(200, good) == (good, [])
+    assert fetch(200, {"active": False, "components": []}) == ({"active": False, "components": []}, []), "no event on offer is normal"
+    assert fetch(200, {"active": False}) == ({"active": False}, []), "an inactive screen need not list components"
+    result, logged = fetch(503, "down")
+    assert result is None and len(logged) == 1, "a failure after a good read is logged again"
+
+    # A failed request has already been logged by the shared helper
+    assert fetch(None, None) == (None, [])
+    for body in (["nope"], {"error": "private-response-text"}):
+        result, logged = fetch(200, body)
+        assert result is None
+        assert len(logged) == 1 and "events screen not recognised" in logged[0], logged
+        assert "private-response-text" not in logged[0], logged
+    assert api.flextras_last_status is None, "the events screen must not disturb the hours screen's status"
 
 
 def test_kraken_free_electricity_sensor_active_and_malformed():

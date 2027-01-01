@@ -92,7 +92,7 @@ def test_dashboard_device_class(my_predbat):
     print("Test: predicted 'best' power sensors (plan.py) get device_class 'power'")
     _run_best_prediction(my_predbat)
 
-    for entity in ["pv_power_best", "grid_power_best", "load_power_best", "battery_power_best"]:
+    for entity in ["pv_power_best", "pv_power_after_clipping_best", "grid_power_best", "load_power_best", "battery_power_best"]:
         attrs = my_predbat.ha_interface.dummy_items.get(my_predbat.prefix + "." + entity)
         if not attrs or attrs.get("device_class") != "power":
             print("  ERROR: {} missing device_class=power, got {}".format(entity, attrs.get("device_class") if attrs else None))

@@ -25,7 +25,8 @@ import json
 import os
 from component_base import ComponentBase, writes
 from coordinator import inverter_record
-from mock_base import MockBase
+from discovery_config import DiscoveryConfigMixin
+from mock_base import CoordinatorHarness, MockBase
 from oauth_mixin import OAuthMixin
 from tou_schedule import TouScheduleMixin
 from deye_const import (
@@ -91,8 +92,12 @@ DEYE_CAPABILITIES = {
 DEYE_SCHEDULE_TIME_FORMAT = "HH:MM:SS"
 
 
-class DeyeAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
-    """DEYE Cloud API component."""
+class DeyeAPI(DiscoveryConfigMixin, ComponentBase, OAuthMixin, TouScheduleMixin):
+    """DEYE Cloud API component. The discovery coordinator configures its inverters from build_discovery() (DiscoveryConfigMixin)."""
+
+    DISCOVERY_NAME = "DEYE"
+    DISCOVERY_PREFIX = "deye"
+    DISCOVERY_INVERTER_TYPES = ("deyecloud",)
 
     # Trace every API request/response while the DEYE integration beds in; flip to
     # False once it is stable. A class attribute so it is always readable even when a
@@ -423,7 +428,7 @@ class DeyeAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         self.device_energy[sn] = {name: self._as_float(flat.get(key)) for name, key in DEYE_ENERGY_KEYS.items() if key in flat}
         # Only record when actually present. An unconditional write would coerce an absent
         # key to 0.0 and clobber a rating captured on an earlier cycle, which then stops
-        # publishing the inverter_limit sensor and stops automatic_config mapping it —
+        # publishing the inverter_limit sensor and stops the discovery record binding it —
         # the same reason the energy counters above and derive_battery_capacity() below
         # both leave their caches alone when the source key is missing.
         if DEYE_RATED_POWER_KEY in flat:
@@ -995,7 +1000,7 @@ class DeyeAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
             # Capacity is published whenever ANY source has it — config/battery when the
             # model serves it, otherwise the value derived from device/latest. Without
             # this, models that reject config/battery publish no soc_max sensor at all
-            # while automatic_config still points Predbat at it.
+            # while Predbat's configuration still points at it.
             capacity = self.battery_capacity(sn)
             if capacity > 0:
                 self.dashboard_item(self._sensor_name(sn, "battery_capacity"), state=capacity, attributes={"unit_of_measurement": "kWh", "friendly_name": f"DEYE {sn} Battery Capacity"}, app="deye")
@@ -1222,18 +1227,23 @@ class DeyeAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
             return
         await self._handle_control_event(entity_id, service)
 
-    async def automatic_config(self):
-        """Register every discovered inverter as a DeyeCloud Predbat inverter."""
+    def _legacy_bindings(self, log=None):
+        """The previous automatic configuration as {setting: value}: what it bound, one entry per inverter.
+
+        Pure: it writes nothing, and {} with no inverters. An energy counter and each rating were bound only when every
+        inverter reported it. With log (a callable) it logs the lines the previous automatic configuration logged for the
+        ratings it could not bind; the energy counter lines are DiscoveryConfigMixin's.
+        """
+        log = log if callable(log) else (lambda message: None)
         devices = [sn.lower() for sn in self.device_list]
         n = len(devices)
         if not n:
-            self.log("Warn: DEYE automatic_config found no inverters")
-            return
-        self.set_arg("inverter_type", ["DeyeCloud" for _ in devices])
-        self.set_arg("num_inverters", n)
-        self.set_arg("soc_percent", [self._sensor_name(sn, "soc") for sn in devices])
-        self.set_arg("battery_power", [self._sensor_name(sn, "battery_power") for sn in devices])
-        self.set_arg("grid_power", [self._sensor_name(sn, "grid_power") for sn in devices])
+            log("Warn: DEYE automatic_config found no inverters")
+            return {}
+        bindings = {"inverter_type": ["DeyeCloud" for _ in devices], "num_inverters": n}
+        bindings["soc_percent"] = [self._sensor_name(sn, "soc") for sn in devices]
+        bindings["battery_power"] = [self._sensor_name(sn, "battery_power") for sn in devices]
+        bindings["grid_power"] = [self._sensor_name(sn, "grid_power") for sn in devices]
         # Own the sign flags rather than leaving them to whatever else configured this
         # install. base.args is shared and NOT namespaced per inverter type, so a component
         # that legitimately inverts its own grid sensor - teslemetry sets grid_power_invert
@@ -1242,62 +1252,71 @@ class DeyeAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         # apparent import. All three are False because publish_data already emits Predbat's
         # conventions (see DEYE_TELEMETRY_NEGATE).
         for flag in ("grid_power_invert", "battery_power_invert", "load_power_invert"):
-            self.set_arg(flag, [False for _ in devices])
-        self.set_arg("load_power", [self._sensor_name(sn, "load_power") for sn in devices])
+            bindings[flag] = [False for _ in devices]
+        bindings["load_power"] = [self._sensor_name(sn, "load_power") for sn in devices]
         if not self.automatic_ignore_pv:
-            self.set_arg("pv_power", [self._sensor_name(sn, "pv_power") for sn in devices])
-        self.set_arg("battery_temperature", [self._sensor_name(sn, "temperature") for sn in devices])
+            bindings["pv_power"] = [self._sensor_name(sn, "pv_power") for sn in devices]
+        bindings["battery_temperature"] = [self._sensor_name(sn, "temperature") for sn in devices]
         # Energy counters are only mapped when every inverter actually reports them, so a
         # model that omits one does not leave Predbat reading a sensor that is never published.
         for leaf in DEYE_ENERGY_KEYS:
             if leaf == "pv_today" and self.automatic_ignore_pv:
                 continue
             if all(leaf in self.device_energy.get(sn, {}) for sn in self.device_list):
-                self.set_arg(leaf, [self._sensor_name(sn, leaf) for sn in devices])
-            else:
-                self.log(f"Warn: DEYE not every inverter reports {leaf}, it must be set manually in apps.yaml")
+                bindings[leaf] = [self._sensor_name(sn, leaf) for sn in devices]
+
         # Only point Predbat at capability sensors that are actually published: config/battery
         # is unsupported on some models, and an arg aimed at a non-existent sensor is worse
         # than an absent arg (which the user can fill in via apps.yaml).
-        if all(self.battery_capacity(sn) > 0 for sn in self.device_list):
-            self.set_arg("soc_max", [self._sensor_name(sn, "battery_capacity") for sn in devices])
+        # Ratings are per inverter, and a single apps.yaml value reaches the first inverter only, so name those without one
+        def missing(rating):
+            """The serials rating(sn) gives no figure for, comma separated; "" when every inverter has one."""
+            return ", ".join(sn for sn in self.device_list if not rating(sn) > 0)
+
+        without = missing(self.battery_capacity)
+        if not without:
+            bindings["soc_max"] = [self._sensor_name(sn, "battery_capacity") for sn in devices]
         else:
-            self.log("Warn: DEYE no battery capacity available for every inverter, soc_max must be set manually in apps.yaml")
+            log("Warn: DEYE no battery capacity available for every inverter (missing from {}), set soc_max in apps.yaml for it, as a list with one entry per inverter".format(without))
         if all(sn in self.device_battery_config for sn in self.device_list):
-            self.set_arg("battery_min_soc", [self._sensor_name(sn, "battery_reserve_min") for sn in devices])
-        if all(self.battery_rate_max(sn) > 0 for sn in self.device_list):
-            self.set_arg("battery_rate_max", [self._sensor_name(sn, "battery_rate_max") for sn in devices])
+            bindings["battery_min_soc"] = [self._sensor_name(sn, "battery_reserve_min") for sn in devices]
+        without = missing(self.battery_rate_max)
+        if not without:
+            bindings["battery_rate_max"] = [self._sensor_name(sn, "battery_rate_max") for sn in devices]
         else:
-            self.log("Warn: DEYE no battery charge-current limit available, battery_rate_max must be set manually in apps.yaml")
-        if all(self.device_rated_power.get(sn, 0.0) > 0 for sn in self.device_list):
-            self.set_arg("inverter_limit", [self._sensor_name(sn, "inverter_limit") for sn in devices])
+            log("Warn: DEYE no battery charge-current limit available from {}, set battery_rate_max in apps.yaml for it, as a list with one entry per inverter".format(without))
+        without = missing(lambda sn: self.device_rated_power.get(sn, 0.0))
+        if not without:
+            bindings["inverter_limit"] = [self._sensor_name(sn, "inverter_limit") for sn in devices]
         else:
-            self.log("Warn: DEYE no RatedPower reported, inverter_limit must be set manually in apps.yaml")
-        self.set_arg("reserve", [self._control_name("number", sn, "battery_schedule_reserve") for sn in devices])
-        self.set_arg("charge_start_time", [self._control_name("select", sn, "battery_schedule_charge_start_time") for sn in devices])
-        self.set_arg("charge_end_time", [self._control_name("select", sn, "battery_schedule_charge_end_time") for sn in devices])
-        self.set_arg("charge_limit", [self._control_name("number", sn, "battery_schedule_charge_soc") for sn in devices])
-        self.set_arg("charge_rate", [self._control_name("number", sn, "battery_schedule_charge_power") for sn in devices])
-        self.set_arg("scheduled_charge_enable", [self._control_name("switch", sn, "battery_schedule_charge_enable") for sn in devices])
-        self.set_arg("discharge_start_time", [self._control_name("select", sn, "battery_schedule_export_start_time") for sn in devices])
-        self.set_arg("discharge_end_time", [self._control_name("select", sn, "battery_schedule_export_end_time") for sn in devices])
-        self.set_arg("discharge_target_soc", [self._control_name("number", sn, "battery_schedule_export_soc") for sn in devices])
-        self.set_arg("discharge_rate", [self._control_name("number", sn, "battery_schedule_export_power") for sn in devices])
-        self.set_arg("scheduled_discharge_enable", [self._control_name("switch", sn, "battery_schedule_export_enable") for sn in devices])
-        self.set_arg("schedule_write_button", [self._control_name("switch", sn, "battery_schedule_charge_write") for sn in devices])
+            log("Warn: DEYE no RatedPower reported by {}, set inverter_limit in apps.yaml for it, as a list with one entry per inverter".format(without))
+        bindings["reserve"] = [self._control_name("number", sn, "battery_schedule_reserve") for sn in devices]
+        bindings["charge_start_time"] = [self._control_name("select", sn, "battery_schedule_charge_start_time") for sn in devices]
+        bindings["charge_end_time"] = [self._control_name("select", sn, "battery_schedule_charge_end_time") for sn in devices]
+        bindings["charge_limit"] = [self._control_name("number", sn, "battery_schedule_charge_soc") for sn in devices]
+        bindings["charge_rate"] = [self._control_name("number", sn, "battery_schedule_charge_power") for sn in devices]
+        bindings["scheduled_charge_enable"] = [self._control_name("switch", sn, "battery_schedule_charge_enable") for sn in devices]
+        bindings["discharge_start_time"] = [self._control_name("select", sn, "battery_schedule_export_start_time") for sn in devices]
+        bindings["discharge_end_time"] = [self._control_name("select", sn, "battery_schedule_export_end_time") for sn in devices]
+        bindings["discharge_target_soc"] = [self._control_name("number", sn, "battery_schedule_export_soc") for sn in devices]
+        bindings["discharge_rate"] = [self._control_name("number", sn, "battery_schedule_export_power") for sn in devices]
+        bindings["scheduled_discharge_enable"] = [self._control_name("switch", sn, "battery_schedule_export_enable") for sn in devices]
+        bindings["schedule_write_button"] = [self._control_name("switch", sn, "battery_schedule_charge_write") for sn in devices]
+        return bindings
 
-    def _discovery_entities(self, sn):
-        """The entity map for one inverter: every setting automatic_config() binds, as this device has it.
+    def _discovery_entities(self, sn, complete_totals):
+        """The entity map for one inverter: every setting the coordinator configures, as this device has it.
 
-        Entity ids come from the same _sensor_name()/_control_name() calls automatic_config() makes,
+        Entity ids come from the same _sensor_name()/_control_name() calls _legacy_bindings() makes,
         so the two cannot drift. access is "rw" for the schedule controls Predbat writes and "r" for
         the telemetry and rating sensors it only reads. The *_power_invert settings are all False
         (publish_data() already emits Predbat's sign conventions), so no descriptor carries invert.
 
-        Each conditional sensor is listed when THIS inverter publishes it - the same per-device test
-        publish_data() uses - not behind automatic_config()'s fleet-wide "every inverter has it" gate
-        (spec D10). pv_power and pv_today are listed whatever automatic_ignore_pv says: that is the
-        user's opt-out, not a fact about the device (D11).
+        Each rating sensor is listed when THIS inverter publishes it - the same per-device test
+        publish_data() uses (spec D10). An energy total is listed only when it is in complete_totals
+        (complete_energy_totals()): every inverter has reported it at some time, because the
+        coordinator adds the inverters' totals together. pv_power and pv_today are listed whatever
+        automatic_ignore_pv says: that is the user's opt-out, not a fact about the device (D11).
         """
         entities = {
             "soc_percent": {"entity_id": self._sensor_name(sn, "soc"), "access": "r", "unit": "%"},
@@ -1308,7 +1327,7 @@ class DeyeAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
             "battery_temperature": {"entity_id": self._sensor_name(sn, "temperature"), "access": "r"},
         }
         for leaf in DEYE_ENERGY_KEYS:
-            if leaf in self.device_energy.get(sn, {}):
+            if leaf in complete_totals:
                 entities[leaf] = {"entity_id": self._sensor_name(sn, leaf), "access": "r"}
         published = {
             "soc_max": ("battery_capacity", self.battery_capacity(sn) > 0),
@@ -1362,16 +1381,15 @@ class DeyeAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         device_rated_power, device_energy and the battery accessors - so this adds no API calls and
         cannot change what Deye does. Reporting is independent of self.automatic.
 
-        automatic_config() registers every serial in device_list (already filtered to deviceType
-        "INVERTER") as "DeyeCloud" with no further test, and binds both PV and battery entities for
-        each. Deye's API offers no way to tell a PV-only unit from a hybrid, so neither can this:
-        every record carries inverter_type "DeyeCloud" and functions solar and battery, mirroring
-        automatic_config() as the source of truth. That is exactly what Predbat believes about the
-        device - and the fact a maintainer needs when a PV-only unit has been configured as a
-        battery inverter.
+        Every serial in device_list (already filtered to deviceType "INVERTER") is a "DeyeCloud"
+        record with no further test, binding both PV and battery entities. Deye's API offers no way
+        to tell a PV-only unit from a hybrid, so neither can this: every record carries
+        inverter_type "DeyeCloud" and functions solar and battery. That is exactly what Predbat
+        believes about the device - and the fact a maintainer needs when a PV-only unit has been
+        configured as a battery inverter.
 
-        capabilities is the literal DEYE_CAPABILITIES; entities is every setting automatic_config()
-        binds, as this device has it (_discovery_entities); ratings are the figures the device itself
+        capabilities is the literal DEYE_CAPABILITIES; entities is every setting the coordinator
+        configures, as this device has it (_discovery_entities); ratings are the figures the device itself
         reports (_discovery_ratings). derive_battery_capacity() is never called here: it logs and
         writes device_pack_voltage/device_capacity, whereas battery_capacity() and battery_rate_max()
         only read them.
@@ -1390,6 +1408,7 @@ class DeyeAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
             return None
 
         account_ids = {"station_id": self.station_ids[0]} if len(self.station_ids) == 1 else None
+        complete_totals = self.complete_energy_totals()
 
         inverters = []
         for sn in self.device_list:
@@ -1404,7 +1423,7 @@ class DeyeAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
                     hardware_ids={"serial": sn},
                     account_ids=account_ids,
                     ratings=self._discovery_ratings(sn),
-                    entities=self._discovery_entities(sn),
+                    entities=self._discovery_entities(sn, complete_totals),
                 )
             )
 
@@ -1537,8 +1556,8 @@ class DeyeAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
 
         # Ratings are static per install and carry no TTL of their own — device/latest
         # rewrites them on every live refresh. Restoring them unconditionally is the main
-        # win: automatic_config() can map soc_max/battery_rate_max/inverter_limit at
-        # startup without waiting for a poll to complete.
+        # win: the report can bind soc_max/battery_rate_max/inverter_limit at startup
+        # without waiting for a poll to complete.
         ratings, _ = await self.load_cache(DEYE_CACHE_RATINGS)
         if isinstance(ratings, dict):
             self.device_capacity = ratings.get("capacity") or {}
@@ -1743,12 +1762,11 @@ class DeyeAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
             await self.publish_schedule_settings_ha(sn)
 
         # Filed right after this cycle's publish and BEFORE `if first and not live_ok:` below:
-        # that branch returns False to defer startup when the first live poll fails, and
-        # automatic_config() follows it, so a report filed any later would never be filed on
-        # exactly the installs whose dump most needs to say what hardware was found. (Deye's
-        # automatic_config() does not raise - the early return is the reason.) refresh_discovery()
-        # owns the compare/retry/guard loop and never raises.
-        self.refresh_discovery()
+        # that branch returns False to defer startup when the first live poll fails, and the
+        # automatic configuration opt-in follows it, so a report filed any later would never be
+        # filed on exactly the installs whose dump most needs to say what hardware was found.
+        # file_discovery_report() keeps the coordinator's options in step and never raises.
+        self.file_discovery_report()
 
         # Drain any control orders left pending by apply_dynamic_control() every cycle (not
         # just on first run) so a write that is HTTP-accepted but then fails to apply on the
@@ -1782,16 +1800,14 @@ class DeyeAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         await self._reconcile_control()
 
         if first and not live_ok:
-            # Startup has not really succeeded without telemetry: automatic_config() would
-            # map only the args backed by cached ratings and permanently skip the rest,
-            # because it runs on the first cycle alone. Returning False leaves first set,
-            # so ComponentBase retries the whole startup path on its backoff (60s doubling
-            # to 128 minutes) until a poll comes back.
+            # Startup has not really succeeded without telemetry: opting in now would have the
+            # coordinator configure from a report holding only what the cached ratings back.
+            # Returning False leaves first set, so ComponentBase retries the whole startup path
+            # on its backoff (60s doubling to 128 minutes) until a poll comes back.
             self.log("Warn: DEYE first poll returned no telemetry, deferring startup; it will be retried after a backoff")
             return False
 
-        if first and self.automatic:
-            await self.automatic_config()
+        await self.configure_until_done()
 
         # Report the cycle as successful. components.is_alive() requires a success within
         # the last 60 minutes, and with no timestamp ever recorded it returns False for the
@@ -1869,8 +1885,13 @@ async def test_deye_api(args):  # pragma: no cover
     publishes entities but never writes to the inverter. --write-schedule opts in
     to a real charge-window write and polls the resulting order.
     """
+    # A real discovery coordinator, so the run shows what it would configure: Deye configures the inverters only through it.
+    # Built before the component, which copies base.log at construction
     mock_base = MockBase()
+    harness = CoordinatorHarness(mock_base)
     deye = _build_deye(mock_base, args)
+    deye.component_name = "deye"
+    harness.register("deye", deye)
 
     print("Calling run() once (read-only: discover, poll, publish)...")
     await deye.run(seconds=0, first=True)

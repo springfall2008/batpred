@@ -91,7 +91,7 @@ def test_mock_base_covers_component_base_contract(my_predbat):
     component.set_arg("probe_key", "probe_value")
     assert component.get_arg("probe_key") == "probe_value", "set_arg delegate failed"
     component.dashboard_item("sensor.predbat_probe", "on", {"friendly_name": "Probe"})
-    assert component.get_ha_config("anything", "fallback") == "fallback", "get_ha_config delegate failed"
+    assert component.get_ha_config("anything", "fallback") == (None, "fallback"), "get_ha_config delegate failed"
     assert component.get_state_wrapper("sensor.predbat_probe") == "on", "get_state_wrapper delegate failed"
     component.set_state_wrapper("sensor.predbat_probe2", "off")
     assert component.get_state_wrapper("sensor.predbat_probe2") == "off", "set_state_wrapper delegate failed"
@@ -299,9 +299,9 @@ def test_mock_base_record_status_tracks_errors(my_predbat):
 
 
 def test_mock_base_no_ha_helpers(my_predbat):
-    """get_ha_config returns the caller's default and get_history_wrapper returns None, matching a no-HA run."""
+    """get_ha_config returns no value with the caller's default and get_history_wrapper returns None, matching a no-HA run."""
     base = MockBase()
-    assert base.get_ha_config("anything", "fallback") == "fallback", "get_ha_config should return the default"
+    assert base.get_ha_config("anything", "fallback") == (None, "fallback"), "get_ha_config should return no value and the default"
     assert base.get_history_wrapper("sensor.predbat_test") is None, "get_history_wrapper should return None with no HA interface"
     print("PASS: MockBase HA helpers degrade cleanly")
     return False

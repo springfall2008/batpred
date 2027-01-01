@@ -10,14 +10,18 @@ name: contribution terms
 # a ruleset that requires the status. The status only blocks merging once main's ruleset requires
 # contribution-terms.
 #
+# A PR opened without the template (with gh, or by a coding agent) has no box to tick, and the pending
+# status is easy to miss, so the job also comments once on an open PR whose description lacks the box,
+# giving the author the lines to paste. The comment's marker stops later runs repeating it.
+#
 # A status belongs to a commit, so a push (synchronize) needs a fresh one on the new head, and an edit to
 # the description (edited) re-checks the box. Runs for one PR are queued in a concurrency group, where
 # GitHub keeps only the newest pending run; each run reads the PR as it is now rather than from its event,
 # so the last run to finish records the current state on the current head commit.
 #
-# pull_request_target so fork PRs get a token that can write the status. The checkout is main's copy of
-# the script, never the PR's code, and the PR description is untrusted input that only the script reads,
-# from a file - it never passes through the shell.
+# pull_request_target so fork PRs get a token that can write the status and the comment. The checkout is
+# main's copy of the script, never the PR's code, and the PR description is untrusted input that only the
+# script reads, from a file - it never passes through the shell.
 #
 # GitHub only runs pull_request_target workflows on this repo that are on the include list of the repo's
 # Actions policy "Allow pull_request_target for the label-only bot workflows" (Settings -> Actions ->
@@ -40,7 +44,8 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
+  # For the comment that asks for a missing box
+  pull-requests: write
   statuses: write
 
 concurrency:
@@ -58,7 +63,7 @@ jobs:
         with:
           sparse-checkout: tools/contribution_terms.py
           sparse-checkout-cone-mode: false
-      - name: Record whether the contribution terms are accepted
+      - name: Record whether the contribution terms are accepted, and ask for a missing checkbox
         run: |
           gh api "repos/$GH_REPO/pulls/$PR_NUMBER" > "$RUNNER_TEMP/pr.json"
           head_sha=$(jq -r '.head.sha' "$RUNNER_TEMP/pr.json")
@@ -73,6 +78,23 @@ jobs:
           }
           post_status || { sleep 2; post_status; } \
             || echo "::warning::Could not record the contribution-terms status - the next edit or push will record it"
+
+          jq -r '.comment // empty' "$RUNNER_TEMP/verdict.json" > "$RUNNER_TEMP/comment.md"
+          if [ ! -s "$RUNNER_TEMP/comment.md" ]; then
+            exit 0
+          fi
+          # Without the list of earlier comments there is no telling whether it has already asked, so ask next time
+          if ! bodies=$(gh api --paginate "repos/$GH_REPO/issues/$PR_NUMBER/comments" --jq '.[].body'); then
+            echo "::warning::Could not read the PR's comments - the next edit or push will ask for the checkbox"
+            exit 0
+          fi
+          marker=$(python3 tools/contribution_terms.py --marker)
+          if grep -qF -- "$marker" <<<"$bodies"; then
+            echo "Already asked for the checkbox"
+            exit 0
+          fi
+          gh api "repos/$GH_REPO/issues/$PR_NUMBER/comments" -F body=@"$RUNNER_TEMP/comment.md" > /dev/null \
+            || echo "::warning::Could not post the comment - the next edit or push will ask for the checkbox"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}

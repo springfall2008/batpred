@@ -44,13 +44,20 @@ function positionPopup(popup: HTMLElement, trigger: HTMLElement, show: (visible:
   return true
 }
 
+// Passive tips never take the pointer. Hovering a new trigger replaces even a keyboard-opened tip.
+const PASSIVE_SHOW_MS = 180
+const PASSIVE_HIDE_MS = 100
+let closePassivePopup: (() => void) | undefined
+
 // The parent is the existing hover/focus target. The browser's top layer escapes scrolling cards.
 function bindPopup(popup: HTMLSpanElement | null) {
   if (!popup?.parentElement) return
   const trigger = popup.parentElement
+  const passive = popup.dataset.passive === 'true'
   let active = false
   let pointerType = ''
   let wasOpen = false
+  let opening: ReturnType<typeof setTimeout> | undefined
   let leaving: ReturnType<typeof setTimeout> | undefined
   // Pressing the popup itself (to read, select or scroll it) moves focus away; keep it until Escape or a press elsewhere.
   let held = false
@@ -63,7 +70,18 @@ function bindPopup(popup: HTMLSpanElement | null) {
   }
   // While the trigger is scrolled out of view the popup hides, but stays active so it returns when scrolled back.
   const update = () => {
+    if (opening !== undefined) return
     if (!positionPopup(popup, trigger, show)) show(false)
+  }
+  const trackPointer = (event: Event) => {
+    const { clientX: x, clientY: y } = event as PointerEvent
+    if (!passive) {
+      pointer = { x, y }
+    } else if (leaving !== undefined && !popup.hidden) {
+      // A passive tip ignores pointer events, so detect crossing its text on the document.
+      const box = popup.getBoundingClientRect()
+      if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) close()
+    }
   }
   const listeners: [EventTarget | null, string, EventListener, boolean?][] = [
     // Scrolling the popup's own overflow must not re-measure it, which would reset that scroll.
@@ -74,25 +92,43 @@ function bindPopup(popup: HTMLSpanElement | null) {
     [document, 'keydown', (event) => { if ((event as KeyboardEvent).key === 'Escape') close() }],
     // A tap elsewhere closes it even when the trigger cannot take focus; capture, as the plan's action control stops pointerdown bubbling.
     [document, 'pointerdown', (event) => { if (!trigger.contains(event.target as Node)) close() }, true],
-    [document, 'pointermove', (event) => { pointer = { x: (event as PointerEvent).clientX, y: (event as PointerEvent).clientY } }, true]
+    [document, 'pointermove', trackPointer, true]
   ]
-  const close = () => {
+  const cancelTimers = () => {
+    clearTimeout(opening)
     clearTimeout(leaving)
+    opening = leaving = undefined
+  }
+  const close = () => {
+    cancelTimers()
     held = false
     if (!active) return
     active = false
+    if (closePassivePopup === close) closePassivePopup = undefined
     show(false)
     listeners.forEach(([target, type, listener, capture]) => target?.removeEventListener(type, listener, capture))
   }
-  const open = () => {
-    if (active) return
-    active = true
-    update()
-    listeners.forEach(([target, type, listener, capture]) => target?.addEventListener(type, listener, capture))
+  const activate = (delay: boolean) => {
+    if (passive) cancelTimers()
+    if (!active) {
+      if (passive) {
+        closePassivePopup?.()
+        closePassivePopup = close
+      }
+      active = true
+      listeners.forEach(([target, type, listener, capture]) => target?.addEventListener(type, listener, capture))
+    }
+    if (delay && popup.hidden) {
+      opening = setTimeout(() => {
+        opening = undefined
+        update()
+      }, PASSIVE_SHOW_MS)
+    } else if (popup.hidden) update()
   }
+  const open = () => activate(false)
   // Only a real mouse or trackpad opens on hover: opening on a touch tap makes iOS hold back the tap's click.
   const hover = (event: PointerEvent) => {
-    if (event.pointerType === 'mouse') open()
+    if (event.pointerType === 'mouse') activate(passive)
   }
   const press = (event: PointerEvent) => {
     pointerType = event.pointerType
@@ -122,7 +158,13 @@ function bindPopup(popup: HTMLSpanElement | null) {
       && pointer.y >= Math.min(from.bottom, to.bottom) - 2 && pointer.y <= Math.max(from.top, to.top) + 2
   }
   // Hovering the popup keeps it open (a top-layer popup does not count as hovering its trigger); the short wait lets the pointer cross the gap.
-  const leave = () => {
+  const leave = (event?: Event) => {
+    if (passive) {
+      if (popup.hidden || event?.type === 'focusout') return close()
+      clearTimeout(leaving)
+      leaving = setTimeout(close, PASSIVE_HIDE_MS)
+      return
+    }
     clearTimeout(leaving)
     leaving = setTimeout(() => {
       if (held || trigger.matches(':hover, :focus-within') || popup.matches(':hover')) return
@@ -160,11 +202,12 @@ function bindPopup(popup: HTMLSpanElement | null) {
   }
 }
 
-export default function Popup({ children, placement = 'below', className = '', id }: {
+export default function Popup({ children, placement = 'below', className = '', id, passive }: {
+  passive?: boolean
   children: ReactNode
   id?: string
   placement?: 'above' | 'below'
   className?: string
 }) {
-  return <span ref={bindPopup} id={id} hidden popover="manual" role="tooltip" className={`popup ${className}`} data-placement={placement}>{children}</span>
+  return <span ref={bindPopup} id={id} hidden popover="manual" role="tooltip" className={`popup ${className}`} data-placement={placement} data-passive={passive}>{children}</span>
 }

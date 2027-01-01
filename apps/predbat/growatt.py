@@ -752,10 +752,19 @@ class GrowattAPI(ComponentBase, OAuthMixin):
         device reports: the records bind such a counter for no device, and a skipped setting is left as args hold it -
         the user's own value, or the counter last bound for every device while one poll omits it - where an unbound
         summed setting would otherwise be cleared and leave Predbat with no load data.
+
+        A counter also stays skipped until every record of the report the coordinator holds binds it: a pass runs on that
+        report, so one that failed to build must not have the counter's skip lifted. _discovery_report is that report; with
+        none filed yet by this instance the coordinator may hold the previous one's (a restart), so no skip is lifted.
         """
         skip = {"pv_today", "pv_power"} if self.automatic_ignore_pv else set()
         complete = self._counters_every_device_reports()
         skip |= {leaf for leaf in GROWATT_ENERGY_COUNTERS if leaf not in complete}
+        if self._discovery_report is None:
+            skip |= set((self.automatic_options_sent or {}).get("skip_settings", ()))
+        else:
+            records = self._discovery_report.get("inverters") or []
+            skip |= {leaf for leaf in GROWATT_ENERGY_COUNTERS if not all(leaf in (record.get("entities") or {}) for record in records)}
         return {"skip_settings": self._skip_order(skip), "keep_user_settings": ("export_limit",)}
 
     @staticmethod
@@ -772,9 +781,16 @@ class GrowattAPI(ComponentBase, OAuthMixin):
         report it sends the options as they are, so a skip is removed only once the report that binds the counter
         again is filed: removed first, Coordinator.allow_automatic() would run a pass on the previous report, which
         binds the counter for no device, and delete the total in between.
+
+        Before opting in there is nothing to do, except after this component is restarted: the coordinator keeps the
+        previous instance's opt-in, so its skips are taken over first, or the first report, which binds no counter yet,
+        would clear them all (#6899).
         """
         if self.automatic_options_sent is None:
-            return
+            held = self.held_skip_settings()
+            if held is None:
+                return
+            self.automatic_options_sent = {"skip_settings": self._skip_order(held), "keep_user_settings": ("export_limit",)}
         options = self._automatic_options()
         if before_report:
             options = dict(options, skip_settings=self._skip_order(set(options["skip_settings"]) | set(self.automatic_options_sent["skip_settings"])))

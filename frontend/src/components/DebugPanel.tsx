@@ -35,7 +35,7 @@ function DebugJson({ title, data }: { title: string; data: unknown }) {
     <details className="debug-panel-section" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>{title}</summary>
 
-      {open && <pre>{JSON.stringify(data, null, 2)}</pre>}
+      {open && <pre tabIndex={0} role="region" aria-label="Raw data">{JSON.stringify(data, null, 2)}</pre>}
     </details>
   )
 }
@@ -92,12 +92,12 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
           </div>
 
           <div className="debug-action-buttons">
-            <button type="button" onClick={() => setAppsSource('live')}>
+            <button type="button" className="button" onClick={() => setAppsSource('live')}>
               <FontAwesomeIcon icon={faDownload} />
               Live
             </button>
 
-            <button type="button" onClick={() => setAppsSource('file')}>
+            <button type="button" className="button" onClick={() => setAppsSource('file')}>
               <FontAwesomeIcon icon={faDownload} />
               File
             </button>
@@ -118,7 +118,7 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
             <span>Generate a diagnostic snapshot</span>
           </div>
 
-          <a className="debug-action-button" href="../debug_yaml">
+          <a className="button" href="../debug_yaml">
             <FontAwesomeIcon icon={faDownload} />
             Create
           </a>
@@ -138,7 +138,7 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
             <span>Download the current Predbat log</span>
           </div>
 
-          <a className="debug-action-button" href="../debug_log">
+          <a className="button" href="../debug_log">
             <FontAwesomeIcon icon={faDownload} />
             Download
           </a>
@@ -158,7 +158,7 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
             <span>Download the current generated plan</span>
           </div>
 
-          <a className="debug-action-button" href="../debug_plan">
+          <a className="button" href="../debug_plan">
             <FontAwesomeIcon icon={faDownload} />
             Download
           </a>
@@ -178,7 +178,7 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
             <span>Download recent debug snapshots</span>
           </div>
 
-          <a className="debug-action-button" href="../debug_history_download_recent">
+          <a className="button" href="../debug_history_download_recent">
             <FontAwesomeIcon icon={faDownload} />
             Download recent
           </a>
@@ -200,7 +200,7 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
 
           <button
             type="button"
-            className="debug-restart-button"
+            className="button is-danger"
             onClick={() => setRestartOpen(true)}
           >
             <FontAwesomeIcon icon={faRotateRight} />

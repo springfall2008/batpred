@@ -1,0 +1,83 @@
+.battery-chart-card.pv-calibration {
+  display: block;
+  flex: none;
+  padding: 1rem;
+  color: var(--color-text);
+}
+
+.pv-calibration h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1.05rem;
+}
+
+.pv-calibration h3 {
+  margin: 1.25rem 0 0.75rem;
+  font-size: 0.95rem;
+}
+
+.pv-calibration > p {
+  max-width: 75ch;
+  color: var(--color-text-secondary);
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.pv-calibration table {
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.pv-calibration th,
+.pv-calibration td {
+  padding: 0.35rem 0.75rem 0.35rem 0;
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.pv-calibration-status th {
+  color: var(--color-text-secondary);
+  font-weight: 600;
+}
+
+.pv-calibration-status td {
+  overflow-wrap: anywhere;
+}
+
+.pv-calibration-state {
+  font-weight: 700;
+}
+
+.pv-calibration-state.is-on {
+  padding: 0.1rem 0.5rem;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--color-success, #16a34a) 20%, transparent);
+}
+
+.pv-calibration-canvas {
+  height: 320px;
+}
+
+.pv-calibration-canvas.is-time {
+  height: 420px;
+}
+
+.pv-calibration .is-dotted .battery-chart-legend-marker {
+  background: repeating-linear-gradient(to right, var(--battery-chart-legend-colour) 0 3px, transparent 3px 6px);
+}
+
+.pv-calibration-bands {
+  margin-top: 1.25rem;
+  overflow-x: auto;
+}
+
+.pv-calibration-bands th,
+.pv-calibration-bands td {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.pv-calibration-bands th:first-child {
+  text-align: left;
+}

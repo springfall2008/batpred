@@ -1,4 +1,4 @@
-import type { TimestampSeries } from '../types/charts'
+import type { PowerChartSeries, TimestampSeries } from '../types/charts'
 
 export type PowerPoint = {
   x: number
@@ -24,13 +24,19 @@ export function cumulativeEnergyToPower(series: TimestampSeries): PowerPoint[] {
   })
 }
 
-/** Keep the Now marker just inside a forecast-only chart. */
-export function getPowerChartWindow(generatedAt: string, forecastHours: number) {
+/** Start at the first actual reading, or just before now so that a forecast-only chart still shows the Now marker. */
+export function getPowerChartWindow(generatedAt: string, forecastHours: number, actual: PowerPoint[][] = []) {
   const now = Date.parse(generatedAt)
   return {
-    start: now - 30 * 60 * 1000,
+    start: actual.reduce((start, points) => Math.min(start, points[0]?.x ?? start), now - 30 * 60 * 1000),
     end: now + forecastHours * 60 * 60 * 1000
   }
+}
+
+/** The solar left after clipping, or nothing when the plan expects to clip none, as the two lines would be the same. */
+export function clippedSolar(series: PowerChartSeries): TimestampSeries {
+  const after = series.solar_after_clipping
+  return Object.entries(after).some(([timestamp, value]) => value !== series.solar[timestamp]) ? after : {}
 }
 
 /** Summarise a normalised grid series: negative import and positive export. */

@@ -27,9 +27,10 @@ import gc
 import random
 import time
 import threading
+from utils import default_blas_threads  # utils must not import NumPy: see OPENBLAS_THREAD_TIMEOUT below
 
 # Master version, must be updated for a release
-THIS_VERSION = "v10.0.6"
+THIS_VERSION = "v10.2.0"
 THIS_VERSION_DISPLAY = THIS_VERSION
 
 # from memory_profiler import profile
@@ -44,9 +45,11 @@ IS_COMPILED = getattr(sys, "frozen", False)
 # anything imports NumPy (only components that need it do, lazily); a value already in the environment is kept
 _OPENBLAS_TIMEOUT_PRESET = "OPENBLAS_THREAD_TIMEOUT" in os.environ
 os.environ.setdefault("OPENBLAS_THREAD_TIMEOUT", "4")
+# How many threads the BLAS may use is read at the same moment, before apps.yaml is, so its threads setting can't apply
+default_blas_threads(os.environ)
 if not _OPENBLAS_TIMEOUT_PRESET and "numpy" in sys.modules:
     # Something imported NumPy first (a new import above "import predbat" in an entry point, say), so this cannot apply
-    print("Warn: NumPy was loaded before predbat.py set OPENBLAS_THREAD_TIMEOUT, so OpenBLAS's idle threads will keep spinning")
+    print("Warn: NumPy was loaded before predbat.py set OPENBLAS_THREAD_TIMEOUT, so OpenBLAS's idle threads will keep spinning and it may use every core")
 
 import hass as hass
 import pytz
@@ -112,6 +115,7 @@ from utils import (
     secret_reference_yaml_loader,
     is_entity_id,
     mask_secret_args,
+    redact_log_line,
     malloc_trim,
     limit_malloc_arenas,
     MALLOC_ARENA_LIMIT,
@@ -129,6 +133,7 @@ from plan import Plan
 from fetch import Fetch, LoadSourceMissing
 from output import Output
 from additional_load import AdditionalLoad
+from heating_load import HeatingLoad
 from userinterface import UserInterface
 from compare import Compare
 from plugin_system import PluginSystem
@@ -144,7 +149,7 @@ EXECUTION_STATE_MAX_AGE_MINUTES = 30
 EXECUTION_STATE_MAX_FUTURE_MINUTES = 5
 
 
-class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, Marginal, Execute, Output, AdditionalLoad, UserInterface, GitHub):
+class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, Marginal, Execute, Output, AdditionalLoad, HeatingLoad, UserInterface, GitHub):
     """Main PredBat orchestrator combining all subsystems via multiple inheritance.
 
     Inherits from Hass (HA interface), Octopus (rate loading), Energidataservice, Stromligning,
@@ -379,6 +384,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.validate_config_slow_retries_done = 0
         self.ha_interface = None
         self.num_cars = 0
+        # When the car plan was last published (the cycle's start), for a charger whose car number has just changed
+        self.car_plan_published = None
         # Set from apps.yaml by get_car_charging_planned(); defaults here so the web UI can read them before the first fetch
         self.car_charging_planned_response = list(CAR_CHARGING_PLANNED_RESPONSE)
         self.car_charging_now_response = list(CAR_CHARGING_NOW_RESPONSE)
@@ -403,6 +410,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.watch_list = []
         self.restart_active = False
         self.clock_skew_warn_time = {}  # Per-inverter time the moderate clock-skew warning was last logged, so it repeats hourly rather than every cycle
+        self.ems_discharge_slot_hold = {}  # EMS discharge slot entity -> when a reset that did not land may be tried again
         self.control_ledger = ControlLedger()
         self.control_ledger_restored = False
         self.control_monitor = ControlMonitor()
@@ -423,6 +431,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.house_load_additional_forecast_adjust = {}
         self.house_load_additional_forecasts = {}
         self.house_load_additional_forecast_today = {}
+        self.house_load_additional_flexible_selections = {}
         self.config_index = {}
         self.dashboard_index = []
         self.dashboard_index_app = {}
@@ -608,6 +617,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.power_flow_updated_at = None
         self.car_charging_power = 0
         self.car_charging_power_configured = False
+        self.car_charging_power_negative_warned = set()
         self.io_adjusted = {}
         # Bird-in-hand credit for a confirmed dispatch run and whether one is in force (io_confirmed_credit_update)
         self.io_confirmed_credit = {}
@@ -615,7 +625,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # One replan may take a same-cost plan once a run becomes boosted (should_replace_plan)
         self.io_confirmed_tiebreak = False
         # The next replan takes the new plan over the incumbent, set when a dispatch is cancelled (dynamic_load_car_check)
+        # or the supplier withdraws one the plan charges in (io_dispatch_withdrawn_update)
         self.plan_replace_forced = False
+        # Last cycle's dispatch minutes and the midnight they count from (io_dispatch_withdrawn_update)
+        self.io_dispatch_minutes_prev = None
         # Target % of the charge running when the planner started, kept by optimise_charge_limit (calculate_plan)
         self.charge_keep_target = None
         # Repeated Intelligent slot lists are logged briefly between full logs (rate_add_io_slots)
@@ -770,6 +783,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.balance_counts = {}
         self.balance_restored = False
         self.load_inday_adjustment = 1.0
+        self.load_inday_carry = 0.0
+        self.heating_reset()
         self.holiday_load_scaling = 0.7
         self.set_read_only = True
         self.set_read_only_axle = False
@@ -825,6 +840,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.rate_import_pre_saving = {}
         self.rate_export = {}
         self.rate_export_replicated = {}
+        # minute -> (low, high) price range from the rate sources, on the minutes it still applies to (rate_band.py)
+        self.rate_import_band = {}
+        self.rate_export_band = {}
         self.rate_export_saving_minutes = set()
         self.rate_export_pre_saving = {}
         self.rate_slots = []
@@ -2189,8 +2207,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             if required and name not in self.args:
                 self.log("Warn: Validation of apps.yaml found missing configuration item '{}'".format(name))
 
-            # Check type
-            if name in self.args:
+            # Check type. A blank optional setting ("kraken_mpan:") is a YAML null, and counts as not set
+            if name in self.args and (required or self.args[name] is not None):
                 value = self.get_arg(name, indirect=False)
                 expected_types = expected_type.split("|")
                 allowed = spec.get("allowed", None)
@@ -2283,6 +2301,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                             if required_entries is not None and len(value) > required_entries:
                                 value = value[:required_entries]
                             for item in value:
+                                # A serial number made only of digits is a number unless it is quoted
+                                if "integer_list" in expected_types and self.validate_is_int(item):
+                                    continue
+
                                 if not isinstance(item, str):
                                     self.log("Warn: Validation of apps.yaml found configuration item '{}' element {} is not a string".format(name, item))
                                     self.arg_errors[name] = "Invalid type, expected string item {}".format(item)
@@ -2295,7 +2317,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                                     errors += 1
                                     break
 
-                                if allowed and item not in allowed:
+                                # Blank text is not a choice but "not set", as the settings that list their choices read it
+                                choice = item.lower() if spec.get("ignore_case", False) else item
+                                if allowed and choice and choice not in allowed:
                                     self.log("Warn: Validation of apps.yaml found configuration item '{}' value {} is not in allowed list {}".format(name, item, allowed))
                                     self.arg_errors[name] = "Invalid value {}, expected one of {}".format(item, allowed)
                                     errors += 1
@@ -2499,6 +2523,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                     self.log("Warn: Validation of apps.yaml found configuration item '{}' is not of type '{}' value was {}".format(name, expected_type, value))
                     self.arg_errors[name] = "Invalid type, expected {}".format(expected_type)
                     errors += 1
+        # A message quotes the value it is about, which can hold a credential another setting is named by.
+        # Redacted here as the web pages, metrics, debug file and AI tools all show it
+        self.arg_errors = {name: redact_log_line(message, self._log_secret_pattern()) for name, message in self.arg_errors.items()}
+
         if errors:
             self.log("Error: Validation of apps.yaml found {} configuration errors".format(errors))
         else:
@@ -2698,6 +2726,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         auto-configuration. Headless hosts can disable timer-based validation retries and use
         the returned validation result. Plan restoration stays explicit, after host policy.
         """
+        # Before the settings are registered, as the car ones are offered only when there is a car
+        self.count_wired_car()
         self.load_user_config(quiet=quiet, register=True)
         if before_validate is not None:
             before_validate(self)

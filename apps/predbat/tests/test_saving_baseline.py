@@ -295,6 +295,7 @@ def _test_predbat_update(my_predbat):
             "import_kwh_time_best",
             "export_kwh_time_best",
             "rate_export_max",
+            "now_utc",
         )
     }
     had_arg = "octopus_saving_session" in my_predbat.args
@@ -303,15 +304,14 @@ def _test_predbat_update(my_predbat):
         with tempfile.TemporaryDirectory() as tmpdir:
             my_predbat.components = MockStorageComponents(make_test_storage(my_predbat, tmpdir))
             my_predbat.args["octopus_saving_session"] = "event.octopus_energy_test_octoplus_saving_session_event"
+            # Tomorrow's 17:00 session, joined. The fixture's clock is on the real date, and sessions are only listed for 3 days
+            # ahead, which a weekend or a bank holiday can put the next working day beyond (from 24 December 2026 it is the 29th),
+            # so step the clock on to the day before a working day
+            while is_non_working_day(my_predbat.now_utc.astimezone(my_predbat.local_tz).date() + timedelta(days=1)):
+                my_predbat.now_utc += timedelta(days=1)
             now_local = my_predbat.now_utc.astimezone(my_predbat.local_tz)
-            # Next working day's 17:00 session, joined
             session_day = now_local.date() + timedelta(days=1)
-            while is_non_working_day(session_day):
-                session_day += timedelta(days=1)
             start = localize(my_predbat.local_tz, datetime.combine(session_day, datetime.min.time()).replace(hour=17))
-            if start - my_predbat.now_utc > timedelta(days=2, hours=12):
-                # From a Friday, Monday 17:00 is beyond the 3 days ahead that sessions are listed for, so use Monday's first half hour
-                start = localize(my_predbat.local_tz, datetime.combine(session_day, datetime.min.time()))
             joined = [{"start": start.isoformat(), "end": (start + timedelta(hours=1)).isoformat(), "octopoints_per_kwh": 80, "event_type": "TURN_DOWN"}]
             # An announced (not joined) session three working days ago must exclude that day
             excluded_day = now_local.date() - timedelta(days=1)

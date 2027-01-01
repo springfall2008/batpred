@@ -36,7 +36,7 @@ import pytz
 
 from component_base import ComponentBase, new_http_session, writes
 from coordinator import charger_with_stub_car
-from mock_base import MockBase
+from mock_base import CoordinatorHarness, MockBase
 from predbat_metrics import record_api_call
 from utils import CAR_PLAN_TIME_FORMAT
 from car_charger_control import CarChargerControl, ChargerControlDeferred, parse_control_setting
@@ -536,9 +536,10 @@ class WallboxAPI(ComponentBase, CarChargerControl):
         self.skip_cycles = 0
         self.backoff_cycles = 0
         self.refusal_warned = False
-        # Charger ids in car order: entry N is car N. Append-only, so a car never changes number while Predbat runs
+        # Charger ids in the order they are reported to discovery, which numbers the cars by it. Append-only, so the order holds
         self.car_order = []
         self._auto_configured_order = None
+        self.no_coordinator_warned = False
         self.lock_warned = set()
         self.ocpp_warned = set()
         # Chargers Predbat itself paused - one already paused, by the user or the app, is not Predbat's to resume
@@ -556,17 +557,16 @@ class WallboxAPI(ComponentBase, CarChargerControl):
             return
         self.transport = WallboxTransport(self.log, username, password, self.http_session)
 
-    def entity_prefix(self, charger):
-        """Return the entity name prefix for a charger, e.g. predbat_wallbox_12345."""
-        return "{}_wallbox_{}".format(self.prefix, charger.charger_id)
+    def entity_prefix(self, charger_id):
+        """Return the entity name prefix for a charger id, e.g. predbat_wallbox_12345 - by id, as discovery also names a charger not read yet."""
+        return "{}_wallbox_{}".format(self.prefix, charger_id)
 
     def update_car_order(self, listed_ids):
-        """Give every listed charger a car number, keeping the numbers already handed out.
+        """Give every listed charger a place in the car order, keeping the places already handed out.
 
         The order comes from the account's charger list rather than from the chargers that
         happened to answer, so a status failure cannot shift it. New chargers are appended
-        in numeric id order; a charger added later becomes the next car and the existing
-        cars keep their numbers.
+        in numeric id order, after the ones already there.
         """
         for charger_id in sorted((str(listed_id) for listed_id in listed_ids), key=charger_sort_key):
             if charger_id not in self.car_order:
@@ -576,51 +576,59 @@ class WallboxAPI(ComponentBase, CarChargerControl):
         """The chargers that have been read, in car order."""
         return [self.chargers[charger_id] for charger_id in self.car_order if charger_id in self.chargers]
 
+    def discovery_device_id(self, charger_id):
+        """A charger's device_id in the discovery report: by its serial, or by its Wallbox id until one has been read."""
+        charger = self.chargers.get(charger_id)
+        return "wallbox:{}".format(charger.serial) if charger and charger.serial else "wallbox:charger:{}".format(charger_id)
+
     def build_discovery(self):
         """Describe each charger, and the car it charges, for the discovery catalogue.
 
-        One charger record per charger in car order (ordered_chargers()), keyed "wallbox:{serial}" by
-        the hardware serial, with the Wallbox charger id - the id its entities are named by - beside it
-        in hardware_ids. Neither is secret, so both stay readable in the catalogue. A charger whose
-        status carries no serial is still reported, as "wallbox:charger:{id}", rather than going missing.
-        Wallbox knows nothing about the vehicle, so each car is a stub. The entities are the four
-        automatic_config() binds, filtered to those Home Assistant has seen; car_charging_now is left
-        out because it only re-binds the power sensor.
+        One charger record per charger in car_order, read or not, so that a failed read cannot move the
+        cars after it. A record is keyed "wallbox:{serial}" by the hardware serial, with the Wallbox
+        charger id - the id its entities are named by - beside it in hardware_ids. Neither is secret, so
+        both stay readable in the catalogue. A charger with no serial, or not yet read, is reported as
+        "wallbox:charger:{id}". Wallbox knows nothing about the vehicle, so each car is a stub. The
+        entities are the four the coordinator writes the car settings from (car_charging_now follows the
+        power sensor). Their names are fixed by the charger id, so none is left out for not having been
+        published yet. car_charging_soc is not among them: a Type 2 connector cannot report the car's
+        state of charge.
 
         Never reported: the charger's name (user-chosen), its location (timezone, country, postcode),
         and the number plate and user fields the status payload also carries.
 
-        Returns None when no charger has been read.
+        Returns None when no charger is listed.
         """
         chargers = []
         cars = []
-        for charger in self.ordered_chargers():
-            prefix = self.entity_prefix(charger)
-            descriptors = {
+        for charger_id in self.car_order:
+            charger = self.chargers.get(charger_id)
+            prefix = self.entity_prefix(charger_id)
+            entities = {
                 "car_charging_planned": {"entity_id": "binary_sensor.{}_connected".format(prefix), "domain": "binary_sensor", "access": "r"},
                 "car_charging_plugged": {"entity_id": "binary_sensor.{}_plugged".format(prefix), "domain": "binary_sensor", "access": "r"},
                 "car_charging_energy": {"entity_id": "sensor.{}_session_energy".format(prefix), "domain": "sensor", "access": "r"},
                 "car_charging_power": {"entity_id": "sensor.{}_power".format(prefix), "domain": "sensor", "access": "r"},
             }
             info = {"vendor": "Wallbox"}
-            if charger.part_number:
+            if charger and charger.part_number:
                 info["model"] = charger.part_number
-            if charger.software_version:
+            if charger and charger.software_version:
                 info["firmware"] = charger.software_version
-            device_id = "wallbox:{}".format(charger.serial) if charger.serial else "wallbox:charger:{}".format(charger.charger_id)
-            hardware_ids = {"serial": charger.serial} if charger.serial else {}
-            hardware_ids["charger_id"] = str(charger.charger_id)
+            hardware_ids = {"serial": charger.serial} if charger and charger.serial else {}
+            hardware_ids["charger_id"] = charger_id
             record, car = charger_with_stub_car(
-                device_id,
+                self.discovery_device_id(charger_id),
                 hardware_ids=hardware_ids,
                 info=info,
-                entities=self.discovery_entities(descriptors),
+                entities=entities,
+                connection="cloud",
             )
             chargers.append(record)
             cars.append(car)
         if not chargers:
             return None
-        return {"automatic": self.automatic, "chargers": chargers, "cars": cars}
+        return {"automatic": self.automatic, "automatic_chargers": False, "chargers": chargers, "cars": cars}
 
     def warn_refused_once(self, exc):
         """Log a refusal from the plan-led loop once: it would otherwise repeat on every poll."""
@@ -629,37 +637,19 @@ class WallboxAPI(ComponentBase, CarChargerControl):
             self.refusal_warned = True
 
     def automatic_config(self):
-        """Wire the charger entities into Predbat's car charging inputs.
+        """Hand the chargers to the discovery coordinator, which writes the car settings and num_cars from every integration's chargers.
 
-        Each argument is a per-car list in charger id order, so charger N is car N.
-        car_charging_now takes the power sensors, which count as charging from
-        CAR_CHARGING_NOW_POWER_W; a value the user set in apps.yaml is kept. Session
-        energy resets with each session, which the shared incrementing-sensor handling
-        already copes with. car_charging_plugged takes the _plugged sensors, for the
-        manual car SoC's reset on unplug (see plugged_state()). car_charging_soc is not set: a Type 2 connector cannot
-        report the car's state of charge.
+        The report is filed first, so the coordinator has the chargers when it opts them in. A
+        car_charging_now the user set in apps.yaml is kept. Charge control then follows the car
+        numbers the coordinator gives.
         """
         if not self.car_order:
             return
-        prefixes = ["{}_wallbox_{}".format(self.prefix, charger_id) for charger_id in self.car_order]
-        energy_entities = ["sensor.{}_session_energy".format(prefix) for prefix in prefixes]
-        planned_entities = ["binary_sensor.{}_connected".format(prefix) for prefix in prefixes]
-        plugged_entities = ["binary_sensor.{}_plugged".format(prefix) for prefix in prefixes]
-        power_entities = ["sensor.{}_power".format(prefix) for prefix in prefixes]
-
-        self.log("Info: wallbox: setting car_charging_energy to {}".format(energy_entities))
-        self.set_arg_auto("car_charging_energy", energy_entities)
-        self.log("Info: wallbox: setting car_charging_planned to {}".format(planned_entities))
-        self.set_arg_auto("car_charging_planned", planned_entities)
-        # The cable alone, for the manual car SoC's reset on unplug - unavailable when the charger reports nothing useful
-        self.log("Info: wallbox: setting car_charging_plugged to {}".format(plugged_entities))
-        self.set_arg_auto("car_charging_plugged", plugged_entities)
-        self.log("Info: wallbox: setting car_charging_power and car_charging_now to {}".format(power_entities))
-        self.set_arg_auto("car_charging_power", power_entities)
-        self.set_arg_auto("car_charging_now", power_entities, overwrite=False)
-        if _to_int(self.get_arg("num_cars", 0), 0) < len(self.car_order):
-            self.log("Info: wallbox: setting num_cars to {}".format(len(self.car_order)))
-            self.set_arg("num_cars", len(self.car_order))
+        self.refresh_discovery()
+        self.charger_control_discovery = self.allow_automatic_charger_config(keep_user_settings=("car_charging_now",))
+        if not self.charger_control_discovery and not self.no_coordinator_warned:
+            self.no_coordinator_warned = True
+            self.log("Warn: wallbox: automatic configuration needs the discovery coordinator, which is not available - no charger is configured")
 
     async def run(self, seconds, first):
         """Process queued control events, then poll and publish."""
@@ -751,6 +741,8 @@ class WallboxAPI(ComponentBase, CarChargerControl):
             # Once per car order: at start-up, and again only when a charger is added
             self.automatic_config()
             self._auto_configured_order = list(self.car_order)
+        # Before control, which asks by device_id: a charger's changes when its serial is first read
+        self.refresh_discovery()
         await self.control_tick(self.now_utc_exact)
         self.backoff_cycles = 0
         self.update_success_timestamp()
@@ -775,7 +767,7 @@ class WallboxAPI(ComponentBase, CarChargerControl):
             self.dashboard_item("switch.{}_wallbox_control".format(self.prefix), state="on" if self.charger_control_enabled else "off", attributes=wallbox_attribute_table["control"], app="wallbox")
             self.charger_control_publish_guest("wallbox")
         for charger in self.ordered_chargers():
-            prefix = self.entity_prefix(charger)
+            prefix = self.entity_prefix(charger.charger_id)
             status_attributes = self.charger_attributes(charger, "status")
             status_attributes.update(
                 {
@@ -824,7 +816,9 @@ class WallboxAPI(ComponentBase, CarChargerControl):
                 # Seen live: an unlock is accepted but has no effect while the backend holds the charger
                 self.log("Warn: wallbox: {} is locked by its OCPP backend, so Wallbox will refuse to pause or resume it, and unlocking it from Predbat or the Wallbox app has no effect".format(charger.name))
             else:
-                self.log("Warn: wallbox: {} is locked, so Wallbox will refuse to pause or resume it. Unlock it with switch.{}_locked or in the Wallbox app; Predbat does not unlock chargers itself".format(charger.name, self.entity_prefix(charger)))
+                self.log(
+                    "Warn: wallbox: {} is locked, so Wallbox will refuse to pause or resume it. Unlock it with switch.{}_locked or in the Wallbox app; Predbat does not unlock chargers itself".format(charger.name, self.entity_prefix(charger.charger_id))
+                )
         if once:
             self.lock_warned.add(charger.charger_id)
         return True
@@ -850,7 +844,7 @@ class WallboxAPI(ComponentBase, CarChargerControl):
         claim charger 101's entities.
         """
         for charger in self.chargers.values():
-            if "{}_".format(self.entity_prefix(charger)) in entity_id:
+            if "{}_".format(self.entity_prefix(charger.charger_id)) in entity_id:
                 return charger
         return None
 
@@ -938,7 +932,7 @@ class WallboxAPI(ComponentBase, CarChargerControl):
         """Decide whether Predbat-led charging can run, and say why when it cannot.
 
         Control needs automatic configuration because a charger is driven from its own
-        car's plan, and it is automatic configuration that makes charger N car N.
+        car's plan, and it is automatic configuration that gives each charger its car.
         """
         self.charger_control_active = False
         if not self.wallbox_control:
@@ -1004,12 +998,16 @@ class WallboxAPI(ComponentBase, CarChargerControl):
             self.force_schedule_pending.update(str(charger_id) for charger_id in force_schedule)
 
     def charger_control_chargers(self):
-        """The chargers that have been read, in car order, so charger N follows car N."""
+        """The chargers that have been read, in car order."""
         return [(charger.charger_id, charger) for charger in self.ordered_chargers()]
 
     def charger_control_car_count(self):
-        """One car per charger: automatic configuration raises num_cars to match."""
+        """One car per charger, used only when discovery is not giving the chargers their cars."""
         return len(self.car_order)
+
+    def charger_control_device_id(self, key, handle):
+        """The charger's device_id as build_discovery() reports it."""
+        return self.discovery_device_id(key)
 
     def charger_control_unplugged(self, charger):
         """Does the charger positively say there is no car - not Disconnected, which is also a charger dropping off Wallbox's cloud."""
@@ -1098,7 +1096,7 @@ class WallboxAPI(ComponentBase, CarChargerControl):
     def charger_control_can_force_hold(self, charger):
         """Can a Wallbox be force-held off for a slot cancelled for an export: paused, after leaving OCPP mode if a backend runs it.
 
-        Only with automatic configuration, as for Predbat-led control: it is what makes charger N car N, so without
+        Only with automatic configuration, as for Predbat-led control: it is what gives each charger its car, so without
         it a slot cancelled for one car could hold off a charger another car is on.
         """
         return bool(self.automatic)
@@ -1257,6 +1255,8 @@ def publish_cancelled_window(mock_base, car_n, window):  # pragma: no cover
     entity = "binary_sensor.{}_car_charging_slot{}".format(mock_base.prefix, "" if car_n == 0 else "_{}".format(car_n))
     cancelled = [] if window is None else [{"start": window[0].strftime(CAR_PLAN_TIME_FORMAT), "end": window[1].strftime(CAR_PLAN_TIME_FORMAT)}]
     mock_base.entities[entity] = {"state": "off", "attributes": {"cancelled_for_export": cancelled}}
+    # A plan newer than the charger's car number, which control waits for
+    mock_base.car_plan_published = datetime.now(pytz.utc)
 
 
 async def run_force_hold_cli(component, mock_base, charger, minutes):  # pragma: no cover
@@ -1320,7 +1320,11 @@ async def run_wallbox_cli(args):  # pragma: no cover
         "automatic": not args.no_automatic,
         "wallbox_control": False,
     }
+    # A real discovery coordinator: the chargers are configured only through it
+    harness = CoordinatorHarness(mock_base)
     component = WallboxAPI(mock_base, **arg_dict)
+    component.component_name = "wallbox"
+    harness.register("wallbox", component)
     if not component.transport:
         print("No usable credentials - pass --username and --password")
         return

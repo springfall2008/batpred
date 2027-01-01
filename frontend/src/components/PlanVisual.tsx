@@ -922,7 +922,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
     <section className="plan-timeline">
       <div className="plan-timeline-header">
         <div>
-          <h3>Plan Timeline</h3>
+          <h2>Plan Timeline</h2>
 
           <p>Predbat's planned battery strategy</p>
         </div>
@@ -1127,14 +1127,15 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
                 <button
                   key={event.id}
                   type="button"
-                  className={`plan-timeline-event timeline-action-${event.action} ${rateEvent ? `timeline-rate-event-${rateEvent.colour}` : ''} ${isCurrent ? 'is-current' : ''} ${isActive ? 'is-active' : ''}`}
+                  className={`plan-timeline-event ${eventWidth < 24 ? 'is-narrow ' : ''}timeline-action-${event.action} ${rateEvent ? `timeline-rate-event-${rateEvent.colour}` : ''} ${isCurrent ? 'is-current' : ''} ${isActive ? 'is-active' : ''}`}
                   style={{
                     left: `${startX}px`,
 
                     width: `${eventWidth}px`
                   }}
                   aria-label={
-                    `${rateEvent ? `${rateEvent.label}, ` : ''}${getEventTitle(event)}, ` +
+                    // The visible text first, so voice control can use it
+                    `${blockLabel ? `${[blockLabel, showRate && rate].filter(Boolean).join(' ')}, ` : ''}${rateEvent ? `${rateEvent.label}, ` : ''}${getEventTitle(event)}, ` +
                     `${formatEventRange(event.start, event.end, plan.timezone)}`
                   }
                   aria-pressed={selectedEventId === event.id}
@@ -1173,6 +1174,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
                     {blockLabel && <span>{blockLabel}</span>}
                   </span>
 
+                  {' '}
                   {showRate && rate && <span className="plan-timeline-event-rate">{rate}</span>}
                 </button>
               )

@@ -18,7 +18,7 @@ function Choice<T extends string>({ label, value, options, onChange }: { label: 
     <div className="theme-choice">
       <span>{label}</span>
       <div role="group" aria-label={label}>
-        {options.map(([option, text]) => <button type="button" key={option} aria-pressed={value === option} onClick={() => onChange(option)}>{text}</button>)}
+        {options.map(([option, text]) => <button type="button" className="button" key={option} aria-pressed={value === option} onClick={() => onChange(option)}>{text}</button>)}
       </div>
     </div>
   )

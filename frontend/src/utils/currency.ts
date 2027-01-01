@@ -55,11 +55,16 @@ export function formatSmallMoney(value: number, symbols: ResolvedCurrencySymbols
     return formatMajorCurrency(value, symbols.major, code)
   }
 
-  const sign = value < 0 ? '-' : ''
-  return `${sign}${(Math.abs(value) * 100).toFixed(1)}${symbols.minor}`
+  const amount = (Math.abs(value) * 100).toFixed(1)
+  return `${value < 0 && amount !== '0.0' ? '-' : ''}${amount}${symbols.minor}`
+}
+
+/** Format to two decimals without the sign that toFixed() leaves on a value rounding to zero (-0.00). */
+export function formatTwoDecimals(value: number): string {
+  return value.toFixed(2).replace(/^-0\.00$/, '0.00')
 }
 
 /** Format an electricity rate using Predbat's configured minor currency unit. */
 export function formatRate(value: number, minorSymbol: string): string {
-  return `${value.toFixed(2)}${minorSymbol}/kWh`
+  return `${formatTwoDecimals(value)}${minorSymbol}/kWh`
 }

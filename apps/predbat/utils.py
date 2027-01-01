@@ -19,8 +19,12 @@ and historical data extraction from incrementing energy counters.
 import math
 import re
 import array
+import contextlib
 import ctypes
+import errno
 import os
+import shutil
+import tempfile
 from multiprocessing import cpu_count
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone, time
@@ -68,6 +72,13 @@ PREDBAT_LOG_FILE = "predbat.log"
 PREDBAT_LOG_COUNT_DEFAULT = 10
 PREDBAT_LOG_COUNT_MIN = 2
 PREDBAT_LOG_COUNT_MAX = 100
+
+# The thread counts NumPy's BLAS libraries read when they load: OpenBLAS (Linux and Windows wheels), OpenMP builds,
+# MKL, and Accelerate's vecLib (macOS wheels)
+BLAS_THREAD_VARIABLES = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")
+
+# More BLAS threads than this gain little on LoadML's matrices, however many cores there are
+BLAS_THREADS_MAX = 4
 
 
 def normalise_currency_code(code):
@@ -122,6 +133,18 @@ def available_cpu_count():
     # Round down - a 3.5-core quota sustains three fully-busy lanes - but never below one, and never
     # above what the host actually has.
     return max(1, min(host_count, int(quota)))
+
+
+def default_blas_threads(environ):
+    """Limit NumPy's BLAS threads in environ to half the usable CPUs, from 1 to BLAS_THREADS_MAX, keeping what is already set.
+
+    Left alone OpenBLAS starts a thread per core, so a LoadML training takes the whole machine from Home Assistant. An
+    OMP_NUM_THREADS already set is the default for the others too: OpenBLAS and MKL fall back to it, but only while
+    their own variable is unset, so a default there would override the number the user chose.
+    """
+    threads = environ.get("OMP_NUM_THREADS") or str(max(1, min(BLAS_THREADS_MAX, available_cpu_count() // 2)))
+    for name in BLAS_THREAD_VARIABLES:
+        environ.setdefault(name, threads)
 
 
 def predbat_log_name(number):
@@ -764,6 +787,18 @@ def mask_secret_args(args):
     return masked
 
 
+class MaskedArgs:
+    """apps.yaml settings as str.format_map() reads them, each with its credentials redacted only when asked for."""
+
+    def __init__(self, args):
+        """Keep the live settings, which are never changed."""
+        self.args = args
+
+    def __getitem__(self, key):
+        """Return one setting, redacted."""
+        return mask_secret_args({key: self.args[key]})[key]
+
+
 def _collect_secret_values(value, found, label_prefix=""):
     """
     Recursively gather {value: label} for the string values of credential-like keys, mirroring
@@ -1172,18 +1207,45 @@ def read_predbat_log(logfile=PREDBAT_LOG_FILE, logfile_prev=None):
     return logdata
 
 
+LOG_STAMP = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{6})?:?\s*")
+# The component name is matched lazily, so "Warn: Error downloading..." is a warning
+LOG_LEVEL = re.compile(r"(?:[^:]{1,30}: )??(error|warn|info)(?:ing)?\b", re.IGNORECASE)
+
+
 def classify_log_line(line):
     """
     Return the severity bucket ("error", "warning", "info" or "log") for one predbat.log line.
+
+    The level is the word that starts the message, or that follows a component name ("GECloud: Warn: ...").
     """
-    line_lower = line.lower()
-    if "error" in line_lower:
-        return "error"
-    if "warn" in line_lower:
-        return "warning"
-    if "info" in line_lower:
-        return "info"
-    return "log"
+    stamp = LOG_STAMP.match(line)
+    level = LOG_LEVEL.match(line, stamp.end() if stamp else 0)
+    if not level:
+        return "log"
+    level = level.group(1).lower()
+    return "warning" if level == "warn" else level
+
+
+def log_entry_start(loglines, lineno):
+    """
+    Return the first line of the log entry that line lineno belongs to, as the later lines of a traceback have no stamp or level.
+    """
+    for index in range(lineno, -1, -1):
+        if LOG_STAMP.match(loglines[index]):
+            return loglines[index]
+    return loglines[lineno]
+
+
+def log_entry_text(loglines, lineno):
+    """
+    Return the whole log entry that line lineno belongs to, with the later lines of a traceback, as one string.
+    """
+    start, end = lineno, lineno + 1
+    while start > 0 and not LOG_STAMP.match(loglines[start]):
+        start -= 1
+    while end < len(loglines) and not LOG_STAMP.match(loglines[end]):
+        end += 1
+    return "\n".join(loglines[start:end])
 
 
 def log_line_included(line_type, filter_type):
@@ -2449,6 +2511,23 @@ def in_car_slot(minute, num_cars, car_charging_slots, slot_cap=None, slot_cap_pe
     return load_amount, rate_amount
 
 
+def yaml_time_to_string(value):
+    """
+    Turn a time read from apps.yaml back into the text the user wrote.
+
+    YAML 1.1 reads an unquoted time whose hour has no leading zero as a base 60 integer: 16:00:00 becomes
+    57600 (seconds) and 23:30 becomes 1410 (minutes), while 06:00:00 stays a string. The two forms can't
+    overlap, as HH:MM gives 60 to 1440 and HH:MM:SS gives 3600 to 86400. Any other value is returned as
+    a plain string, for the caller's own checks to reject.
+    """
+    if isinstance(value, int) and not isinstance(value, bool):
+        if 60 <= value <= 24 * 60:
+            return "{:02d}:{:02d}".format(value // 60, value % 60)
+        if 60 * 60 <= value <= 24 * 60 * 60:
+            return "{:02d}:{:02d}:{:02d}".format(value // 3600, value // 60 % 60, value % 60)
+    return str(value)
+
+
 def time_string_to_stamp(time_string):
     """
     Convert a time string to a timestamp
@@ -2972,9 +3051,14 @@ def clone_windows(windows):
     return [w.copy() for w in windows]
 
 
-def remove_intersecting_windows(charge_limit_best, charge_window_best, export_limit_best, export_window_best):
+def remove_intersecting_windows(charge_limit_best, charge_window_best, export_limit_best, export_window_best, slot_minutes=0):
     """
     Filters and removes intersecting charge windows
+
+    slot_minutes > 0 is used when calculate_export_oncharge is off: each enabled export window is widened out
+    to whole plan slots of that length before it clips, so a charge never shares a slot with an export (#6553).
+    Without it a charge cut to 18:00-18:15 by an export from 18:15 survives, and the slot charges then exports.
+    The C++ kernel does the same in build_export_active (export_charge_slot_minutes).
 
     This runs on every simulation (see Prediction.run_prediction and run_prediction_kernel), so it
     sits in front of the C++ kernel on the hot path and only does the work that can change something:
@@ -2994,7 +3078,11 @@ def remove_intersecting_windows(charge_limit_best, charge_window_best, export_li
     the result against a naive reference implementation over randomised window layouts.
     """
     # Enabled export windows only - the sole candidates for clipping anything
-    export_active = sorted((export_window_best[n]["start"], export_window_best[n]["end"]) for n in range(len(export_limit_best)) if export_mode_of(export_limit_best[n]) != EXPORT_MODE_IDLE)
+    if slot_minutes > 0:
+        # Rounding out keeps the start order, so widening before the sort gives the same order
+        export_active = sorted(round_out_to_period(export_window_best[n]["start"], export_window_best[n]["end"], slot_minutes) for n in range(len(export_limit_best)) if export_mode_of(export_limit_best[n]) != EXPORT_MODE_IDLE)
+    else:
+        export_active = sorted((export_window_best[n]["start"], export_window_best[n]["end"]) for n in range(len(export_limit_best)) if export_mode_of(export_limit_best[n]) != EXPORT_MODE_IDLE)
     if not export_active:
         # Rebuild the windows rather than passing the caller's dicts back, so the returned windows
         # carry exactly the same keys (and are as freshly owned) as on the clipping path below
@@ -4167,3 +4255,33 @@ def rate_slot_keys(first_slot):
             from_key = "from"
             to_key = "till"
     return rate_key, from_key, to_key, scale
+
+
+def write_apps_yaml(content, path="apps.yaml", backup_path="apps.yaml.backup"):
+    """Back up apps.yaml, then replace it in one step so a crash or a full disk can't leave half a file."""
+    shutil.copy2(path, backup_path)
+    # Replacing a symlink itself would leave the file it points to unchanged
+    path = os.path.realpath(path)
+    name = None
+    try:
+        with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(path), prefix="apps.yaml.", suffix=".tmp", delete=False) as handle:
+            name = handle.name
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        # Keep the owner and group too, or a save would lock other users out. Only root can set the owner, but a member can set the group
+        owner = os.stat(path)
+        with contextlib.suppress(OSError):
+            os.chown(name, -1, owner.st_gid)
+            os.chown(name, owner.st_uid, -1)
+        shutil.copymode(path, name)
+        os.replace(name, path)
+    except OSError as error:
+        # Some files can be written to but not replaced: one mounted on its own by Docker, or one in a folder Predbat can't write to
+        if error.errno not in (errno.EBUSY, errno.EACCES, errno.EPERM, errno.EROFS):
+            raise
+        with open(path, "w") as handle:
+            handle.write(content)
+    finally:
+        if name and os.path.exists(name):
+            os.unlink(name)

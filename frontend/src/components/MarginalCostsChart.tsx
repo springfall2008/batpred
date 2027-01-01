@@ -1,3 +1,4 @@
+import MarginalHeatmap from './MarginalHeatmap'
 import Popup from './Popup'
 import { useThemeRevision } from '../hooks/useThemeRevision'
 import { useEffect, useMemo, useRef } from 'react'
@@ -15,6 +16,7 @@ import {
 
 import { useStoredState } from '../hooks/useStoredState'
 import type { MarginalCostsChartData } from '../types/charts'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
 import { formatRate } from '../utils/currency'
@@ -34,9 +36,9 @@ export default function MarginalCostsChart({ data, timezone }: { data: MarginalC
   const now = Date.parse(data.generated_at)
   const window = useMemo(() => ({
     start: now - (rangeHours - 12) * 60 * 60 * 1000,
-    end: now + 12 * 60 * 60 * 1000
-  }), [now, rangeHours])
-
+    // marginal_forecast_hours can take the forecast past the default 12 hours
+    end: Math.max(now + 12 * 60 * 60 * 1000, ...data.levels.flatMap((level) => toChartPoints(level.series).map((point) => point.x)))
+  }), [data, now, rangeHours])
 
   useEffect(() => {
     if (!canvasRef.current) return
@@ -92,6 +94,7 @@ export default function MarginalCostsChart({ data, timezone }: { data: MarginalC
         scales: {
           x: {
             type: 'linear',
+            afterBuildTicks: roundTimeTicks(timezone),
             min: window.start,
             max: window.end,
             grid: { color: gridColour },
@@ -130,7 +133,7 @@ export default function MarginalCostsChart({ data, timezone }: { data: MarginalC
           <h2 id="marginal-chart-heading">Marginal costs</h2>
           <p>The cost of using more energy than forecast after Predbat adjusts the plan.</p>
         </div>
-        <div className="battery-chart-range" aria-label="Chart range">
+        <div className="battery-chart-range" role="group" aria-label="Chart range">
           {[[24, '24h'], [72, '3d'], [168, '7d']].map(([hours, label]) => (
             <button type="button" className={rangeHours === hours ? 'is-active' : ''} aria-pressed={rangeHours === hours} onClick={() => setRangeHours(hours as number)} key={hours}>{label}</button>
           ))}
@@ -147,7 +150,7 @@ export default function MarginalCostsChart({ data, timezone }: { data: MarginalC
         ))}
       </div>
 
-      <div className="battery-chart-legend" aria-label="Chart series">
+      <div className="battery-chart-legend" role="group" aria-label="Chart series">
         {data.levels.map((level, index) => (
           <span className="battery-chart-legend-item is-line" tabIndex={0} key={level.id}>
             <span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': colours[index] } as React.CSSProperties} aria-hidden="true" />
@@ -162,6 +165,8 @@ export default function MarginalCostsChart({ data, timezone }: { data: MarginalC
       <div className="battery-chart-canvas">
         <canvas ref={canvasRef} role="img" aria-label="Historical and forecast marginal energy costs" />
       </div>
+
+      <MarginalHeatmap data={data} />
     </section>
   )
 }

@@ -15,7 +15,7 @@ simulation reports for every candidate plan shape, keeping the tests about the p
 """
 
 from tests.test_infra import reset_inverter
-from const import EXPORT_MODE_IDLE
+from const import EXPORT_MODE_IDLE, PV_SCENARIO_PV10, PV_SCENARIO_PV90
 from utils import export_mode_of, export_target_of, export_limit_sort_key
 
 
@@ -41,6 +41,7 @@ def run_prune_dead_slots_tests(my_predbat):
     failed |= test_prune_reuses_blended_baseline_after_kept_hedge(my_predbat)
     failed |= test_prune_logs_trade_off_removal_distinctly(my_predbat)
     failed |= test_prune_keeps_charge_that_charges_in_its_window(my_predbat)
+    failed |= test_prune_keeps_current_charge_hedge(my_predbat)
     failed |= test_prune_drops_hold_that_only_charges_in_pv10(my_predbat)
     failed |= test_prune_judges_slot_moving_soc_in_window_as_trade_off(my_predbat)
     failed |= test_prune_drops_slot_moving_trivial_soc_as_dead(my_predbat)
@@ -704,6 +705,72 @@ def test_prune_keeps_charge_that_charges_in_its_window(my_predbat):
         print("ERROR: Charge that charges in its own window was pruned as dead although the blended metric got worse, limit is {}".format(my_predbat.charge_limit_best[0]))
         failed = True
 
+    if not failed:
+        print("PASS")
+    return failed
+
+
+def install_scenario_soc_stub(my_predbat, series):
+    """Replace run_prediction with a stub that sets predict_soc from `series`, keyed on (scenario, charge limits)"""
+
+    def stub(charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record=None, save=None, step=5):
+        """Stubbed run_prediction returning only a SoC series"""
+        my_predbat.predict_soc = dict(series[(int(pv_scenario), tuple(charge_limit))])
+
+    my_predbat.run_prediction = stub
+
+
+def test_prune_keeps_current_charge_hedge(my_predbat):
+    """A charge that does nothing in nominal, because the solar already fills the battery, is dropped while
+    it is still to come. Once it is the current slot it is kept if the blend pays for it and it really
+    charges the battery in pv10 or pv90 - the replan cannot put it back later, as it sees the same sunny
+    forecast. A current slot that only holds the battery there is still dropped"""
+    print("**** test_prune_keeps_current_charge_hedge ****")
+    failed = False
+    flat = {0: 4.4, 15: 4.4, 30: 4.4, 35: 4.4}
+    falling = {0: 4.4, 15: 4.1, 30: 3.8, 35: 3.7}
+    rising = {0: 4.4, 15: 5.0, 30: 5.6, 35: 5.8}
+    # minutes_now is 720: (name, window, blended metric without the slot, pv10 and pv90 SoC with the slot and without it, expected limit)
+    cases = [
+        ("current slot that charges in pv10", make_window(705, 735), 102.0, (rising, flat), (rising, rising), 9.5),
+        ("slot starting now that charges in pv10", make_window(720, 750), 102.0, (rising, flat), (rising, rising), 9.5),
+        ("current slot that charges only in pv90", make_window(705, 735), 102.0, (flat, flat), (rising, flat), 9.5),
+        ("current slot the blend does not pay for", make_window(705, 735), 100.0, (rising, flat), (rising, rising), 0),
+        ("current slot that only holds the battery", make_window(705, 735), 102.0, (flat, falling), (rising, rising), 0),
+        ("current slot that only slows a discharge", make_window(705, 735), 102.0, ({0: 4.4, 15: 4.3, 30: 4.2, 35: 4.2}, falling), (rising, rising), 0),
+        ("future slot that charges in pv10", make_window(725, 755), 102.0, (rising, flat), (rising, rising), 0),
+    ]
+    saved_weight = my_predbat.pv_metric90_weight
+    for name, window, blended_without, pv10, pv90, expected in cases:
+        setup(my_predbat)
+        my_predbat.pv_metric90_weight = 0.15
+        my_predbat.charge_window_best = [window]
+        my_predbat.charge_limit_best = [9.5]
+        blended = {((9.5,), ()): 100.0, ((0,), ()): blended_without}
+        # Solar takes the battery up the same with or without the slot in nominal
+        soc = {((9.5,), ()): rising, ((0,), ()): rising}
+        install_metric_stub(my_predbat, {}, default=100.0, blended=blended, soc=soc)
+        install_scenario_soc_stub(
+            my_predbat,
+            {
+                (int(PV_SCENARIO_PV10), (9.5,)): pv10[0],
+                (int(PV_SCENARIO_PV10), (0,)): pv10[1],
+                (int(PV_SCENARIO_PV90), (9.5,)): pv90[0],
+                (int(PV_SCENARIO_PV90), (0,)): pv90[1],
+            },
+        )
+
+        try:
+            my_predbat.prune_dead_plan_slots()
+        finally:
+            restore_metric(my_predbat)
+            del my_predbat.run_prediction
+
+        if my_predbat.charge_limit_best[0] != expected:
+            print("ERROR: {} should leave limit {}, got {}".format(name, expected, my_predbat.charge_limit_best[0]))
+            failed = True
+
+    my_predbat.pv_metric90_weight = saved_weight
     if not failed:
         print("PASS")
     return failed

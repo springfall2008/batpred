@@ -27,9 +27,9 @@ WORKFLOW_PATH = REPO / ".github" / "workflows" / "contribution-terms.yml"
 TICKED = terms.CHECKBOX_LINE.replace("- [ ]", "- [x]", 1)
 
 
-def pr(body, login="contributor", user_type="User"):
+def pr(body, login="contributor", user_type="User", state="open"):
     """Build a minimal pull request dict as the REST API returns it."""
-    return {"body": body, "user": {"login": login, "type": user_type}, "head": {"sha": "abc123"}}
+    return {"body": body, "state": state, "user": {"login": login, "type": user_type}, "head": {"sha": "abc123"}}
 
 
 class FindCheckboxTests(unittest.TestCase):
@@ -142,6 +142,45 @@ class DecideTests(unittest.TestCase):
                 self.assertLessEqual(len(terms.decide(case, OWNER)[1]), terms.MAX_DESCRIPTION)
 
 
+class CommentTests(unittest.TestCase):
+    """The comment that asks for the box when the description does not have it."""
+
+    def test_missing_box_asks_the_author(self):
+        """A contributor's PR without the box gets a comment that names them and carries the marker."""
+        comment = terms.comment_for(pr("Fixes a bug"), OWNER)
+        self.assertTrue(comment.startswith(terms.COMMENT_MARKER))
+        self.assertIn("@contributor", comment)
+
+    def test_following_the_comment_passes(self):
+        """The lines the comment gives to paste are found as they stand, and pass once ticked."""
+        block = re.search(r"```text\n(.*?)```", terms.comment_for(pr("Fixes a bug"), OWNER), re.DOTALL).group(1)
+        self.assertEqual(block.strip(), TEMPLATE.split("-->", 1)[1].strip())
+        body = "Fixes a bug\n\n" + block
+        self.assertIs(terms.find_checkbox(body), False)
+        self.assertEqual(terms.decide(pr(body.replace("- [ ]", "- [x]")), OWNER)[0], "success")
+
+    def test_no_comment_when_the_box_is_there(self):
+        """A box that is present, ticked or not, needs no comment."""
+        for body in (terms.CHECKBOX_LINE, TICKED):
+            with self.subTest(body=body):
+                self.assertIsNone(terms.comment_for(pr(body), OWNER))
+
+    def test_no_comment_for_exempt_authors(self):
+        """The owner and bots need no box, so are not asked for one."""
+        self.assertIsNone(terms.comment_for(pr("No box", login=OWNER), OWNER))
+        self.assertIsNone(terms.comment_for(pr(None, login="dependabot[bot]", user_type="Bot"), OWNER))
+
+    def test_no_comment_on_a_closed_pr(self):
+        """Editing the description of a closed or merged PR does not ask for the terms."""
+        self.assertIsNone(terms.comment_for(pr("Fixes a bug", state="closed"), OWNER))
+
+    def test_missing_user_is_not_mentioned(self):
+        """A PR with no user data still gets the comment, without a broken mention."""
+        comment = terms.comment_for({"body": None, "state": "open"}, OWNER)
+        self.assertIn(terms.CHECKBOX_LINE, comment)
+        self.assertNotIn("@", comment)
+
+
 class TemplateAndDocsTests(unittest.TestCase):
     """The PR template and the contributor guide carry the box the check looks for."""
 
@@ -184,6 +223,16 @@ class CommandLineTests(unittest.TestCase):
         """The output is JSON with the state and description the workflow posts."""
         self.assertEqual(self.run_script(pr(TICKED))["state"], "success")
         self.assertEqual(self.run_script(pr("no box"))["state"], "pending")
+
+    def test_prints_the_comment_only_when_the_box_is_missing(self):
+        """The output has the comment to post, or null when there is nothing to ask for."""
+        self.assertIn(terms.CHECKBOX_LINE, self.run_script(pr("no box"))["comment"])
+        self.assertIsNone(self.run_script(pr(TICKED))["comment"])
+
+    def test_prints_the_marker(self):
+        """--marker prints the marker the workflow looks for in earlier comments."""
+        out = subprocess.run([sys.executable, str(TOOLS / "contribution_terms.py"), "--marker"], capture_output=True, text=True, check=True)
+        self.assertEqual(out.stdout.strip(), terms.COMMENT_MARKER)
 
     def test_shell_characters_in_body_are_just_text(self):
         """A description full of shell syntax is read as text and changes nothing."""
@@ -238,23 +287,24 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(self.workflow["concurrency"]["cancel-in-progress"])
 
     def test_least_privilege(self):
-        """The token can write statuses and nothing else."""
-        self.assertEqual(self.workflow["permissions"], {"contents": "read", "pull-requests": "read", "statuses": "write"})
+        """The token can write statuses and comment on the PR, and cannot change the repository's contents."""
+        self.assertEqual(self.workflow["permissions"], {"contents": "read", "pull-requests": "write", "statuses": "write"})
 
 
-# Stands in for `gh api` in the workflow's script: serves the PR from $FAKE_STATE, records status posts,
-# and fails the next N status posts when told to, standing in for an API error
+# Stands in for `gh api` in the workflow's script: serves the PR and its comments from $FAKE_STATE, records
+# status and comment posts, and fails status posts, comment reads or comment posts when told to, standing
+# in for an API error
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
 
 path = os.environ["FAKE_STATE"]
 st = json.load(open(path))
 args = sys.argv[2:]
-endpoint, fields = args[0], {}
+endpoint, fields = next(a for a in args if a.startswith("repos/")), {}
 for i, a in enumerate(args):
     if a in ("-f", "-F"):
         key, _, value = args[i + 1].partition("=")
-        fields[key] = value
+        fields[key] = open(value[1:]).read() if a == "-F" and value.startswith("@") else value
 st["calls"].append(endpoint)
 if endpoint == "repos/" + os.environ["GH_REPO"] + "/pulls/" + os.environ["PR_NUMBER"]:
     print(json.dumps(st["pr"]))
@@ -267,6 +317,14 @@ elif endpoint.startswith("repos/" + os.environ["GH_REPO"] + "/statuses/"):
         sys.exit("fake gh: HTTP 422 description is too long")
     st["statuses"].append(dict(fields, sha=endpoint.rsplit("/", 1)[1]))
     print("{}")
+elif endpoint == "repos/" + os.environ["GH_REPO"] + "/issues/" + os.environ["PR_NUMBER"] + "/comments":
+    if st["fail_comments"] == ("post" if fields else "read"):
+        json.dump(st, open(path, "w"))
+        sys.exit("fake gh: HTTP 502")
+    if fields:
+        st["comments"].append(fields["body"])
+    else:
+        print("\\n".join(st["comments"]))
 else:
     sys.exit("fake gh: unhandled " + endpoint)
 json.dump(st, open(path, "w"))
@@ -299,12 +357,12 @@ class WorkflowScriptTests(unittest.TestCase):
         """Remove the temporary directory."""
         cls.tmp.cleanup()
 
-    def run_workflow(self, pull, fail_status=0):
+    def run_workflow(self, pull, fail_status=0, comments=(), fail_comments=None):
         """Run the script once for `pull` and return the fake GitHub's state and the script's output."""
         runner_temp = Path(self.tmp.name) / "runner"
         runner_temp.mkdir(exist_ok=True)
         path = Path(self.tmp.name) / "state.json"
-        path.write_text(json.dumps({"pr": pull, "statuses": [], "calls": [], "fail_status": fail_status}))
+        path.write_text(json.dumps({"pr": pull, "statuses": [], "calls": [], "fail_status": fail_status, "comments": list(comments), "fail_comments": fail_comments}))
         env = dict(
             os.environ,
             PATH=f"{self.bin_dir}:{os.environ['PATH']}",
@@ -359,6 +417,33 @@ class WorkflowScriptTests(unittest.TestCase):
         state = self.run_workflow(pr(TICKED), fail_status=2)
         self.assertEqual(state["statuses"], [])
         self.assertIn("::warning::", state["output"])
+
+    def test_missing_box_is_asked_for_once(self):
+        """A PR without the box gets one comment, and a later run does not repeat it."""
+        first = self.run_workflow(pr("Fixes a bug"), comments=["Nice work"])
+        self.assertEqual(self.only_status(first)["state"], "pending")
+        self.assertEqual(len(first["comments"]), 2, first)
+        self.assertEqual(first["comments"][1].strip(), terms.comment_for(pr("Fixes a bug"), OWNER).strip())
+        second = self.run_workflow(pr("Fixes a bug, edited"), comments=first["comments"])
+        self.assertEqual(second["comments"], first["comments"])
+        self.only_status(second)
+
+    def test_no_comment_when_nothing_is_missing(self):
+        """No comment is read or posted when the box is there, the author is exempt or the PR is closed."""
+        for pull in (pr(TICKED), pr(terms.CHECKBOX_LINE), pr("No box", login=OWNER), pr("No box", state="closed")):
+            with self.subTest(pull=pull):
+                state = self.run_workflow(pull)
+                self.assertEqual(state["comments"], [])
+                self.assertFalse([call for call in state["calls"] if call.endswith("/comments")])
+
+    def test_comment_error_warns_without_failing(self):
+        """An API error over the comment leaves a warning, posts nothing and still records the status."""
+        for step in ("read", "post"):
+            with self.subTest(step=step):
+                state = self.run_workflow(pr("Fixes a bug"), fail_comments=step)
+                self.assertEqual(state["comments"], [])
+                self.assertIn("::warning::", state["output"])
+                self.assertEqual(self.only_status(state)["state"], "pending")
 
     def test_shell_syntax_in_the_description_is_not_run(self):
         """A description full of shell syntax is never executed by the workflow's shell."""

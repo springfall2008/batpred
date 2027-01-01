@@ -27,13 +27,13 @@ import copy
 import json
 import os
 import re
-import shutil
 import socket
 import time
+from io import StringIO
 from urllib.parse import urljoin, urlparse
 
 from component_base import new_http_session
-from utils import ROOT_YAML_KEY, SECRET_MASK, YAML_DUMP_WIDTH, find_redacted_secret_overwrite, is_secret_key, mask_secret_args, parse_yaml_path, resolve_nested_yaml_value, update_nested_yaml_value
+from utils import ROOT_YAML_KEY, SECRET_MASK, YAML_DUMP_WIDTH, find_redacted_secret_overwrite, is_secret_key, mask_secret_args, parse_yaml_path, resolve_nested_yaml_value, update_nested_yaml_value, write_apps_yaml
 
 DOCS_SITE_ROOT = "https://springfall2008.github.io/batpred/"
 DOCS_INDEX_URL = DOCS_SITE_ROOT + "search/search_index.json"
@@ -724,10 +724,8 @@ def set_apps_config(base, key, value, apps_yaml_path=APPS_YAML_PATH, backup_path
     in web.py): ruamel.yaml with preserve_quotes so comments and formatting survive, the same
     ROOT_YAML_KEY section, and update_nested_yaml_value() (utils.py) - including that function's
     "the key must already exist" rule, enforced here the same way html_apps_post enforces it for a
-    top-level key: this is a tool for changing configuration, not inventing it. Unlike that
-    endpoint this always takes an apps.yaml.backup copy first, matching the raw whole-file editor
-    (WebInterface.html_apps_editor_post) instead - a model choosing this key's new value deserves
-    the same safety net a human editing the file by hand already gets.
+    top-level key: this is a tool for changing configuration, not inventing it. Like that
+    endpoint it saves through write_apps_yaml(), which takes an apps.yaml.backup copy first.
 
     Three checks run before the file is even touched. is_secret_key() refuses any key that looks
     like a credential outright, so neither the model nor an injected instruction it read can swap
@@ -805,20 +803,16 @@ def set_apps_config(base, key, value, apps_yaml_path=APPS_YAML_PATH, backup_path
         }
 
     try:
-        shutil.copy2(apps_yaml_path, backup_path)
-    except OSError as error:
-        return {"success": False, "error": "Could not back up apps.yaml before saving: {}".format(error), "data": None}
-
-    try:
         update_nested_yaml_value(section, key, _preserve_apps_yaml(previous_value, value))
     except (KeyError, TypeError) as error:
         return {"success": False, "error": "Could not update '{}': {}".format(key, error), "data": None}
 
     try:
-        with open(apps_yaml_path, "w") as handle:
-            yaml.dump(data, handle)
+        stream = StringIO()
+        yaml.dump(data, stream)
+        write_apps_yaml(stream.getvalue(), apps_yaml_path, backup_path)
     except OSError as error:
-        return {"success": False, "error": "Could not write apps.yaml: {}".format(error), "data": None}
+        return {"success": False, "error": "Could not back up and save apps.yaml: {}".format(error), "data": None}
 
     base.args[key] = value
     # The written key can itself be a credential (or the redact_strings/redact_strings_labelled

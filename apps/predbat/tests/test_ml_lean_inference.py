@@ -296,7 +296,7 @@ def test_component_releases_after_saving_a_training(my_predbat=None):
     failed = 0
     for with_file in (True, False):
         predictor, load_data, _ = _trained()
-        predictor.train_curriculum = lambda *args, **kwargs: 0.05  # the training itself is covered elsewhere
+        predictor.train = lambda *args, **kwargs: 0.05  # the training itself is covered elsewhere
         with tempfile.TemporaryDirectory() as folder:
             component = LoadMLComponent.__new__(LoadMLComponent)
             component.base = _MockBase(config_root=folder)

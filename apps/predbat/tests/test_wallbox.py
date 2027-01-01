@@ -18,7 +18,7 @@ import pytz
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.test_infra import run_async
-from mock_base import MockBase
+from mock_base import CoordinatorHarness, MockBase
 
 from wallbox import (
     CHARGER_LIST_SECONDS,
@@ -581,10 +581,16 @@ class _StubTransport:
 
 
 def _make_component(statuses=None, **overrides):
-    """Build a WallboxAPI against MockBase with a stub transport and a captured log."""
+    """Build a WallboxAPI against MockBase, with a real discovery Coordinator, a stub transport and a captured log."""
     args = {"username": "user@example.com", "password": "secret", "automatic": True, "wallbox_control": False, "poll_seconds": 120}
     args.update(overrides)
-    component = WallboxAPI(MockBase(), **args)
+    base = MockBase()
+    # A car plan newer than any car number discovery gives, as control waits for one
+    base.car_plan_published = base.now_utc + datetime.timedelta(minutes=1)
+    harness = CoordinatorHarness(base)
+    component = WallboxAPI(base, **args)
+    component.component_name = "wallbox"
+    harness.register("wallbox", component)
     component.transport = _StubTransport(statuses)
     component.log_messages = []
     component.log = component.log_messages.append
@@ -1019,6 +1025,7 @@ class _Components:
     def __init__(self, storage):
         """Hold the storage stand-in to serve."""
         self.storage = storage
+        self.coordinator = None
 
     def get_component(self, name):
         """Return the storage stand-in, and nothing else."""
@@ -2388,6 +2395,96 @@ def test_discovery_round_trip():
     print("  ✓ Discovery report round-trips through the Coordinator and Redactor")
 
 
+def _two_statuses():
+    """Statuses for two chargers with serials of their own."""
+    second = _status()
+    second["config_data"]["serial_number"] = "900002"
+    return {101: _status(), 102: second}
+
+
+def _control_ids_reported(component):
+    """Is the id control asks about for every listed charger one in the component's own report."""
+    reported = [charger["device_id"] for charger in component.build_discovery()["chargers"]]
+    return [component.charger_control_device_id(charger_id, None) for charger_id in component.car_order] == reported
+
+
+def test_unread_charger_keeps_its_number():
+    """A charger that fails its first read is reported all the same, so the charger after it is car 1 before and after."""
+    component = _make_component(_two_statuses())
+    component.transport.errors[("get_status", 101)] = WallboxApiError("HTTP 500")
+    assert run_async(component.run(0, True)) is True
+    chargers = component.build_discovery()["chargers"]
+    assert [charger["device_id"] for charger in chargers] == ["wallbox:charger:101", "wallbox:900002"], chargers
+    assert chargers[0]["info"] == {"vendor": "Wallbox"} and chargers[0]["hardware_ids"] == {"charger_id": "101"}, chargers[0]
+    assert [charger["connection"] for charger in chargers] == ["cloud", "cloud"], chargers
+    assert set(chargers[0]["entities"]) == {"car_charging_planned", "car_charging_plugged", "car_charging_energy", "car_charging_power"}
+    assert component.discovery_charger_car("wallbox:900002")[0] == 1
+    assert component.base.args["car_charging_planned"] == ["binary_sensor.predbat_wallbox_101_connected", "binary_sensor.predbat_wallbox_102_connected"]
+    assert _control_ids_reported(component)
+
+    assert run_async(component.run(120, False)) is True
+    assert component.discovery_charger_car("wallbox:900001")[0] == 0
+    assert component.discovery_charger_car("wallbox:900002")[0] == 1
+    assert _control_ids_reported(component)
+    print("  ✓ An unread charger keeps its car number")
+
+
+def test_report_filed_before_control():
+    """Every control tick finds its chargers told their car: on the first tick, after a serial is first read and after a restart."""
+    component = _make_component(_two_statuses(), wallbox_control=True)
+    component.transport.errors[("get_status", 101)] = WallboxApiError("HTTP 500")
+    seen = []
+
+    def watch(target):
+        """Record what control would be told as each tick starts."""
+
+        async def tick(now):
+            """Stand in for control_tick()."""
+            seen.append((target.charger_control_discovery, [target.charger_control_told(charger_id, None) is not None for charger_id in target.car_order]))
+
+        target.control_tick = tick
+
+    watch(component)
+    assert run_async(component.run(0, True)) is True
+    # The serial of 101 is read now, which changes its device_id
+    assert run_async(component.run(120, False)) is True
+    assert seen == [(True, [True, True])] * 2, seen
+
+    restarted = WallboxAPI(component.base, username="user@example.com", password="secret", wallbox_control=True)
+    restarted.component_name = "wallbox"
+    restarted.transport = component.transport
+    watch(restarted)
+    seen.clear()
+    assert run_async(restarted.run(0, True)) is True
+    assert seen == [(True, [True, True])], seen
+    print("  ✓ The report is filed before control runs")
+
+
+def test_automatic_off_reports_but_writes_nothing():
+    """With wallbox_automatic off the chargers are still reported, but not opted in."""
+    component = _make_component(automatic=False)
+    run_async(component.run(0, True))
+    coordinator = component.base.components.coordinator
+    assert coordinator.reports["wallbox"]["automatic"] is False and len(coordinator.reports["wallbox"]["chargers"]) == 1
+    assert "wallbox" not in coordinator.chargers and component.charger_control_discovery is False
+    assert not [key for key in component.base.args if key.startswith("car_") or key == "num_cars"], component.base.args
+    print("  ✓ Automatic configuration off reports but writes nothing")
+
+
+def test_no_coordinator_warns_once():
+    """With no discovery coordinator nothing is written and one warning is logged, however often the chargers change."""
+    component = _make_component()
+    component.base.components = None
+    run_async(component.run(0, True))
+    component.transport.statuses[102] = _status()
+    run_async(component.run(CHARGER_LIST_SECONDS, False))
+    warning = "Warn: wallbox: automatic configuration needs the discovery coordinator, which is not available - no charger is configured"
+    assert component.log_messages.count(warning) == 1, component.log_messages
+    assert component.charger_control_discovery is False
+    assert not [key for key in component.base.args if key.startswith("car_") or key == "num_cars"], component.base.args
+    print("  ✓ No coordinator: one warning, nothing written")
+
+
 def test_wallbox(my_predbat=None):
     """Run every Wallbox test."""
     print("=" * 70)
@@ -2436,6 +2533,10 @@ def test_wallbox(my_predbat=None):
     test_automatic_config_keeps_user_values()
     test_automatic_config_disabled()
     test_automatic_config_runs_once()
+    test_unread_charger_keeps_its_number()
+    test_report_filed_before_control()
+    test_automatic_off_reports_but_writes_nothing()
+    test_no_coordinator_warns_once()
     test_control_needs_automatic()
     test_control_resumes_inside_a_window()
     test_control_pauses_outside_a_window()

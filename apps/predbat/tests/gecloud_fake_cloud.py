@@ -189,7 +189,8 @@ class FakeResponse:
     """The aiohttp response stand-in: an async context manager with .status and async .json()."""
 
     def __init__(self, status, body):
-        """Hold the status and JSON body."""
+        """Hold the status and JSON body; no headers, so a refusal carries no Retry-After."""
+        self.headers = {}
         self.status = status
         self.body = body
 
@@ -229,6 +230,10 @@ class FakeGECloud:
         self.scenario_id = 0
         # Setting ids whose reads time out on the device (GivEnergy code -1), on every attempt
         self.read_timeouts = set()
+        # Set to a message to refuse every call with HTTP 429 and that message, as GivEnergy does once an allowance is used
+        self.refusal = None
+        # Set to answer every call with this HTTP status and no data instead, e.g. 401 for a rejected key
+        self.error_status = None
 
     def register_count(self):
         """The number of registers gecloud reads on each sweep (write-only ones are never read)."""
@@ -305,7 +310,13 @@ class FakeGECloud:
 
         params = match.groupdict()
         setting_id = params.get("setting_id", "")
-        status, data = self.respond(endpoint, params, body)
+        if self.refusal is not None:
+            status, answer = 429, {"message": self.refusal}
+        elif self.error_status is not None:
+            status, answer = self.error_status, {}
+        else:
+            status, data = self.respond(endpoint, params, body)
+            answer = {"data": data}
         caller = self.caller_chain()
         context = CALL_CONTEXT.get()
         previous = next((record for record in reversed(self.calls) if record.method == method and record.path == path and record.context == context), None)
@@ -327,7 +338,7 @@ class FakeGECloud:
                 retry=retry,
             )
         )
-        return status, {"data": data}
+        return status, answer
 
     def respond(self, endpoint, params, body):
         """The (status, data) for a matched request."""

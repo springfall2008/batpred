@@ -741,7 +741,9 @@ COMPONENT_LIST = {
         "class": "temperature.TemperatureAPI",
         "name": "External Temperature API",
         "args": {
-            "temperature_enable": {"required_true": True, "config": "temperature_enable", "default": False},
+            # Built unless apps.yaml sets temperature_enable: false. When it is not set the component only fetches while the
+            # heat pump setting is yes, which can be chosen at any time
+            "temperature_enable": {"required_true": True, "config": "temperature_enable", "default": True},
             "temperature_latitude": {"required": False, "config": "temperature_latitude", "default": None},
             "temperature_longitude": {"required": False, "config": "temperature_longitude", "default": None},
             "temperature_url": {"required": False, "config": "temperature_url", "default": "https://api.open-meteo.com/v1/forecast?latitude=LATITUDE&longitude=LONGITUDE&hourly=temperature_2m&current=temperature_2m&past_days=28"},
@@ -1193,23 +1195,31 @@ class Components:
         _, _, object_id = entity_id.partition(".")
         return object_id.startswith(event_filter)
 
-    async def select_event(self, entity_id, value):
+    def _components_for(self, entity_id):
+        """Yield each active component that a change to this entity is passed on to."""
         for component_name, component in self.components.items():
             event_filter = COMPONENT_LIST[component_name].get("event_filter", None)
             if component and event_filter and self._entity_matches_filter(entity_id, event_filter):
-                await component.select_event(entity_id, value)
+                yield component
+
+    def handles_entity(self, entity_id):
+        """Return True if a change to this entity is passed on to an active component."""
+        return any(True for _component in self._components_for(entity_id))
+
+    async def select_event(self, entity_id, value):
+        """Pass a select change on to the components it belongs to."""
+        for component in self._components_for(entity_id):
+            await component.select_event(entity_id, value)
 
     async def switch_event(self, entity_id, service):
-        for component_name, component in self.components.items():
-            event_filter = COMPONENT_LIST[component_name].get("event_filter", None)
-            if component and event_filter and self._entity_matches_filter(entity_id, event_filter):
-                await component.switch_event(entity_id, service)
+        """Pass a switch change on to the components it belongs to."""
+        for component in self._components_for(entity_id):
+            await component.switch_event(entity_id, service)
 
     async def number_event(self, entity_id, value):
-        for component_name, component in self.components.items():
-            event_filter = COMPONENT_LIST[component_name].get("event_filter", None)
-            if component and event_filter and self._entity_matches_filter(entity_id, event_filter):
-                await component.number_event(entity_id, value)
+        """Pass a number change on to the components it belongs to."""
+        for component in self._components_for(entity_id):
+            await component.number_event(entity_id, value)
 
     def is_all_alive(self):
         """Check if a component is alive, or check if all are alive"""

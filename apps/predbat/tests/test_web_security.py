@@ -73,8 +73,9 @@ class WebSecurityTests(unittest.TestCase):
     def test_entity_html(self):
         """Entity state and unit markup remain text in the Apps editor."""
         payload = '<img src=x onerror="bad()">'
-        stub = SimpleNamespace(get_state_wrapper=lambda **kwargs: payload)
-        rendered = WebInterface.render_type(stub, "load_today", "sensor.example")
+        web_interface = WebInterface.__new__(WebInterface)
+        web_interface.get_state_wrapper = lambda **kwargs: payload
+        rendered = web_interface.render_type("load_today", "sensor.example")
         self.assertNotIn(payload, rendered)
         self.assertIn(html.escape(payload), rendered)
         self.assertIn('href="./entity?entity_id=sensor.example"', rendered)

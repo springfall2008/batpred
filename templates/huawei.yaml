@@ -229,7 +229,8 @@ pred_bat:
   #car_charging_power:
   #- sensor.go_echarger_nrg_12
 
-  num_cars: 1
+  # Counted for you, 0 until a car or charger is found; set it here only to add cars you wire up by hand
+  #num_cars: 1
 
   car_charging_planned:
   - 're:(binary_sensor\.go_echarger_265216_car)'

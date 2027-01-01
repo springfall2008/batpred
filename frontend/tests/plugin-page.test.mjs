@@ -1,16 +1,13 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
-const transpile = path => ts.transpileModule(fs.readFileSync(new URL(path, import.meta.url), 'utf8'), {
-  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-}).outputText
-const pageSource = transpile('../src/pages/PluginPage.tsx')
-const utilsSource = transpile('../src/utils/pluginPages.ts')
+const pageSource = fs.readFileSync(new URL('../src/pages/PluginPage.tsx', import.meta.url), 'utf8')
+const utilsSource = fs.readFileSync(new URL('../src/utils/pluginPages.ts', import.meta.url), 'utf8')
 
 /**
  * Render PluginPage with hand-rolled hooks: state persists between renders, refs hold
@@ -41,11 +38,9 @@ function mountPluginPage({ search, responses }) {
     useLayoutEffect: fn => { layoutEffects.push(fn) },
   }
 
-  const utils = { exports: {} }
-  vm.runInNewContext(utilsSource, { module: utils, exports: utils.exports })
-  const module = { exports: {} }
-  vm.runInNewContext(pageSource, {
-    module, exports: module.exports, URLSearchParams, AbortController,
+  const utils = runTs(utilsSource)
+  const loaded = runTs(pageSource, {
+    URLSearchParams, AbortController,
     window: { location: { search } },
     fetch: async (url, options) => {
       requests.push({ url, options })
@@ -54,10 +49,10 @@ function mountPluginPage({ search, responses }) {
     },
     require(name) {
       if (name === 'react') return react
-      if (name === '../utils/pluginPages') return utils.exports
+      if (name === '../utils/pluginPages') return utils
       if (name.endsWith('.css')) return {}
       return require(name)
-    },
+    }
   })
 
   const created = []
@@ -73,7 +68,7 @@ function mountPluginPage({ search, responses }) {
     refSlot = 0
     effects = []
     layoutEffects = []
-    const tree = module.exports.default({ pages: [{ id: 'costs', title: 'Hypothetical costs', icon: null }] })
+    const tree = loaded.default({ pages: [{ id: 'costs', title: 'Hypothetical costs', icon: null }] })
     refs[0].current = container
     return tree
   }

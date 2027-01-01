@@ -27,11 +27,19 @@ Covers:
   - the containment paths: a nameless tariff is skipped, a failing rate fetch is contained to an empty result,
     a corrupt comparisons.yaml is logged and survived, an empty compare_list ends run_all() and publish_only(),
     car re-planning stops at the first exclusive car, and a prior result carries its SoC baseline into the run
+  - publish_data: the published entity id is a valid Home Assistant one whatever the
+    tariff id contains, and stored results for tariffs dropped from compare_list are
+    not republished forever (#5133)
+  - prune_comparisons: a rename that publishes to the same entity moves its stored result
+    to the new id, a compare_list entry with no id usable in an entity id doesn't wipe
+    every stored result, and two ids that slug alike publish once with a warning rather
+    than merging into one history (#5133)
 """
 
 import copy
 import inspect
 import os
+import re
 import tempfile
 from unittest.mock import MagicMock, patch
 
@@ -67,19 +75,31 @@ class _FakePredbat:
         # As PredBat.__init__ sets them - fetch_rates() puts the live values back for a side left on the live rates
         self.rate_min_base = 0
         self.rate_max_base = 0
+        self.args = {}
+        self.published = []
+        self.logs = []
+        self.statuses = []
 
     def log(self, msg):
-        """Discard log messages."""
-        pass
+        """Record log messages so tests can assert on the warnings compare emits."""
+        self.logs.append(msg)
+
+    def get_arg(self, name, default=None, **kwargs):
+        """Return a stubbed apps.yaml argument."""
+        return self.args.get(name, default)
 
     def rate_base_min_max(self, rates):
         """Stub of Fetch.rate_base_min_max(): the rates unchanged, with their lowest and highest value."""
         values = list(rates.values())
         return dict(rates), (min(values) if values else 0), (max(values) if values else 0)
 
-    def dashboard_item(self, *args, **kwargs):
-        """Stub."""
-        pass
+    def dashboard_item(self, entity, state=None, attributes=None, app=None):
+        """Record what would have been published to HA."""
+        self.published.append({"entity": entity, "state": state, "attributes": attributes})
+
+    def record_status(self, message, debug="", had_errors=False, notify=False, extra=""):
+        """Record what would have been shown on the status sensor."""
+        self.statuses.append((message, had_errors))
 
 
 def _make_compare():
@@ -93,6 +113,7 @@ def _make_compare():
     cmp.currency_symbols = pb.currency_symbols
     cmp.prefix = pb.prefix
     cmp.comparisons = {}
+    cmp.warnings_logged = set()
     cmp.live_saving_state = None
     return cmp, pb
 
@@ -168,6 +189,60 @@ def test_run_all_restores_state(my_predbat):
             my_predbat.args.pop("compare_list", None)
         else:
             my_predbat.args["compare_list"] = saved_compare_list
+
+
+def test_run_all_contains_failed_tariff(my_predbat):
+    """A tariff whose rates can't be fetched loses its own result, and the tariffs after it are still compared.
+
+    An unquoted time in compare_list raised AttributeError, which run_single() did not contain: every nightly
+    comparison ended there, and a later tariff stayed "best" on a result two months old. A failure that was
+    contained stored an empty result, which publish_data() then published as costing 0p. The failed tariff must
+    also stop being shown as best, and keep the entity_id that the Compare pages read its history by.
+    """
+    saved_compare_list = my_predbat.args.get("compare_list")
+    saved_plan_valid = my_predbat.plan_valid
+    my_predbat.args["compare_list"] = [{"id": "bad", "name": "Bad"}, {"id": "good", "name": "Good"}]
+    comparison = Compare(my_predbat)
+    comparison.comparisons = {"bad": {"name": "Bad", "cost": 1.0, "metric": 1.0, "best": True, "date": "2026-10-25 00:00:00"}, "good": {"name": "Good", "cost": 5.0, "metric": 5.0, "date": "2026-10-25 00:00:00"}}
+    published = {}
+
+    def fetch_rates(tariff, *args, **kwargs):
+        """Stand in for fetch_rates(), failing for one tariff the way an unexpected type in its rates does."""
+        if tariff["id"] == "bad":
+            raise AttributeError("'int' object has no attribute 'count'")
+        return False
+
+    comparison.fetch_rates = fetch_rates
+    comparison.fetch_config = lambda tariff: None
+    comparison.recompute_iboost = lambda: None
+    comparison.recompute_car_charging = lambda slots: None
+    comparison.run_scenario = lambda end_record: {"cost": 9.0, "metric": 9.0, "soc": 1.0, "date": "2026-12-25 00:00:00"}
+    comparison.save_yaml = lambda: None
+    comparison.dashboard_item = lambda entity_id, state, attributes: published.update({entity_id: (state, attributes.get("best"))})
+    my_predbat_record_status = my_predbat.record_status
+    my_predbat.record_status = lambda *args, **kwargs: None
+    error = None
+    try:
+        comparison.run_all(fetch_sensor=False)
+    except Exception as exc:
+        error = exc
+    finally:
+        my_predbat.record_status = my_predbat_record_status
+        my_predbat.plan_valid = saved_plan_valid
+        if saved_compare_list is None:
+            my_predbat.args.pop("compare_list", None)
+        else:
+            my_predbat.args["compare_list"] = saved_compare_list
+
+    good = comparison.comparisons.get("good", {})
+    bad_entity = "{}.compare_tariff_bad".format(comparison.prefix)
+    good_entity = "{}.compare_tariff_good".format(comparison.prefix)
+    expected_bad = {"name": "Bad", "best": False, "entity_id": bad_entity}
+    if error is not None or comparison.comparisons.get("bad") != expected_bad or good.get("cost") != 9.0 or published != {bad_entity: ("unknown", False), good_entity: (9.0, True)}:
+        print("ERROR: a failed tariff should only lose its own result, got {!r} / {} / published {}".format(error, comparison.comparisons, published))
+        return 1
+    print("PASS: run_all() drops a failed tariff's figures and still compares the rest")
+    return 0
 
 
 def test_plan_state_covered(my_predbat):
@@ -394,6 +469,43 @@ def test_compare_rate_sources(my_predbat):
     return failed
 
 
+def test_compare_plan_uses_replanned_load_series():
+    """The rendered comparison uses the flexible-load series produced by calculate_plan()."""
+    pb = _FakePredbat()
+    pb.pv_forecast_minute_step = {0: 1.0}
+    pb.pv_forecast_minute10_step = {0: 0.5}
+    pb.load_minutes_step = {0: 2.0}
+    pb.load_minutes_step10 = {0: 2.5}
+    pb.charge_limit_best = []
+    pb.charge_window_best = []
+    pb.export_window_best = []
+    pb.export_limits_best = []
+    pb.now_utc = MagicMock()
+    pb.now_utc.strftime.return_value = "2026-12-25 12:00:00"
+    replanned = ({0: 3.0}, {0: 1.5}, {0: 4.0}, {0: 4.5})
+
+    def calculate_plan(**kwargs):
+        """Install the series a non-publishing flexible selection produced."""
+        pb.pv_forecast_minute_step, pb.pv_forecast_minute10_step, pb.load_minutes_step, pb.load_minutes_step10 = replanned
+
+    captured = []
+
+    def publish_html_plan(pv, pv10, load, load10, end_record, publish=False):
+        """Capture the series used to render the comparison."""
+        captured.append((pv, pv10, load, load10))
+        return "", {}
+
+    pb.calculate_plan = calculate_plan
+    pb.run_prediction = lambda *args, **kwargs: (0.0,) * 11
+    pb.compute_metric = lambda *args, **kwargs: (0.0, 0.0)
+    pb.publish_html_plan = publish_html_plan
+    compare = Compare.__new__(Compare)
+    compare.pb = pb
+    compare.run_scenario(60)
+    assert captured == [replanned], captured
+    return 0
+
+
 def test_compare(my_predbat):
     """Run all compare unit tests."""
     failed = 0
@@ -402,7 +514,9 @@ def test_compare(my_predbat):
     failed += test_plan_state_covered(my_predbat)
     failed += test_run_all_keeps_pending_replan(my_predbat)
     failed += test_run_all_restores_when_config_restore_raises(my_predbat)
+    failed += test_run_all_contains_failed_tariff(my_predbat)
     failed += test_compare_rate_sources(my_predbat)
+    failed += test_compare_plan_uses_replanned_load_series()
 
     # ------------------------------------------------------------------
     # T1: apply_hardware_overrides – soc_max override
@@ -1661,8 +1775,8 @@ def test_compare(my_predbat):
 
     # ------------------------------------------------------------------
     # T40: run_single()'s containment paths: a tariff with no name is skipped with a warning,
-    #      fetch_sensor=True refreshes the live sensors once per tariff, and a ValueError from
-    #      fetch_rates() ends that tariff's comparison with an empty result instead of the run
+    #      fetch_sensor=True refreshes the live sensors once per tariff, and an error while
+    #      setting the tariff up ends that tariff's comparison with an empty result instead of the run
     # ------------------------------------------------------------------
     t40_errors = []
     # A nameless tariff: warned about and skipped before anything is fetched
@@ -1700,14 +1814,34 @@ def test_compare(my_predbat):
 
     cmp.fetch_rates = raising_fetch_rates
     result = cmp.run_single({"name": "T", "id": "t"}, {}, {}, 48 * 60, fetch_sensor=False)
-    if result != {} or not any("Warn fetching rates during comparison" in message for message in logged):
+    if result != {} or not any("Error setting up comparison" in message for message in logged):
         t40_errors.append("a ValueError should be contained to an empty result, got {} / {}".format(result, logged))
+    if pb.statuses != [("Warn: Compare could not set up tariff t: ValueError: bad rates", True)]:
+        t40_errors.append("a contained failure should be shown on the status sensor, got {}".format(pb.statuses))
+    # The steps before fetch_rates() are contained as well, and stop the tariff there; a fault in the planning engine is not
+    for step in ("fetch_config", "fetch_sensor_data", "apply_hardware_overrides", "run_scenario"):
+        cmp, pb = _make_compare()
+        pb.iboost_enable = False
+        pb.fetch_sensor_data = lambda save=True: None
+        cmp.fetch_config = lambda tariff: None
+        cmp.apply_hardware_overrides = lambda tariff, pb: None
+        cmp.fetch_rates = lambda *args: True
+        cmp.recompute_car_charging = lambda slots: None
+        cmp.run_scenario = lambda end_record: {"cost": 0, "metric": 0}
+        setattr(pb if step == "fetch_sensor_data" else cmp, step, raising_fetch_rates)
+        try:
+            result = cmp.run_single({"name": "T", "id": "t"}, {}, {}, 48 * 60, fetch_sensor=True)
+        except ValueError:
+            result = "raised"
+        expected = ("raised", []) if step == "run_scenario" else ({}, [("Warn: Compare could not set up tariff t: ValueError: bad rates", True)])
+        if (result, pb.statuses) != expected:
+            t40_errors.append("a failure in {} should give {}, got {}".format(step, expected, (result, pb.statuses)))
     if t40_errors:
         for error in t40_errors:
             print("ERROR T40: {}".format(error))
         failed += 1
     else:
-        print("PASS T40: run_single() skips a nameless tariff, fetches sensors when asked and contains a rate fetch failure")
+        print("PASS T40: run_single() skips a nameless tariff, fetches sensors when asked and contains a setup failure")
 
     # ------------------------------------------------------------------
     # T41: load_yaml() contains a corrupt comparisons.yaml: the error is logged, the in-memory
@@ -1841,6 +1975,355 @@ def test_compare(my_predbat):
         failed += 1
     else:
         print("PASS T45: run_all() reuses today's prior starting SoC and carries a new day's prior ending SoC")
+
+    # ------------------------------------------------------------------
+    # T46: publish_data - the entity id published for a tariff is always a
+    #      valid Home Assistant one. An id containing a slash used to be
+    #      published verbatim, so /api/states/predbat.compare_tariff_IGO/Prime
+    #      matched no route and logged a 404 warning twice per cycle (#5133)
+    # ------------------------------------------------------------------
+    # Home Assistant's own entity id rule: lowercase/digits/single underscores, no leading
+    # or trailing underscore in either the domain or the object id
+    valid_entity_id = re.compile(r"^(?!.+__)(?!_)[\da-z_]+(?<!_)\.(?!_)[\da-z_]+(?<!_)$")
+    for tariff_id, expected_entity in [
+        ("IGO/Prime", "predbat.compare_tariff_igo_prime"),
+        ("igo_prime", "predbat.compare_tariff_igo_prime"),
+        ("Agile - Fixed", "predbat.compare_tariff_agile_fixed"),
+        ("flux ", "predbat.compare_tariff_flux"),
+    ]:
+        cmp, pb = _make_compare()
+        pb.args["compare_list"] = [{"id": tariff_id, "name": "Test tariff"}]
+        # Keyed as run_all() stores it: valid_compare_list() strips the id first (#5472)
+        stored_id = tariff_id.strip()
+        cmp.comparisons = {stored_id: {"cost": 12.3, "name": "Test tariff"}}
+        cmp.publish_data()
+
+        published = [item["entity"] for item in pb.published]
+        if published != [expected_entity]:
+            print("ERROR T46: tariff id '{}' should publish to [{}], got {}".format(tariff_id, expected_entity, published))
+            failed += 1
+        elif not valid_entity_id.match(published[0]):
+            print("ERROR T46: tariff id '{}' published invalid entity id {}".format(tariff_id, published[0]))
+            failed += 1
+        elif cmp.comparisons.get(stored_id, {}).get("entity_id") != expected_entity:
+            print("ERROR T46: stored entity_id should be {}, got {} (the web Compare page reads history from it)".format(expected_entity, cmp.comparisons.get(stored_id, {}).get("entity_id")))
+            failed += 1
+        else:
+            print("PASS T46: tariff id '{}' publishes to {}".format(tariff_id, expected_entity))
+
+    # ------------------------------------------------------------------
+    # T47: publish_data - a stored result whose tariff id is no longer in
+    #      compare_list is dropped rather than republished every cycle.
+    #      comparisons.yaml is reloaded at startup, so before this a renamed
+    #      id kept being published for as long as the file survived (#5133)
+    # ------------------------------------------------------------------
+    cmp, pb = _make_compare()
+    pb.args["compare_list"] = [{"id": "igo_prime", "name": "Current tariff"}]
+    cmp.comparisons = {
+        "igo_prime": {"cost": 10.0, "name": "Current tariff"},
+        "old_renamed_id": {"cost": 11.0, "name": "Tariff removed from apps.yaml"},
+    }
+    cmp.publish_data()
+
+    published = [item["entity"] for item in pb.published]
+    if "old_renamed_id" in cmp.comparisons:
+        print("ERROR T47: stored result for a tariff no longer in compare_list should be discarded, comparisons are {}".format(list(cmp.comparisons)))
+        failed += 1
+    elif "igo_prime" not in cmp.comparisons:
+        print("ERROR T47: the tariff still in compare_list was discarded, comparisons are {}".format(list(cmp.comparisons)))
+        failed += 1
+    elif published != ["predbat.compare_tariff_igo_prime"]:
+        print("ERROR T47: only the tariff still in compare_list should be published, got {}".format(published))
+        failed += 1
+    else:
+        print("PASS T47: stored results for tariffs dropped from compare_list are not republished")
+
+    # ------------------------------------------------------------------
+    # T48: publish_data - an empty compare_list means compare is not
+    #      configured, not that every tariff was removed, so stored results
+    #      must survive it (otherwise commenting out compare_list for a run
+    #      would throw away the history behind the Compare page)
+    # ------------------------------------------------------------------
+    cmp, pb = _make_compare()
+    pb.args["compare_list"] = []
+    cmp.comparisons = {"igo_prime": {"cost": 10.0, "name": "Current tariff"}}
+    cmp.publish_data()
+
+    if "igo_prime" not in cmp.comparisons:
+        print("ERROR T48: an empty compare_list should not discard stored comparisons")
+        failed += 1
+    else:
+        print("PASS T48: an empty compare_list leaves stored comparisons alone")
+
+    # ------------------------------------------------------------------
+    # T49: publish_data - an id with no characters usable in an entity id is
+    #      skipped rather than publishing predbat.compare_tariff_ (a trailing
+    #      underscore, which Home Assistant rejects just as it does a slash)
+    # ------------------------------------------------------------------
+    cmp, pb = _make_compare()
+    pb.args["compare_list"] = [{"id": "///", "name": "Broken id"}, {"id": "igo_prime", "name": "Current tariff"}]
+    cmp.comparisons = {"///": {"cost": 10.0, "name": "Broken id"}, "igo_prime": {"cost": 11.0, "name": "Current tariff"}}
+    cmp.publish_data()
+
+    published = [item["entity"] for item in pb.published]
+    if published != ["predbat.compare_tariff_igo_prime"]:
+        print("ERROR T49: an unusable tariff id should be skipped and the rest still published, got {}".format(published))
+        failed += 1
+    else:
+        print("PASS T49: a tariff id with no usable characters is skipped without blocking the others")
+
+    # ------------------------------------------------------------------
+    # T50: prune_comparisons - a compare_list entry with an explicit null id
+    #      is not something to keep results for. run_all stores that entry's
+    #      result under the key None, and 'None' slugs to a real entity name,
+    #      so without skipping it predbat.compare_tariff_none gets published
+    # ------------------------------------------------------------------
+    cmp, pb = _make_compare()
+    pb.args["compare_list"] = [{"id": "igo_prime", "name": "Current tariff"}, {"id": None, "name": "Half typed entry"}]
+    cmp.comparisons = {
+        "igo_prime": {"cost": 10.0, "name": "Current tariff", "soc_start": 4.0},
+        None: {"cost": 11.0, "name": "Half typed entry"},
+    }
+    cmp.publish_data()
+
+    published = [item["entity"] for item in pb.published]
+    if "igo_prime" not in cmp.comparisons or cmp.comparisons["igo_prime"].get("soc_start") != 4.0:
+        print("ERROR T50: a half typed compare_list entry should not cost the other tariffs their stored results, comparisons are {}".format(list(cmp.comparisons)))
+        failed += 1
+    elif None in cmp.comparisons:
+        print("ERROR T50: the result stored under a null id should be discarded, comparisons are {}".format(list(cmp.comparisons)))
+        failed += 1
+    elif published != ["predbat.compare_tariff_igo_prime"]:
+        print("ERROR T50: a null id must not publish a sensor of its own, got {}".format(published))
+        failed += 1
+    else:
+        print("PASS T50: a compare_list entry with a null id neither publishes nor keeps a stored result")
+
+    # ------------------------------------------------------------------
+    # T50b: prune_comparisons - a compare_list where no entry has a usable
+    #       id is treated like an empty one, rather than wiping everything.
+    #       get("id", "") returns the key's real value, so a missing id put
+    #       "" in the wanted set and made every genuine result look stale
+    # ------------------------------------------------------------------
+    for broken_entry, description in [({"name": "No id at all"}, "missing id"), ({"id": None, "name": "Half typed entry"}, "null id")]:
+        cmp, pb = _make_compare()
+        pb.args["compare_list"] = [broken_entry]
+        cmp.comparisons = {"igo_prime": {"cost": 10.0, "name": "Current tariff"}}
+        cmp.publish_data()
+
+        if "igo_prime" not in cmp.comparisons:
+            print("ERROR T50b: a compare_list holding only a {} entry should not discard stored comparisons".format(description))
+            failed += 1
+        else:
+            print("PASS T50b: a compare_list holding only a {} entry leaves stored comparisons alone".format(description))
+
+    # ------------------------------------------------------------------
+    # T50c: prune_comparisons - an id that is present but reduces to an
+    #       empty slug ('///') matches no real tariff any more than a null
+    #       one does, so a compare_list holding only such ids leaves stored
+    #       results alone. Alongside real tariffs, a configured '///' keeps
+    #       its own result while a removed one ('!!!') is still discarded
+    # ------------------------------------------------------------------
+    cmp, pb = _make_compare()
+    pb.args["compare_list"] = [{"id": "///", "name": "Broken id"}]
+    cmp.comparisons = {"igo_prime": {"cost": 10.0, "name": "Current tariff"}}
+    cmp.publish_data()
+
+    if "igo_prime" not in cmp.comparisons:
+        print("ERROR T50c: a compare_list holding only an id with no usable characters should not discard stored comparisons")
+        failed += 1
+    else:
+        print("PASS T50c: a compare_list holding only an id with no usable characters leaves stored comparisons alone")
+
+    cmp, pb = _make_compare()
+    pb.args["compare_list"] = [{"id": "///", "name": "Broken id"}, {"id": "igo_prime", "name": "Current tariff"}]
+    cmp.comparisons = {
+        "///": {"cost": 10.0, "name": "Broken id"},
+        "igo_prime": {"cost": 11.0, "name": "Current tariff"},
+        "!!!": {"cost": 12.0, "name": "Removed broken id"},
+    }
+    cmp.publish_data()
+
+    if sorted(cmp.comparisons) != ["///", "igo_prime"]:
+        print("ERROR T50c: a configured '///' should keep its result and a removed '!!!' lose it, comparisons are {}".format(list(cmp.comparisons)))
+        failed += 1
+    else:
+        print("PASS T50c: ids with no usable characters are kept or discarded by whether they are still configured")
+
+    # ------------------------------------------------------------------
+    # T51: prune_comparisons - a rename that publishes to the same sensor
+    #      ('Agile' -> 'agile') moves the stored result to the new id. Both
+    #      run_all's prior-SoC lookup and the web Compare page read results
+    #      by the id in compare_list, so leaving it under 'Agile' lost both
+    # ------------------------------------------------------------------
+    cmp, pb = _make_compare()
+    pb.args["compare_list"] = [{"id": "agile", "name": "Agile"}]
+    cmp.comparisons = {"Agile": {"cost": 10.0, "name": "Agile", "soc_start": 4.0}}
+    cmp.publish_data()
+
+    published = [item["entity"] for item in pb.published]
+    if "Agile" in cmp.comparisons or cmp.get_comparison("agile").get("soc_start") != 4.0:
+        print("ERROR T51: a rename that publishes to the same entity should move its stored result to the new id, comparisons are {}".format(list(cmp.comparisons)))
+        failed += 1
+    elif published != ["predbat.compare_tariff_agile"]:
+        print("ERROR T51: the renamed tariff should still publish to predbat.compare_tariff_agile, got {}".format(published))
+        failed += 1
+    else:
+        print("PASS T51: a case-only rename keeps its stored result under the id compare_list now uses")
+
+    # ------------------------------------------------------------------
+    # T51b: prune_comparisons - once the new id has a result of its own the
+    #       old one is discarded rather than kept beside it. The two slug
+    #       alike, so the old result would win the collision in publish_data
+    #       and its figures be published in place of every new run's
+    # ------------------------------------------------------------------
+    cmp, pb = _make_compare()
+    pb.args["compare_list"] = [{"id": "agile", "name": "Agile"}]
+    cmp.comparisons = {"Agile": {"cost": 10.0, "name": "Agile"}, "agile": {"cost": 12.0, "name": "Agile"}}
+    cmp.publish_data()
+
+    published = [(item["entity"], item["state"]) for item in pb.published]
+    if list(cmp.comparisons) != ["agile"]:
+        print("ERROR T51b: the result under the old id should be discarded once the new id has its own, comparisons are {}".format(list(cmp.comparisons)))
+        failed += 1
+    elif published != [("predbat.compare_tariff_agile", 12.0)]:
+        print("ERROR T51b: the new id's own result should be the one published, got {}".format(published))
+        failed += 1
+    else:
+        print("PASS T51b: a renamed tariff's old result gives way to the new id's own")
+
+    # ------------------------------------------------------------------
+    # T52: publish_data - two ids that reduce to the same entity id would
+    #      otherwise take turns overwriting one sensor, so both rows of the
+    #      Compare page read one merged history. Publish the first, warn
+    #      about the pair and leave the second without an entity_id
+    # ------------------------------------------------------------------
+    cmp, pb = _make_compare()
+    pb.args["compare_list"] = [{"id": "IGO/Prime", "name": "A"}, {"id": "IGO Prime", "name": "B"}]
+    cmp.comparisons = {
+        "IGO/Prime": {"cost": 10.0, "name": "A"},
+        "IGO Prime": {"cost": 11.0, "name": "B", "entity_id": "predbat.compare_tariff_igo_prime"},
+    }
+    cmp.publish_data()
+
+    published = [item["entity"] for item in pb.published]
+    collision_warnings = [msg for msg in pb.logs if "both publish to" in msg]
+    if published != ["predbat.compare_tariff_igo_prime"]:
+        print("ERROR T52: colliding ids should publish one sensor only, got {}".format(published))
+        failed += 1
+    elif cmp.comparisons["IGO Prime"].get("entity_id"):
+        print("ERROR T52: the tariff that lost the collision should hold no entity_id, got {}".format(cmp.comparisons["IGO Prime"].get("entity_id")))
+        failed += 1
+    elif len(collision_warnings) != 1 or "IGO Prime" not in collision_warnings[0] or "IGO/Prime" not in collision_warnings[0]:
+        print("ERROR T52: expected one warning naming both colliding ids, got {}".format(collision_warnings))
+        failed += 1
+    else:
+        print("PASS T52: colliding tariff ids publish once and warn naming both ids")
+
+    # ------------------------------------------------------------------
+    # T53: publish_data - the skip path clears any entity_id left in the
+    #      stored result, so the web Compare page stops fetching history
+    #      for a sensor nothing writes to any more
+    # ------------------------------------------------------------------
+    cmp, pb = _make_compare()
+    pb.args["compare_list"] = [{"id": "///", "name": "Broken id"}]
+    cmp.comparisons = {"///": {"cost": 10.0, "name": "Broken id", "entity_id": "predbat.compare_tariff_///"}}
+    cmp.publish_data()
+
+    published = [item["entity"] for item in pb.published]
+    if published:
+        print("ERROR T53: an unusable tariff id should publish nothing, got {}".format(published))
+        failed += 1
+    elif "entity_id" in cmp.comparisons["///"]:
+        print("ERROR T53: a stale entity_id should be dropped when the tariff is skipped, got {}".format(cmp.comparisons["///"]["entity_id"]))
+        failed += 1
+    else:
+        print("PASS T53: skipping a tariff drops the stale entity_id from its stored result")
+
+    # ------------------------------------------------------------------
+    # T54: publish_data runs every 5 minutes, so a warning about a static
+    #      config problem must be logged once rather than on every cycle
+    # ------------------------------------------------------------------
+    cmp, pb = _make_compare()
+    pb.args["compare_list"] = [{"id": "///", "name": "Broken id"}]
+    cmp.comparisons = {"///": {"cost": 10.0, "name": "Broken id"}}
+    cmp.publish_data()
+    cmp.publish_data()
+
+    unusable_warnings = [msg for msg in pb.logs if "no characters usable" in msg]
+    if len(unusable_warnings) != 1:
+        print("ERROR T54: the unusable id warning should be logged once, got {} of them".format(len(unusable_warnings)))
+        failed += 1
+    else:
+        print("PASS T54: a static config warning is logged once, not on every publish cycle")
+
+    # ------------------------------------------------------------------
+    # T55: run_all() publishes before saving, otherwise comparisons.yaml is
+    #      written before prune_comparisons has run and keeps a removed
+    #      tariff (and a missing entity_id) for an extra run (#5133)
+    # ------------------------------------------------------------------
+    run_all_source = inspect.getsource(Compare.run_all)
+    publish_data_idx = run_all_source.find("self.publish_data()")
+    save_yaml_idx = run_all_source.find("self.save_yaml()")
+    if publish_data_idx < 0 or save_yaml_idx < 0:
+        print("ERROR T55: could not locate the publish/save calls in run_all() source - test may need updating")
+        failed += 1
+    elif publish_data_idx > save_yaml_idx:
+        print("ERROR T55: run_all() must call publish_data() before save_yaml() so the saved file reflects the prune")
+        failed += 1
+    else:
+        print("PASS T55: run_all() publishes (and prunes) before saving comparisons.yaml")
+
+    # ------------------------------------------------------------------
+    # T56: run_all() starts a renamed tariff ('Agile' -> 'agile') from the
+    #      SoC carried forward in its stored result. The prior result is
+    #      looked up by the id in compare_list, so without the rename being
+    #      resolved first the tariff fell back to the midnight SoC
+    # ------------------------------------------------------------------
+    # Run on the real instance, as T45 does: run_all() snapshots and restores the full live state around the comparison
+    start_socs = []
+    saved_plan_valid, saved_pending = my_predbat.plan_valid, my_predbat.update_pending
+    comparison = Compare.__new__(Compare)
+    comparison.pb = my_predbat
+    comparison.log = my_predbat.log
+    comparison.live_saving_state = None
+    comparison.warnings_logged = set()
+    comparison.run_single = lambda tariff, *args, **kwargs: start_socs.append(kwargs.get("start_soc")) or {"cost": 9.0, "metric": 9.0, "name": tariff["name"]}
+    comparison.select_best = lambda *args, **kwargs: None
+    comparison.save_yaml = lambda: None
+    comparison.publish_data = lambda: None
+    # Dated an earlier day, so run_all carries its predicted end SoC forward as today's start
+    comparison.comparisons = {"Agile": {"cost": 10.0, "metric": 10.0, "name": "Agile", "date": "2000-01-01 00:00:00", "soc": 3.0}}
+    with patch.object(my_predbat, "get_arg", side_effect=lambda key, default=None, *args, **kwargs: [{"id": "agile", "name": "Agile"}] if key == "compare_list" else default):
+        try:
+            comparison.run_all(fetch_sensor=False)
+        finally:
+            my_predbat.plan_valid, my_predbat.update_pending = saved_plan_valid, saved_pending
+
+    if start_socs != [3.0]:
+        print("ERROR T56: a renamed tariff should start from the SoC carried forward in its stored result (3.0), got {}".format(start_socs))
+        failed += 1
+    elif list(comparison.comparisons) != ["agile"]:
+        print("ERROR T56: the new run should be stored under the configured id only, comparisons are {}".format(list(comparison.comparisons)))
+        failed += 1
+    else:
+        print("PASS T56: run_all() carries the start SoC forward across a case-only rename")
+
+    # ------------------------------------------------------------------
+    # T57: prune_comparisons reads compare_list through valid_compare_list(), the
+    #      same as run_all(), which stores results under the id as a stripped
+    #      string (#5472). Reading the raw list made a numeric or padded id look
+    #      like a rename of its own stored result and moved it to the raw key
+    # ------------------------------------------------------------------
+    cmp, pb = _make_compare()
+    pb.args["compare_list"] = [{"id": 2024, "name": "Numeric id"}, {"id": " flux ", "name": "Padded id"}]
+    cmp.comparisons = {"2024": {"cost": 10.0, "name": "Numeric id"}, "flux": {"cost": 11.0, "name": "Padded id"}}
+    cmp.prune_comparisons()
+    if sorted(cmp.comparisons, key=str) != ["2024", "flux"]:
+        print("ERROR T57: stored results should stay under the checked ids '2024' and 'flux', comparisons are {}".format(list(cmp.comparisons)))
+        failed += 1
+    else:
+        print("PASS T57: a numeric or padded id keeps its stored result under the id run_all() uses")
 
     if failed:
         print("**** compare tests FAILED: {} errors ****\n".format(failed))

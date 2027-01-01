@@ -265,6 +265,21 @@ def test_configure_fills_in_on_second_report():
     return 0
 
 
+def test_late_inverter_keeps_a_resolved_pattern():
+    """A kept re: entry Predbat resolved before the first pass is the resolved entity for an inverter that joins late; an unresolved one is never written."""
+    records = [_record(serial, dict(_entities(serial), export_limit=_ro("sensor.predbat_gecloud_{}_export".format(serial)))) for serial in ("ce1111g111", "ce2222g222")]
+    apps_yaml = {"export_limit": ["re:(sensor.a_cap)", "re:(sensor.b_cap)"]}
+    for resolved, expected in ((["sensor.a_cap", "sensor.b_cap"], ["sensor.a_cap", "sensor.b_cap"]), (["sensor.a_cap", "re:(sensor.b_cap)"], ["sensor.a_cap", None])):
+        base, registry, coordinator = _setup(args={"export_limit": resolved}, apps_yaml=apps_yaml)
+        coordinator.allow_automatic("gecloud", keep_user_settings=("export_limit",))
+        coordinator.report("gecloud", {"automatic": True, "inverters": records[:1]})
+        assert base.args["export_limit"] == ["sensor.a_cap"], base.args["export_limit"]
+        coordinator.report("gecloud", {"automatic": True, "inverters": records})
+        assert base.args["export_limit"] == expected, (resolved, base.args["export_limit"])
+    print("PASS: a late inverter keeps a resolved pattern")
+    return 0
+
+
 def test_checker_called_only_on_change():
     """check_automatic_config gets the record slots after a pass that wrote, and is not called after one that did not."""
     gecloud = _GECloud()
@@ -2005,7 +2020,7 @@ def test_standby_records_exposed():
 def test_standby_ems_line():
     """GE Cloud reports an EMS, GivTCP the inverter directly: GE Cloud configures it and the EMS line names givtcp."""
     base, coordinator, _, _ = _shared_setup(gecloud_composition="ems")
-    line = "Coordinator: inverter slot 0: ab123456 is reported by givtcp as direct but by gecloud as ems - configured from gecloud, givtcp cannot drive it as ems yet"
+    line = "Coordinator: inverter slot 0: ab123456 is reported by givtcp as direct but by gecloud as ems - configured from gecloud, as givtcp does not report the EMS itself"
     assert base.log_messages.count(line) == 1, [m for m in base.log_messages if "reported by" in m]
     assert base.args["charge_rate"] == ["number.predbat_gecloud_AB123456_battery_charge_rate"], base.args.get("charge_rate")
     print("PASS: standby EMS line")
@@ -2211,7 +2226,7 @@ def test_accept_gecloud_ems_keeps_givtcp_standby():
     """[10] GE Cloud reports an EMS for the inverter GivTCP reads directly: GE Cloud configures it, GivTCP waits, one line says why."""
     base, _, lines = _givtcp_site([_blob("AB123456")], gecloud_records=[_ge_record("AB123456", composition="ems")])
     assert base.args["charge_rate"] == ["number.predbat_gecloud_AB123456_battery_charge_rate"], base.args.get("charge_rate")
-    ems = [l for l in lines if "configured from gecloud, givtcp cannot drive it as ems yet" in l]
+    ems = [l for l in lines if "configured from gecloud, as givtcp does not report the EMS itself" in l]
     assert len(ems) == 1, ems
     print("PASS: accept GE Cloud EMS keeps GivTCP on standby")
     return 0
@@ -3280,6 +3295,7 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_second_device_leaves_first_alone()
     failures += test_unreported_source_left_out()
     failures += test_configure_fills_in_on_second_report()
+    failures += test_late_inverter_keeps_a_resolved_pattern()
     failures += test_checker_called_only_on_change()
     failures += test_checker_failure_is_logged()
     failures += test_unconverted_component_warns()

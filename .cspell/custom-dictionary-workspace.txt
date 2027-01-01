@@ -20,6 +20,7 @@ Alertfeed
 allclose
 allinone
 alphaess
+alphaesscloud
 am2
 anker
 ANMF
@@ -201,6 +202,7 @@ dischargefreeze
 Dischg
 Dise
 Disf
+dishcare
 diverter
 dlimit
 dlopen
@@ -216,6 +218,7 @@ dwindow
 Dykstra
 Dykstra's
 eauth
+EBUSY
 echargingpile
 ECONNRESET
 ecosmart
@@ -258,6 +261,7 @@ entrez
 eonnext
 epod
 epvtoday
+EROFS
 errno
 esac
 ESSAPI
@@ -363,7 +367,9 @@ hainterface
 halfhourly
 haléř
 hanchu
+hanchucloud
 hanchuess
+Hanchus
 hanres
 HAOS
 harvi
@@ -495,6 +501,7 @@ maxsoc
 mbat
 mbuhansen
 mdat
+mdata
 mdi
 mdlrc
 measurand

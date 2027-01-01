@@ -95,8 +95,92 @@ def test_predict_pv_power_matches_input_regardless_of_plan_interval(my_predbat):
     return failed
 
 
+def _run_clipping_case(my_predbat, pv_kw_steps, **settings):
+    """
+    Run a 24 hour save="best" prediction with no house load and a PV forecast that repeats pv_kw_steps (kW per
+    5-minute step), with settings applied over the reset inverter. Returns the Prediction object.
+    """
+    reset_inverter(my_predbat)
+    for name, value in settings.items():
+        setattr(my_predbat, name, value)
+    my_predbat.forecast_minutes = 24 * 60
+    my_predbat.end_record = my_predbat.forecast_minutes
+    horizon = my_predbat.forecast_minutes + my_predbat.minutes_now + 10
+    pv_step = {m: pv_kw_steps[(m // 5) % len(pv_kw_steps)] * 5 / 60.0 for m in range(0, horizon, 5)}
+    load_step = {m: 0.0 for m in range(0, horizon, 5)}
+    my_predbat.prediction = Prediction(my_predbat, pv_step, pv_step, load_step, load_step)
+    my_predbat.run_prediction([], [], [], [], False, end_record=my_predbat.end_record, save="best")
+    return my_predbat.prediction
+
+
+def test_predict_pv_power_after_clipping(my_predbat):
+    """
+    #4112 - predbat.pv_power_after_clipping_best is the PV forecast less the solar the simulation clips: equal to the
+    forecast while the battery takes the excess, down at the limit once it cannot, and in step with Clip kWh.
+    """
+    print("**** Running predict_pv_power_after_clipping test ****")
+    failed = False
+    limit = 3.68
+    # A 3.68kW inverter whose 5kWh battery can charge at 5.76kW
+    base = {"inverter_limit": limit / 60.0, "battery_rate_max_charge": 5.76 / 60.0, "battery_rate_max_charge_dc": 5.76 / 60.0, "charge_rate_now": 5.76 / 60.0, "soc_max": 5.0}
+    hybrid = dict(base, inverter_hybrid=True)
+    # (name, PV kW per step, settings, expected kW early on, expected kW at mid-horizon)
+    cases = [
+        ("hybrid, battery fills then PV clips at inverter_limit", [5.0], dict(hybrid, soc_kw=0.0), 5.0, limit),
+        ("hybrid, battery full from the start", [5.0], dict(hybrid, soc_kw=5.0), limit, limit),
+        ("hybrid, PV under the limit never clips", [3.0], dict(hybrid, soc_kw=5.0), 3.0, 3.0),
+        # Alternate steps of 5kW and 2kW average 3.5kW, under the limit, but each 5kW step still loses 1.32kW
+        ("hybrid, cloud model steps either side of the limit", [5.0, 2.0], dict(hybrid, soc_kw=5.0), (limit + 2.0) / 2, (limit + 2.0) / 2),
+        ("AC-coupled, export limit with a full battery", [5.0], dict(base, soc_kw=5.0, export_limit=2.5 / 60.0), 2.5, 2.5),
+        ("AC-coupled, pv_ac_limit", [5.0], dict(base, soc_kw=0.0, pv_ac_limit=4.0 / 60.0), 4.0, 4.0),
+        ("no export allowed and a full battery clips everything", [5.0], dict(hybrid, soc_kw=5.0, export_limit=0.0), 0.0, 0.0),
+    ]
+    for name, pv_kw_steps, settings, expect_early, expect_mid in cases:
+        pred = _run_clipping_case(my_predbat, pv_kw_steps, **settings)
+        forecast = pred.predict_pv_power
+        published = my_predbat.dashboard_values.get(my_predbat.prefix + ".pv_power_after_clipping_best", {}).get("attributes", {}).get("results")
+        if published is None:
+            print("ERROR: {}: pv_power_after_clipping_best was not published".format(name))
+            failed = True
+            continue
+        after = pred.predict_pv_power_after_clipping
+        if list(after) != list(forecast):
+            print("ERROR: {}: timestamps differ from predict_pv_power".format(name))
+            failed = True
+            continue
+        values = list(after.values())
+        for label, value, expected in [("early", values[2], expect_early), ("mid-horizon", values[len(values) // 2], expect_mid)]:
+            if abs(value - expected) > 0.01:
+                print("ERROR: {}: {} PV after clipping should be {}kW, got {}kW".format(name, label, expected, value))
+                failed = True
+        if any(value > forecast[stamp] or value < 0 for stamp, value in after.items()):
+            print("ERROR: {}: PV after clipping should stay between 0 and the forecast".format(name))
+            failed = True
+
+        # The area between the two lines is what the plan's Clip kWh column adds up to, within one step's PV because
+        # each sample averages two steps and the horizon's first and last steps are only counted once
+        gap_kwh = sum(forecast[stamp] - value for stamp, value in after.items()) * 5 / 60.0
+        clip_kwh = max(pred.predict_clipped_best.values())
+        if abs(gap_kwh - clip_kwh) > max(pv_kw_steps) * 5 / 60.0 + 0.05:
+            print("ERROR: {}: gap between the lines is {}kWh but the plan clips {}kWh".format(name, gap_kwh, clip_kwh))
+            failed = True
+
+        if published != my_predbat.filtered_times(after):
+            print("ERROR: {}: pv_power_after_clipping_best results should be the series after clipping".format(name))
+            failed = True
+        # The web chart leaves the line out when the published series are equal, so they must match exactly if nothing is clipped
+        unclipped = published == my_predbat.dashboard_values[my_predbat.prefix + ".pv_power_best"]["attributes"]["results"]
+        if unclipped != (clip_kwh == 0):
+            print("ERROR: {}: published series equal to pv_power_best is {} with {}kWh clipped".format(name, unclipped, clip_kwh))
+            failed = True
+
+    print("Test: predict_pv_power_after_clipping {}".format("FAILED" if failed else "PASSED"))
+    return failed
+
+
 def run_predict_pv_power_tests(my_predbat):
     """Run all predict_pv_power regression tests."""
     failed = False
     failed |= test_predict_pv_power_matches_input_regardless_of_plan_interval(my_predbat)
+    failed |= test_predict_pv_power_after_clipping(my_predbat)
     return failed

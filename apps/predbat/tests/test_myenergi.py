@@ -19,7 +19,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.test_infra import run_async
 from car_charger_control import ChargerControlDeferred
-from mock_base import MockBase
+from mock_base import CoordinatorHarness, MockBase
 
 from myenergi import (
     BOOST_ENERGY_MAX,
@@ -915,8 +915,10 @@ def test_direct_non_json_response_is_api_error():
 
 
 def _make_component(**overrides):
-    """Build a MyEnergiAPI against MockBase with a stub transport already attached."""
+    """Build a MyEnergiAPI against MockBase, with a real discovery Coordinator and a stub transport already attached."""
     base = MockBase()
+    # A car plan newer than any car number discovery gives, as control waits for one
+    base.car_plan_published = base.now_utc + datetime.timedelta(minutes=1)
     args = {
         "auth_method": "direct",
         "hub_serial": "12345678",
@@ -929,7 +931,11 @@ def _make_component(**overrides):
         "poll_seconds": 60,
     }
     args.update(overrides)
-    return MyEnergiAPI(base, **args)
+    harness = CoordinatorHarness(base)
+    component = MyEnergiAPI(base, **args)
+    component.component_name = "myenergi"
+    harness.register("myenergi", component)
+    return component
 
 
 CONTROL_TZ = pytz.timezone("Europe/London")
@@ -1428,7 +1434,7 @@ def test_control_releases_to_a_saved_stopped():
 
 
 class _MemoryStorage:
-    """Minimal in-memory stand-in for the Storage component, served as base.components."""
+    """Minimal in-memory stand-in for the Storage component."""
 
     def __init__(self):
         """Start with nothing saved."""
@@ -1443,17 +1449,13 @@ class _MemoryStorage:
         """Return a previously saved payload, or None."""
         return self.saved.get((module, filename))
 
-    def get_component(self, name):
-        """Stand in for the component registry too, serving only storage."""
-        return self if name == "storage" else None
-
 
 def test_control_saved_modes_survive_a_restart():
     """The mode a Zappi had before Predbat took over is persisted, so a restart while Predbat
     holds it Stopped still releases it to that mode rather than to a fresh snapshot of Stopped."""
     storage = _MemoryStorage()
     component = _controlling_component(plans={0: [NIGHT_WINDOW]})
-    component.base.components = storage
+    component.base.components.register("storage", storage)
     component.devices["Z12345678"].mode = "Eco"
     run_async(component.charger_control_tick(OUT_OF_WINDOW))
     assert component.transport.set_mode.await_args.args[1] == "Stopped", component.transport.set_mode.await_args
@@ -1461,7 +1463,7 @@ def test_control_saved_modes_survive_a_restart():
 
     # Restart: nothing in memory, and the Zappi is sitting in Predbat's own Stopped
     restarted = _controlling_component(plans={0: [NIGHT_WINDOW]})
-    restarted.base.components = storage
+    restarted.base.components.register("storage", storage)
     restarted.devices["Z12345678"].mode = "Stopped"
     run_async(restarted.load_control_modes())
     run_async(restarted.charger_control_tick(OUT_OF_WINDOW))
@@ -1480,7 +1482,7 @@ def test_control_saved_modes_are_dropped_when_control_is_off():
     storage = _MemoryStorage()
     storage.saved[("myenergi", "control_saved_modes")] = {"modes": {"Z12345678": "Eco"}}
     component = _controlling_component(zappi_control=False)
-    component.base.components = storage
+    component.base.components.register("storage", storage)
     run_async(component.load_control_modes())
     assert component.control_saved_modes == {}, component.control_saved_modes
     assert storage.saved[("myenergi", "control_saved_modes")] == {"modes": {}}, storage.saved
@@ -1494,7 +1496,7 @@ def test_control_off_in_config_releases_a_held_zappi():
     storage.saved[("myenergi", "control_state")] = {"control_enabled": True, "held": {"Z12345678": False}}
     storage.saved[("myenergi", "control_saved_modes")] = {"modes": {"Z12345678": "Eco"}}
     component = _controlling_component(zappi_control=False)
-    component.base.components = storage
+    component.base.components.register("storage", storage)
     zappi = _zappi(12345678)
     zappi.mode = "Stopped"
     component.transport.fetch_devices = AsyncMock(return_value=[zappi])
@@ -1512,7 +1514,7 @@ def test_control_off_with_controls_disabled_writes_nothing():
     storage = _MemoryStorage()
     storage.saved[("myenergi", "control_state")] = {"control_enabled": True, "held": {"Z12345678": False}}
     component = _controlling_component(zappi_control=False, enable_controls=False)
-    component.base.components = storage
+    component.base.components.register("storage", storage)
     component.transport.fetch_devices = AsyncMock(return_value=[_zappi(12345678)])
     assert run_async(component.run(0, True)) is True
     component.transport.set_mode.assert_not_awaited()
@@ -1696,28 +1698,17 @@ def test_control_switch_state_survives_a_restart():
             """Return a previously saved payload, or None."""
             return saved.get((module, filename))
 
-    class _Components:
-        """Stand-in for the component registry, serving only the storage component."""
-
-        def __init__(self, storage):
-            """Hold the storage stand-in to serve."""
-            self.storage = storage
-
-        def get_component(self, name):
-            """Return the storage stand-in, and nothing else."""
-            return self.storage if name == "storage" else None
-
     storage = _Storage()
     component = _controlling_component(plans={0: [NIGHT_WINDOW]})
     # ComponentBase.storage is a read-only property resolving through base.components.
     # Each test builds its own MockBase, so this cannot leak into any other test.
-    component.base.components = _Components(storage)
+    component.base.components.register("storage", storage)
 
     run_async(component.switch_event_handler("switch.predbat_myenergi_zappi_control", "turn_off"))
     assert saved, "Turning the switch off must be persisted"
 
     restarted = _controlling_component(plans={0: [NIGHT_WINDOW]})
-    restarted.base.components = _Components(storage)
+    restarted.base.components.register("storage", storage)
     assert restarted.charger_control_enabled is True, "A fresh component starts with control on"
     run_async(restarted.charger_control_load_enabled())
     assert restarted.charger_control_enabled is False, "The saved off state must survive a restart"
@@ -2112,21 +2103,20 @@ def test_boost_still_works_with_the_zappi_half_disabled():
 
 
 def test_automatic_config_uses_set_arg_auto():
-    """An explicit apps.yaml value is reported via apps_yaml_override_warned, proving set_arg_auto (not set_arg) is used.
+    """An explicit apps.yaml value that is replaced is recorded: by the coordinator for the car inputs, by set_arg_auto for the Eddi.
 
-    MockBase has neither args_from_apps_yaml nor apps_yaml_override_warned, so
-    set_arg_auto() silently degrades to plain set_arg() unless the test supplies
-    them - meaning swapping set_arg_auto() for set_arg() in automatic_config()
-    would leave every other auto-config test green. This test pins the call to
-    set_arg_auto specifically.
+    Swapping set_arg_auto() for set_arg() in automatic_config() would leave every other auto-config test green, so this
+    one pins it.
     """
     component = _make_component()
-    component.base.args_from_apps_yaml = {"car_charging_energy": ["sensor.explicit"]}
-    component.base.apps_yaml_override_warned = set()
-    component.devices = {"Z12345678": normalise_direct_device(MOCK_DIRECT_ZAPPI, DEVICE_KIND_ZAPPI)}
+    component.base.args_from_apps_yaml = {"car_charging_energy": ["sensor.explicit"], "iboost_energy_today": "sensor.explicit"}
+    component.devices = {"Z12345678": normalise_direct_device(MOCK_DIRECT_ZAPPI, DEVICE_KIND_ZAPPI), "E87654321": normalise_direct_device(MOCK_DIRECT_EDDI, DEVICE_KIND_EDDI)}
+    # Predbat's start up pass, after which the coordinator says what it replaced
+    component.base.components.coordinator.configure()
     component.automatic_config()
-    assert "car_charging_energy" in component.base.apps_yaml_override_warned, component.base.apps_yaml_override_warned
-    print("  ✓ Automatic configuration uses set_arg_auto, not set_arg")
+    assert "car_charging_energy" in component.base.apps_yaml_overridden, component.base.apps_yaml_overridden
+    assert "iboost_energy_today" in component.base.apps_yaml_override_warned, component.base.apps_yaml_override_warned
+    print("  ✓ Automatic configuration records the apps.yaml values it replaces")
 
 
 def test_automatic_config_keeps_user_car_charging_now():
@@ -2386,7 +2376,7 @@ def test_offline_grace_survives_a_restart():
     hours = 60 * 60
 
     component = _zappi_liveness_component()
-    component.base.components = storage
+    component.base.components.register("storage", storage)
     _poll_at(component, 0.0, [alive, live], first=True)
     _poll_at(component, 60.0, [dead, live])
     saved = storage.saved[("myenergi", "zappi_last_online")]["last_online"]
@@ -2398,14 +2388,14 @@ def test_offline_grace_survives_a_restart():
 
     # Restarted an hour later, the Zappi still silent: it keeps car 0
     restarted = _zappi_liveness_component()
-    restarted.base.components = storage
+    restarted.base.components.register("storage", storage)
     _poll_at(restarted, 1 * hours, [dead, live], first=True)
     assert restarted.base.args["car_charging_energy"] == [DEAD_ZAPPI_ENERGY, LIVE_ZAPPI_ENERGY], restarted.base.args["car_charging_energy"]
     assert not any("is offline" in message for message in restarted.log_messages), restarted.log_messages
 
     # Restarted after its grace has run out: dropped at once, and forgotten in storage
     late = _zappi_liveness_component()
-    late.base.components = storage
+    late.base.components.register("storage", storage)
     _poll_at(late, 8 * hours + 60, [dead, live], first=True)
     assert late.base.args["car_charging_energy"] == [LIVE_ZAPPI_ENERGY], late.base.args["car_charging_energy"]
     assert "Z11110000" not in storage.saved[("myenergi", "zappi_last_online")]["last_online"], storage.saved
@@ -3169,6 +3159,137 @@ def _eddi(serial):
     return normalise_direct_device(dict(MOCK_DIRECT_EDDI, sno=serial), DEVICE_KIND_EDDI)
 
 
+def test_zappi_raises_num_cars():
+    """num_cars is raised to the number of Zappis, from 0, from 1 and from unset."""
+    second = dict(MOCK_DIRECT_ZAPPI, sno=22223333)
+    for start in (0, 1, None):
+        component = _make_component()
+        if start is not None:
+            component.base.args["num_cars"] = start
+            component.base.args_from_apps_yaml["num_cars"] = start
+        component.transport.fetch_devices = AsyncMock(return_value=[normalise_direct_device(MOCK_DIRECT_ZAPPI, DEVICE_KIND_ZAPPI), normalise_direct_device(second, DEVICE_KIND_ZAPPI)])
+        assert run_async(component.run(0, True)) is True
+        assert component.base.args["num_cars"] == 2, (start, component.base.args)
+    component = _make_component()
+    component.base.args["num_cars"] = 0
+    component.base.args_from_apps_yaml["num_cars"] = 0
+    component.devices = {"Z12345678": normalise_direct_device(MOCK_DIRECT_ZAPPI, DEVICE_KIND_ZAPPI)}
+    component.automatic_config()
+    assert component.base.args["num_cars"] == 1, component.base.args
+    print("  ✓ num_cars is raised to the number of Zappis")
+
+
+def test_zappi_offline_then_back():
+    """A held Zappi whose car number changes is neither stranded nor commanded from a plan made before the change."""
+    component = _make_component(zappi_control=True)
+    base = component.base
+    start = base.now_utc
+    base.car_plan_published = None
+    component.local_tz = CONTROL_TZ
+    base.local_tz = CONTROL_TZ
+    grace = component.zappi_offline_grace
+    first, second = 11110000, 12345678
+    modes = {first: 4, second: 4}  # Stopped
+    offline = set()
+    sent = []
+
+    async def fetch_devices():
+        """Both Zappis, the offline one with no plug state."""
+        return [normalise_direct_device(MOCK_DIRECT_DEAD_ZAPPI, DEVICE_KIND_ZAPPI) if serial in offline else _zappi(serial, mode_index=modes[serial]) for serial in (first, second)]
+
+    async def set_mode(device, mode):
+        """Record the command and have the next poll report it."""
+        sent.append((int(device.serial), mode))
+        modes[int(device.serial)] = {"Fast": 1, "Stopped": 4, "Eco+": 3}[mode]
+
+    component.transport.fetch_devices = fetch_devices
+    component.transport.set_mode = set_mode
+
+    def publish_plans(inside_car):
+        """Publish both cars' plans, only inside_car's holding the present time."""
+        now = datetime.datetime.now(CONTROL_TZ)
+        for car_n, postfix in enumerate(("", "_1")):
+            offset = datetime.timedelta(hours=0 if car_n == inside_car else 6)
+            window = _plan_window(now - datetime.timedelta(hours=1) + offset, now + datetime.timedelta(hours=1) + offset)
+            base.set_state_wrapper("binary_sensor.predbat_car_charging_slot" + postfix, "off", {"planned": [window]})
+
+    def poll(when, first_run=False):
+        """One poll at `when` seconds, returning what was sent."""
+        sent.clear()
+        base.now_utc = start + datetime.timedelta(seconds=when)
+        with patch("myenergi.time.time", return_value=when):
+            assert run_async(component.run(0, first_run)) is True
+        return sorted(sent)
+
+    publish_plans(0)
+    assert poll(0.0, first_run=True) == [], "no plan newer than the car numbers yet"
+    base.car_plan_published = start + datetime.timedelta(seconds=30)
+    assert poll(60.0) == [(first, "Fast"), (second, "Stopped")], sent
+
+    # The first Zappi's grace runs out: the second, held Stopped, becomes car 0, whose old plan says to charge
+    offline.add(first)
+    assert poll(grace + 120) == [], sent
+    assert base.args["num_cars"] == 2 and base.args["car_charging_energy"] == [LIVE_ZAPPI_ENERGY], base.args
+    assert component.charger_control_state["Z12345678"] is False, "still held, so not stranded"
+    base.car_plan_published = base.now_utc + datetime.timedelta(seconds=30)
+    assert poll(grace + 180) == [(second, "Fast")], sent
+
+    # Back again: it takes car 0 and the second moves to car 1, neither driven until a newer plan
+    offline.clear()
+    assert poll(grace + 240) == [], sent
+    assert base.args["car_charging_energy"] == [DEAD_ZAPPI_ENERGY, LIVE_ZAPPI_ENERGY], base.args
+    publish_plans(0)
+    base.car_plan_published = base.now_utc + datetime.timedelta(seconds=30)
+    assert poll(grace + 300) == [(second, "Stopped")], sent
+    assert modes[first] == 1, "the first is still in Fast, as it was left"
+    print("  ✓ A renumbered Zappi is driven only from a plan made after it was given its number")
+
+
+def test_no_coordinator_warns_once():
+    """With no discovery coordinator no car setting is written and one warning is logged; the Eddi is still wired."""
+    component = _zappi_liveness_component()
+    component.base.components = None
+    zappi = normalise_direct_device(MOCK_DIRECT_ZAPPI, DEVICE_KIND_ZAPPI)
+    eddi = normalise_direct_device(MOCK_DIRECT_EDDI, DEVICE_KIND_EDDI)
+    _poll_at(component, 1000.0, [zappi, eddi], first=True)
+    _poll_at(component, 1060.0, [zappi, eddi, normalise_direct_device(dict(MOCK_DIRECT_ZAPPI, sno=22223333), DEVICE_KIND_ZAPPI)])
+    warning = "Warn: myenergi: automatic configuration needs the discovery coordinator, which is not available - no charger is configured"
+    assert component.log_messages.count(warning) == 1, component.log_messages
+    assert component.base.args["iboost_energy_today"] == "sensor.predbat_myenergi_eddi_87654321_session_energy", component.base.args
+    assert not [key for key in component.base.args if key.startswith("car_") or key == "num_cars"], component.base.args
+    assert not component.base.had_errors
+    print("  ✓ No coordinator: one warning, the Eddi still wired")
+
+
+def test_no_live_zappi_no_opt_in():
+    """With automatic_zappi off, or no live Zappi, nothing opts in and there is no warning with no coordinator."""
+    for overrides, devices in (({"automatic_zappi": False}, [normalise_direct_device(MOCK_DIRECT_ZAPPI, DEVICE_KIND_ZAPPI)]), ({}, [])):
+        for coordinator in (True, False):
+            component = _zappi_liveness_component() if not overrides else _make_component(**overrides)
+            component.log_messages = []
+            component.log = component.log_messages.append
+            if coordinator:
+                opted_in = component.base.components.coordinator.chargers
+            else:
+                component.base.components = None
+                opted_in = {}
+            _poll_at(component, 1000.0, devices + [normalise_direct_device(MOCK_DIRECT_EDDI, DEVICE_KIND_EDDI)], first=True)
+            assert "myenergi" not in opted_in and component.charger_control_discovery is False, (overrides, opted_in)
+            assert not any("discovery coordinator" in message for message in component.log_messages), component.log_messages
+            assert component.base.args["iboost_energy_today"] == "sensor.predbat_myenergi_eddi_87654321_session_energy", component.base.args
+    print("  ✓ No Zappi to configure: no opt-in and no warning")
+
+
+def test_control_ids_are_reported():
+    """Every id control asks the coordinator about is one the report holds, on either transport."""
+    for device in (normalise_direct_device(MOCK_DIRECT_ZAPPI, DEVICE_KIND_ZAPPI), normalise_cloud_device(MOCK_CLOUD_ZAPPI_STATUS, MOCK_CLOUD_ZAPPI_META)):
+        component = _make_component()
+        component.devices = {device.device_id: device}
+        reported = [charger["device_id"] for charger in component.build_discovery()["chargers"]]
+        assert [component.charger_control_device_id(key, handle) for key, handle in component.charger_control_chargers()] == reported, reported
+    print("  ✓ Control asks about the ids that are reported")
+
+
 def _discovery_component(devices, **overrides):
     """A component polled once with these devices, its entities published, and its reports captured.
 
@@ -3245,6 +3366,7 @@ def test_discovery_round_trip():
     assert not [line for line in logs if line.startswith("Warn")], logs
     coordinator.assemble()
     assert "12345678" in str(coordinator.catalogue()), "the Zappi serial is hardware, and stays readable"
+    assert cleaned["chargers"][0]["connection"] == "cloud", cleaned
     print("  ✓ Discovery report round-trips through the Coordinator")
 
 
@@ -3405,6 +3527,11 @@ def test_myenergi(my_predbat=None):
     test_automatic_config_keeps_user_car_charging_now()
     test_automatic_config_disabled()
     test_automatic_config_runs_once()
+    test_zappi_raises_num_cars()
+    test_zappi_offline_then_back()
+    test_no_coordinator_warns_once()
+    test_no_live_zappi_no_opt_in()
+    test_control_ids_are_reported()
     test_normalise_direct_zappi_without_plug_state_is_offline()
     test_automatic_config_skips_an_offline_zappi()
     test_run_leaves_a_zappi_dead_since_start_up_out_at_once()

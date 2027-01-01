@@ -3,10 +3,12 @@ import { useCallback, useEffect, useState } from 'react'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faPlus, faStar, faXmark } from '@fortawesome/free-solid-svg-icons'
 
+import ConfirmDialog from './ConfirmDialog'
 import Modal from './Modal'
 import {
   buildConfigSave,
   initialFieldState,
+  isListType,
   validateFieldValue,
   type ComponentConfigArg,
   type ConfigFieldState
@@ -37,6 +39,7 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [confirming, setConfirming] = useState<'close' | 'save' | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -64,30 +67,29 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
   }
 
   const close = useCallback(() => {
-    if (dirty && !saving && !window.confirm('You have unsaved changes. Are you sure you want to close?')) return
-    onClose()
+    if (dirty && !saving) setConfirming('close')
+    else onClose()
   }, [dirty, saving, onClose])
 
   const fieldErrors = Object.fromEntries((args ?? []).map((arg) => {
     const state = fields[arg.config_key]
     if (!state?.present) return [arg.config_key, '']
-    if (arg.type === 'string_list') return [arg.config_key, state.items.map((item) => validateFieldValue(arg.type, item)).find(Boolean) ?? '']
+    if (isListType(arg.type)) return [arg.config_key, state.items.map((item) => validateFieldValue(arg.type, item)).find(Boolean) ?? '']
     return [arg.config_key, validateFieldValue(arg.type, state.text)]
   }))
   const invalid = Object.values(fieldErrors).some(Boolean)
 
-  async function save() {
-    if (!args || invalid) return
-    const { changes, deletions, missingRequired } = buildConfigSave(args, fields)
+  const { changes, deletions, missingRequired } = buildConfigSave(args ?? [], fields)
+
+  function askToSave() {
     if (!Object.keys(changes).length && !deletions.length) {
       setNotice('No changes to save.')
       return
     }
-    const question = missingRequired.length
-      ? `Warning: deleting required field(s) (${missingRequired.join(', ')}) will disable this component.\n\nPredbat will restart automatically to apply changes. Continue?`
-      : 'Predbat will restart automatically to apply changes. Continue?'
-    if (!window.confirm(question)) return
+    setConfirming('save')
+  }
 
+  async function save() {
     setSaving(true)
     setError('')
     try {
@@ -108,16 +110,17 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
   function renderInput(arg: ComponentConfigArg, state: ConfigFieldState) {
     const key = arg.config_key
     const removeButton = (onClick: () => void, label = `Remove ${key}`) => (
-      <button type="button" className="config-remove" onClick={onClick} aria-label={label} title={label}><FontAwesomeIcon icon={faXmark} /></button>
+      <button type="button" className="button config-remove" onClick={onClick} aria-label={label} title={label}><FontAwesomeIcon icon={faXmark} /></button>
     )
 
-    if (arg.type === 'string_list') {
+    if (isListType(arg.type)) {
       return (
         <div className="config-list">
           {state.items.map((item, index) => (
             <div className="config-row" key={index}>
               <input
                 type="text"
+                inputMode={arg.type === 'integer_list' ? 'numeric' : undefined}
                 value={item}
                 placeholder="Enter value…"
                 aria-label={`${key} entry ${index + 1}`}
@@ -126,20 +129,33 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
               {removeButton(() => update(key, { items: state.items.filter((_, position) => position !== index) }), `Remove ${key} entry ${index + 1}`)}
             </div>
           ))}
-          <button type="button" className="config-add" onClick={() => update(key, { items: [...state.items, ''] })}><FontAwesomeIcon icon={faPlus} /> Add entry</button>
+          <button type="button" className="button config-add" onClick={() => update(key, { items: [...state.items, ''] })}><FontAwesomeIcon icon={faPlus} /> Add entry</button>
+        </div>
+      )
+    }
+
+    if (arg.options) {
+      // A value typed into apps.yaml that is not one of the choices stays selectable, so opening the editor never hides it
+      const options = state.text && !arg.options.includes(state.text) ? [state.text, ...arg.options] : arg.options
+      return (
+        <div className="config-row">
+          <select value={state.text} aria-label={key} onChange={(event) => update(key, { present: event.target.value !== '', text: event.target.value })}>
+            <option value="">Not set</option>
+            {options.map((option) => <option key={option} value={option}>{option}</option>)}
+          </select>
         </div>
       )
     }
 
     if (!state.present) {
-      return <button type="button" className="config-add" onClick={() => update(key, { present: true })}><FontAwesomeIcon icon={faPlus} /> Add</button>
+      return <button type="button" className="button config-add" onClick={() => update(key, { present: true })}><FontAwesomeIcon icon={faPlus} /> Add</button>
     }
 
     if (arg.type === 'boolean') {
       return (
         <div className="config-row">
-          <label className="config-toggle">
-            <input type="checkbox" checked={state.checked} aria-label={key} onChange={(event) => update(key, { checked: event.target.checked })} />
+          <label className="switch-label">
+            <input type="checkbox" role="switch" className="switch" checked={state.checked} aria-label={key} onChange={(event) => update(key, { checked: event.target.checked })} />
             <span>{state.checked ? 'On' : 'Off'}</span>
           </label>
           {removeButton(() => update(key, { present: false }))}
@@ -177,11 +193,19 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
   const footer = (
     <>
       <button type="button" onClick={close} disabled={saving}>Cancel</button>
-      <button type="button" className="is-primary" onClick={save} disabled={!args || invalid || saving}>{saving ? 'Saving…' : 'Save'}</button>
+      <button type="button" className="is-primary" onClick={askToSave} disabled={!args || invalid || saving}>{saving ? 'Saving…' : 'Save'}</button>
     </>
   )
 
-  return (
+  return (<>
+    {/* Before the editor, so on closing both the question goes first and focus returns to the control that opened the editor */}
+    {confirming === 'close' && <ConfirmDialog title="Unsaved changes" confirmLabel="Close without saving" onConfirm={onClose} onClose={() => setConfirming(null)}><p>You have unsaved changes. Are you sure you want to close?</p></ConfirmDialog>}
+    {confirming === 'save' && (
+      <ConfirmDialog title="Save configuration" confirmLabel="Save" onConfirm={save} onClose={() => setConfirming(null)}>
+        {missingRequired.length > 0 && <p>Warning: deleting required field(s) ({missingRequired.join(', ')}) will disable this component.</p>}
+        <p>Predbat will restart automatically to apply changes. Continue?</p>
+      </ConfirmDialog>
+    )}
     <Modal title={`Edit ${componentName}`} onClose={close} footer={footer}>
       {error && <div className="config-message is-error" role="alert">{error}</div>}
       {notice && <div className="config-message" role="status">{notice}</div>}
@@ -216,5 +240,5 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
         </div>
       )}
     </Modal>
-  )
+  </>)
 }

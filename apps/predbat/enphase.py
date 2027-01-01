@@ -102,6 +102,12 @@ FAMILY_ORDER = ("cfg", "dtg", "rbd")  # lower-case schedule family keys, in a fi
 
 ENPHASE_RETRIES = 5
 
+# Per-endpoint cooldown after a request gives up on a 429, 5xx or connection error. run() is called every
+# minute, so without it a failing endpoint is hit again each cycle and a rate limit never gets the quiet
+# period it needs to reset (GH#6834). The pause doubles for each consecutive failed request, up to the cap.
+ENPHASE_ENDPOINT_COOLDOWN_MINUTES = 5
+ENPHASE_ENDPOINT_COOLDOWN_MAX_MINUTES = 60
+
 # Browser mimicry - Enlighten rejects non-browser requests with 406/login walls
 ENPHASE_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15"
 BATTERY_UI_ORIGIN = "https://battery-profile-ui.enphaseenergy.com"
@@ -385,6 +391,9 @@ class EnphaseAPI(ComponentBase):
         self.requests_today = 0
         self.last_midnight_utc = None
         self.last_error_status = None  # HTTP status (or None) of the most recent request_json() failure
+        # (method, path) -> {"until": datetime, "failures": consecutive failed requests, "status": last HTTP status or None}
+        # for endpoints paused after a 429/5xx/connection failure - see _endpoint_cooldown / _start_endpoint_cooldown.
+        self.endpoint_cooldown = {}
 
         # site_id -> {family_key: True} for schedule/reserve writes that failed outright (all
         # retries exhausted), so the failure is visible on the dashboard instead of only in the
@@ -2063,12 +2072,15 @@ class EnphaseAPI(ComponentBase):
 
         Builds the request URL from BASE_URL + path and attaches family-appropriate headers
         via get_headers(). Handles failure modes as follows:
-        - A 401/403 status, or an HTML login-wall body on what should be a JSON endpoint, is
+        - A 401/403 status, or an HTML login-wall body on any other non-429, non-5xx status, is
           treated as an auth failure: for the "battery_config" family this first tries the
           "cookie_eauth" header variant fallback (without consuming the single re-login
           attempt); otherwise it performs one login() and retries once.
-        - HTTP 429 and 5xx responses, plus timeouts/connection errors, are retried with
-          jittered backoff up to ENPHASE_RETRIES times.
+        - HTTP 5xx responses, plus timeouts/connection errors, are retried with jittered backoff
+          up to ENPHASE_RETRIES times. An HTTP 429 is not retried: the limit needs a quiet period.
+        - A request that ends on a 429, or runs out of retries, pauses that endpoint (method and
+          path) for a cooldown that doubles for each consecutive failure; until it expires the
+          request returns None at once without calling Enphase. A success clears the cooldown.
         - Any other non-200 status is treated as a terminal failure, logged as
           "HTTP {method} {path} -> {status}" (plus ``context`` when the caller gave one, e.g. the
           schedule family/window being written) so a bare-path 409 is never ambiguous between the
@@ -2082,6 +2094,12 @@ class EnphaseAPI(ComponentBase):
         url = BASE_URL + path
         relogin_done = False
         self.last_error_status = None
+        cooldown = self._endpoint_cooldown(method, path)
+        if cooldown:
+            # Logged once when the cooldown started; a request every cycle until then would undo it.
+            self.last_error_status = cooldown["status"]
+            return None
+        last_status = None  # HTTP status of the last 429/5xx reply, None when the attempts failed to connect
         for retry in range(ENPHASE_RETRIES):
             headers = self.get_headers(family, write=(method != "GET"))
             try:
@@ -2094,6 +2112,22 @@ class EnphaseAPI(ComponentBase):
 
             self.requests_today += 1
             self._log_api_call(method, path, params, status, json_data, text)
+
+            # Rate limits and server errors are decided before the auth check: their body is often an
+            # HTML page, which _is_login_wall() would otherwise mistake for an expired session.
+            if status == 429:
+                record_api_call("enphase", False, "rate_limit")
+                self._start_endpoint_cooldown(method, path, status, context)
+                self.last_error_status = status
+                self.failures_total += 1
+                return None
+
+            if status >= 500:
+                record_api_call("enphase", False, "server_error")
+                last_status = status
+                await self.sleep(min(30, (retry + 1) * (2 + random.random() * 3)))
+                continue
+
             auth_failed = status in (401, 403) or self._is_login_wall(json_data, text)
             if auth_failed:
                 record_api_call("enphase", False, "auth_error")
@@ -2108,11 +2142,6 @@ class EnphaseAPI(ComponentBase):
                     self.failures_total += 1
                     return None
                 relogin_done = True
-                continue
-
-            if status == 429 or status >= 500:
-                record_api_call("enphase", False, "rate_limit" if status == 429 else "server_error")
-                await self.sleep(min(30, (retry + 1) * (2 + random.random() * 3)))
                 continue
 
             if status != 200 and not (allow_empty and status == 204):
@@ -2130,6 +2159,7 @@ class EnphaseAPI(ComponentBase):
             # whose anonymous cookies would otherwise corrupt our authenticated session.
             self._absorb_cookies(cookies)
 
+            self.endpoint_cooldown.pop((method, path), None)
             record_api_call("enphase", True)
             self.update_success_timestamp()
             # A DELETE succeeds with 204/no body; callers passing allow_empty want success, not None.
@@ -2137,8 +2167,33 @@ class EnphaseAPI(ComponentBase):
                 return {}
             return json_data
 
+        self._start_endpoint_cooldown(method, path, last_status, context)
+        self.last_error_status = last_status
         self.failures_total += 1
         return None
+
+    def _endpoint_cooldown(self, method, path):
+        """Return the cooldown record for an endpoint while it is paused, else None."""
+        record = self.endpoint_cooldown.get((method, path))
+        if record and datetime.now(timezone.utc) < record["until"]:
+            return record
+        return None
+
+    def _start_endpoint_cooldown(self, method, path, status, context=None):
+        """Pause requests to an endpoint after a failed request, doubling the pause for each consecutive failure, and log it once."""
+        key = (method, path)
+        failures = self.endpoint_cooldown.get(key, {}).get("failures", 0) + 1
+        minutes = min(ENPHASE_ENDPOINT_COOLDOWN_MAX_MINUTES, ENPHASE_ENDPOINT_COOLDOWN_MINUTES * 2 ** min(failures - 1, 10))
+        until = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+        self.endpoint_cooldown[key] = {"until": until, "failures": failures, "status": status}
+        if status == 429:
+            reason = "rate limited (HTTP 429)"
+        elif status:
+            reason = f"HTTP {status} after {ENPHASE_RETRIES} attempts"
+        else:
+            reason = f"no response after {ENPHASE_RETRIES} attempts"
+        context_suffix = f" ({context})" if context else ""
+        self.log(f"Warn: Enphase: {method} {path}{context_suffix} {reason}, pausing requests to it for {minutes} minutes until {until.strftime('%H:%M:%S %Z')}")
 
 
 async def test_enphase_api(username, password, site_id):  # pragma: no cover

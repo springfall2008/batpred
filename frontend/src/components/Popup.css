@@ -22,3 +22,8 @@
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+
+/* Actions underneath an explanation must still receive hover and clicks. */
+.popup[data-passive="true"] {
+  pointer-events: none;
+}

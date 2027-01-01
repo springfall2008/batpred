@@ -1686,6 +1686,24 @@ def test_component_base_import_skips_unittest_mock(my_predbat):
     return False
 
 
+def test_component_base_window_control(my_predbat):
+    """A window counts as controlled only while the mode drives it and Predbat is not read only, and never before the settings are read."""
+    print("\n*** Test: charge and export window control follow the mode and read only ***")
+    base = MockBase()
+    component = TestComponent(base)
+    assert (component.charge_window_controlled, component.export_window_controlled) == (False, False), "nothing is controlled before the settings are read"
+    base.set_read_only = False
+    assert (component.charge_window_controlled, component.export_window_controlled) == (False, False), "a window flag not known yet counts as off"
+    del base.set_read_only
+    base.set_charge_window, base.set_export_window = True, True
+    assert (component.charge_window_controlled, component.export_window_controlled) == (False, False), "read only not known yet counts as read only"
+    for read_only, charge, export, expected in ((False, True, True, (True, True)), (False, True, False, (True, False)), (False, False, False, (False, False)), (True, True, True, (False, False))):
+        base.set_read_only, base.set_charge_window, base.set_export_window = read_only, charge, export
+        assert (component.charge_window_controlled, component.export_window_controlled) == expected, "read only {} charge {} export {}".format(read_only, charge, export)
+    print("PASS: window control follows the mode and read only")
+    return False
+
+
 def test_component_base_write_methods(my_predbat):
     """
     @writes only marks a method: it returns the same function, which behaves exactly as before.
@@ -1991,6 +2009,7 @@ def test_component_base_all(my_predbat):
         ("clock_isolated", test_component_base_clock_isolated_per_instance, "two instances' clocks are separate"),
         ("override_on_mock_base", test_component_base_override_on_mock_base, "an explicitly set override on a mock base is used, a made-up one is ignored"),
         ("import_skips_unittest_mock", test_component_base_import_skips_unittest_mock, "importing predbat does not load unittest.mock"),
+        ("window_control", test_component_base_window_control, "a window is controlled only while the mode drives it and Predbat is not read only"),
         ("write_methods", test_component_base_write_methods, "@writes marks a method and write_methods lists exactly the marked ones"),
         ("write_methods_components", test_component_base_write_methods_components, "component writer methods are listed and readers are not"),
         ("no_direct_clients", test_component_base_no_direct_client_construction, "components and their clients build HTTP sessions and MQTT clients only through the factories"),

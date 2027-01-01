@@ -11,21 +11,6 @@
 .entities-page-header h1 { color: var(--color-text); font-size: 1.5rem; }
 .entities-page-header p { margin-top: 0.2rem; color: var(--color-text-muted); font-size: 0.76rem; }
 
-.entities-page-header button {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0.45rem 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  background: var(--color-surface);
-  color: var(--color-text);
-  font: inherit;
-  font-size: 0.72rem;
-  font-weight: 700;
-  cursor: pointer;
-}
-
 .entities-toolbar {
   gap: 0.75rem;
   padding: 0.75rem;
@@ -71,7 +56,7 @@
 .entity-details dd { margin: 0; color: var(--color-text); font: 0.68rem/1.4 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; overflow-wrap: anywhere; }
 .entity-details a { color: var(--color-current); font-size: 0.72rem; font-weight: 700; text-decoration: none; }
 .entities-error, .entities-empty { padding: 1rem; color: var(--color-text-muted); font-size: 0.78rem; }
-.entities-error { border: 1px solid var(--color-danger); border-radius: 8px; background: var(--color-surface); color: var(--color-danger); }
+.entities-error { border: 1px solid var(--color-danger); border-radius: 8px; background: var(--color-surface); color: var(--color-danger-text); }
 
 @media (max-width: 700px) {
   .entities-page-header, .entities-toolbar { align-items: stretch; flex-direction: column; }
