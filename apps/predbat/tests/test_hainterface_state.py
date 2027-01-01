@@ -211,6 +211,49 @@ def test_hainterface_update_state_item_db_mirror(my_predbat=None):
     return failed
 
 
+def test_hainterface_update_state_item_db_primary_tracked_only(my_predbat=None):
+    """
+    Test update_state_item() in db_primary mode only records entities Predbat tracks.
+
+    The web socket delivers state_changed for every entity in Home Assistant. Recording all of them
+    with db_primary filled the database with entities Predbat never reads, so recording is limited to
+    db_mirror_list (every entity Predbat has read or written) in db_primary mode as well.
+    """
+    print("\n=== Testing HAInterface update_state_item() DB primary records tracked entities only ===")
+    failed = 0
+
+    mock_base = MockBase()
+    mock_db = MockDatabaseManager()
+    mock_base.components.register_component("db", mock_db)
+
+    ha_interface = create_ha_interface(mock_base, ha_key="test_key", db_enable=True, db_mirror_ha=False, db_primary=True)
+    ha_interface.db_enable = True
+    ha_interface.db_mirror_ha = False
+    ha_interface.db_primary = True
+    ha_interface.db_manager = mock_db
+    ha_interface.db_mirror_list = {"sensor.battery": True}
+    ha_interface.state_data = {}
+
+    last_changed = "2025-12-25T10:00:00.000000+00:00"
+    ha_interface.update_state_item({"state": "42", "attributes": {}, "last_changed": last_changed}, "sensor.battery", nodb=False)
+    ha_interface.update_state_item({"state": "on", "attributes": {}, "last_changed": last_changed}, "light.kitchen", nodb=False)
+
+    recorded = [call["entity_id"] for call in mock_db.set_state_calls]
+    if recorded != ["sensor.battery"]:
+        print("ERROR: only the tracked entity should be recorded, got {}".format(recorded))
+        failed += 1
+    else:
+        print("✓ Tracked entity recorded, untracked entity skipped")
+
+    if "light.kitchen" not in ha_interface.state_data:
+        print("ERROR: an untracked entity should still be cached")
+        failed += 1
+    else:
+        print("✓ Untracked entity still cached")
+
+    return failed
+
+
 def test_hainterface_update_state_item_db_mirror_no_offset(my_predbat=None):
     """Test update_state_item() mirrors a timezone-aware time when last_changed has no UTC offset or is missing"""
     print("\n=== Testing HAInterface update_state_item() DB mirroring without an offset ===")
@@ -689,6 +732,7 @@ def run_hainterface_state_tests(my_predbat):
     # update_state_item tests
     failed += test_hainterface_update_state_item_basic(my_predbat)
     failed += test_hainterface_update_state_item_db_mirror(my_predbat)
+    failed += test_hainterface_update_state_item_db_primary_tracked_only(my_predbat)
     failed += test_hainterface_update_state_item_db_mirror_no_offset(my_predbat)
     failed += test_hainterface_update_state_item_shares_long_lists(my_predbat)
 

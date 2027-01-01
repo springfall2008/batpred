@@ -67,6 +67,11 @@ Stores and manages all historical data for Predbat, including energy usage, sens
 | ------ | ---- | -------- | ------- | ---------- | ----------- |
 | `db_enable` | Boolean | Yes | - | `db_enable` | Set to `true` to enable the database, `false` to disable |
 | `db_days` | Integer | No | 30 | `db_days` | Number of days of historical data to keep in the database |
+| `db_days_daily` | Integer | No | 365 | `db_days_daily` | Number of days to keep daily-summary rows, which are exempt from `db_days`. Pruned during nightly maintenance |
+
+Nightly maintenance runs at 03:00 local time and deletes the rows that have passed `db_days` or `db_days_daily`. **When upgrading from a version without `db_days_daily`, the first run deletes daily-summary rows older than 365 days**, which earlier versions kept forever, so set `db_days_daily` higher before you upgrade if you want to keep them.
+
+Deleting rows doesn't shrink the database file straight away. The file is rewritten to give the space back to the filesystem only once at least 256 MB can be reclaimed. History reads wait while that runs and may time out, so a warning is logged before it starts.
 
 ---
 
@@ -93,6 +98,8 @@ This component is always enabled and required for Predbat to function.
 | `db_enable` | Boolean | No | false | `db_enable` | Enable database integration |
 | `db_mirror_ha` | Boolean | No | false | `db_mirror_ha` | Copy Home Assistant data into Predbat's database |
 | `db_primary` | Boolean | No | false | `db_primary` | Use Predbat's database instead of Home Assistant for the primary data source |
+
+With `db_mirror_ha` or `db_primary`, the database records only the entities Predbat reads or writes, not every entity in Home Assistant. Under `db_primary` all history comes from the database, so an entity Predbat doesn't otherwise use - one you open on the web interface's entity page, say - is recorded only once it has been read, from its next state change. Opening its chart starts that, but the list of entities read isn't kept across a restart, so after one it is recorded again only once it is read again.
 
 ---
 
