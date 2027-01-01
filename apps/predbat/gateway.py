@@ -2261,7 +2261,12 @@ class GatewayMQTT(ComponentBase):
             replacement = previous and any(serial not in previous and self._discovery.get(serial.upper(), {}).get("type") == pb.INVERTER_TYPE_GIVENERGY for serial in self._inverter_slot_serials)
             if retire or provisional or replacement:
                 # Status can precede topology and bind the Gateway provisionally.
-                # Only an original AIO keeps the existing stop-only exception.
+                # Preserve the stop-only exception for the sole replacement
+                # battery that could already have received a positive rate.
+                if replacement and not retire and len(self._inverter_slot_serials) == 1:
+                    bound = self._inverter_slot_serials[0]
+                    if self._discovery[bound.upper()].get("battery_read"):
+                        retire = bound
                 self._retired_aio = retire
                 self._active_plant = None
                 self._auto_configured = False
@@ -3350,6 +3355,10 @@ class GatewayMQTT(ComponentBase):
             if len(status.inverters) == 3:
                 solar = next(inv.serial for inv in status.inverters if inv.type == pb.INVERTER_TYPE_GIVENERGY and inv.serial != single)
                 self._active_plant = gateway_units[0].serial, single, solar
+                if self._displaced_plant and self._active_plant[0] == self._displaced_plant[0]:
+                    # The same Gateway now has a complete, positive election.
+                    self._displaced_plant = None
+                    self._discovery_dirty = True
             solar = self._active_plant[2]
             self._last_solar_serial = solar
             units = {inv.serial: inv for inv in status.inverters}

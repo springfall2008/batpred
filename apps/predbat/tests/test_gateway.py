@@ -5593,6 +5593,55 @@ class TestGatewayUnitControlBinding:
             if not restart:
                 assert gw._inverter_slot_serials == [aio.serial]
 
+    def test_gateway_pv_replacement_protective_stop(self):
+        """A previously writable replacement may be stopped but never started on conflicting evidence."""
+        gw = self._writable(self._listed_gateway([]))
+        status, gateway, aio, solar = self._gateway_aio_solar()
+        self._deliver_fragment(gw, status)
+        gw._process_telemetry(status.SerializeToString())
+        doc = self._solar_fragment(status)
+        aio.serial = "CH2414G319"
+        doc["nodes"][2]["id"] = doc["relationships"][2]["to"] = doc["relationships"][3]["from"] = aio.serial
+        doc["nodes"][-1]["attributes"]["stale"] = True
+        del status.inverters[0]
+        status.dongle_count = 2
+        gw._process_telemetry(status.SerializeToString())
+        rate = "number.predbat_gateway_14g319_discharge_rate"
+        enable = "switch.predbat_gateway_14g319_discharge_enabled"
+        asyncio.run(gw.number_event(rate, 500))
+        assert gw._published == [("set_discharge_rate", {"power_w": 500, "serial": aio.serial})]
+        gw._published.clear()
+        self._deliver_fragment(gw, status, doc)
+        asyncio.run(gw.number_event(rate, 500))
+        asyncio.run(gw.switch_event(enable, "turn_on"))
+        asyncio.run(gw.number_event("number.predbat_gateway_000001_discharge_rate", 0))
+        assert not gw._published
+        asyncio.run(gw.number_event(rate, 0))
+        asyncio.run(gw.switch_event(enable, "turn_off"))
+        assert gw._published == [("set_discharge_rate", {"power_w": 0, "serial": aio.serial}), ("set_discharge_enable", {"enable": False, "serial": aio.serial})]
+
+    def test_gateway_pv_explicit_model_replacement_restart(self):
+        """A fresh election with an explicit PV model supersedes a displaced AIO on the same Gateway."""
+        gw = self._writable(self._listed_gateway([]))
+        status, gateway, aio, solar = self._gateway_aio_solar()
+        solar.model = "PV"
+        self._deliver_fragment(gw, status)
+        gw._process_telemetry(status.SerializeToString())
+        doc = self._solar_fragment(status)
+        aio.serial = "CH2414G319"
+        doc["nodes"][2]["id"] = doc["relationships"][2]["to"] = doc["relationships"][3]["from"] = aio.serial
+        solar.active = solar.connected = False
+        doc["nodes"][-1]["attributes"]["stale"] = True
+        gw._process_telemetry(status.SerializeToString())
+        assert gw._inverter_slot_serials == [aio.serial]
+        self._deliver_fragment(gw, status, doc)
+        gw = self._pv_restart(gw, status)
+        self._deliver_fragment(gw, status, doc)
+        gw._process_telemetry(status.SerializeToString())
+        assert gw._inverter_slot_serials == [aio.serial]
+        asyncio.run(gw.number_event("number.predbat_gateway_14g319_discharge_rate", 0))
+        assert gw._published == [("set_discharge_rate", {"power_w": 0, "serial": aio.serial})]
+
     def test_gateway_pv_interrupted_replacement(self):
         """An extra restart or a missing Gateway must not hide a later conflict."""
         for partial in (True, False):
