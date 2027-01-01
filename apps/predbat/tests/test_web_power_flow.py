@@ -597,6 +597,20 @@ def run_overview_api_tests(my_predbat, web_interface):
         if json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"][1]["charging"] is not None:
             print("  ERROR: unknown per-car charging state should remain unknown")
             failed += 1
+        # Losses need load, grid and battery sensors: one not set up, or disabled as its pattern matched nothing, reads 0
+        power_args = {"load_power": ["sensor.load"], "grid_power": ["sensor.grid", 0], "battery_power": "sensor.battery"}
+        saved_power_args = {name: my_predbat.args.get(name) for name in power_args}
+        for changed, expected in (({}, True), ({"load_power": None}, False), ({"grid_power": None}, False), ({"grid_power": [None]}, False), ({"battery_power": None}, False)):
+            my_predbat.args.update(power_args | changed)
+            available = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text).get("losses_available")
+            if available is not expected:
+                print(f"  ERROR: losses_available with {changed} should be {expected}, got {available!r}")
+                failed += 1
+        for name, value in saved_power_args.items():
+            if value is None:
+                my_predbat.args.pop(name, None)
+            else:
+                my_predbat.args[name] = value
         my_predbat.car_charging_now_state = [False]
         if json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"][1]["charging"] is not None:
             print("  ERROR: a car the fetch cycle has not read yet should have no charging state")

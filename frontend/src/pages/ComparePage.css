@@ -49,6 +49,6 @@
 .compare-plans summary { display: flex; align-items: center; gap: .5rem; padding: .9rem 1rem; color: var(--color-text); font-size: .85rem; font-weight: 700; cursor: pointer; }
 .compare-plans details > p { padding: 0 1rem 1rem; color: var(--color-text-muted); }
 /* As wide as its plan. Not on small screens, for the reason in PlanTable.css. */
-@media (min-width: 1025px) { .compare-plans details[open]:has(.plan-table) { width: fit-content; max-width: 100%; } }
+@media (min-width: 1025px) { .compare-plans details[open]:has(.plan-table:not(.is-page-width)) { width: fit-content; max-width: 100%; } }
 .compare-plans .plan-table-card { margin: 0; border: 0; border-top: 1px solid var(--color-border); border-radius: 0; box-shadow: none; }
 @media (max-width: 900px) { .compare-charts { grid-template-columns: 1fr; } .compare-page-header { align-items: stretch; flex-direction: column; } .compare-page-header button { align-self: flex-start; } }

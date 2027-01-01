@@ -1,7 +1,9 @@
-import { useState } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import type { ThemePreference } from './theme'
-import { resolveStoredValue } from '../hooks/useStoredState'
-import { chosenPhoneLayout, PHONE_QUERY, type PhoneLayout } from '../utils/plan'
+import { useMediaQuery } from '../hooks/useMediaQuery'
+import { planOptionsChanged } from '../hooks/usePlanOptionsChange'
+import { PHONE_QUERY, PLAN_COLUMNS, PLAN_COLUMNS_KEY, planColumnChoices, savedPlanColumns, storedPlanOption, type PlanOption, type PlanOptionKey } from '../utils/plan'
+import './DisplayOptions.css'
 
 export type Appearance = {
   theme: ThemePreference
@@ -12,15 +14,15 @@ export type Appearance = {
   setTextSize: (size: 'standard' | 'large') => void
 }
 
-const PLAN_COLOUR_STYLES = ['cells', 'dots'] as const
-
-function Choice<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: readonly (readonly [T, string])[]; onChange: (value: T) => void }) {
+function Choice<T extends string>({ label, help, value, options, onChange }: { label: string; help?: ReactNode; value: T; options: readonly (readonly [T, string])[]; onChange: (value: T) => void }) {
+  const helpId = useId()
   return (
-    <div className="theme-choice">
+    <div className={help ? 'theme-choice is-stacked' : 'theme-choice'}>
       <span>{label}</span>
-      <div role="group" aria-label={label}>
+      <div role="group" aria-label={label} aria-describedby={help ? helpId : undefined}>
         {options.map(([option, text]) => <button type="button" className="button" key={option} aria-pressed={value === option} onClick={() => onChange(option)}>{text}</button>)}
       </div>
+      {help && <small id={helpId}>{help}</small>}
     </div>
   )
 }
@@ -38,42 +40,84 @@ export function AppearanceOptions({ theme, setTheme, layout, setLayout, textSize
   )
 }
 
-/** Save a choice in this browser. Only for a real choice: a saved default would stay when the default changes. */
+/** Save a plan option in this browser. Only for a real choice: a saved default would stay when the default changes. */
 function saveChoice(key: string, value: string) {
   try {
     localStorage.setItem(key, value)
   } catch {
     // Browsers may disable storage; nothing else can keep the choice
   }
+  planOptionsChanged()
 }
 
-/** Plan page display options. */
-export function PlanOptions() {
-  // The plan tables read the same key when they mount
-  // Not the old 'predbat-plan-colour-style' key: opening this page saved its default, dots, there even when nobody chose it
-  const [colourStyle, setColourStyle] = useState(() => {
-    try {
-      return resolveStoredValue(localStorage.getItem('predbat-plan-colours'), 'cells', PLAN_COLOUR_STYLES)
-    } catch {
-      return 'cells'
-    }
-  })
-  const [chosenLayout, setChosenLayout] = useState(chosenPhoneLayout)
-  const phoneLayout = chosenLayout ?? (window.matchMedia(PHONE_QUERY).matches ? 'compact' : 'fit')
-  const chooseColours = (style: typeof colourStyle) => {
-    setColourStyle(style)
-    saveChoice('predbat-plan-colours', style)
+/** Tick the Detailed Plan columns to show. */
+function VisibleColumns() {
+  const helpId = useId()
+  const [saved, setSaved] = useState(savedPlanColumns)
+  const choices = planColumnChoices(useMediaQuery(PHONE_QUERY), saved)
+
+  function show(key: string, shown: boolean) {
+    const next = { ...saved, [key]: shown }
+    setSaved(next)
+    saveChoice(PLAN_COLUMNS_KEY, JSON.stringify(next))
   }
-  const chooseLayout = (layout: PhoneLayout) => {
-    setChosenLayout(layout)
-    saveChoice('predbat-plan-small-screen-layout', layout)
-  }
+
   return (
-    <section id="plan-options" className="theme-section">
-      <h2>Plan</h2>
-      <p>Choose how the Detailed Plan shows each slot's colours, and how it fits a phone or tablet screen (up to 1024 px wide): <strong>Compact</strong> shows only Time, Action, Import, Export, SOC, Cost and Total, <strong>Fit to width</strong> shrinks the whole table to fit, and you can pinch to enlarge it, and <strong>Scroll</strong> keeps full size and scrolls sideways. Until you choose, phones use Compact and wider screens use Fit to width. These apply on this device only.</p>
-      <Choice label="Plan colours" value={colourStyle} options={[['cells', 'Cells'], ['dots', 'Dots']]} onChange={chooseColours} />
-      <Choice label="On phones and tablets" value={phoneLayout} options={[['compact', 'Compact'], ['fit', 'Fit to width'], ['scroll', 'Scroll']]} onChange={chooseLayout} />
-    </section>
+    <fieldset className="theme-columns" aria-describedby={helpId}>
+      <legend>Visible columns</legend>
+      <div>
+        {PLAN_COLUMNS.map(({ key, label }) => <label key={key}><input type="checkbox" checked={choices[key]} onChange={(event) => show(key, event.target.checked)} />{label}</label>)}
+      </div>
+      <small id={helpId}>Time, Action, Import, Load, Target, SOC and Total always show. Phones leave out PV, Car, iBoost and CO₂ until you tick them, to keep the text large, although their cards show PV. Car, iBoost and CO₂ only appear when Predbat is set up for them. Battery kW and Grid kW are the average power in each slot, and only show for planned or simulated slots, not recorded ones.</small>
+    </fieldset>
+  )
+}
+
+/** The value and change handler of a plan option, for its Choice. */
+function usePlanOption<K extends PlanOptionKey>(key: K) {
+  const [value, setValue] = useState(() => storedPlanOption(key))
+  const onChange = (next: PlanOption<K>) => {
+    setValue(next)
+    saveChoice(key, next)
+  }
+  return { value, onChange }
+}
+
+/** Tick the parts of the Plan page to show above the Detailed Plan. */
+function VisibleSections() {
+  const helpId = useId()
+  const summary = usePlanOption('predbat-plan-summary')
+  const timeline = usePlanOption('predbat-plan-timeline')
+  return (
+    <fieldset className="theme-columns" aria-describedby={helpId}>
+      <legend>Visible sections</legend>
+      <div>
+        {([['Plan Summary', summary], ['Plan Timeline', timeline]] as const).map(([label, { value, onChange }]) => <label key={label}><input type="checkbox" checked={value === 'on'} onChange={(event) => onChange(event.target.checked ? 'on' : 'off')} />{label}</label>)}
+      </div>
+      <small id={helpId}>Untick them to start the Plan page with the Detailed Plan. The Dashboard keeps its Plan Summary.</small>
+    </fieldset>
+  )
+}
+
+/** The Detailed Plan's display options, on the Theme & UI page and in the plan's settings dialog. `offerDebug` and `offerSections` are off where those options have no effect. */
+export function PlanOptions({ offerDebug = true, offerSections = true }: { offerDebug?: boolean; offerSections?: boolean }) {
+  const debug = usePlanOption('predbat-plan-debug')
+  const view = usePlanOption('predbat-plan-view')
+  const colours = usePlanOption('predbat-plan-colours')
+  const rowHeight = usePlanOption('predbat-plan-row-height')
+  const tableWidth = usePlanOption('predbat-plan-table-width')
+  const phoneLayout = usePlanOption('predbat-plan-phone-layout')
+  return (
+    <div className="plan-options">
+      <p>Options for the Detailed Plan. They apply straight away and are saved on this device only.</p>
+      {offerDebug && <Choice label="Show debug" help={<>Adds the figures behind Predbat's decisions to the live plan: import and export rates after losses, the 10% PV and load forecasts, and, except on phones using Fit to width, the Clip and XLoad columns. They always show while the <strong>HTML Plan Debug</strong> setting is on.</>} {...debug} options={[['off', 'Off'], ['on', 'On']]} />}
+      <Choice label="View" help={<><strong>Table</strong> fits the most slots on the screen. <strong>Cards</strong> puts each slot in its own box with larger text, on two or more lines on phones.</>} {...view} options={[['table', 'Table'], ['cards', 'Cards']]} />
+      <Choice label="Plan colours" help="Show each slot's colours in the Detailed Plan by filling the whole cell, as dots beside the values, or by underlining the values." {...colours} options={[['cells', 'Cells'], ['dots', 'Dots'], ['underline', 'Underline']]} />
+      {offerSections && <VisibleSections />}
+      <VisibleColumns />
+      <Choice label="Row height" help="Compact makes the Detailed Plan's rows shorter, so more of the day fits on the screen." {...rowHeight} options={[['comfortable', 'Comfortable'], ['compact', 'Compact']]} />
+      <Choice label="Table width on desktop" help={<>For screens wider than 1024 px. <strong>Fit content</strong> makes the Detailed Plan only as wide as its columns need, and <strong>Fit page</strong> stretches it across the page.</>} {...tableWidth} options={[['content', 'Fit content'], ['page', 'Fit page']]} />
+      {view.value === 'table' && <Choice label="Layout on phones and tablets" help={<>How the Table view fits screens up to 1024 px wide. <strong>Fit to width</strong> shrinks the whole table to fit, and you can pinch to enlarge it. <strong>Scroll</strong> keeps full size and scrolls sideways.</>} {...phoneLayout} options={[['fit', 'Fit to width'], ['scroll', 'Scroll']]} />}
+    </div>
   )
 }

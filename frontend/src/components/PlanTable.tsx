@@ -1,4 +1,4 @@
-import Popup from './Popup'
+import Popup, { anchorToParent } from './Popup'
 import { Fragment, useEffect, useId, useLayoutEffect, useState, useRef, type CSSProperties, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 
@@ -6,7 +6,6 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 
 import {
   faArrowDown,
-  faArrowUpFromBracket,
   faArrowUp,
   faArrowsUpDown,
   faBatteryThreeQuarters,
@@ -18,12 +17,12 @@ import {
   faCrosshairs,
   faDownload,
   faGaugeSimpleHigh,
+  faGear,
   faFlag,
   faHouse,
   faListCheck,
   faPlay,
   faSolarPanel,
-  faSnowflake,
   faCheck,
   faChevronDown,
   faRotateLeft
@@ -31,7 +30,10 @@ import {
 
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 
+import { PlanOptions } from './DisplayOptions'
+import Modal from './Modal'
 import NordPoolIcon from './NordPoolIcon'
+import SnailIcon from './SnailIcon'
 import { getRateSource } from './rateSource'
 
 import type { DebugSnapshot, Plan, PlanOverrides } from '../types/plan'
@@ -47,41 +49,33 @@ import {
   getSocColour,
   pastSlotClickOpensExplanation,
   debugSnapshotAt,
-  chosenPhoneLayout,
+  storedPlanOption,
   PHONE_QUERY,
   pinchToZoom,
   pickBatchSlot,
   scenarioText,
+  planColumnChoices,
   slotStarts,
   OVERRIDE_LIMIT_MS,
   type ActionType,
   type SlotBatch,
   type SocBoundaries
 } from '../utils/plan'
+import { useMediaQuery } from '../hooks/useMediaQuery'
+import { usePlanOptionsChange } from '../hooks/usePlanOptionsChange'
 import { getActionIcon } from './planActionIcon'
 
 import './PlanTable.css'
 
 const SMALL_SCREEN_QUERY = '(max-width: 1024px)'
 
-function useMediaQuery(query: string): boolean {
-  const [matches, setMatches] = useState(
-    () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(query).matches
-  )
+/** The values that go one above the other on a phone's cards, left to right. Any others follow in slim lines of two. */
+const CARD_PAIRS = [['import', 'export'], ['pv', 'load'], ['soc', 'target'], ['cost', 'total']]
 
-  useEffect(() => {
-    if (typeof window.matchMedia !== 'function') {
-      return
-    }
-
-    const media = window.matchMedia(query)
-    const update = () => setMatches(media.matches)
-    update()
-    media.addEventListener('change', update)
-    return () => media.removeEventListener('change', update)
-  }, [query])
-
-  return matches
+/** Names of the values on a small screen's cards, by column. */
+const CARD_LABELS: Record<string, string> = {
+  import: 'Import', export: 'Export', pv: 'PV', load: 'Load', clip: 'Clip', xload: 'XLoad', car: 'Car', iboost: 'iBoost', 'battery-power': 'Batt kW', 'grid-power': 'Grid kW',
+  target: 'Target', soc: 'SOC', cost: 'Cost', billed: 'Billed', 'billing-diff': 'Diff', total: 'Total', co2: 'CO₂ g', 'co2-total': 'CO₂ kg', snapshot: 'Debug'
 }
 
 type PlanTableProps = {
@@ -92,6 +86,10 @@ type PlanTableProps = {
   onOverrideSubmitted: () => void
   /** Battery colour boundaries from UI Settings; the theme defaults when absent. */
   socBoundaries?: SocBoundaries
+  /** Whether the settings dialog offers Show debug: only for a plan whose debugEnabled follows it. */
+  offerDebug?: boolean
+  /** Offer Visible sections in the plan's settings: only the Plan page has them. */
+  offerSections?: boolean
   /** Retained debug history, linked from the slots it was taken in (the History view) */
   debugSnapshots?: DebugSnapshot[]
 }
@@ -159,36 +157,36 @@ type OverrideAction =
 const OVERRIDE_OPTIONS: {
   action: OverrideAction
   label: string
-  icon: IconDefinition
+  type: ActionType
   tone?: 'charge' | 'export'
 }[] = [
     {
       action: 'Manual Demand',
       label: 'Demand',
-      icon: faHouse
+      type: 'demand'
     },
     {
       action: 'Manual Charge',
       label: 'Charge',
-      icon: faBolt,
+      type: 'charge',
       tone: 'charge'
     },
     {
       action: 'Manual Export',
       label: 'Export',
-      icon: faArrowUpFromBracket,
+      type: 'export',
       tone: 'export'
     },
     {
       action: 'Manual Freeze Charge',
       label: 'Freeze Charge',
-      icon: faSnowflake,
+      type: 'freeze-charge',
       tone: 'charge'
     },
     {
       action: 'Manual Freeze Export',
       label: 'Freeze Export',
-      icon: faSnowflake,
+      type: 'freeze-export',
       tone: 'export'
     }
   ]
@@ -434,7 +432,7 @@ function RateCell({
 
   const adjustType = type === 'import' ? row.import_rate_adjust_type : row.export_rate_adjust_type
 
-  const rateSource = getRateSource(adjustType)
+  const rateSource = getRateSource(adjustType, type === 'import' && row.import_rate_dispatch)
 
   const shownUnit = showUnit ? currencyMinor : ''
 
@@ -493,7 +491,7 @@ function RateCell({
 
   return (
     <td
-      className={['plan-number', 'plan-rate-cell', rateColour ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
+      className={['plan-number', 'plan-rate-cell', type === 'export' ? 'is-export' : '', rateColour ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
       style={cellColour(rateColour)}
     >
       <div ref={controlRef} className="plan-rate-control">
@@ -515,14 +513,7 @@ function RateCell({
         >
           <span className="plan-rate-values">
             <span className="plan-value-with-indicator">
-              {rateColour && (
-                <span
-                  className="plan-value-indicator"
-                  style={{ backgroundColor: rateColour }}
-                  aria-hidden="true"
-                />
-              )}
-              <span className={rateSource ? `plan-rate-value is-${rateSource.kind}` : 'plan-rate-value'}>{formatTwoDecimals(rate)}{shownUnit}</span>
+              <span className={rateSource ? `plan-colour-value plan-rate-value is-${rateSource.kind}` : 'plan-colour-value plan-rate-value'}>{formatTwoDecimals(rate)}{shownUnit}</span>
 
               {isPredicted && rateSource && (
                 <span
@@ -570,9 +561,8 @@ function RateCell({
 
             {carRate !== null && (
               <small className="plan-rate-car" title="Car rate (differs from the house rate above)">
-                {row.car_rate_color && <span className="plan-value-indicator" style={{ backgroundColor: row.car_rate_color }} aria-hidden="true" />}
                 <FontAwesomeIcon icon={faCar} aria-hidden="true" />
-                <span>{formatTwoDecimals(carRate)}{shownUnit}</span>
+                <span className="plan-colour-value" style={cellColour(row.car_rate_color ?? undefined)}>{formatTwoDecimals(carRate)}{shownUnit}</span>
               </small>
             )}
           </span>
@@ -587,7 +577,7 @@ function RateCell({
         </button>
 
         {open && !isPast && (
-          <form className="plan-cell-popover" onSubmit={setRate}>
+          <form ref={anchorToParent} className="plan-cell-popover" onSubmit={setRate}>
             <div className="plan-cell-popover-title">
               {formatTime(row.time, timezone)} {type} rate override
             </div>
@@ -703,12 +693,7 @@ function LoadCell({
           aria-disabled={isPast}
           aria-label={override ? `Load forecast ${row.load_forecast.toFixed(2)} kWh, manually overridden` : `Load forecast ${row.load_forecast.toFixed(2)} kWh`}
         >
-          <span className="plan-value-with-indicator">
-            {row.load_forecast > 0 && row.load_color && (
-              <span className="plan-value-indicator" style={{ backgroundColor: row.load_color }} aria-hidden="true" />
-            )}
-            <ScenarioValue tip={scenarioTip}><span>{row.load_forecast.toFixed(2)}</span></ScenarioValue>
-          </span>
+          <ScenarioValue tip={scenarioTip}><span className="plan-colour-value">{row.load_forecast.toFixed(2)}</span></ScenarioValue>
 
           {override && <span className="plan-rate-manual-dot" title="Manual load override" aria-hidden="true" />}
         </button>
@@ -718,7 +703,7 @@ function LoadCell({
         )}
 
         {open && !isPast && (
-          <form className="plan-cell-popover" onSubmit={setLoad}>
+          <form ref={anchorToParent} className="plan-cell-popover" onSubmit={setLoad}>
             <div className="plan-cell-popover-title">{formatTime(row.time, timezone)} load override</div>
 
             <label>
@@ -901,7 +886,7 @@ function TargetCell({
         </button>
 
         {open && !isPast && (
-          <div className="plan-cell-popover">
+          <div ref={anchorToParent} className="plan-cell-popover">
             <div className="plan-cell-popover-title">
               {formatTime(row.time, timezone)} SOC override
             </div>
@@ -1023,6 +1008,11 @@ function getActionTypeFromDisplayState(state?: string | null): ActionType | null
   if (state.includes('Exp')) return 'export'
 
   return null
+}
+
+/** Predbat marks a slot running at less than full power with a snail in its display state. */
+function isSlowSlot(row: PlanRow) {
+  return `${row.state_text ?? ''}${row.state2_text ?? ''}`.includes('&#x1F40C;')
 }
 
 function getPlannedActions(row: PlanRow): ActionType[] {
@@ -1311,7 +1301,9 @@ export default function PlanTable({
   readOnly = false,
   onOverrideSubmitted,
   socBoundaries = DEFAULT_SOC_BOUNDARIES,
-  debugSnapshots = []
+  debugSnapshots = [],
+  offerDebug = false,
+  offerSections = false
 }: PlanTableProps) {
   const rows = plan.rows ?? []
   // The row each day's cost counts from: its midnight, or none on the first day
@@ -1342,13 +1334,14 @@ export default function PlanTable({
 
   const showCarbon = plan.carbon_enable === true
 
+  // A recorded History view has no power figures; the simulated one without Predbat does
+  const showPower = rows.some((row) => row.battery_power !== undefined)
+
   // Billing columns appear on a History view only once the supplier's half-hourly bill is attached
   const showBilling = rows.some((row) => row.billed !== undefined)
 
   const rowSnapshots = rows.map((row) => debugSnapshotAt(debugSnapshots, row.time))
   const showSnapshots = rowSnapshots.some(Boolean)
-
-  const columnCount = 10 + (showSnapshots ? 1 : 0) + (showCar ? 1 : 0) + (showIBoost ? 1 : 0) + (debugEnabled ? 1 : 0) + (showExtraLoad ? 1 : 0) + (showBilling ? 2 : 0) + (showCarbon ? 2 : 0)
 
   const [openOverrideTime, setOpenOverrideTime] = useState<string | null>(null)
 
@@ -1416,77 +1409,28 @@ export default function PlanTable({
     setOpenCellEditor((current) => (current === key ? null : key))
   }
 
-  function constrainFloatingElement(element: HTMLElement | null, shiftProperty: string) {
-    if (!element) {
-      return
-    }
-
-    requestAnimationFrame(() => {
-      if (!element.isConnected) {
-        return
-      }
-
-      // Measure from the unshifted position. Otherwise, a later measurement
-      // treats the previous correction as the starting point and can move the
-      // menu back outside the viewport.
-      element.style.removeProperty(shiftProperty)
-
-      const viewport = window.visualViewport
-      const viewportLeft = viewport?.offsetLeft ?? 0
-      const viewportWidth = viewport?.width ?? window.innerWidth
-      const containerBounds = element.closest('.plan-table-scroll')?.getBoundingClientRect()
-      const safeInset = 8
-      const minimumLeft = Math.max(viewportLeft, containerBounds?.left ?? viewportLeft) + safeInset
-      const maximumRight = Math.min(viewportLeft + viewportWidth, containerBounds?.right ?? viewportLeft + viewportWidth) - safeInset
-      element.style.maxWidth = `${Math.max(0, maximumRight - minimumLeft)}px`
-      const bounds = element.getBoundingClientRect()
-      const maximumLeft = Math.max(minimumLeft, maximumRight - bounds.width)
-      const constrainedLeft = Math.min(maximumLeft, Math.max(minimumLeft, bounds.left))
-
-      element.style.setProperty(shiftProperty, `${constrainedLeft - bounds.left}px`)
-    })
-  }
-
-  function constrainActionMenu(menu: HTMLDivElement | null) {
-    if (menu && getComputedStyle(menu).position !== 'fixed') {
-      constrainFloatingElement(menu, '--plan-action-menu-shift')
-    }
-  }
-
-  // Set on the Theme & UI page (Plan section)
-  const [colourStyle] = useState<'cells' | 'dots'>(() => {
-    try {
-      return localStorage.getItem('predbat-plan-colours') === 'dots' ? 'dots' : 'cells'
-    } catch {
-      return 'cells'
-    }
-  })
-
-  const colourCells = colourStyle === 'cells'
-
-  // Also set on the Theme & UI page: show only the key columns (the default on phones), shrink the whole table to fit, or scroll
-  const [chosenLayout] = useState(chosenPhoneLayout)
-  const phoneLayout = chosenLayout ?? (actionSheetLayout ? 'compact' : 'fit')
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  // Read on every render, so a choice shows in every plan on the page straight away
+  usePlanOptionsChange()
+  const planColours = storedPlanOption('predbat-plan-colours')
+  const phoneLayout = storedPlanOption('predbat-plan-phone-layout')
+  const rowHeight = storedPlanOption('predbat-plan-row-height')
+  const tableWidth = storedPlanOption('predbat-plan-table-width')
   const smallScreen = useMediaQuery(SMALL_SCREEN_QUERY)
-  const fitToWidth = smallScreen && phoneLayout === 'fit'
+  const cards = storedPlanOption('predbat-plan-view') === 'cards'
+  const fitToWidth = smallScreen && phoneLayout === 'fit' && !cards
+  // Small cards name the currency beside each label instead, as a unit such as öre would not fit in the value's box
+  const shortMoney = actionSheetLayout || (cards && smallScreen)
+  const shortPercent = actionSheetLayout && !cards
   const touchScreen = useMediaQuery('(pointer: coarse)')
-  const compact = smallScreen && phoneLayout === 'compact'
   // Phones leave currency symbols and % out of the cells, as narrower columns mean bigger text, and give every unit under the table
   // Screen readers get the unit in the cell on phones too
-  const withUnit = (full: string, short: string) => actionSheetLayout ? <><span aria-hidden="true">{short}</span><span className="visually-hidden">{full}</span></> : full
+  const withUnit = (full: string, short: string, shorten = shortMoney) => shorten ? <><span aria-hidden="true">{short}</span><span className="visually-hidden">{full}</span></> : full
   const cellTotal = (value: number) => withUnit(formatCost(value), formatMajorNumber(value, currencyMajor, plan.currency_code))
   const cellCost = (value: number) => withUnit(minorAmount(value), String(Math.round(value * 100)))
-  const cellPercent = (value: number) => withUnit(`${value}%`, String(value))
-  const units = ([
-    [['Import', 'Export'], `${currencyMinor}/kWh`],
-    [compact ? [] : ['PV', 'Load', debugEnabled && 'Clip', showExtraLoad && 'XLoad', showCar && 'Car', showIBoost && 'iBoost'], 'kWh'],
-    [[!compact && 'Target', 'SOC'], '%'],
-    [['Cost', showBilling && 'Billed', showBilling && !compact && 'Diff'], currencyMinor],
-    [['Total'], currencyMajor],
-    [[showCarbon && !compact && 'CO₂ intensity'], 'g/kWh'],
-    [[showCarbon && !compact && 'CO₂ total'], 'kg'],
-  ] as [(string | false)[], string][]).map(([names, unit]) => ({ names: names.filter(Boolean).join(', '), unit })).filter(({ names }) => names)
+  const cellPercent = (value: number) => withUnit(`${value}%`, String(value), shortPercent)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const settingsRef = useRef<HTMLButtonElement>(null)
   // How far a pinch has enlarged the fitted table, kept for the next visit
   const [savedPinch] = useState(() => {
     try {
@@ -1497,15 +1441,61 @@ export default function PlanTable({
   })
   const pinchRef = useRef(savedPinch)
 
-  // Columns in table order, so Compact can hide the rest; the totals row's first cell spans Time to Export
-  const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : []), ...(showSnapshots ? ['snapshot'] : [])]
-  const compactColumns = new Set(['time', 'action', 'import', 'export', 'soc', 'cost', 'billed', 'total'])
-  const compactCss = compact
-    ? columnKeys.flatMap((key, index) => compactColumns.has(key) ? [] : [
-      `.plan-table.is-compact > :is(thead, tbody) > tr > :nth-child(${index + 1})`,
-      `.plan-table.is-compact > tfoot > tr > :nth-child(${index - 2})`,
-    ]).join(',\n') + ' { display: none; }'
-    : ''
+  // Columns in table order, so hidden ones can be found by position; the totals row's first cell spans Time to Export
+  const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), ...(showPower ? ['battery-power', 'grid-power'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : []), ...(showSnapshots ? ['snapshot'] : [])]
+  // Visible columns, also a plan option
+  const columnChoices = planColumnChoices(actionSheetLayout)
+  // These have no tick, and in Fit to width on a phone they would shrink the text of all the others (#7044)
+  const isHidden = (key: string) => columnChoices[key] === false || (actionSheetLayout && fitToWidth && ['clip', 'xload', 'billing-diff', 'snapshot'].includes(key))
+  const visibleCount = columnKeys.filter((key) => !isHidden(key)).length
+  // The unit of each column shown, for the line under the table on phones
+  const units = ([
+    [{ import: 'Import', export: 'Export' }, `${currencyMinor}/kWh`],
+    [{ pv: 'PV', load: 'Load', clip: 'Clip', xload: 'XLoad', car: 'Car', iboost: 'iBoost' }, 'kWh'],
+    [{ 'battery-power': 'Battery', 'grid-power': 'Grid' }, 'kW'],
+    [{ target: 'Target', soc: 'SOC' }, '%'],
+    [{ cost: 'Cost', billed: 'Billed', 'billing-diff': 'Diff' }, currencyMinor],
+    [{ total: 'Total' }, currencyMajor],
+    [{ co2: 'CO₂ intensity' }, 'g/kWh'],
+    [{ 'co2-total': 'CO₂ total' }, 'kg'],
+  ] as [Record<string, string>, string][]).map(([names, unit]) => ({ names: Object.keys(names).filter((key) => columnKeys.includes(key) && !isHidden(key)).map((key) => names[key]).join(', '), unit })).filter(({ names }) => names)
+  // Compare can show several plans at once, and their columns can differ
+  const tableSelector = `[data-plan-table="${tooltipIdPrefix}"]`
+  const hiddenSelectors = columnKeys.flatMap((key, index) => !isHidden(key) ? [] : [
+    `${tableSelector} > :is(thead, tbody) > tr > :nth-child(${index + 1})`,
+    // The totals row's first cell narrows instead when Export is hidden
+    ...(key === 'export' ? [] : [`${tableSelector} > tfoot > tr > :nth-child(${index - 2})`]),
+  ])
+  const hiddenCss = hiddenSelectors.length ? `${hiddenSelectors.join(',\n')} { display: none${cards ? ' !important' : ''}; }` : ''
+
+  // Cards on a small screen have no column names above them, so each value gets its own
+  const cardPlaces = [
+    ...CARD_PAIRS.map((pair) => pair.filter((key) => !isHidden(key))).filter((pair) => pair.length)
+      .flatMap((pair, index) => pair.map((key, below) => ({ key, place: `grid-area: ${1 + below} / ${index + 2};` }))),
+    ...columnKeys.slice(2).filter((key) => !isHidden(key) && !CARD_PAIRS.flat().includes(key))
+      .map((key, index) => ({ key, place: `grid-area: ${3 + Math.floor(index / 2)} / ${index % 2 * 2 + 2} / auto / span 2; flex-direction: row; gap: 0.4rem;` })),
+  ]
+  const cardLabel = (key: string) => {
+    const label = JSON.stringify([CARD_LABELS[key], ['import', 'export', 'cost', 'billed', 'billing-diff'].includes(key) ? currencyMinor : key === 'total' ? currencyMajor : ''].join(' ').trim())
+    // The value already gives screen readers its unit. Browsers that can't have separate words for them use the first.
+    return `content: ${label}; content: ${label} / "${CARD_LABELS[key]}";`
+  }
+  const cardCss = !cards ? '' : [
+    // The action fills the left side of every line
+    ...(actionSheetLayout ? [`${tableSelector}.is-cards.plan-table .plan-row > :nth-child(2) { grid-row-end: span ${2 + Math.ceil((cardPlaces.length - cardPlaces.filter(({ key }) => CARD_PAIRS.flat().includes(key)).length) / 2)}; }`] : []),
+    ...(actionSheetLayout ? cardPlaces.map(({ key, place }) => {
+      const column = columnKeys.indexOf(key) + 1
+      // The totals row's first cell spans Time to Export
+      return `${tableSelector}.is-cards.plan-table .plan-row > :nth-child(${column})${column > 4 ? `, ${tableSelector}.is-cards.plan-table .plan-totals-row > :nth-child(${column - 3})` : ''} { ${place} }`
+    }) : []),
+    ...(smallScreen ? columnKeys.slice(2).flatMap((key, index) => [
+      `${tableSelector} .plan-row > :nth-child(${index + 3})::before { ${cardLabel(key)} }`,
+      ...(index < 2 ? [] : [`${tableSelector} .plan-totals-row > :nth-child(${index})::before { ${cardLabel(key)} }`]),
+    ]) : [
+      // The last column shown closes the card; CSS can't find it, as hidden columns stay in the row
+      `${tableSelector}.is-cards.plan-table .plan-row > :nth-child(${columnKeys.findLastIndex((key) => !isHidden(key)) + 1}) { border-right-width: 1px; border-radius: 0 10px 10px 0; }`,
+    ]),
+  ].join('\n')
 
   // Fit to width: zoom the table down until its full width fits the screen, as the classic view does
   useLayoutEffect(() => {
@@ -1535,8 +1525,8 @@ export default function PlanTable({
       observer.disconnect()
       stop()
     }
-    // Refit on every plan or override refresh: new values and override badges can widen the table without changing the row count. So can the batch select ticks.
-  }, [fitToWidth, columnCount, plan.rows, overrides, batching])
+    // Refit on every plan or override refresh: new values and override badges can widen the table without changing the row count. So can the batch select ticks and the options picked in the settings dialog.
+  }, [fitToWidth, visibleCount, plan.rows, overrides, batching, planColours, rowHeight, debugEnabled])
 
   // On a phone the editor covers the top of the screen and the keyboard the bottom, so put the edited row just below the
   // editor. A layout effect, so it is in place before the input takes focus and iOS brings up the keyboard.
@@ -1663,14 +1653,27 @@ export default function PlanTable({
   }
 
   return (
-    <section className="plan-table-card">
+    <section className={cards ? 'plan-table-card has-cards' : 'plan-table-card'}>
       <header className="plan-table-header">
         <div>
           <h2 tabIndex={-1}>Detailed Plan</h2>
 
           <p>Forecast actions and energy use for each plan slot.{fitToWidth && touchScreen && ' Pinch the table to enlarge it.'}</p>
         </div>
+        <button ref={settingsRef} type="button" className="plan-settings-button" aria-haspopup="dialog" aria-label="Plan settings" title="Plan settings" onClick={() => setSettingsOpen(true)}>
+          <FontAwesomeIcon icon={faGear} aria-hidden="true" />
+        </button>
       </header>
+
+      {settingsOpen && (
+        <Modal title="Plan settings" onClose={() => {
+          setSettingsOpen(false)
+          // Hiding the sections above moves the plan up, and Safari before 27 doesn't scroll to make up for it
+          settingsRef.current?.scrollIntoView({ block: 'nearest' })
+        }}>
+          <PlanOptions offerDebug={offerDebug} offerSections={offerSections} />
+        </Modal>
+      )}
 
       {debugEnabled && (
         <div className="plan-debug-notice" role="status">
@@ -1715,10 +1718,7 @@ export default function PlanTable({
                 disabled={batchRows.length === 0 || batch.period || savingOverrideTime !== null}
                 onClick={() => void setPlanOverride(batchRows, option.action)}
               >
-                <FontAwesomeIcon
-                  icon={option.icon}
-                  className={option.tone ? `plan-action-menu-icon is-${option.tone}` : 'plan-action-menu-icon'}
-                />
+                <span className={option.tone ? `plan-action-menu-icon is-${option.tone}` : 'plan-action-menu-icon'}>{getActionIcon(option.type)}</span>
                 {option.label}
               </button>
             ))}
@@ -1742,13 +1742,13 @@ export default function PlanTable({
         </div>
       )}
 
-      {compactCss && <style>{compactCss}</style>}
+      {(cardCss || hiddenCss) && <style>{`${cardCss}\n${hiddenCss}`}</style>}
       <div ref={scrollRef} className="plan-table-scroll">
-        <table ref={tableRef} className={['plan-table', debugEnabled ? 'is-debug' : '', colourCells ? 'is-cell-colours' : '', compact ? 'is-compact' : '', fitToWidth ? 'is-fit' : ''].filter(Boolean).join(' ')}>
+        <table ref={tableRef} data-plan-table={tooltipIdPrefix} className={['plan-table', cards ? 'is-cards' : '', debugEnabled ? 'is-debug' : '', { cells: 'is-cell-colours', dots: 'is-dot-colours', underline: 'is-underline-colours' }[planColours], planColours === 'cells' || (cards && smallScreen) ? 'is-filled-actions' : '', rowHeight === 'compact' ? 'is-compact' : '', tableWidth === 'page' ? 'is-page-width' : '', fitToWidth ? 'is-fit' : ''].filter(Boolean).join(' ')}>
           <colgroup>
             <col className="plan-time-column" />
-            {/* Compact: one col per visible column, or fixed layout (phone landscape) shares the width with the hidden ones */}
-            {Array.from({ length: (compact ? columnKeys.filter((key) => compactColumns.has(key)).length : columnCount) - 1 }, (_, index) => <col key={index} />)}
+            {/* One col per visible column, or fixed layout (phone landscape) shares the width with the hidden ones */}
+            {Array.from({ length: visibleCount - 1 }, (_, index) => <col key={index} />)}
           </colgroup>
 
           <thead>
@@ -1857,6 +1857,24 @@ export default function PlanTable({
                     help="Cumulative energy diverted to iBoost, with the energy added during this slot shown in brackets, in kWh."
                   />
                 </th>
+              )}
+
+              {showPower && (
+                <>
+                  <th>
+                    <ColumnHeading
+                      label="Battery kW"
+                      help="Average battery power during this slot, in kW. Positive is discharging, negative is charging."
+                    />
+                  </th>
+
+                  <th>
+                    <ColumnHeading
+                      label="Grid kW"
+                      help="Average grid power during this slot, in kW. Positive is importing, negative is exporting."
+                    />
+                  </th>
+                </>
               )}
 
               <th>
@@ -2004,7 +2022,7 @@ export default function PlanTable({
                 <Fragment key={readOnly ? row.time : starts[index]}>
                   {newDay && (
                     <tr className="plan-day-row" data-day={formatWeekday(row.time, plan.timezone)}>
-                      <td colSpan={columnCount}>{formatDateHeading(row.time, plan.timezone)}</td>
+                      <td colSpan={visibleCount}>{formatDateHeading(row.time, plan.timezone)}</td>
                     </tr>
                   )}
 
@@ -2031,6 +2049,8 @@ export default function PlanTable({
                     </td>
 
                     <td>
+                      {cards && smallScreen && <span className="plan-card-time">{formatTime(row.time, plan.timezone)}{isCurrent && <span className="plan-now-label">Now</span>}</span>}
+
                       <div
                         className="plan-action-control"
                         onPointerDown={(event) => {
@@ -2094,6 +2114,8 @@ export default function PlanTable({
                             </>
                           )}
 
+                          {isSlowSlot(row) && <span role="img" title="Slow: less than full power" aria-label="Slow: less than full power"><SnailIcon /></span>}
+
                           {rateEvent && (
                             <span className={`plan-saving-session-badge is-${rateEvent.colour}`}>
                               <FontAwesomeIcon icon={faBolt} aria-hidden="true" />
@@ -2141,7 +2163,7 @@ export default function PlanTable({
 
                         {menuOpen && (
                           <div
-                            ref={constrainActionMenu}
+                            ref={anchorToParent}
                             className="plan-action-menu"
                             role={isPast ? 'dialog' : 'group'}
                             aria-label={`${formatDateHeading(row.time, plan.timezone)}, ${formatTime(row.time, plan.timezone)} ${isPast ? 'explanation' : 'override'}`}
@@ -2169,10 +2191,7 @@ export default function PlanTable({
                                         void setPlanOverride([row], option.action)
                                       }}
                                     >
-                                      <FontAwesomeIcon
-                                        icon={option.icon}
-                                        className={option.tone ? `plan-action-menu-icon is-${option.tone}` : 'plan-action-menu-icon'}
-                                      />
+                                      <span className={option.tone ? `plan-action-menu-icon is-${option.tone}` : 'plan-action-menu-icon'}>{getActionIcon(option.type)}</span>
 
                                       <span>{option.label}</span>
 
@@ -2248,7 +2267,7 @@ export default function PlanTable({
                       batching={batching}
                       debugEnabled={debugEnabled}
                       currencyMinor={currencyMinor}
-                      showUnit={!actionSheetLayout}
+                      showUnit={!shortMoney}
                       onOverrideSubmitted={onOverrideSubmitted}
                       onSaveFailed={(text) => setOverrideError({ slot: row.time, text })}
                       open={openCellEditor === `rate:${row.time}:import`}
@@ -2271,7 +2290,7 @@ export default function PlanTable({
                       batching={batching}
                       debugEnabled={debugEnabled}
                       currencyMinor={currencyMinor}
-                      showUnit={!actionSheetLayout}
+                      showUnit={!shortMoney}
                       onOverrideSubmitted={onOverrideSubmitted}
                       onSaveFailed={(text) => setOverrideError({ slot: row.time, text })}
                       open={openCellEditor === `rate:${row.time}:export`}
@@ -2294,7 +2313,7 @@ export default function PlanTable({
                       ].filter(Boolean).join(' ')}
                       style={pvColour}
                     >
-                      <ScenarioValue tip={scenarioText(plan, row, 'pv_forecast', row.pv_forecast, formatEnergy)}>{row.pv_forecast.toFixed(2)}</ScenarioValue>
+                      <ScenarioValue tip={scenarioText(plan, row, 'pv_forecast', row.pv_forecast, formatEnergy)}><span className="plan-colour-value">{row.pv_forecast.toFixed(2)}</span></ScenarioValue>
                       {debugEnabled && (row.pv_forecast10 ?? 0) > 0 && (
                         <small className="plan-debug-value">
                           ({row.pv_forecast10?.toFixed(2)})
@@ -2378,18 +2397,7 @@ export default function PlanTable({
                         style={cellColour((row.iboost_change ?? 0) > 0 ? row.iboost_color : undefined)}
                       >
                         {(row.iboost_change ?? 0) > 0 ? (
-                          <span className="plan-value-with-indicator">
-                            {row.iboost_color && (
-                              <span
-                                className="plan-value-indicator"
-                                style={{ backgroundColor: row.iboost_color }}
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span>
-                              {(row.iboost ?? 0).toFixed(2)} (+{(row.iboost_change ?? 0).toFixed(2)})
-                            </span>
-                          </span>
+                          <span className="plan-colour-value">{(row.iboost ?? 0).toFixed(2)} (+{(row.iboost_change ?? 0).toFixed(2)})</span>
                         ) : (row.iboost ?? 0) > 0 ? (
                           (row.iboost ?? 0).toFixed(2)
                         ) : (
@@ -2398,8 +2406,15 @@ export default function PlanTable({
                       </td>
                     )}
 
+                    {showPower && (
+                      <>
+                        <td className="plan-number">{row.battery_power?.toFixed(2) ?? '—'}</td>
+                        <td className="plan-number">{row.grid_power?.toFixed(2) ?? '—'}</td>
+                      </>
+                    )}
+
                     <TargetCell
-                      showUnit={!actionSheetLayout}
+                      showUnit={!shortPercent}
                       row={row}
                       timezone={plan.timezone}
                       overrides={overrides}
@@ -2424,12 +2439,7 @@ export default function PlanTable({
                       style={cellColour(getSocColour(row.soc_percent, socBoundaries))}
                     >
                       <span className="plan-value-with-indicator">
-                        <span
-                          className="plan-value-indicator"
-                          style={{ backgroundColor: getSocColour(row.soc_percent, socBoundaries) }}
-                          aria-hidden="true"
-                        />
-                        <ScenarioValue tip={scenarioText(plan, row, 'soc_percent', row.soc_percent, (value) => `${value}%`)}><span>{cellPercent(row.soc_percent)}</span></ScenarioValue>
+                        <ScenarioValue tip={scenarioText(plan, row, 'soc_percent', row.soc_percent, (value) => `${value}%`)}><span className="plan-colour-value">{cellPercent(row.soc_percent)}</span></ScenarioValue>
                         {row.alert && <FontAwesomeIcon icon={faCloudBolt} title="Weather alert" aria-label="Weather alert" />}
                       </span>
                     </td>
@@ -2438,16 +2448,7 @@ export default function PlanTable({
                       className={['plan-number', Math.abs(row.cost_change) >= 0.005 && row.cost_color ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
                       style={cellColour(Math.abs(row.cost_change) >= 0.005 ? row.cost_color : undefined)}
                     >
-                      <span className="plan-value-with-indicator">
-                        {Math.abs(row.cost_change) >= 0.005 && row.cost_color && (
-                          <span
-                            className="plan-value-indicator"
-                            style={{ backgroundColor: row.cost_color }}
-                            aria-hidden="true"
-                          />
-                        )}
-                        <ScenarioValue tip={scenarioText(plan, row, 'cost_change', row.cost_change, formatCostChange)}><span>{Math.round(row.cost_change * 100) > 0 ? '+' : ''}{cellCost(row.cost_change)}</span></ScenarioValue>
-                      </span>
+                      <ScenarioValue tip={scenarioText(plan, row, 'cost_change', row.cost_change, formatCostChange)}><span className="plan-colour-value">{Math.round(row.cost_change * 100) > 0 ? '+' : ''}{cellCost(row.cost_change)}</span></ScenarioValue>
                     </td>
 
                     {showBilling && (
@@ -2467,32 +2468,14 @@ export default function PlanTable({
                           className={['plan-number', row.carbon_intensity_color ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
                           style={cellColour(row.carbon_intensity_color)}
                         >
-                          <span className="plan-value-with-indicator">
-                            {row.carbon_intensity_color && (
-                              <span
-                                className="plan-value-indicator"
-                                style={{ backgroundColor: row.carbon_intensity_color }}
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span>{row.carbon_intensity?.toFixed(0) ?? '—'}</span>
-                          </span>
+                          <span className="plan-colour-value">{row.carbon_intensity?.toFixed(0) ?? '—'}</span>
                         </td>
 
                         <td
                           className={['plan-number', Math.abs(row.carbon_change ?? 0) >= 10 && row.carbon_color ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
                           style={cellColour(Math.abs(row.carbon_change ?? 0) >= 10 ? row.carbon_color : undefined)}
                         >
-                          <span className="plan-value-with-indicator">
-                            {Math.abs(row.carbon_change ?? 0) >= 10 && row.carbon_color && (
-                              <span
-                                className="plan-value-indicator"
-                                style={{ backgroundColor: row.carbon_color }}
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span>{row.total_carbon?.toFixed(2) ?? '—'}</span>
-                          </span>
+                          <span className="plan-colour-value">{row.total_carbon?.toFixed(2) ?? '—'}</span>
                         </td>
                       </>
                     )}
@@ -2515,7 +2498,7 @@ export default function PlanTable({
           {plan.totals && (
             <tfoot>
               <tr className="plan-totals-row">
-                <td colSpan={4}>Plan total</td>
+                <td colSpan={isHidden('export') ? 3 : 4}>Plan total</td>
                 <td className={plan.totals.pv_forecast > 0 ? 'plan-pv-value is-generating' : ''}>
                   {plan.totals.pv_forecast.toFixed(2)}
                 </td>
@@ -2524,6 +2507,7 @@ export default function PlanTable({
                 {showExtraLoad && <td>{(plan.totals.extra_load ?? 0).toFixed(2)}</td>}
                 {showCar && <td>{(plan.totals.car_charging ?? 0).toFixed(2)}</td>}
                 {showIBoost && <td>{(plan.totals.iboost ?? 0) > 0 ? (plan.totals.iboost ?? 0).toFixed(2) : '—'}</td>}
+                {showPower && <><td>—</td><td>—</td></>}
                 <td>—</td>
                 <td>{cellPercent(plan.totals.soc_percent)}</td>
                 <td>—</td>
@@ -2546,7 +2530,7 @@ export default function PlanTable({
           )}
         </table>
       </div>
-      {actionSheetLayout && (
+      {shortPercent && (
         <p className="plan-units">
           {units.map(({ names, unit }) => <span key={unit}>{names}: <strong>{unit}</strong></span>)}
         </p>

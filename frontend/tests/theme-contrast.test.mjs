@@ -141,8 +141,8 @@ test('text on the filled action cells is readable in every built-in theme, on pl
   const css = fs.readFileSync(new URL('../src/components/PlanTable.css', import.meta.url), 'utf8')
   const block = selector => css.slice(css.indexOf(selector)).match(/\{([^}]*)\}/)[1]
   const shares = text => ['action-strength', 'action-secondary-strength'].map(name => Number(text.match(new RegExp(`--plan-${name}: (\\d+)%`))[1]) / 100)
-  const lightShares = shares(block('\n.plan-table.is-cell-colours {'))
-  const darkShares = shares(block("\n:root[data-theme='dark'] .plan-table.is-cell-colours {"))
+  const lightShares = shares(block('\n.plan-table.is-filled-actions {'))
+  const darkShares = shares(block("\n:root[data-theme='dark'] .plan-table.is-filled-actions {"))
   const hex = value => value.match(/[a-f0-9]{2}/gi).map(pair => parseInt(pair, 16) / 255)
   const mix = (top, share, under) => top.map((value, index) => value * share + under[index] * (1 - share))
   const [normalTokens, retroTokens] = theme.split(":root[data-preset='retro'] {")

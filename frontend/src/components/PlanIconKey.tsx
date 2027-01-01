@@ -1,11 +1,12 @@
 import { FontAwesomeIcon, FontAwesomeLayers } from '@fortawesome/react-fontawesome'
 import {
-  faArrowRight, faArrowDown, faArrowUp, faArrowUpFromBracket, faArrowTrendUp,
+  faArrowRight, faArrowDown, faArrowUp, faArrowTrendUp,
   faBatteryThreeQuarters, faBan, faBolt, faCar, faCircleInfo, faClock, faCoins,
   faCloudBolt, faCrosshairs, faGaugeSimpleHigh, faHouse, faPause, faPlay, faSolarPanel,
   faSnowflake, faWater, faFlag, faChevronDown, faCheck, faRotateLeft
 } from '@fortawesome/free-solid-svg-icons'
 import NordPoolIcon from './NordPoolIcon'
+import SnailIcon from './SnailIcon'
 
 const icon = (value: typeof faBolt, colour?: string) => <FontAwesomeIcon icon={value} style={colour ? { color: `var(--color-${colour})` } : undefined} aria-hidden="true" />
 const groups = [
@@ -39,7 +40,6 @@ const groups = [
     title: 'Controls',
     entries: [
       [icon(faChevronDown), 'Override menu', 'Open the available actions for a future slot.'],
-      [icon(faArrowUpFromBracket), 'Manual export', 'Choose an export override.'],
       [icon(faCheck), 'Selected', 'The currently selected override.'],
       [icon(faRotateLeft), 'Automatic', 'Clear the override and let Predbat choose.']
     ]
@@ -68,6 +68,8 @@ const groups = [
       [<span key="estimated" className="plan-key-rate-estimated">?</span>, 'Estimated rate (italic)', 'Not published yet: estimated from earlier rates, normally the same time the day before, plus the future rate offset if one is set.'],
       [<span key="rate-override" className="plan-key-rate-adjusted">=</span>, 'Rate override', 'Replaced by a rate override from the configuration.'],
       [<span key="rate-increment" className="plan-key-rate-adjusted">±</span>, 'Rate increment', 'The tariff rate plus an increment from a rate override in the configuration.'],
+      [<span key="rate-dispatch" className="plan-key-rate-adjusted">D</span>, 'Dispatch rate', 'Cheaper because of a smart-charge dispatch, such as Intelligent Octopus. A planned one can still move or be withdrawn.'],
+      [<SnailIcon key="slow" />, 'Slow', 'Exporting at less than full power.'],
       [<span key="manual" className="plan-key-manual-dot" />, 'Manual override', 'A manually set action, rate or target.'],
       [icon(faCircleInfo), 'Help', 'Hover or focus for an explanation of the column.']
     ]

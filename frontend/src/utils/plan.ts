@@ -19,11 +19,11 @@ export function selectPlanView(
 }
 
 /**
- * Debug columns follow switch.predbat_plan_debug (HTML Plan Debug), as the classic plan does,
- * not the developer switch.predbat_debug_enable.
+ * Debug columns show when Show debug is on in this browser, or for everyone while switch.predbat_plan_debug
+ * (HTML Plan Debug) is on. The developer switch.predbat_debug_enable has no effect on them.
  */
 export function shouldShowPlanDebug(view: PlanView, plan: Plan) {
-  return view === 'plan' && plan.plan_debug === true
+  return view === 'plan' && (plan.plan_debug === true || storedPlanOption('predbat-plan-debug') === 'on')
 }
 
 export type ActionType = 'charge' | 'hold-charge' | 'freeze-charge' | 'export' | 'hold-export' | 'freeze-export' | 'hold-car' | 'hold-car-export' | 'hold-iboost' | 'no-charge' | 'demand' | 'unknown'
@@ -173,17 +173,30 @@ function setTableZoom(table: Pick<HTMLElement, 'style'>, zoom: number) {
 /** Phones: PlanTable.css hides the action tooltip and shows the action menu as a bottom sheet. Keep the two in step. */
 export const PHONE_QUERY = '(max-width: 700px)'
 
-export type PhoneLayout = 'fit' | 'compact' | 'scroll'
+/** The choices on the Theme & UI page's Plan section by storage key, with the default first. */
+const PLAN_OPTIONS = {
+  'predbat-plan-view': ['table', 'cards'],
+  // Not the old 'predbat-plan-colour-style' key: opening that page saved its default, dots, there even when nobody chose it
+  'predbat-plan-colours': ['cells', 'dots', 'underline'],
+  'predbat-plan-row-height': ['comfortable', 'compact'],
+  'predbat-plan-table-width': ['content', 'page'],
+  'predbat-plan-phone-layout': ['fit', 'scroll'],
+  'predbat-plan-debug': ['off', 'on'],
+  'predbat-plan-summary': ['on', 'off'],
+  'predbat-plan-timeline': ['on', 'off'],
+} as const
 
-/** The phone and tablet layout chosen on the Theme & UI page, or null for the default: Compact on phones, Fit to width on tablets. */
-export function chosenPhoneLayout(): PhoneLayout | null {
+export type PlanOptionKey = keyof typeof PLAN_OPTIONS
+export type PlanOption<K extends PlanOptionKey> = (typeof PLAN_OPTIONS)[K][number]
+
+/** What was chosen for a plan option in this browser, or its default. */
+export function storedPlanOption<K extends PlanOptionKey>(key: K): PlanOption<K> {
+  const options: readonly PlanOption<K>[] = PLAN_OPTIONS[key]
   try {
-    // Opening Theme & UI used to save the old default, fit, under the old key, so a fit there may not be a choice
-    const old = localStorage.getItem('predbat-plan-phone-layout')
-    const chosen = localStorage.getItem('predbat-plan-small-screen-layout') ?? (old === 'fit' ? null : old)
-    return chosen === 'fit' || chosen === 'compact' || chosen === 'scroll' ? chosen : null
+    const stored = localStorage.getItem(key)
+    return options.find((option) => option === stored) ?? options[0]
   } catch {
-    return null
+    return options[0]
   }
 }
 
@@ -282,4 +295,39 @@ export function scenarioText(plan: Pick<Plan, 'scenario_fields' | 'scenario_name
 export function debugSnapshotAt(snapshots: DebugSnapshot[], time: string): DebugSnapshot | null {
   const start = Date.parse(time)
   return snapshots.find((snapshot) => Math.abs(Date.parse(snapshot.timestamp) - start) <= 1000) ?? null
+}
+
+/** The Detailed Plan columns that can be hidden, in table order, and whether each shows until the user chooses. */
+export const PLAN_COLUMNS = [
+  { key: 'export', label: 'Export', shown: true, phone: true },
+  { key: 'pv', label: 'PV', shown: true, phone: false },
+  { key: 'car', label: 'Car', shown: true, phone: false },
+  { key: 'iboost', label: 'iBoost', shown: true, phone: false },
+  { key: 'battery-power', label: 'Battery kW', shown: false, phone: false },
+  { key: 'grid-power', label: 'Grid kW', shown: false, phone: false },
+  { key: 'cost', label: 'Cost', shown: true, phone: true },
+  { key: 'co2', label: 'CO₂ intensity', shown: true, phone: false },
+  { key: 'co2-total', label: 'CO₂ total', shown: true, phone: false }
+] as const
+
+/** Local storage key for the choices, as JSON: { column key: shown }. */
+export const PLAN_COLUMNS_KEY = 'predbat-plan-columns'
+
+/** The columns ticked or unticked on the Theme & UI page. Only those that were changed. */
+export function savedPlanColumns(): Record<string, unknown> {
+  try {
+    return { ...JSON.parse(localStorage.getItem(PLAN_COLUMNS_KEY) ?? 'null') }
+  } catch {
+    // Storage is disabled, or the choices are damaged: use the defaults
+    return {}
+  }
+}
+
+/** Whether each optional column shows: the saved choice, or its default, which is fewer columns on a phone to keep the text large. */
+export function planColumnChoices(onPhone: boolean, saved = savedPlanColumns()): Record<string, boolean> {
+  return Object.fromEntries(PLAN_COLUMNS.map(({ key, shown, phone }) => {
+    const choice = saved[key]
+    // A phone's cards have room for PV, over Load
+    return [key, typeof choice === 'boolean' ? choice : onPhone ? phone || (key === 'pv' && storedPlanOption('predbat-plan-view') === 'cards') : shown]
+  }))
 }
