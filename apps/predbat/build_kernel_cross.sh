@@ -47,8 +47,10 @@ build "arm-linux-gnueabihf.2.17" "prediction_kernel_lib_armv7l.so" "-Wl,--strip-
 build "x86-linux-gnu.2.17" "prediction_kernel_lib_i686.so" "-Wl,--strip-all"
 
 # macOS (Mach-O): -S strips debug info
-build "aarch64-macos" "prediction_kernel_lib_darwin_arm64.so" "-Wl,-S"
-build "x86_64-macos" "prediction_kernel_lib_darwin_x86_64.so" "-Wl,-S"
+# A Mach-O library records an install name, which defaults to the path it was written to. A fixed name keeps the
+# build path out of the binary, so a build anywhere is byte-for-byte identical (kernel-binaries-check.yml relies on that)
+build "aarch64-macos" "prediction_kernel_lib_darwin_arm64.so" "-Wl,-S -Wl,-install_name,@rpath/prediction_kernel_lib_darwin_arm64.so"
+build "x86_64-macos" "prediction_kernel_lib_darwin_x86_64.so" "-Wl,-S -Wl,-install_name,@rpath/prediction_kernel_lib_darwin_x86_64.so"
 
 echo "Done:"
 ls -la "$DIR"/prediction_kernel_lib_*.so

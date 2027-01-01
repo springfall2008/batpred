@@ -92,6 +92,13 @@ repos:
     entry: python tools/test_contribution_terms.py
     files: ^(\.github/workflows/contribution-terms\.yml|\.github/pull_request_template\.md|docs/developing\.md|tools/(test_)?contribution_terms\.py)$
     pass_filenames: false
+  - id: kernel-binaries-match-tests
+    name: kernel binaries match tests
+    language: python
+    additional_dependencies: [pyyaml]
+    entry: python tools/test_kernel_binaries_match.py
+    files: ^(\.github/workflows/(kernel-binaries-check|code-quality)\.yml|\.github/scripts/kernel_binaries_match\.sh|apps/predbat/build_kernel_cross\.sh|\.claude/skills/pr-review/SKILL\.md|tools/test_kernel_binaries_match\.py)$
+    pass_filenames: false
   - id: shuffle-fuzz-tests
     name: shuffle fuzz output parser tests
     language: python

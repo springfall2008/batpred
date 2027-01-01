@@ -60,6 +60,9 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      # Records the "kernel binaries match" status (see kernel-binaries-check.yml) after each rebuild. A push with the
+      # workflow token starts no new run, so the commit pushed below would otherwise have no result at all
+      statuses: write
     if: github.event.pull_request.head.repo.full_name == github.repository
     steps:
     - uses: actions/checkout@v4
@@ -81,6 +84,17 @@ jobs:
           git commit -m "chore: update prediction kernel binaries for all platforms"
           git push
         fi
+        # This job owns the "kernel binaries match" status on a branch in this repository: it has just rebuilt the
+        # binaries from source, and the commit it posts on (its own, or the head it found already up to date) holds
+        # exactly that build. A failed build or a rejected push stops before this, so no status claims a rebuild
+        # that did not happen. kernel-binaries-check.yml posts the status only for fork PRs
+        post_status() {
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$(git rev-parse HEAD)" -f state=success -f context="kernel binaries match" \
+            -f description="Rebuilt from source by kernel-binaries" > /dev/null
+        }
+        post_status || { sleep 2; post_status; } || echo "::warning::Could not record the kernel binaries match status - the next push will record it"
+      env:
+        GH_TOKEN: ${{ github.token }}
 
   # Nightly statement-coverage floor for the top-level apps/predbat modules, measured by the
   # coverage campaign to >=90% each (docs/superpowers/specs/2026-12-05-module-coverage-floor-design.md).

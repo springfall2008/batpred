@@ -1,0 +1,131 @@
+name: kernel binaries check
+# Checks that a fork PR's prediction_kernel_lib_*.so binaries are exactly what its own prediction_kernel.cpp
+# builds to. kernel-binaries (code-quality.yml) cannot push to a fork, so a fork PR that changes the kernel
+# commits binaries built elsewhere, and who committed them proves nothing: a commit's author is just a name
+# anyone can set. The cross-build is reproducible, so this rebuilds from the PR's source and fails if any of
+# the six differs by a byte. The PR review accepts kernel binaries on a fork PR only when this has passed.
+#
+# A fork PR may add or change no other native library (a .so, .so.N, .dylib, .pyd, .dll or compiled Python .pyc name in any case, or any
+# file whose first bytes are an ELF, Mach-O or Windows MZ header, whatever its name): prediction_kernel.py loads
+# a local prediction_kernel_lib.so before the per-architecture binary, and Python imports an extension module
+# ahead of the .py of the same name, so anything else would run unchecked.
+#
+# Every fork PR goes through the script, which works out from git which files the PR changes (no API list, which
+# stops at 3000 files and only gives names) and compiles only when a kernel file changed, so a fork PR that touches
+# no kernel file and adds no native library finishes in about a minute. On a branch in this repository it passes
+# at once, as kernel-binaries rebuilds the binaries from source on every push there and commits any that differ.
+# For a branch in this repository, kernel-binaries posts the "kernel binaries match" status itself after every
+# rebuild, on its own commit or on the head it found up to date (a commit pushed with the workflow token starts no
+# new run, so nothing else could). This workflow posts the status only for a fork PR, so a green status always
+# means a rebuild happened, and a failed or rejected kernel-binaries run leaves it at "Expected", not green.
+#
+# The result is that commit status, not this job's check run. A fork PR's own pull_request workflows run from its
+# own files, so it can create a check run of any name on its head commit, but their token is read-only and cannot
+# post a commit status. So reviewers read the "kernel binaries match" status (posted by github-actions[bot] from
+# here or from kernel-binaries), and this job is named "kernel binaries check" so its run is never taken for it.
+#
+# pull_request_target, so the job runs this file and the check script as they are on main, which a PR cannot
+# change. It never runs code from the PR: it checks out main, reads the PR's prediction_kernel.cpp and
+# binaries as data, and compiles that one source file with main's build script. The token is read-only and
+# the job uses no secrets and no caches. A fork PR that changes build_kernel_cross.sh fails outright, as a check
+# that builds with main's script cannot verify a change to the script: that needs a maintainer to take it into
+# this repository, where kernel-binaries rebuilds with the PR's own script.
+#
+# GitHub only runs pull_request_target workflows on this repo that are on the include list of the repo's
+# Actions policy "Allow pull_request_target for the label-only bot workflows" (Settings -> Actions ->
+# Policies); an unlisted one ends in startup_failure and records nothing. Add this file to that list before
+# main's ruleset requires kernel binaries match, or every PR waits for a status that never comes. Unlike the
+# label-only workflows already on it, this one compiles PR-supplied C++ (with main's script, on a read-only
+# token), so adding it is a decision for the owner, not a formality.
+#
+# A fork PR opened before this workflow reached main has no run on its head commit until its next push, so the
+# PR review reports its kernel binaries as unchecked until then.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+concurrency:
+  group: kernel-binaries-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  kernel-binaries-match:
+    # Named differently from the "kernel binaries match" commit status it posts, so this job's own check run
+    # can never be taken for that result (see the header)
+    name: kernel binaries check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+    - name: Decide whether there is anything to check
+      id: files
+      env:
+        REPO: ${{ github.repository }}
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+      run: |
+        if [ "$HEAD_REPO" = "$REPO" ]; then
+          echo "A branch in $REPO: the kernel-binaries job rebuilds its binaries from source, so there is nothing to check here."
+        else
+          echo "needed=true" >> "$GITHUB_OUTPUT"
+        fi
+    - uses: actions/checkout@v4
+      if: steps.files.outputs.needed == 'true'
+      with:
+        persist-credentials: false
+    - name: Fetch the PR's head commit and its merge base
+      id: commits
+      if: steps.files.outputs.needed == 'true'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        merge_base=$(gh api "repos/$REPO/compare/$BASE_SHA...$HEAD_SHA" --jq '.merge_base_commit.sha // empty')
+        if [ -z "$merge_base" ]; then
+          echo "::error::Could not find the PR's merge base with $BASE_SHA"
+          exit 1
+        fi
+        git fetch --no-tags --depth=1 origin "$HEAD_SHA" || git fetch --no-tags --depth=1 origin "+refs/pull/$PR/head:refs/remotes/pr/head"
+        git fetch --no-tags --depth=1 origin "$merge_base"
+        git cat-file -e "$HEAD_SHA^{commit}"
+        git cat-file -e "$merge_base^{commit}"
+        echo "merge_base=$merge_base" >> "$GITHUB_OUTPUT"
+    # Keep the version in step with the kernel-binaries job in code-quality.yml: the binaries only match a build
+    # with the same zig
+    - uses: mlugg/setup-zig@v2
+      if: steps.files.outputs.needed == 'true'
+      with:
+        version: 0.16.0
+    - name: Rebuild the binaries from the PR's source and compare
+      if: steps.files.outputs.needed == 'true'
+      env:
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        MERGE_BASE: ${{ steps.commits.outputs.merge_base }}
+      run: bash .github/scripts/kernel_binaries_match.sh "$HEAD_SHA" "$MERGE_BASE" apps/predbat/build_kernel_cross.sh
+    # The result reviewers and the ruleset rely on, for a fork PR only: on a branch in this repository nothing was
+    # checked here, and kernel-binaries posts the status after it rebuilds. A run cancelled by a newer push posts
+    # nothing either: the newer run does
+    - name: Record the result as the kernel binaries match commit status
+      if: ${{ !cancelled() && steps.files.outputs.needed == 'true' }}
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        JOB_STATUS: ${{ job.status }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        if [ "$JOB_STATUS" = "success" ]; then
+          state=success
+          description="The kernel binaries match a rebuild from source, or the PR changes none"
+        else
+          state=failure
+          description="The kernel binaries do not match a rebuild from source, see the run"
+        fi
+        post_status() {
+          gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" -f state="$state" -f context="kernel binaries match" -f description="$description" -f target_url="$RUN_URL" > /dev/null
+        }
+        post_status || { sleep 2; post_status; } || { echo "::error::Could not record the kernel binaries match status - push again to record it"; exit 1; }

@@ -145,6 +145,7 @@ corruptleg
 corruptplans
 cprofile
 cpuset
+cpython
 CREAT
 creatingwake
 creds
@@ -691,6 +692,7 @@ pvpower
 pvwatts
 pwindow
 pwr
+pycache
 pyjwt
 pylint
 pymyenergi
@@ -732,6 +734,7 @@ resultmid
 retryable
 reweight
 reweighted
+riscv
 rname
 Roboto
 rowspan
