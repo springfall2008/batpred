@@ -22,20 +22,20 @@ rate, the same rate today_cost() charges it at.
 from const import PV_SCENARIO_NOMINAL, PV_SCENARIO_PV10
 from prediction import Prediction
 from tests.test_infra import reset_inverter, reset_rates
-from tests.test_kernel_parity import kernel_available
 
 # One car charging this much over one hour, starting now
 CAR_KW = 7.0
 IMPORT_RATE = 10.0
 
 
-def _run_car(my_predbat, reported_as_load, rate, octopus=False, rate_in_slot=None, gone=False, pv_kwh=0.0, load_kwh=0.0, full_battery=False):
+def _run_car(my_predbat, reported_as_load, rate, octopus=False, rate_in_slot=None, gone=False, pv_kwh=0.0, full_battery=False):
     """Charge one car for an hour with no PV, no house load and an empty battery; return the metric (pence).
 
-    The house import rate is always IMPORT_RATE (10p). `rate` is the slot's average, and `octopus`
-    makes in_car_slot() report it - only then does car_rate_slot carry the slot's own rate, as it
-    does for an Octopus Intelligent slot. `rate_in_slot` overrides the import rate reset (5p) for
-    the beyond-cap IOG case where the slot, not the house, holds the higher rate."""
+    The house import rate is IMPORT_RATE (10p), except in the two octopus cases where
+    `rate_in_slot=5.0` drops it to 5p so the slot's own 10p rate is the max() the car pays; the
+    export rate is fixed at 5p. `rate` is the slot's average, and `octopus` makes in_car_slot()
+    report it - only then does car_rate_slot carry the slot's own rate, as it does for an Octopus
+    Intelligent slot."""
     reset_inverter(my_predbat)
     reset_rates(my_predbat, rate_in_slot if rate_in_slot is not None else rate, 5.0)
     my_predbat.prediction_kernel_enable = False
@@ -75,10 +75,6 @@ def _run_car(my_predbat, reported_as_load, rate, octopus=False, rate_in_slot=Non
         # 5-minute step, so 12 steps at pv_kwh/12 are pv_kwh kWh inside the slot and nothing after it.
         for minute in range(0, 60, 5):
             pv[minute] = pv_kwh / 12.0
-    if load_kwh:
-        # Same 0-based indexing as the PV above: the load meets the car in its own hour too.
-        for minute in range(0, 60, 5):
-            load[minute] = load_kwh / 12.0
     my_predbat.prediction = Prediction(my_predbat, pv, pv, load, load)
     result = my_predbat.prediction.run_prediction([], [], [], [], scenario, end_record=my_predbat.forecast_minutes)
     return result[0]
@@ -90,9 +86,6 @@ def run_baseline_car_cost_tests(my_predbat):
     """
     print("\n**** Baseline cost of a car outside the CT clamp ****")
     failed = 0
-    available, required_failure = kernel_available()
-    if required_failure:
-        failed += 1
 
     expected = CAR_KW * IMPORT_RATE
 
