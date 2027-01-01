@@ -205,6 +205,7 @@ class Prediction(PredictionBatch):
             self.iboost_solar_excess = base.iboost_solar_excess
             self.iboost_charging = base.iboost_charging
             self.iboost_plan = base.iboost_plan
+            self.iboost_start_minute = base.iboost_start_minute
             self.iboost_gas = base.iboost_gas
             self.iboost_gas_export = base.iboost_gas_export
             self.iboost_gas_scale = base.iboost_gas_scale
@@ -1094,6 +1095,11 @@ class Prediction(PredictionBatch):
 
             # IBoost energy rate control
             if self.iboost_enable:
+                # Holiday pause: nothing runs before iboost_start_minute, neither a planned slot nor the charging and solar modes
+                iboost_paused = minute_absolute < self.iboost_start_minute
+                if iboost_paused:
+                    iboost_rate_okay = False
+
                 # Boost on energy rates
                 if import_rate > self.iboost_rate_threshold:
                     iboost_rate_okay = False
@@ -1114,7 +1120,7 @@ class Prediction(PredictionBatch):
 
                 # IBoost solar diverter on load, don't do on discharge
                 # IBoost based on plan for given rates
-                if self.iboost_plan and (self.iboost_on_export or (export_window_n < 0)):
+                if self.iboost_plan and (not iboost_paused) and (self.iboost_on_export or (export_window_n < 0)):
                     iboost_load = in_iboost_slot(minute_absolute, self.iboost_plan) * step / 60.0
                     iboost_amount = min(iboost_load, self.iboost_max_power * step, max(self.iboost_max_energy - iboost_today_kwh, 0))
 

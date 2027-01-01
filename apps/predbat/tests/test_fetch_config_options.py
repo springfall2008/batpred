@@ -299,6 +299,27 @@ def test_fetch_config_options(my_predbat):
 
     print("✓ Holiday mode configuration test passed")
 
+    # Test 10b: iBoost holiday pause
+    print("\n*** Test 10b: iBoost holiday pause start minute ***")
+
+    # iboost_start_minute is the midnight that ends the holiday, counted from midnight today, while the pause switch is
+    # on and 0 otherwise. A part day rounds up, as the load forecast counts a day as a holiday while
+    # holiday_days_left is above its index
+    for holiday_pause, days_left, expect_start in [(False, 0, 0), (False, 5, 0), (True, 0, 0), (True, 1, 24 * 60), (True, 5, 5 * 24 * 60), (True, 28, 28 * 24 * 60), (True, 1.5, 2 * 24 * 60)]:
+        mock_config.config["iboost_holiday_pause"] = holiday_pause
+        mock_config.config["holiday_days_left"] = days_left
+        my_predbat.fetch_config_options()
+        assert my_predbat.iboost_holiday_pause is holiday_pause, "iboost_holiday_pause should be {}".format(holiday_pause)
+        assert my_predbat.iboost_start_minute == expect_start, "iboost_start_minute should be {} with pause {} and {} days left, got {}".format(expect_start, holiday_pause, days_left, my_predbat.iboost_start_minute)
+        assert isinstance(my_predbat.iboost_start_minute, int), "iboost_start_minute should be a whole number of minutes"
+        if holiday_pause:
+            # The same day boundary as the load forecast's slot_holiday
+            for day in range(0, 30):
+                assert (day * 24 * 60 < my_predbat.iboost_start_minute) == (my_predbat.holiday_days_left > day), "day {} should be paused exactly when the load forecast treats it as a holiday".format(day)
+    mock_config.config["iboost_holiday_pause"] = False
+
+    print("✓ iBoost holiday pause test passed")
+
     # Test 11: Forecast calculations
     print("\n*** Test 11: Forecast calculations ***")
 

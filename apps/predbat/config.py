@@ -1855,6 +1855,14 @@ CONFIG_ITEMS = [
         "default": False,
     },
     {
+        "name": "iboost_holiday_pause",
+        "friendly_name": "iBoost pause during holiday mode",
+        "description": "Stops all diverter operation, including solar diversion, on the days that holiday mode covers. Days after the holiday ends are planned as normal.",
+        "type": "switch",
+        "enable": "iboost_enable",
+        "default": False,
+    },
+    {
         "name": "iboost_gas_scale",
         "friendly_name": "iBoost gas price scaling",
         "description": "Scales the gas price, for example to account for boiler efficiency, before comparing gas heating with electric diversion.",
