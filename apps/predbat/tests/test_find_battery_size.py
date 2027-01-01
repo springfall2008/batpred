@@ -260,6 +260,41 @@ def create_test_history_data_soc_jitter(my_predbat, num_days=2):
     my_predbat.ha_interface.get_history = mock_get_history
 
 
+def create_test_history_data_fast_charge(my_predbat, num_days=2, soc_axis_kwh=4.178, charge_power_w=2700):
+    """
+    One overnight charge a day at one-minute resolution: charge_power_w from 4% at 00:30 until the SoC reads 100%, the SoC
+    climbing as charge_power_w fills soc_axis_kwh. Reset to 4% at noon with no battery power.
+    """
+    ha = my_predbat.ha_interface
+    base_time = my_predbat.midnight_utc - timedelta(days=num_days)
+    history_dict = {"sensor.soc_percent": [], "sensor.battery_power": []}
+    ha.dummy_items["sensor.soc_percent"] = 4
+    ha.dummy_items["sensor.battery_power"] = 0
+    soc_step = (charge_power_w / 60.0) / (soc_axis_kwh * 1000.0) * 100.0
+    current_soc = 4.0
+
+    for minutes in range(0, num_days * 24 * 60):
+        timestamp = base_time + timedelta(minutes=minutes)
+        timestamp_str = timestamp.strftime("%Y-%m-%dT%H:%M:%S%z")
+        minute_of_day = timestamp.hour * 60 + timestamp.minute
+        if minute_of_day >= 30 and minute_of_day < 12 * 60 and current_soc < 100.0:
+            battery_power = -charge_power_w
+            current_soc = min(100.0, current_soc + soc_step)
+        else:
+            battery_power = 0
+            if minute_of_day == 12 * 60:
+                current_soc = 4.0
+        history_dict["sensor.soc_percent"].append({"state": str(int(current_soc)), "last_updated": timestamp_str, "attributes": {"unit_of_measurement": "%"}})
+        history_dict["sensor.battery_power"].append({"state": round(battery_power, 1), "last_updated": timestamp_str, "attributes": {"unit_of_measurement": "W"}})
+
+    def mock_get_history(entity_id, now=None, days=30):
+        if entity_id in history_dict:
+            return [history_dict[entity_id]]
+        return None
+
+    my_predbat.ha_interface.get_history = mock_get_history
+
+
 def remove_test_history_data(my_predbat):
     def mock_get_history(entity_id, now=None, days=30):
         return None
@@ -662,6 +697,163 @@ def test_find_battery_size_rejects_soc_glitches(my_predbat):
         traceback.print_exc()
         failed = True
 
+    return failed
+
+
+def test_find_battery_size_small_pack_fast_charge(my_predbat):
+    """
+    A real charge on a small pack climbs faster than one SoC point a minute and must still be measured (#6914).
+
+    A 5.222 kWh pack at battery_scaling 0.8 has a 4.178 kWh SoC axis, so a 2.7 kW charge (2610 W rated) climbs ~1.08
+    points/minute. The fixed 1 point/minute gate rejected every such charge as soc_jump_too_fast. The widened bound is
+    still a gate: a SoC climbing three times faster than the power can fill it is rejected as a jump, and a 10 kWh pack
+    keeps the 1 point/minute floor.
+    """
+    print("*** Running test: find_battery_size_small_pack_fast_charge ***")
+    failed = False
+
+    def run_case(nominal_kwh, scaling, rate_w, soc_axis_kwh, charge_power_w, pass_nominal=True):
+        """Run find_battery_size on one fast-charge history and return (estimate, unable-to-find warnings)."""
+        inv = Inverter(my_predbat, 0)
+        inv.battery_rate_max_charge = rate_w / 60000
+        inv.battery_rate_max_discharge = rate_w / 60000
+        inv.soc_max = nominal_kwh * scaling
+        inv.nominal_capacity = nominal_kwh if pass_nominal else 0
+        inv.battery_scaling = scaling
+        inv.battery_scaling_config = scaling
+        setup_predbat(my_predbat)
+        create_test_history_data_fast_charge(my_predbat, num_days=2, soc_axis_kwh=soc_axis_kwh, charge_power_w=charge_power_w)
+        logs = []
+        inv.log = logs.append
+        estimate = inv.find_battery_size(nominal_kwh if pass_nominal else 0)
+        return estimate, [line for line in logs if "Unable to find any suitable charge periods" in line]
+
+    try:
+        # The reporter's system: measured, raw size close to the 4.178 kWh SoC axis
+        estimate, warnings = run_case(5.222, 0.8, 2610, 4.178, 2700)
+        if not estimate or warnings:
+            print("ERROR: a 2.7 kW charge into a 4.178 kWh SoC axis should be measured, got {} {}".format(estimate, warnings))
+            failed = True
+        elif not (4.178 * 0.8 <= estimate <= 4.178 * 1.2):
+            print("ERROR: small-pack estimate {} kWh should be near the 4.178 kWh SoC axis".format(estimate))
+            failed = True
+
+        # The same pack with a SoC climbing three times faster than the power can fill it: still a jump
+        estimate, warnings = run_case(5.222, 0.8, 2610, 4.178 / 3.0, 2700)
+        if estimate is not None or len(warnings) != 1 or "soc_jump_too_fast" not in warnings[0] or "capacity_too_low" in warnings[0]:
+            print("ERROR: a SoC climbing ~3.2 points/minute on a 2610 W, 5.222 kWh pack should be rejected as soc_jump_too_fast, got {} {}".format(estimate, warnings))
+            failed = True
+
+        # A 10 kWh pack at 2600 W keeps the 1 point/minute floor: a 2 points/minute climb is a jump
+        estimate, warnings = run_case(10.0, 1.0, 2600, 2.0, 2444)
+        if estimate is not None or len(warnings) != 1 or "soc_jump_too_fast" not in warnings[0]:
+            print("ERROR: a 2 points/minute climb on a 10 kWh pack should be rejected as soc_jump_too_fast, got {} {}".format(estimate, warnings))
+            failed = True
+
+        # soc_max set but no nominal: no plausibility band backs the sample up, so the gate keeps its 1 point/minute floor
+        estimate, warnings = run_case(5.222, 0.8, 2610, 4.178, 2700, pass_nominal=False)
+        if estimate is not None or len(warnings) != 1 or "soc_jump_too_fast" not in warnings[0]:
+            print("ERROR: with no nominal the small-pack charge should still be rejected as soc_jump_too_fast, got {} {}".format(estimate, warnings))
+            failed = True
+
+        if not failed:
+            print("SUCCESS: small-pack fast charge measured, SoC jumps still rejected")
+    except Exception as e:
+        print("ERROR: test_find_battery_size_small_pack_fast_charge raised exception: {}".format(e))
+        import traceback
+
+        traceback.print_exc()
+        failed = True
+
+    setup_predbat(my_predbat)
+    remove_test_history_data(my_predbat)
+    return failed
+
+
+def test_find_battery_size_band_floor_scales(my_predbat):
+    """
+    The lower edge of the plausibility band is 0.65 x nominal x the configured battery_scaling (#6914).
+
+    The SoC axis of a 5.222 kWh pack at battery_scaling 0.8 is 4.178 kWh, so its floor is 2.715 kWh, not 3.394 kWh. The floor
+    follows battery_scaling_config, not the live battery_scaling that battery_scaling_auto lowers, and the upper edge stays at
+    1.2 x nominal.
+    """
+    print("*** Running test: find_battery_size_band_floor_scales ***")
+    failed = False
+    nominal_kwh = 5.222
+    saved_loss = (my_predbat.battery_loss, my_predbat.inverter_loss)
+    # Default losses, so an adjusted size is 0.9312 x the raw one
+    my_predbat.battery_loss = 0.97
+    my_predbat.inverter_loss = 0.96
+
+    def run_case(soc_axis_kwh, charge_power_w, scaling_config=0.8, scaling_live=None):
+        """Run find_battery_size on one overnight charge history and return (estimate, log lines)."""
+        inv = Inverter(my_predbat, 0)
+        inv.battery_rate_max_charge = 2610 / 60000
+        inv.battery_rate_max_discharge = 2610 / 60000
+        inv.battery_scaling_config = scaling_config
+        inv.battery_scaling = scaling_config if scaling_live is None else scaling_live
+        inv.soc_max = nominal_kwh * inv.battery_scaling
+        inv.nominal_capacity = nominal_kwh
+        setup_predbat(my_predbat)
+        create_test_history_data_fast_charge(my_predbat, num_days=2, soc_axis_kwh=soc_axis_kwh, charge_power_w=charge_power_w)
+        logs = []
+        inv.log = logs.append
+        return inv.find_battery_size(nominal_kwh), logs
+
+    def rejected_only_as(estimate, logs, reason):
+        """True when there was no estimate and every sample was rejected for this one reason."""
+        warnings = [line for line in logs if "Unable to find any suitable charge periods" in line]
+        if estimate is not None or len(warnings) != 1:
+            return False
+        rejected = warnings[0].split("rejected samples ")[1]
+        return rejected.startswith("{{'{}': ".format(reason)) and "," not in rejected
+
+    try:
+        # The reporter's charge, 80 SoC points in 64 minutes, at 2750 W and at the 2610 W rated limit. The sizes measured are
+        # about 3.4 and 3.3 kWh, either side of the unscaled 3.394 kWh floor, so only the second fails without the scaling
+        for charge_power_w in (2750, 2610):
+            soc_axis_kwh = charge_power_w * 64 / 60.0 / 0.8 / 1000.0
+            expected = soc_axis_kwh * 0.97 * 0.96
+            estimate, logs = run_case(soc_axis_kwh, charge_power_w)
+            clipped = [line for line in logs if "Charging clipped start" in line]
+            if not clipped or not all("with SoC 10%" in line and "SoC change 80%" in line for line in clipped):
+                print("ERROR: the history should give 80 point charges from 10%, got {}".format(clipped))
+                failed = True
+            if not estimate or abs(estimate - expected) > 0.1:
+                print("ERROR: 80 points in 64 minutes at {} W should measure about {:.2f} kWh, got {} {}".format(charge_power_w, expected, estimate, logs[-1]))
+                failed = True
+
+        # Below 0.65 x nominal x scaling: a 2.6 kWh axis is 2.42 kWh after losses, and climbs slowly enough to pass the rate gate
+        estimate, logs = run_case(2.6, 2700)
+        if not rejected_only_as(estimate, logs, "capacity_too_low"):
+            print("ERROR: a 2.42 kWh sample should be rejected as capacity_too_low, got {} {}".format(estimate, logs[-1]))
+            failed = True
+
+        # The same sample once battery_scaling_auto has lowered the live scaling to its 0.64 clamp: the floor must not follow it
+        estimate, logs = run_case(2.6, 2700, scaling_live=0.64)
+        if not rejected_only_as(estimate, logs, "capacity_too_low"):
+            print("ERROR: a lower live battery_scaling should not lower the floor, got {} {}".format(estimate, logs[-1]))
+            failed = True
+
+        # With battery_scaling 1.0 the floor is still 0.65 x nominal: 3.3 kWh after losses is rejected
+        estimate, logs = run_case(2610 * 64 / 60.0 / 0.8 / 1000.0, 2610, scaling_config=1.0)
+        if not rejected_only_as(estimate, logs, "capacity_too_low"):
+            print("ERROR: at battery_scaling 1.0 a 3.3 kWh sample should be rejected as capacity_too_low, got {} {}".format(estimate, logs[-1]))
+            failed = True
+
+        if not failed:
+            print("SUCCESS: the plausibility floor follows the configured battery_scaling only")
+    except Exception as e:
+        print("ERROR: test_find_battery_size_band_floor_scales raised exception: {}".format(e))
+        import traceback
+
+        traceback.print_exc()
+        failed = True
+
+    my_predbat.battery_loss, my_predbat.inverter_loss = saved_loss
+    setup_predbat(my_predbat)
+    remove_test_history_data(my_predbat)
     return failed
 
 
@@ -2468,6 +2660,14 @@ def run_find_battery_size_tests(my_predbat):
         return failed
 
     failed |= test_find_battery_size_rejects_soc_glitches(my_predbat)
+    if failed:
+        return failed
+
+    failed |= test_find_battery_size_small_pack_fast_charge(my_predbat)
+    if failed:
+        return failed
+
+    failed |= test_find_battery_size_band_floor_scales(my_predbat)
     if failed:
         return failed
 
