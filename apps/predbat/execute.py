@@ -988,6 +988,12 @@ class Execute:
                             for pv_minute in range(self.minutes_now, window["end"]):
                                 pv_window_kwh += self.pv_forecast_minute.get(pv_minute, 0.0)
 
+                        # Only bypass for a discount that survived the nominal plan's cancellations.
+                        dispatch_rate = None
+                        if self.set_charge_low_power and self.minutes_now in self.dispatch_full_rate_minutes and (self.edf_dispatch_base_rates is None or self.edf_dispatch_current(executing=True)):
+                            prediction = self.prediction
+                            if prediction is not None and prediction.midnight_utc == self.midnight_utc:
+                                dispatch_rate = prediction.predicted_dispatch_full_rate.get(self.minutes_now)
                         new_charge_rate, new_charge_rate_real = find_charge_rate(
                             self.minutes_now,
                             inverter.soc_kw,
@@ -1006,7 +1012,13 @@ class Execute:
                             pv_window_kwh=pv_window_kwh,
                             low_power_pv_threshold_w=self.low_power_pv_threshold_w,
                             solar_full_rate=self.set_charge_low_power_solar_full_rate,
+                            dispatch_full_rate=dispatch_rate is not None,
                         )
+                        if dispatch_rate is not None and self.site_import_limit > 0:
+                            # Share the forecast ceiling across inverters. This is not live grid control.
+                            share = inverter.battery_rate_max_charge / self.battery_rate_max_charge if self.battery_rate_max_charge > 0 else 0
+                            new_charge_rate = min(new_charge_rate, dispatch_rate * share)
+                            new_charge_rate_real = min(new_charge_rate_real, new_charge_rate)
                         new_charge_rate = int(new_charge_rate * MINUTE_WATT)
 
                         self.log(

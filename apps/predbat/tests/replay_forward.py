@@ -125,6 +125,8 @@ DAY_KEYED_DICTS = (
     "rate_import_base",
     "rate_export_base",
     "rate_import_no_io",
+    "edf_dispatch_base_rates",
+    "dispatch_full_rate_minutes",
     "rate_import_replicated",
     "rate_export_replicated",
     "rate_gas_replicated",

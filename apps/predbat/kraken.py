@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 from component_base import ComponentBase
 from billing import BillingReader
-from const import TIME_FORMAT
+from const import RUN_EVERY, TIME_FORMAT
 from utils import (
     filter_payment_method,
     Backoff,
@@ -340,6 +340,10 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         # case of an account with no connected EV/charger. Cached to storage so it survives restart.
         self.intelligent_devices = {}
         self.dispatch_fetched_at = None
+        self.dispatch_poll_failed = False
+        # Only a complete poll published in this component lifetime can authorise extra battery power.
+        # Each publication gets a new mapping, even if the supplier returned the same schedule.
+        self.dispatch_observation = None
 
         # EDF Flextras booked free hours, published as free electricity sessions. flextras_sessions
         # is a list of {"start", "end"} UTC strings; flextras_fetched_at stamps every attempt, so an
@@ -1304,6 +1308,7 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         self.tariff_fetched_at = data.get("tariff_fetched_at")
         self.rates_fetched_at = data.get("rates_fetched_at")
         if isinstance(data.get("intelligent_devices"), dict):
+            self.dispatch_observation = None
             self.intelligent_devices = data.get("intelligent_devices")
         self.dispatch_fetched_at = data.get("dispatch_fetched_at")
         self.flextras_property_id = data.get("flextras_property_id")
@@ -1511,6 +1516,8 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
             self.log(f"Kraken: SmartFlex devices discovered: {added}")
         if removed:
             self.log(f"Kraken: SmartFlex devices no longer live: {removed}")
+        if added or removed:
+            self.dispatch_observation = None
         self.intelligent_devices = live
 
     def _normalize_dispatches(self, raw, completed):
@@ -1570,6 +1577,19 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         merged.sort(key=lambda d: d.get("start") or "")
         return merged
 
+    def _dispatch_plan_complete(self, planned):
+        """An explicit empty list is valid. Missing or unusable slots cannot confirm the whole plan."""
+        if not isinstance(planned, list):
+            return False
+        for slot in planned:
+            if not isinstance(slot, dict):
+                return False
+            start = self._parse_dispatch_dt(slot.get("start"))
+            end = self._parse_dispatch_dt(slot.get("end"))
+            if not start or not end or start.utcoffset() is None or end.utcoffset() is None or start >= end:
+                return False
+        return True
+
     async def async_fetch_dispatches(self):
         """Fetch planned + completed dispatches for each known device and merge them in.
 
@@ -1581,20 +1601,52 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         dispatches_fetched_at (published as an attribute), so a device whose query failed keeps its
         cached lists and its old timestamp even when another device refreshed.
         """
+        # Withdraw the previous publication before the first await, including on cancellation.
+        self.dispatch_observation = None
+        devices = self.intelligent_devices
         fetched = False
-        for device_id, device in self.intelligent_devices.items():
+        failed = False
+        for device_id, device in devices.items():
             data = await self.async_graphql_query(
                 KRAKEN_DISPATCHES_QUERY.format(account_number=self.account_id, device_id=device_id),
                 "dispatches",
             )
             if data is None:
+                failed = True
                 continue
             fetched = True
             device["dispatches_fetched_at"] = datetime.now(timezone.utc).isoformat()
             device["planned_dispatches"] = self._normalize_dispatches(data.get("flexPlannedDispatches"), completed=False)
             new_completed = self._normalize_dispatches(data.get("completedDispatches"), completed=True)
             device["completed_dispatches"] = self._merge_completed_dispatches(device.get("completed_dispatches", []), new_completed)
+            if not self._dispatch_plan_complete(data.get("flexPlannedDispatches")):
+                failed = True
+        self.dispatch_poll_failed = failed or devices is not self.intelligent_devices
         return fetched
+
+    def dispatch_sensor_id(self, device_id):
+        """Return the entity used to publish a SmartFlex device's dispatches."""
+        suffix = self._device_index_suffix(device_id)
+        return self.get_entity_name("binary_sensor", "intelligent_dispatch_" + suffix if suffix else "intelligent_dispatch")
+
+    def dispatch_schedules_fresh(self, entities, now, *, executing=False):
+        """Check that every selected device has a recent successful dispatch poll."""
+        if executing:
+            now = datetime.now(timezone.utc)
+        observed = self.dispatch_observation
+        devices = self.intelligent_devices
+        if not observed or not entities or self.dispatch_poll_failed or observed.keys() != devices.keys() or now is None or now.utcoffset() is None:
+            return False
+        for entity in entities:
+            owners = [device_id for device_id in devices if self.dispatch_sensor_id(device_id) == entity]
+            if len(owners) != 1:
+                return False
+            device_id = owners[0]
+            stamp = devices[device_id].get("dispatches_fetched_at")
+            updated = self._parse_dispatch_dt(stamp)
+            if stamp != observed[device_id] or updated is None or updated.utcoffset() is None or not timedelta(0) <= now - updated <= timedelta(minutes=RUN_EVERY + KRAKEN_DISPATCH_REFRESH_MINUTES):
+                return False
+        return observed is self.dispatch_observation
 
     def _publish_dispatch_sensors(self):
         """Publish an intelligent_dispatch binary_sensor per device and wire octopus_intelligent_slot.
@@ -1609,9 +1661,7 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         now = datetime.now(timezone.utc)
         slot_list = []
         for device_id, device in self.intelligent_devices.items():
-            index_suffix = self._device_index_suffix(device_id)
-            suffix = "intelligent_dispatch_" + index_suffix if index_suffix else "intelligent_dispatch"
-            entity = self.get_entity_name("binary_sensor", suffix)
+            entity = self.dispatch_sensor_id(device_id)
             slot_list.append(entity)
 
             active = False
@@ -2118,6 +2168,9 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
             had_success = True
         if self.intelligent_devices and (first or dispatch_due):
             self._publish_dispatch_sensors()
+            # Commit only after all entity writes and automatic wiring have returned successfully.
+            if dispatches_refreshed and not self.dispatch_poll_failed:
+                self.dispatch_observation = {device_id: device.get("dispatches_fetched_at") for device_id, device in self.intelligent_devices.items()}
 
         # EDF Flextras booked free hours. Every attempt is stamped, so an account that is not on
         # Flextras (or whose token edfenergy.com rejects) is asked once per refresh period, not every cycle.

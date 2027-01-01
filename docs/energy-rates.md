@@ -369,11 +369,14 @@ Normal running can still beat the baseline in some half hours, so the event may 
 ### Intelligent dispatches cancelled for an export
 
 With **switch.predbat_car_charging_cancel_for_export** On the plan can cancel a car charging slot to export over it, for example to export through a Power Down event that overlaps an Intelligent Octopus dispatch - see [Cancelling a car slot for an export](car-charging.md#cancelling-a-car-slot-for-an-export).
-Octopus bills a half hour of a dispatch at the cheap rate only when the car charges in it, so the plan prices a cancelled dispatch the way it would be billed:
+The price Predbat uses for electricity you still import depends on your tariff and how your supplier bills dispatches.
 
-- Outside the fixed 23:30-05:30 off-peak window, the half hours of a cancelled dispatch are costed at the peak rate (the highest base import rate in the forecast) instead of the dispatch rate. Inside 23:30-05:30 they are cheap anyway and keep their rate.
-- A half hour that another car's dispatch, one that is not cancelled, still covers stays cheap, as the rate applies to the whole house. A Power Down event or Power Up event rate on it still applies.
-- Under the window billing rule (**intelligent_dispatch_billing** set to `window`, the default with `kraken_provider: eon`) the supplier bills the whole planned dispatch at the cheap rate whether or not the car charges, so a cancelled dispatch keeps its cheap rate.
+- On **Intelligent Octopus Go**, the fixed 23:30-05:30 off-peak rate still applies. Outside those hours Predbat uses the highest base import rate in the forecast if the dispatch discount is lost.
+- On **EDF SmartFlex**, Predbat restores the underlying import price for each affected minute when its Kraken integration supplies separate tariff and dispatch data from the same EDF account.
+  The price can change during a dispatch and can be zero or negative. EDF's tariff sets the guaranteed off-peak hours. The plan can therefore restore a peak price at 23:30 if EDF's off-peak rate starts at midnight.
+  A feed showing only the discounted price cannot tell Predbat which price to restore.
+- With **window billing** (`intelligent_dispatch_billing: window`, the default with `kraken_provider: eon`), Predbat keeps the planned dispatch rate even if the car does not charge.
+- A half hour stays cheap if another qualifying dispatch still covers it. Independent discounts and Power Down or Power Up event rates still apply. Restoring the EDF tariff also respects manual rate overrides.
 - Octopus smart control is never touched: Predbat does not suspend smart charging or change your target. The car is held off at its charger, and Octopus goes on planning and reporting its dispatches as normal.
 
 ### Octopus free (Power Up) events

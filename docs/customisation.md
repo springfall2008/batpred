@@ -628,6 +628,28 @@ exported and bought back later. Turn it Off if you want low-power charging to ap
 very cheap, since the solar the throttled rate spills then costs nothing to replace. Be aware that on a sunny day this can export or clip a significant amount of
 solar, so leave it On unless you specifically want the slow charge.
 
+**`charge_low_power_dispatch_full_rate`** is an `apps.yaml` setting and defaults to `false`. Set it to `true`
+to request the existing allowable maximum battery charge rate during additional discounted Intelligent Octopus Go
+or native EDF SmartFlex dispatch minutes while low-power charging is enabled. Predbat resumes ordinary low-power
+charging in the guaranteed off-peak portion of a merged window. The solar bypass continues to apply independently.
+
+Full-rate charging can increase simultaneous grid demand from the house, EV and battery. Existing configured inverter
+and battery limits still apply. With `site_import_limit`, the request uses the remaining **forecast** headroom.
+Use your inverter or charger controls for a whole-site limit that must be enforced on the equipment.
+
+The option needs a readable supplier dispatch plan and an actual price reduction. For EDF, use the native Kraken
+tariff and dispatch sensors together. After a restart, Predbat restores cached schedules for ordinary charging
+but waits for the next complete, successful Kraken dispatch refresh before allowing extra battery power.
+A failed refresh, a change of devices or a dispatch sensor shared by multiple devices also prevents this
+exception. The normal polling interval stays the same.
+
+For Intelligent Go, the import sensor must identify the tariff. A rate feed
+alone, a manual override or a saving session does not enable the bypass. The option never changes EV power.
+
+```yaml
+charge_low_power_dispatch_full_rate: false
+```
+
 **switch.predbat_set_export_low_power** Enables low-power exporting. When it is On, Predbat can plan a forced export at 70%, 50% or 30% of the battery's maximum
 discharge rate as well as at full rate, and uses the lower rate where it still reaches the planned export target, spreading the same export over a longer time. Off by default.
 

@@ -952,7 +952,11 @@ With a 7p slot and a 30p peak that is about 26p for each kWh the car gives up, s
 - The extra 10% and this minimum stop a slot from being cancelled for nothing. Without them, a slot already at the peak rate, or one planned to take very little, cost almost nothing to give up, and the plan could cancel it with an export of almost nothing just to stop the battery holding for the car for the whole slot.
 - Only the energy the car still has room for is counted: cancelling a slot in which a nearly full car would take 1kWh costs 1kWh at the buy-back rate.
 - The charge is part of the plan's metric only. It never shows in the predicted cost.
-- An Intelligent Octopus dispatch that is cancelled outside 23:30-05:30 is costed at the peak rate rather than the dispatch rate, see [Intelligent dispatches cancelled for an export](energy-rates.md#intelligent-dispatches-cancelled-for-an-export).
+
+The price of any electricity you still import is separate from this penalty.
+Intelligent Octopus Go keeps its fixed overnight rate. With matching EDF SmartFlex tariff and dispatch data from Predbat's Kraken integration, the plan restores the supplied price for each affected minute.
+Under window billing, as with E.ON Next Drive Smart, the dispatch rate still applies.
+See [Intelligent dispatches cancelled for an export](energy-rates.md#intelligent-dispatches-cancelled-for-an-export).
 
 Which slots can be cancelled:
 

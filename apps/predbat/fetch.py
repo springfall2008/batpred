@@ -1728,6 +1728,80 @@ class Fetch:
 
         return rate_data
 
+    def is_native_edf_dispatch_tariff(self, import_entity):
+        """Identify EDF's own tariff and dispatch sensors on the same Kraken account."""
+        kraken = self.components.get_component("kraken") if self.components else None
+        if not kraken or kraken.provider != "edf" or import_entity != kraken.get_entity_name("sensor", "import_rates"):
+            return False
+        entities = self.get_arg("octopus_intelligent_slot", None, indirect=False)
+        entities = entities if isinstance(entities, list) else [entities]
+        planned = self.get_arg("octopus_intelligent_planned_slot", None, indirect=False)
+        planned = planned if isinstance(planned, list) else [planned]
+        known = {kraken.dispatch_sensor_id(device_id) for device_id in kraken.intelligent_devices}
+        # A separate planned-slot sensor or service can supply dispatches from a different source.
+        selected = entities[: self.num_cars]
+        for car_n, entity in enumerate(selected):
+            if self.car_planned_slot_entity(planned, car_n, entity) or (entity and (not isinstance(entity, str) or entity not in known)):
+                return False
+        return any(selected) and "octopus_intelligent_slot_action_config" not in self.args
+
+    def apply_edf_dispatch_increments(self, rates, overrides):
+        """Keep additive overrides on the price a cancelled EDF dispatch restores."""
+        tariff = self.edf_dispatch_base_rates
+        if tariff is None or "increment" not in self.rate_import_replicated.values():
+            return
+        # Apply the same rules in the same order to the underlying tariff. The final
+        # increment may itself follow a fixed price, which must survive cancellation.
+        minutes = {m for m, tag in self.rate_import_replicated.items() if tag == "increment" and self.io_adjusted.get(m) and m in tariff}
+        if minutes:
+            updated = self.override_session_rates(rates, tariff, minutes, overrides, "rates_import_override", self.manual_import_rates, True)
+            self.edf_dispatch_base_rates = PackedRates.pack({**tariff, **updated})
+
+    def edf_dispatch_current(self, *, executing=False):
+        """The same complete Kraken publication must cover the car reads, pricing and rate decision."""
+        if not self.edf_dispatch_observation:
+            return False
+        observed, selected = self.edf_dispatch_observation
+        kraken = self.components.get_component("kraken") if self.components else None
+        if not kraken or observed is not kraken.dispatch_observation:
+            return False
+        entities = self.get_arg("octopus_intelligent_slot", None, indirect=False)
+        entities = entities if isinstance(entities, list) else [entities]
+        if tuple(entities[: self.num_cars]) != selected:
+            return False
+        return kraken.dispatch_schedules_fresh({entity for entity in selected if entity}, self.now_utc_real, executing=executing) and observed is kraken.dispatch_observation
+
+    def build_dispatch_full_rate_minutes(self, import_entity):
+        """Select effective, additional discounts after dispatch, session and override processing."""
+        if not self.set_charge_low_power or self.get_arg("charge_low_power_dispatch_full_rate", False, indirect=False) is not True or not self.io_adjusted:
+            return {}
+        edf_rates = self.edf_dispatch_base_rates
+        if edf_rates is not None:
+            if not self.edf_dispatch_current():
+                return {}
+        elif not self.is_iog_import_sensor(import_entity):
+            return {}
+
+        # A rate feed can outlive the dispatch. Only use billable periods still
+        # covered by the current plan, never a held or completed slot alone.
+        periods = self.planned_dispatch_periods()
+        eligible = {}
+        for minute, adjusted in self.io_adjusted.items():
+            if not adjusted or minute // 30 not in periods or minute in self.rate_import_saving_minutes or self.rate_import_replicated.get(minute) in ("manual", "user", "increment"):
+                continue
+            rate = self.rate_import.get(minute)
+            if type(rate) not in (int, float) or not math.isfinite(rate):
+                continue
+            if edf_rates is None:
+                if self.in_iog_fixed_window(minute):
+                    continue
+            else:
+                tariff_rate = edf_rates.get(minute)
+                if type(tariff_rate) not in (int, float) or not math.isfinite(tariff_rate) or rate >= tariff_rate:
+                    continue
+            eligible[minute] = True
+        return eligible
+
     def fetch_import_rates(self, band_out=None):
         """
         Fetch the import rates from whichever rate source is configured.
@@ -1739,6 +1813,8 @@ class Fetch:
         :return: dict of import rates keyed by minutes from midnight_utc, empty if there are none
         """
         import_rates = {}
+        self.edf_dispatch_base_rates = None
+        self.dispatch_import_entity = None
         source = rate_source(self.args, "import")
 
         if source == "rates_import_octopus_url":
@@ -1752,6 +1828,12 @@ class Fetch:
                 self.spot_rates_warn_once("both:import", "Warn: Both metric_octopus_import and metric_spot_import are set in apps.yaml, metric_octopus_import is used and metric_spot_import is ignored")
             entity_id = self.get_arg("metric_octopus_import", None, indirect=False)
             import_rates = self.fetch_octopus_rates(entity_id, adjust_key="is_intelligent_adjusted", spot_arg="metric_spot_import", band_out=band_out)
+            if import_rates:
+                self.dispatch_import_entity = entity_id
+            if import_rates and not any(self.io_adjusted.values()) and self.is_native_edf_dispatch_tariff(entity_id):
+                # Kraken publishes its tariff and dispatches separately. Capture only supplied
+                # tariff minutes before replication, dispatch overlays and other adjustments.
+                self.edf_dispatch_base_rates = PackedRates.pack_copy(import_rates)
             if not import_rates:
                 self.log("Error: metric_octopus_import is not set correctly in apps.yaml, or no energy rates can be read")
                 self.record_status(message="Error: metric_octopus_import not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
@@ -2146,9 +2228,9 @@ class Fetch:
             # Compare.apply_axle_sessions() repeats the Axle part of this sequence for a compared tariff's own
             # rates (#4042) - keep the two in step.
             self.rate_import_saving_minutes = {minute for minute, tag in self.rate_import_replicated.items() if tag == "saving"}
-            import_rates, self.rate_import_pre_saving = self.apply_rate_overrides(
-                import_rates, self.rate_import_pre_saving, self.rate_import_saving_minutes, self.get_arg("rates_import_override", [], indirect=False), "rates_import_override", self.manual_import_rates, True, self.rate_import_replicated
-            )
+            overrides = self.get_arg("rates_import_override", [], indirect=False)
+            import_rates, self.rate_import_pre_saving = self.apply_rate_overrides(import_rates, self.rate_import_pre_saving, self.rate_import_saving_minutes, overrides, "rates_import_override", self.manual_import_rates, True, self.rate_import_replicated)
+            self.apply_edf_dispatch_increments(import_rates, overrides)
             self.rate_scan(import_rates, print=True)
         else:
             self.rate_import_no_io = {}
@@ -2168,6 +2250,7 @@ class Fetch:
             self.record_status(message="Error: No import rate data provided", had_errors=True)
         # Atomic publish: readers (e.g. async components) never see a half-built or transiently-empty rate_import during rebuild.
         self.rate_import = import_rates
+        self.dispatch_full_rate_minutes = self.build_dispatch_full_rate_minutes(self.dispatch_import_entity)
         # A charger's own schedule is costed at the tariff, which the car slots were built too early to know
         self.reprice_charger_schedule_slots()
         # Needs this cycle's dispatch decision and the final io_adjusted
@@ -2870,6 +2953,14 @@ class Fetch:
         else:
             entity_id_list = []
 
+        # Capture before consuming any plan. A subsequent poll must not validate earlier reads.
+        self.edf_dispatch_observation = None
+        if self.edf_dispatch_base_rates is not None and self.set_charge_low_power and self.get_arg("charge_low_power_dispatch_full_rate", False, indirect=False) is True:
+            kraken = self.components.get_component("kraken") if self.components else None
+            observed = kraken.dispatch_observation if kraken else None
+            if observed:
+                self.edf_dispatch_observation = (observed, tuple(entity_id_list[: self.num_cars]))
+
         # A second sensor per car for the planned dispatches, where the one above only has a reliable
         # record of the completed ones - see car_planned_slot_entity()
         planned_entity_id_config = self.get_arg("octopus_intelligent_planned_slot", default=None, indirect=False)
@@ -2965,6 +3056,15 @@ class Fetch:
                     except (AttributeError, KeyError, TypeError, ValueError):
                         self.log("Warn: Invalid planned dispatches for car {}".format(car_n))
                         planned = None
+
+                if self.edf_dispatch_observation:
+                    # Check the decoded plan. A delayed entity can still show a previous publication or owner.
+                    observed, _ = self.edf_dispatch_observation
+                    device_id = self.get_state_wrapper(entity_id, attribute="device_id")
+                    stamp = self.get_state_wrapper(entity_id, attribute="dispatches_fetched_at")
+                    device = kraken.intelligent_devices.get(device_id) if isinstance(device_id, str) else None
+                    if planned is None or not device or kraken.dispatch_sensor_id(device_id) != entity_id or not stamp or observed.get(device_id) != stamp or planned != device.get("planned_dispatches") or planned_entity_id:
+                        self.edf_dispatch_observation = None
 
                 # None means the plan could not be read. An empty list (including a deliberate exclusion)
                 # can withdraw a hold. Pass the same evidence to this cycle's rates and the later poll.

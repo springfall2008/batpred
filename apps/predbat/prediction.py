@@ -144,6 +144,8 @@ class Prediction(PredictionBatch):
         """
         # Set before the kernel context is built below, which copies the table into it
         self.car_cancel = car_cancel
+        self.dispatch_full_rate_minutes = base.dispatch_full_rate_minutes if base is not None else frozenset()
+        self.predicted_dispatch_full_rate = {}
         if base:
             self.minutes_now = base.minutes_now
             self.log = base.log
@@ -625,8 +627,12 @@ class Prediction(PredictionBatch):
         # ones, poisoning the shared cache. Draining first makes both impossible. Every fan-out site
         # already drains its handles before saving, so this is the class defending its own invariant
         # rather than a live fix - and it costs the ~250k non-save calls a single test of a local.
-        if save and self.pending_batch:
-            self.flush_batch()
+        if save:
+            if self.pending_batch:
+                self.flush_batch()
+            # The session-cost probe runs between publishing the plan and executing it.
+            if save != "saving":
+                self.predicted_dispatch_full_rate = {}
 
         # pv10 simulates each target export stopping where this plan's nominal run ends - the target
         # clipping sends the inverter - rather than at the trialled target. The kernel applies the floor
@@ -884,12 +890,14 @@ class Prediction(PredictionBatch):
             reserve_expected = reserve
             band_hold = False
             force_charging = False
+            dispatch_full_rate = False
             import_rate = rate_import.get(minute_absolute, 0)
             dispatch_rate = import_rate
             dispatch_gone = io_adjusted.get(minute_absolute, 0) and pv_scenario == PV_SCENARIO_PV10 and minute > 30
             dispatch_risk = 0
-            if car_cancel is not None and step_reverted(car_cancel, minute // PREDICT_STEP, cancel_mask):
-                # Every dispatch here is cancelled, so the half hour is billed at peak, and it is no longer a dispatch that can go away
+            dispatch_reverted = car_cancel is not None and step_reverted(car_cancel, minute // PREDICT_STEP, cancel_mask)
+            if dispatch_reverted:
+                # Every dispatch here is cancelled. Use the replacement price and drop the dispatch risk.
                 import_rate = car_cancel.revert_rate[minute // PREDICT_STEP]
                 dispatch_rate = import_rate
                 dispatch_gone = False
@@ -1280,6 +1288,7 @@ class Prediction(PredictionBatch):
                     window_end_step = min(max(((charge_window[charge_window_n]["end"] - self.minutes_now) // step) * step, minute), self.forecast_minutes)
                     pv_window_kwh = pv_remaining_kwh.get(minute, 0.0) - pv_remaining_kwh.get(window_end_step, 0.0)
 
+                dispatch_full_rate = set_charge_low_power and minute_absolute in self.dispatch_full_rate_minutes and io_adjusted.get(minute_absolute, False) and not dispatch_reverted and not dispatch_gone
                 charge_rate_now, charge_rate_now_curve = find_charge_rate(
                     minute_absolute,
                     soc,
@@ -1297,6 +1306,7 @@ class Prediction(PredictionBatch):
                     pv_window_kwh=pv_window_kwh,
                     low_power_pv_threshold_w=self.low_power_pv_threshold_w,
                     solar_full_rate=self.set_charge_low_power_solar_full_rate,
+                    dispatch_full_rate=dispatch_full_rate,
                 )
                 charge_rate_now_curve_step = charge_rate_now_curve * step
                 if site_import_limit > 0:
@@ -1647,6 +1657,9 @@ class Prediction(PredictionBatch):
             if debug_enable or save:
                 predict_state[stamp] = "g" + grid_state + "b" + battery_state
                 predict_battery_power[stamp] = round(battery_draw * (60 / step), 3)
+                if dispatch_full_rate:
+                    # Use the actual forecast after site, battery and inverter limits (kWh/min).
+                    self.predicted_dispatch_full_rate[minute_absolute] = max(0.0, -battery_draw / step)
                 predict_battery_cycle[stamp] = round(battery_cycle, 3)
                 # Two consecutive `step`-sized energy chunks cover 2*step minutes; convert to an
                 # instantaneous kW reading with 60/(2*step) - a constant derived from `step` (the

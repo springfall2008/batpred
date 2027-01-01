@@ -825,7 +825,7 @@ class Plan:
         does the same when the supplier does.
 
         The dispatch minutes (io_adjusted) of the last cycle are compared with this one's, from now onwards and
-        outside the fixed off-peak window, where a dispatch never changes the rate. Only a withdrawal the
+        outside IOG's fixed window. With a separate EDF tariff, check for an actual price rise instead. Only a withdrawal the
         incumbent charges in counts, so a dispatch that is merely re-planned elsewhere does not cost the plan
         its hysteresis. The minutes count from midnight, so last cycle's are moved onto this cycle's midnight
         first. With save False (compare.py), or on a cycle whose import rates did not load (so no minute is marked
@@ -835,13 +835,23 @@ class Plan:
             return False
         current = {minute for minute, marked in (self.io_adjusted or {}).items() if marked}
         previous = self.io_dispatch_minutes_prev
-        self.io_dispatch_minutes_prev = (self.midnight_utc, current)
+        # EDF's off-peak hours come from the supplied tariff. Remember the effective price
+        # only for discounted minutes with a known underlying tariff.
+        edf_rates = self.edf_dispatch_base_rates
+        prices = {m: self.rate_import[m] for m in current if m in edf_rates and m in self.rate_import} if edf_rates is not None else None
+        self.io_dispatch_minutes_prev = (self.midnight_utc, current, prices)
         if not previous or not self.plan_valid:
             return False
 
         offset = int((self.midnight_utc - previous[0]).total_seconds() // 60)
         withdrawn = {minute - offset for minute in previous[1]} - current
-        withdrawn = sorted(minute for minute in withdrawn if minute >= self.minutes_now and not self.in_iog_fixed_window(minute))
+        if edf_rates is not None:
+            previous_prices = previous[2] if len(previous) > 2 else None
+            if not previous_prices:
+                return False
+            withdrawn = sorted(m for m in withdrawn if m >= self.minutes_now and m in edf_rates and m in self.rate_import and self.rate_import[m] > previous_prices.get(m + offset, float("inf")))
+        else:
+            withdrawn = sorted(minute for minute in withdrawn if minute >= self.minutes_now and not self.in_iog_fixed_window(minute))
         if not withdrawn:
             return False
 
@@ -4977,6 +4987,9 @@ class Plan:
             self.update_target_values()
 
             if name:
+                # Named debug plans use this run's saved rates, unlike a historical render.
+                if prediction is None and self.dispatch_full_rate_minutes:
+                    prediction = self.prediction
                 html_data, json_data = self.publish_html_plan(pv_forecast_minute_step, pv_forecast_minute10_step, load_minutes_step, load_minutes_step10, end_record, publish=False, prediction=prediction)
                 open(name + "_10.html", "w").write(html_data)
 
