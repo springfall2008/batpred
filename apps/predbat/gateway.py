@@ -2250,11 +2250,9 @@ class GatewayMQTT(ComponentBase):
             self._awaiting_plant_status = True
             self._conflicted_gateway = conflict
             self._discovery_dirty = True
-            if retire:
-                # Even a partial first status may have bound the saved AIO.
-                # Retire the command route immediately. The existing staged-disable
-                # exception still addresses the original unit. Never re-elect that
-                # AIO from just the remaining two entries of a partial status.
+            if retire or (conflict in self._inverter_slot_serials and conflict != self._startup_multiple):
+                # Status can precede topology and bind the Gateway provisionally.
+                # Only an original AIO keeps the existing stop-only exception.
                 self._retired_aio = retire
                 self._active_plant = None
                 self._auto_configured = False
@@ -3246,11 +3244,9 @@ class GatewayMQTT(ComponentBase):
             # A count of two can itself be partial when a peer goes dark.
             # Without a known multi-battery Gateway, require an actual
             # election among peers before accepting it during a conflict.
-            # A stale peer can also remain listed. A one-child fragment
-            # with conflicting identities cannot establish a coordinator.
+            # A stale peer can still be listed, including while the child count is unknown.
             stale_peer = isinstance(nodes, list) and any(isinstance(node, dict) and isinstance(node.get("attributes"), dict) and node["attributes"].get("stale") for node in nodes)
-            single_child = stale_peer and self._gateway_child_count(self._startup_topology) == (self._conflicted_gateway, 1)
-            uncertain = self._conflicted_gateway and self._startup_multiple != self._conflicted_gateway and (len(status.inverters) < 3 or single_child)
+            uncertain = self._conflicted_gateway and self._startup_multiple != self._conflicted_gateway and (len(status.inverters) < 3 or stale_peer)
             if uncertain and len(status.inverters) == 1:
                 return False
             if uncertain or (self._awaiting_plant_status and (len(status.inverters) < 2 or status.dongle_count != len(status.inverters))):

@@ -5593,6 +5593,36 @@ class TestGatewayUnitControlBinding:
             if not restart:
                 assert gw._inverter_slot_serials == [aio.serial]
 
+    def test_gateway_pv_stale_peer_status_order(self):
+        """A late conflicting fragment must also retire a Gateway bound by an earlier status."""
+        for order in ("status_first", "topology_first"):
+            for count, stale in ((1, False), (0, False), (1, True)):
+                gw = self._writable(self._listed_gateway([]))
+                status, gateway, aio, solar = self._gateway_aio_solar()
+                self._deliver_fragment(gw, status)
+                gw._process_telemetry(status.SerializeToString())
+                doc = self._solar_fragment(status)
+                doc["nodes"][1]["attributes"].update(configuredChildren=count, stale=stale)
+                aio.serial = "CH2414G319"
+                doc["nodes"][2]["id"] = doc["relationships"][2]["to"] = doc["relationships"][3]["from"] = aio.serial
+                doc["nodes"][-1]["attributes"]["stale"] = True
+                solar.active = solar.connected = False
+                if order == "status_first":
+                    gw._process_telemetry(status.SerializeToString())
+                self._deliver_fragment(gw, status, doc)
+                for repeat in (False, True):
+                    if repeat:
+                        gw._process_telemetry(status.SerializeToString())
+                    asyncio.run(gw.number_event("number.predbat_gateway_47g077_target_soc", 73))
+                    assert not gw._published and not gw._inverter_slot_serials, (order, count, stale, repeat)
+                doc["nodes"][1]["attributes"].update(configuredChildren=1, stale=False)
+                doc["nodes"][-1]["attributes"]["stale"] = False
+                self._deliver_fragment(gw, status, doc)
+                gw._process_telemetry(status.SerializeToString())
+                assert gw._inverter_slot_serials == [aio.serial]
+                asyncio.run(gw.number_event("number.predbat_gateway_14g319_target_soc", 73))
+                assert gw._published == [("set_target_soc", {"target_soc": 73, "serial": aio.serial})]
+
     def test_gateway_pv_sole_gateway_after_peer_change(self):
         """A changed AIO and a stale PV node do not prove that the Gateway should coordinate."""
         for restart in (False, True):
