@@ -458,6 +458,7 @@ class GatewayMQTT(ComponentBase):
     _ev_windows_car = None  # the car whose plan _ev_windows holds, None when there is no plan to act on
     _ev_driven = None  # (charge point id, car number) the start and stop attempts were counted for
     _automatic_check_logged = frozenset()  # replaced, never changed in place
+    _bound_gateway_serial = None
     _inverter_slot_serials = ()
     _slots_without_capacity = frozenset()
     _ev_last_soc = {}  # replaced, never changed in place
@@ -605,6 +606,7 @@ class GatewayMQTT(ComponentBase):
         self._last_status = None
         self._auto_configured = False
         self._configured_inverter_serials = frozenset()  # serials discovered at the last auto-config
+        self._bound_gateway_serial = None
         self._inverter_slot_serials = []  # serial bound to each PredBat inverter slot at the last auto-config
         self._pv_only_serials = ()  # inverters with no battery: counted for PV, never written to
         self._pv_only_counters = ()  # the PV-only inverters whose pv_today counter is counted too (listed ones)
@@ -2254,7 +2256,7 @@ class GatewayMQTT(ComponentBase):
             self._awaiting_plant_status = True
             self._conflicted_gateway = conflict
             self._discovery_dirty = True
-            provisional = self._last_status and any(inv.type == pb.INVERTER_TYPE_GIVENERGY_GATEWAY and inv.serial in self._inverter_slot_serials and inv.serial != self._startup_multiple for inv in self._last_status.inverters)
+            provisional = self._bound_gateway_serial in self._inverter_slot_serials and self._bound_gateway_serial != self._startup_multiple
             if retire or provisional:
                 # Status can precede topology and bind the Gateway provisionally.
                 # Only an original AIO keeps the existing stop-only exception.
@@ -3440,6 +3442,9 @@ class GatewayMQTT(ComponentBase):
 
         num_inverters = len(inverters)
         self._inverter_slot_serials = [inv.serial for inv in inverters]
+        # A subsequent partial status may omit the Gateway. Its command
+        # route is still live until this binding is withdrawn or replaced.
+        self._bound_gateway_serial = next((inv.serial for inv in inverters if inv.type == pb.INVERTER_TYPE_GIVENERGY_GATEWAY), None)
         self._pv_only_serials = tuple(inv.serial for inv in pv_only)
         self._pv_only_counters = self._pv_only_serials if pv_only_counted else ()
         self.log(f"Info: GatewayMQTT: auto-config: {num_inverters} primary inverter(s) of {len(all_inverters)} total")

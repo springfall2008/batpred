@@ -5597,7 +5597,7 @@ class TestGatewayUnitControlBinding:
         """A replacement seen in status must not erase the evidence needed to reject a late conflict."""
         for restart in (True, False):
             for replaced in ("aio", "gateway"):
-                for count, stale in ((1, True), (0, True), (0, False)):
+                for count, stale, omit_gateway in ((1, True, False), (0, True, False), (0, False, False), (1, True, True), (0, False, True)):
                     gw = self._writable(self._listed_gateway([]))
                     status, gateway, aio, solar = self._gateway_aio_solar()
                     self._deliver_fragment(gw, status)
@@ -5615,6 +5615,12 @@ class TestGatewayUnitControlBinding:
                     doc["nodes"][1]["attributes"]["configuredChildren"] = count
                     doc["nodes"][-1]["attributes"]["stale"] = stale
                     gw._process_telemetry(status.SerializeToString())
+                    if omit_gateway:
+                        partial = type(status)()
+                        partial.CopyFrom(status)
+                        del partial.inverters[0]
+                        partial.dongle_count = 2
+                        gw._process_telemetry(partial.SerializeToString())
                     self._deliver_fragment(gw, status, doc)
                     for repeat in (False, True):
                         if repeat:
