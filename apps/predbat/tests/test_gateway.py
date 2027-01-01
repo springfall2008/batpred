@@ -5593,6 +5593,41 @@ class TestGatewayUnitControlBinding:
             if not restart:
                 assert gw._inverter_slot_serials == [aio.serial]
 
+    def test_gateway_pv_status_first_after_hardware_change(self):
+        """A replacement seen in status must not erase the evidence needed to reject a late conflict."""
+        for restart in (True, False):
+            for replaced in ("aio", "gateway"):
+                for count, stale in ((1, True), (0, True), (0, False)):
+                    gw = self._writable(self._listed_gateway([]))
+                    status, gateway, aio, solar = self._gateway_aio_solar()
+                    self._deliver_fragment(gw, status)
+                    gw._process_telemetry(status.SerializeToString())
+                    if restart:
+                        gw = self._pv_restart(gw, status)
+                    doc = self._solar_fragment(status)
+                    if replaced == "gateway":
+                        gateway.serial = "GW2347G088"
+                        doc["nodes"][1]["id"] = doc["relationships"][0]["to"] = doc["relationships"][2]["from"] = gateway.serial
+                    else:
+                        aio.serial = "CH2414G319"
+                        doc["nodes"][2]["id"] = doc["relationships"][2]["to"] = doc["relationships"][3]["from"] = aio.serial
+                    solar.active = solar.connected = not stale
+                    doc["nodes"][1]["attributes"]["configuredChildren"] = count
+                    doc["nodes"][-1]["attributes"]["stale"] = stale
+                    gw._process_telemetry(status.SerializeToString())
+                    self._deliver_fragment(gw, status, doc)
+                    for repeat in (False, True):
+                        if repeat:
+                            gw._process_telemetry(status.SerializeToString())
+                        for suffix in ("47g077", "47g088"):
+                            asyncio.run(gw.number_event(f"number.predbat_gateway_{suffix}_target_soc", 73))
+                        assert not gw._published and not gw._inverter_slot_serials, (restart, replaced, count, stale, repeat)
+                    doc["nodes"][1]["attributes"]["configuredChildren"] = 1
+                    doc["nodes"][-1]["attributes"]["stale"] = False
+                    self._deliver_fragment(gw, status, doc)
+                    gw._process_telemetry(status.SerializeToString())
+                    assert gw._inverter_slot_serials == [aio.serial], (restart, replaced, count, stale)
+
     def test_gateway_pv_stale_peer_status_order(self):
         """A late conflicting fragment must also retire a Gateway bound by an earlier status."""
         for order in ("status_first", "topology_first"):

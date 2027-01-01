@@ -437,6 +437,7 @@ class GatewayMQTT(ComponentBase):
     _startup_topology = None
     _startup_multiple = None
     _verified_plant = None
+    _displaced_plant = None
     _active_plant = None
     _awaiting_plant_status = False
     _conflicted_gateway = None
@@ -563,6 +564,7 @@ class GatewayMQTT(ComponentBase):
         self._startup_topology = None
         self._startup_multiple = None
         self._verified_plant = None
+        self._displaced_plant = None
         self._active_plant = None
         self._awaiting_plant_status = False
         self._conflicted_gateway = None
@@ -2217,7 +2219,7 @@ class GatewayMQTT(ComponentBase):
             return
 
         match = self._lattice_battery_and_pv(doc)
-        previous = self._active_plant or self._verified_plant or self._lattice_plant
+        previous = self._active_plant or self._verified_plant or self._lattice_plant or self._displaced_plant
         # A retained fragment can arrive before there are serials to compare it with.
         self._startup_topology = None if previous or match else doc
         # Remember the positive child count separately. An unknown count cannot
@@ -2244,13 +2246,16 @@ class GatewayMQTT(ComponentBase):
                 bound = self._inverter_slot_serials[0]
                 if units.get(gateway) == pb.INVERTER_TYPE_GIVENERGY_GATEWAY and units.get(bound) == pb.INVERTER_TYPE_GIVENERGY:
                     conflict, retire = gateway, bound
+        if conflict or match:
+            self._displaced_plant = None
         if conflict:
             self._startup_topology = doc
             self._remember_plant(None)
             self._awaiting_plant_status = True
             self._conflicted_gateway = conflict
             self._discovery_dirty = True
-            if retire or (conflict in self._inverter_slot_serials and conflict != self._startup_multiple):
+            provisional = self._last_status and any(inv.type == pb.INVERTER_TYPE_GIVENERGY_GATEWAY and inv.serial in self._inverter_slot_serials and inv.serial != self._startup_multiple for inv in self._last_status.inverters)
+            if retire or provisional:
                 # Status can precede topology and bind the Gateway provisionally.
                 # Only an original AIO keeps the existing stop-only exception.
                 self._retired_aio = retire
@@ -2554,6 +2559,12 @@ class GatewayMQTT(ComponentBase):
             status: A decoded GatewayStatus protobuf message.
         """
         listed = self._listed_serials()
+        # Losing a serial invalidates its saved election, but a late fragment
+        # still has to be compared with the previous identities. This witness
+        # is never persisted or used to grant control.
+        prior = self._active_plant or self._verified_plant
+        if prior and any(inv.serial not in prior for inv in status.inverters):
+            self._displaced_plant = prior
         if len(status.inverters) >= 3 and (self._lattice_plant or self._verified_plant):
             match = self._lattice_plant
             if match and status.device_id == self.gateway_device_id and self._gateway_single_battery(status) == match[1] and {inv.serial for inv in status.inverters} == set(match):
@@ -3245,8 +3256,14 @@ class GatewayMQTT(ComponentBase):
             # Without a known multi-battery Gateway, require an actual
             # election among peers before accepting it during a conflict.
             # A stale peer can still be listed, including while the child count is unknown.
-            stale_peer = isinstance(nodes, list) and any(isinstance(node, dict) and isinstance(node.get("attributes"), dict) and node["attributes"].get("stale") for node in nodes)
-            uncertain = self._conflicted_gateway and self._startup_multiple != self._conflicted_gateway and (len(status.inverters) < 3 or stale_peer)
+            uncertain = False
+            if self._conflicted_gateway and self._startup_multiple != self._conflicted_gateway:
+                uncertain = len(status.inverters) < 3
+                for node in nodes if isinstance(nodes, list) else ():
+                    attrs = node.get("attributes") if isinstance(node, dict) else None
+                    if isinstance(attrs, dict) and (attrs.get("stale") or (node.get("id") == self._conflicted_gateway and attrs.get("configuredChildren") == 0)):
+                        uncertain = True
+                        break
             if uncertain and len(status.inverters) == 1:
                 return False
             if uncertain or (self._awaiting_plant_status and (len(status.inverters) < 2 or status.dongle_count != len(status.inverters))):
