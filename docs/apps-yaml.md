@@ -986,6 +986,23 @@ for more accurate predictions.
 
 The iboost energy sensor should reset to zero each day so if your source sensor doesn't, then its recommended to wrap it in a utility meter and configure Predbat to use the utility meter.
 
+- **iboost_forecast** - Optionally set to one or more sensors holding a hot water demand forecast, each pointing to a sensor and attribute in the same
+data format as [load_forecast](apps-yaml-forecasts.md#load-forecast) (either a dictionary of timestamps and energy data, or a list of 'last_updated' timestamps and 'energy' values).
+The series must be cumulative kWh: Predbat takes the positive delta of the series in each plan interval as the demand for that interval, so dips in the series are ignored.
+When set, the [smart iBoost planner](customisation.md#iboost-demand-forecast) heats ahead of each forecast draw instead of spreading the daily energy budget over the cheapest slots;
+note that **input_number.predbat_iboost_smart_min_length** does not apply to forecast-driven slots.
+
+```yaml
+  iboost_forecast:
+    - sensor.hot_water_demand_forecast$results
+```
+
+- **iboost_forecast_scaling** - Multiplier applied to the demand forecast series, the default is 1.0. Use this to convert a series which isn't in kWh,
+e.g. set to 0.11 for a forecast in percent of an 11 kWh tank.
+
+- **iboost_tank_soc** - Optionally set to a sensor reporting the percentage of usable stored energy currently in the hot water tank.
+When set, the demand forecast planner only heats the shortfall between the forecast demand and the energy already stored; when not set the whole forecast is provisioned.
+
 ## Excluding other loads
 
 - **load_exclude_energy** - Loads other than your EV charger that Predbat should take out of your historical house load, so that its load forecast leaves them out.
