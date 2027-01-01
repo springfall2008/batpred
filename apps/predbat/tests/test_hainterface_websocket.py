@@ -13,6 +13,7 @@ from aiohttp import ClientConnectionError, WSMsgType, WSServerHandshakeError
 import json
 
 import asyncio
+import threading
 import time
 
 from ha import HA_OUTAGE_LIMIT_SECONDS
@@ -1611,6 +1612,97 @@ def test_hainterface_service_callback_cancel_logged(my_predbat=None):
     return failed
 
 
+def test_hainterface_recorder_records_entity(my_predbat=None):
+    """
+    recorder_records_entity() sends recorder/entity_options/get through socketLoop and reads Home Assistant's answer (#6288).
+
+    Home Assistant answers {"recording_disabled_by": None} for a recorded entity and "user" for one its
+    include/exclude settings leave out; before 2026.7 it doesn't know the command (unknown_command), and
+    the command needs an admin (unauthorized). A failed answer is the caller's to report, so socketLoop
+    must not log it as a failed web socket result.
+    """
+    print("\n=== Testing HAInterface recorder_records_entity() over the web socket (#6288) ===")
+    failed = 0
+    cases = [
+        ("recorded", {"success": True, "result": {"recording_disabled_by": None}}, (True, None)),
+        ("excluded", {"success": True, "result": {"recording_disabled_by": "user"}}, (False, None)),
+        ("empty reason", {"success": True, "result": {"recording_disabled_by": ""}}, (True, None)),
+        ("old HA", {"success": False, "error": {"code": "unknown_command", "message": "Unknown command."}}, (None, "unsupported")),
+        ("not admin", {"success": False, "error": {"code": "unauthorized", "message": "Unauthorized"}}, (None, "unauthorized")),
+        ("other error", {"success": False, "error": {"code": "invalid_format", "message": "bad entity"}}, (None, "bad entity")),
+        ("odd answer", {"success": True, "result": None}, (None, "unexpected answer None")),
+    ]
+    for label, answer, expected in cases:
+        mock_base = MockBase()
+        ha_interface = create_ha_interface(mock_base, ha_key="test_key", ha_url="http://localhost:8123", websocket_active=True)
+        mock_ws = MagicMock()
+        sent = []
+        outcome = {}
+
+        async def send_json(frame, answer=answer, sent=sent, mock_ws=mock_ws):
+            """Answer the recorder command the way Home Assistant does, by its message id"""
+            if frame.get("type") == "recorder/entity_options/get":
+                sent.append(frame)
+                mock_ws.queue.append(create_mock_websocket_message(WSMsgType.TEXT, dict(answer, id=frame["id"], type="result")))
+
+        mock_ws.send_json = AsyncMock(side_effect=send_json)
+        worker = threading.Thread(target=lambda ha_interface=ha_interface, outcome=outcome: outcome.update(result=ha_interface.recorder_records_entity("sensor.load_today")), daemon=True)
+        worker.start()
+        run_socketloop_until(ha_interface, mock_ws, [create_mock_websocket_message(WSMsgType.TEXT, {"type": "auth_ok"})], lambda outcome=outcome: "result" in outcome)
+        worker.join(timeout=5)
+
+        if outcome.get("result") != expected:
+            print("ERROR: {}: expected {}, got {}".format(label, expected, outcome.get("result", "no result")))
+            failed += 1
+        elif len(sent) != 1 or sent[0].get("entity_id") != "sensor.load_today" or not isinstance(sent[0].get("id"), int):
+            print("ERROR: {}: expected one recorder/entity_options/get frame for sensor.load_today with an id, sent {}".format(label, sent))
+            failed += 1
+        elif any("Web Socket result failed" in log for log in mock_base.log_messages):
+            print("ERROR: {}: a failed recorder answer should be left to the caller, not logged by socketLoop".format(label))
+            failed += 1
+        else:
+            print("✓ {}: {}".format(label, expected))
+
+    # The send itself fails: the socket is broken, so it is logged naming the command and counted like any other
+    # command's send failure, and the caller gets no answer at once rather than after a timeout
+    mock_base = MockBase()
+    ha_interface = create_ha_interface(mock_base, ha_key="test_key", ha_url="http://localhost:8123", websocket_active=True)
+    mock_ws = MagicMock()
+    outcome = {}
+
+    async def send_json_fails(frame):
+        """Fail the recorder command's send, as a broken socket does"""
+        if frame.get("type") == "recorder/entity_options/get":
+            raise ConnectionResetError("socket gone")
+
+    mock_ws.send_json = AsyncMock(side_effect=send_json_fails)
+    worker = threading.Thread(target=lambda: outcome.update(result=ha_interface.recorder_records_entity("sensor.load_today")), daemon=True)
+    worker.start()
+    run_socketloop_until(ha_interface, mock_ws, [create_mock_websocket_message(WSMsgType.TEXT, {"type": "auth_ok"})], lambda: "result" in outcome)
+    worker.join(timeout=5)
+    send_logs = [log for log in mock_base.log_messages if "Failed to send" in log]
+    if outcome.get("result") != (None, "no_answer"):
+        print("ERROR: send failure: expected (None, 'no_answer'), got {}".format(outcome.get("result", "no result")))
+        failed += 1
+    elif len(send_logs) != 1 or "web socket request recorder/entity_options/get" not in send_logs[0] or "ws_request" in send_logs[0]:
+        print("ERROR: send failure: expected one warning naming recorder/entity_options/get, got {}".format(send_logs))
+        failed += 1
+    else:
+        print("✓ Send failure: no answer, logged naming the command")
+
+    # No web socket: answered at once, nothing queued
+    mock_base = MockBase()
+    ha_interface = create_ha_interface(mock_base, ha_key="test_key", ha_url="http://localhost:8123", websocket_active=False)
+    started = time.monotonic()
+    result = ha_interface.recorder_records_entity("sensor.load_today")
+    if result != (None, "no_answer") or time.monotonic() - started > 1 or ha_interface.ws_command_queue:
+        print("ERROR: without a web socket, expected (None, 'no_answer') at once and nothing queued, got {}".format(result))
+        failed += 1
+    else:
+        print("✓ No web socket: no answer, nothing queued")
+    return failed
+
+
 def run_hainterface_websocket_tests(my_predbat):
     """Run all HAInterface websocket tests"""
     print("\n" + "=" * 80)
@@ -1644,6 +1736,7 @@ def run_hainterface_websocket_tests(my_predbat):
     failed += test_hainterface_socketloop_callback_exception_logged(my_predbat)
     failed += test_hass_run_in_executor(my_predbat)
     failed += test_hainterface_service_callback_cancel_logged(my_predbat)
+    failed += test_hainterface_recorder_records_entity(my_predbat)
 
     print("\n" + "=" * 80)
     if failed == 0:

@@ -270,9 +270,9 @@ def _make_history_stub(calls, records):
     """Return a get_history_wrapper stand-in that records each call's arguments and hands back
     a fixed set of history records, in the [[record, ...]] shape get_history_wrapper returns."""
 
-    def _stub(entity_id, days=30, required=True, tracked=True):
+    def _stub(entity_id, days=30, required=True, tracked=True, recorder_check=True):
         """Record this call's arguments and return the fixed records."""
-        calls.append({"entity_id": entity_id, "days": days, "required": required, "tracked": tracked})
+        calls.append({"entity_id": entity_id, "days": days, "required": required, "tracked": tracked, "recorder_check": recorder_check})
         return [records]
 
     return _stub
@@ -474,6 +474,9 @@ def test_get_entity_history_numeric(my_predbat):
                 failed = True
         if not calls or calls[0]["tracked"] is not False:
             print("ERROR: expected get_history_wrapper to be called with tracked=False (an ad hoc lookup, not one of Predbat's own tracked series), got {}".format(calls))
+            failed = True
+        if not calls or calls[0]["recorder_check"] is not False:
+            print("ERROR: expected get_history_wrapper to be called with recorder_check=False (an entity the agent asked about, not one Predbat depends on - #6288), got {}".format(calls))
             failed = True
     finally:
         _restore_history_wrapper(my_predbat)
@@ -1012,7 +1015,7 @@ def test_get_entity_history_does_not_block_the_event_loop(my_predbat):
     my_predbat.config_index["ai_ha_state_enable"]["value"] = True
     records = [{"last_updated": "2026-08-27T10:00:00+00:00", "state": "1.0"}]
 
-    def _blocking_stub(entity_id, days=30, required=True, tracked=True):
+    def _blocking_stub(entity_id, days=30, required=True, tracked=True, recorder_check=True):
         """Stand in for the real chunked, synchronous HTTP fetch."""
         time.sleep(0.3)
         return [records]
