@@ -14,7 +14,8 @@ export type Appearance = {
   setTextSize: (size: 'standard' | 'large') => void
 }
 
-function Choice<T extends string>({ label, help, value, options, onChange }: { label: string; help?: ReactNode; value: T; options: readonly (readonly [T, string])[]; onChange: (value: T) => void }) {
+/** One option of several, as a row of buttons. */
+export function Choice<T extends string>({ label, help, value, options, onChange }: { label: string; help?: ReactNode; value: T; options: readonly (readonly [T, string])[]; onChange: (value: T) => void }) {
   const helpId = useId()
   return (
     <div className={help ? 'theme-choice is-stacked' : 'theme-choice'}>

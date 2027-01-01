@@ -10,6 +10,7 @@ import {
   faArrowsUpDown,
   faBatteryThreeQuarters,
   faBolt,
+  faCamera,
   faCar,
   faCircleInfo,
   faClock,
@@ -32,6 +33,7 @@ import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 
 import { PlanOptions } from './DisplayOptions'
 import Modal from './Modal'
+import PlanImageDialog from './PlanImageDialog'
 import NordPoolIcon from './NordPoolIcon'
 import SnailIcon from './SnailIcon'
 import { getRateSource } from './rateSource'
@@ -88,6 +90,8 @@ type PlanTableProps = {
   socBoundaries?: SocBoundaries
   /** Whether the settings dialog offers Show debug: only for a plan whose debugEnabled follows it. */
   offerDebug?: boolean
+  /** The tariff this plan is for, to tell saved images apart where a page shows several. */
+  tariff?: string
   /** Offer Visible sections in the plan's settings: only the Plan page has them. */
   offerSections?: boolean
   /** Retained debug history, linked from the slots it was taken in (the History view) */
@@ -1291,7 +1295,7 @@ function DayInView({ first }: { first: string }) {
     }
   })
 
-  return <span ref={ref} className="plan-day-in-view" aria-hidden="true">{day}</span>
+  return <span ref={ref} className="plan-day-in-view" aria-hidden="true" data-first={first}>{day}</span>
 }
 
 export default function PlanTable({
@@ -1303,7 +1307,8 @@ export default function PlanTable({
   socBoundaries = DEFAULT_SOC_BOUNDARIES,
   debugSnapshots = [],
   offerDebug = false,
-  offerSections = false
+  offerSections = false,
+  tariff
 }: PlanTableProps) {
   const rows = plan.rows ?? []
   // The row each day's cost counts from: its midnight, or none on the first day
@@ -1410,6 +1415,7 @@ export default function PlanTable({
   }
 
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [imageOpen, setImageOpen] = useState(false)
   // Read on every render, so a choice shows in every plan on the page straight away
   usePlanOptionsChange()
   const planColours = storedPlanOption('predbat-plan-colours')
@@ -1660,9 +1666,14 @@ export default function PlanTable({
 
           <p>Forecast actions and energy use for each plan slot.{fitToWidth && touchScreen && ' Pinch the table to enlarge it.'}</p>
         </div>
-        <button ref={settingsRef} type="button" className="plan-settings-button" aria-haspopup="dialog" aria-label="Plan settings" title="Plan settings" onClick={() => setSettingsOpen(true)}>
-          <FontAwesomeIcon icon={faGear} aria-hidden="true" />
-        </button>
+        <div className="plan-table-tools">
+          <button type="button" className="plan-settings-button" aria-haspopup="dialog" aria-label="Save plan as an image" title="Save plan as an image" onClick={() => setImageOpen(true)}>
+            <FontAwesomeIcon icon={faCamera} aria-hidden="true" />
+          </button>
+          <button ref={settingsRef} type="button" className="plan-settings-button" aria-haspopup="dialog" aria-label="Plan settings" title="Plan settings" onClick={() => setSettingsOpen(true)}>
+            <FontAwesomeIcon icon={faGear} aria-hidden="true" />
+          </button>
+        </div>
       </header>
 
       {settingsOpen && (
@@ -1673,6 +1684,15 @@ export default function PlanTable({
         }}>
           <PlanOptions offerDebug={offerDebug} offerSections={offerSections} />
         </Modal>
+      )}
+
+      {imageOpen && (
+        <PlanImageDialog
+          getCard={() => tableRef.current?.closest<HTMLElement>('.plan-table-card')}
+          times={rows.map((row) => row.time)}
+          fileName={`predbat-plan-${planDateKey(rows[0].time, plan.timezone)}${tariff ? `-${tariff}` : ''}.png`}
+          onClose={() => setImageOpen(false)}
+        />
       )}
 
       {debugEnabled && (

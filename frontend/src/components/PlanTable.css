@@ -27,6 +27,12 @@
   color: var(--color-text-muted);
 }
 
+.plan-table-tools {
+  display: flex;
+  flex: none;
+  gap: 0.5rem;
+}
+
 .plan-settings-button {
   display: inline-flex;
   align-items: center;
