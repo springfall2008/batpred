@@ -29,6 +29,7 @@
     "chartjs-plugin-zoom": "^2.2.0",
     "codemirror": "^6.0.2",
     "markdown-it": "^14.3.3",
+    "modern-screenshot": "^4.7.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "yaml": "^2.9.1"
