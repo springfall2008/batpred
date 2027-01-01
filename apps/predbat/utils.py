@@ -787,6 +787,18 @@ def mask_secret_args(args):
     return masked
 
 
+class MaskedArgs:
+    """apps.yaml settings as str.format_map() reads them, each with its credentials redacted only when asked for."""
+
+    def __init__(self, args):
+        """Keep the live settings, which are never changed."""
+        self.args = args
+
+    def __getitem__(self, key):
+        """Return one setting, redacted."""
+        return mask_secret_args({key: self.args[key]})[key]
+
+
 def _collect_secret_values(value, found, label_prefix=""):
     """
     Recursively gather {value: label} for the string values of credential-like keys, mirroring
@@ -1195,18 +1207,45 @@ def read_predbat_log(logfile=PREDBAT_LOG_FILE, logfile_prev=None):
     return logdata
 
 
+LOG_STAMP = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{6})?:?\s*")
+# The component name is matched lazily, so "Warn: Error downloading..." is a warning
+LOG_LEVEL = re.compile(r"(?:[^:]{1,30}: )??(error|warn|info)(?:ing)?\b", re.IGNORECASE)
+
+
 def classify_log_line(line):
     """
     Return the severity bucket ("error", "warning", "info" or "log") for one predbat.log line.
+
+    The level is the word that starts the message, or that follows a component name ("GECloud: Warn: ...").
     """
-    line_lower = line.lower()
-    if "error" in line_lower:
-        return "error"
-    if "warn" in line_lower:
-        return "warning"
-    if "info" in line_lower:
-        return "info"
-    return "log"
+    stamp = LOG_STAMP.match(line)
+    level = LOG_LEVEL.match(line, stamp.end() if stamp else 0)
+    if not level:
+        return "log"
+    level = level.group(1).lower()
+    return "warning" if level == "warn" else level
+
+
+def log_entry_start(loglines, lineno):
+    """
+    Return the first line of the log entry that line lineno belongs to, as the later lines of a traceback have no stamp or level.
+    """
+    for index in range(lineno, -1, -1):
+        if LOG_STAMP.match(loglines[index]):
+            return loglines[index]
+    return loglines[lineno]
+
+
+def log_entry_text(loglines, lineno):
+    """
+    Return the whole log entry that line lineno belongs to, with the later lines of a traceback, as one string.
+    """
+    start, end = lineno, lineno + 1
+    while start > 0 and not LOG_STAMP.match(loglines[start]):
+        start -= 1
+    while end < len(loglines) and not LOG_STAMP.match(loglines[end]):
+        end += 1
+    return "\n".join(loglines[start:end])
 
 
 def log_line_included(line_type, filter_type):
@@ -2470,6 +2509,23 @@ def in_car_slot(minute, num_cars, car_charging_slots, slot_cap=None, slot_cap_pe
                     rate_amount[car_n] = slot.get("average", 0) if octopus else 0
                     break
     return load_amount, rate_amount
+
+
+def yaml_time_to_string(value):
+    """
+    Turn a time read from apps.yaml back into the text the user wrote.
+
+    YAML 1.1 reads an unquoted time whose hour has no leading zero as a base 60 integer: 16:00:00 becomes
+    57600 (seconds) and 23:30 becomes 1410 (minutes), while 06:00:00 stays a string. The two forms can't
+    overlap, as HH:MM gives 60 to 1440 and HH:MM:SS gives 3600 to 86400. Any other value is returned as
+    a plain string, for the caller's own checks to reject.
+    """
+    if isinstance(value, int) and not isinstance(value, bool):
+        if 60 <= value <= 24 * 60:
+            return "{:02d}:{:02d}".format(value // 60, value % 60)
+        if 60 * 60 <= value <= 24 * 60 * 60:
+            return "{:02d}:{:02d}:{:02d}".format(value // 3600, value // 60 % 60, value % 60)
+    return str(value)
 
 
 def time_string_to_stamp(time_string):

@@ -132,8 +132,8 @@ test('Apps: a setting Predbat rejected can be changed, and one it does not recog
   const render = () => { hooks.begin(); const tree = AppsPage(); hooks.flush(); return tree }
   render()
   await settle()
-  const buttons = [...renderToStaticMarkup(render()).matchAll(/aria-label="((?:Edit|Delete|Add to) [^"]+)"/g)].map(([, label]) => label)
-  assert.deepEqual(buttons.sort(), ['Add to import_today', 'Delete import_today Item 1', 'Edit import_today Item 1', 'Edit load_forecast'])
+  const buttons = [...renderToStaticMarkup(render()).matchAll(/aria-label="((?:Edit|Delete|Add item to) [^"]+)"/g)].map(([, label]) => label)
+  assert.deepEqual(buttons.sort(), ['Add item to import_today', 'Delete import_today Item 1', 'Edit import_today Item 1', 'Edit load_forecast'])
 })
 
 test('Chat: a stored conversation shows tool results, and approvals a restart lost', () => {
@@ -165,6 +165,19 @@ test('Chat: an approval loaded while it waits leaves no stray tool call once ans
     [['user', '', '', ''], ['approval', 'c1', 'approved', ''], ['tool', 't2', 'ok', ''], ['tool', 't1', 'ok', 'approved']])
   same(play([['confirm_result', { call_id: 'c1', approved: false }], ...second]),
     [['user', '', '', ''], ['approval', 'c1', 'rejected', ''], ['tool', 't2', 'ok', '']])
+})
+
+test('Chat: calls listed by a reload go when they never run, and a badge stays on its own call', () => {
+  const call = (id, name = 'set_config') => ({ id, function: { name, arguments: '{}' } })
+  const messages = [{ role: 'user', content: 'Q' }, { role: 'assistant', content: '', tool_calls: [call('t1'), call('t2')] }]
+  const play = (events) => events.reduce((entries, [type, data]) => chat.applyChatEvent(entries, type, data), chat.chatEntries({ messages })).slice(1).map(({ kind, id, status }) => [kind, id, status])
+  const first = ['tool_end', { call_id: 't1', ok: true }]
+  same(play([first, ['done', {}]]), [['tool', 't1', 'ok']], 'stopped before t2 began')
+  same(play([first, ['confirm', { call_id: 'c2', tool_call_id: 't2', name: 'set_config' }], ['confirm_result', { call_id: 'c2', approved: false }]]), [['tool', 't1', 'ok'], ['approval', 'c2', 'rejected']])
+
+  const answer = { role: 'tool', tool_call_id: 't1', content: '{"success": true}' }
+  const reused = chat.chatEntries({ messages: [{ role: 'assistant', tool_calls: [call('t1', 'get_plan')] }, answer, { role: 'assistant', tool_calls: [call('t1')] }, answer], approvals: [{ call_id: 'c1', tool_call_id: 't1', name: 'set_config', status: 'approved' }] })
+  same(reused.map(({ name, approval }) => [name, approval ?? '']), [['get_plan', ''], ['set_config', 'approved']])
 })
 
 test('Chat: a reply cannot bring HTML, pictures or unsafe links', () => {

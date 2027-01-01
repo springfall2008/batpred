@@ -611,6 +611,7 @@ Grep for the named symbol rather than trusting a line number.
 - `car_charging_energy` is subtracted only under `car_charging_hold`, forced off when `car_energy_reported_load` is off. Other loads still listed there work, with an Info when the list exceeds `num_cars` and a named warning when a charger integration replaced the list (GH#5445).
 - **A `car_charging_energy` series that stops advancing books the charge as house load, silently** — consumers difference the series, so a frozen tail is zero everywhere (Load kWh not Car kWh, `cost_total_car` 0.0, plan load doubled). `load_car_energy()` warns only when the summed series is empty, so a dead entry beside a live one is invisible; unsetting the key restores the threshold fallback. (GH#6258, open)
 - The docs' "energy today" advice is guidance: a lifetime counter works, a sensor that dips mid-day does not. With a Utility Meter helper the counter, its live state and its recorded history can disagree, so never settle it from a screenshot. (GH#6258)
+- Flexible named-load scheduling (PR #6326): a start-only request is not a daily done-by window, so do not scan yesterday's occurrence when `end_time` is absent. Fetch rebuilds run on fast cycles too: retain YAML selections and include future YAML/API suggestions in all prediction scenarios, then replace their previous profile when reselecting. A load-aware second optimisation must re-seed the full charge/export candidate windows; the first pass has already pruned and merged them. Regressions live in `test_additional_load_forecast.py`.
 
 ### Web, MCP and Chat (`web.py`, `web_mcp.py`, `chat.py`)
 
@@ -652,6 +653,7 @@ Grep for the named symbol rather than trusting a line number.
 
 - Under `days_previous_auto` the forecast is `compute_load_forecast_history()`; `days_previous_weight` drives only the legacy path (GH#5198).
 - The hedge is PV10's `load_scaling10`, blended by `pv_metric10_weight`/`pv_metric90_weight` (0.15 each); Load ML has no band.
+- **A cheap charge slot is dropped on a sunny forecast and never comes back on a dull day** — `prune_dead_plan_slots()` drops slots that change nothing in nominal, and each replan sees the same forecast, so it drops them again. A current slot that really charges in PV10 or PV90 is judged on the blended metric for this reason (`charge_hedges_in_window()`); one that only holds the battery is still dropped. Merging identical export windows only moves the PV10 floor; it is not a real loss.
 
 ### iBoost (`plan.py`)
 
@@ -730,6 +732,7 @@ Grep for the named symbol rather than trusting a line number.
 ### Manual load adjust (`fetch.py` `step_data_history()`)
 
 - `manual_load_adjust` (the manual select, kWh per plan slot) is still live: `step_data_history()` adds it to the forecast, floored so the slot's load never goes negative, and the plan HTML marks the slot `&#8526;`. Named additional load forecasts (PR #3885) sit beside it, not in place of it. Free-event load still enters history (GH#4942, open).
+- Flexible YAML selections are runtime-only: they survive fast/full update cycles but not a Predbat restart. Flexible API requests persist their absolute request and selected window in the HA selector. A deadline-less YAML window covers the remaining forecast horizon rather than repeating daily.
 
 ### Status health (`output.py`, `predbat.py`)
 
@@ -924,7 +927,7 @@ What a report or log shows, and where to start. Where a symptom belongs to one i
 - **An emailed reply carries no attachment** — GitHub posts the mail body only (tell: a quoted `On <date> ... wrote:` trail). Ask for a browser reply naming the log window wanted (GH#6313).
 - **HA history CSV exports cannot prove who wrote a value.** Match value and time against `Wrote X to Y successfully` / `Calling service` in `predbat.log` (GH#5951).
 - **HA core's `Referenced entities ... are missing` on each control write** is noise on older builds; fixed in PR #6230 (2026-11-21).
-- **Log severity has two readers**: the console prints a quiet line only if it *starts* with error/warn/info; `classify_log_line()` matches anywhere, so "warn" mid-line reaches the web Warnings tab. De-noise a repeating warn by making it Info.
+- **Log severity has two readers**: the console prints a quiet line only if it *starts* with error/warn/info; `classify_log_line()` also accepts the level after a component name ("GECloud: Warn: ..."), and lines with no timestamp take the level of the entry above. De-noise a repeating warn by making it Info.
 - **"Predbat did not react until ..." usually quotes the latest repeat of a per-cycle line** (`Car N is charging now outside its plan`, `Current SoC X% is less than Target SoC Y`). Grep every occurrence and anchor on the first.
 - **A unit test shows what the code does, not what the inverter did**; a flat SoC is not necessarily a stall (1% can be ~10 minutes at 2 kW).
 - **Check the report's premise exists** — reports have cited AI-invented settings (GH#4918), unmerged features (GH#4917) and false "expert gated" claims (GH#5237). Grep `config.py`/`APPS_SCHEMA` and read each item's `enable:`.

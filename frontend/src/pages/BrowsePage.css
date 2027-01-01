@@ -35,9 +35,11 @@
   border: 1px solid var(--color-danger);
   border-radius: 8px;
   background: var(--color-surface);
-  color: var(--color-danger);
+  color: var(--color-danger-text);
   font-size: 0.8rem;
 }
+
+.browse-manager { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 
 .browse-file-manager {
   /* Fill the space under the header instead of guessing its height. */
@@ -89,8 +91,8 @@
   margin: 0;
   overflow: auto;
   padding: 1rem;
-  background: #0d1117;
-  color: #d1d5db;
+  background: var(--color-console-bg);
+  color: var(--color-console-text);
   font: 0.74rem/1.55 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   white-space: pre-wrap;
 }
@@ -101,13 +103,17 @@
 }
 
 .browse-file-notice a {
-  color: #93c5fd;
+  color: var(--color-console-accent);
 }
 
 @media (max-width: 680px) {
   .app-content > main:has(> .browse-page) {
     padding: 1rem 0.75rem;
   }
+
+  /* Room for the names when the folder list is opened; the library sets its width inline */
+  .browse-file-manager .navigation-pane.open { width: 45% !important; }
+  .browse-file-manager .navigation-pane.open ~ .folders-preview { width: 55% !important; }
 
   .browse-file-manager .files.list .files-header {
     display: grid;
@@ -147,4 +153,10 @@
     width: auto;
     justify-content: flex-start;
   }
+}
+
+/* The column the list is sorted by; the library has its own fixed blue here */
+.browse-file-manager .files.list .files-header .active {
+  background: color-mix(in srgb, var(--color-current) 10%, var(--color-surface));
+  color: var(--color-charge-text);
 }

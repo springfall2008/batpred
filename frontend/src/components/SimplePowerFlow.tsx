@@ -3,6 +3,7 @@ import { faSolarPanel, faHouse, faBatteryEmpty, faBatteryQuarter, faBatteryHalf,
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 import type { ReactNode } from 'react'
 import GridIcon from './GridIcon'
+import Popup from './Popup'
 import type { PowerFlowData } from '../types/powerFlow'
 import { useStoredState } from '../hooks/useStoredState'
 import { getFlowDuration, resolvePowerFlow } from '../utils/powerFlow'
@@ -81,12 +82,15 @@ function SimplePowerFlow({ data, socBoundaries }: { data: PowerFlowData; socBoun
       {data.ashp && <FlowNode x={490} y={54} label="Heat pump" value={data.ashp.power === null ? '—' : flow.heatPump < 100 ? 'Idle' : formatPower(flow.heatPump)} tone="flow-heat-pump" icon={faFan} />}
       {data.car.configured && <FlowNode x={carX} y={326} label="Car" value={flow.car < 100 ? 'Idle' : formatPower(flow.car)} tone="flow-car" icon={faCar} />}
     </svg>
+    {data.losses_available && flow.losses >= 10 && <p className="simple-flow-losses">
+      <span tabIndex={0} role="note">
+        Losses: about {formatPower(flow.losses)}
+        <Popup>Power in less power out: mostly inverter and battery conversion losses. The readings aren't all taken at the same moment, so it can jump about.</Popup>
+      </span>
+    </p>}
     {data.ashp && <label className="simple-flow-subtract">
       Subtract heat pump
-      <span className="toggle-switch">
-        <input type="checkbox" role="switch" checked={subtract === 'on'} onChange={(event) => setSubtract(event.target.checked ? 'on' : 'off')} />
-        <span className="toggle-slider" aria-hidden="true" />
-      </span>
+      <input type="checkbox" role="switch" className="switch" checked={subtract === 'on'} onChange={(event) => setSubtract(event.target.checked ? 'on' : 'off')} />
     </label>}
   </div>
 }

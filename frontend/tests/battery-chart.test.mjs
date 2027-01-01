@@ -3,17 +3,13 @@ import fs from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { runTs } from './load-ts.mjs'
+import { loadTs, runTs } from './load-ts.mjs'
 
-const utilityPath = fileURLToPath(new URL('../src/utils/batteryChart.ts', import.meta.url))
 const powerUtilityPath = fileURLToPath(new URL('../src/utils/powerChart.ts', import.meta.url))
 const costUtilityPath = fileURLToPath(new URL('../src/utils/costChart.ts', import.meta.url))
 const currencyUtilityPath = fileURLToPath(new URL('../src/utils/currency.ts', import.meta.url))
 
-function loadBatteryChartUtilities() {
-  const source = fs.readFileSync(utilityPath, 'utf8')
-  return runTs(source)
-}
+const loadBatteryChartUtilities = () => loadTs(new URL('../src/utils/batteryChart.ts', import.meta.url))
 
 function loadPowerChartUtilities() {
   const source = fs.readFileSync(powerUtilityPath, 'utf8')
@@ -87,6 +83,17 @@ test('comparison data helpers identify real charge targets and the prediction en
   assert.equal(hasSeriesData(noChargeWindow, window, true), false)
   assert.equal(hasSeriesData(chargeWindow, window, true), true)
   assert.equal(predictionEndTime(predictionWindow), Date.parse('2026-09-18T20:00:00Z'))
+})
+
+test('battery, rates and predheat charts show all of today so far, and at least 12 hours', () => {
+  const { getChartWindow } = loadBatteryChartUtilities()
+  const iso = window => [window.start, window.end].map(time => new Date(time).toISOString())
+  // 15:00 in London: back to midnight. 03:00: midnight is too recent, so 12 hours back
+  assert.deepEqual(iso(getChartWindow('2026-12-27T15:00:00Z', 24, 'Europe/London')), ['2026-12-27T00:00:00.000Z', '2026-12-28T15:00:00.000Z'])
+  assert.deepEqual(iso(getChartWindow('2026-12-27T03:00:00Z', 12, 'Europe/London')), ['2026-12-26T15:00:00.000Z', '2026-12-27T15:00:00.000Z'])
+  // 15:00 UTC is 02:00 the next day in Sydney and 10:00 in New York
+  assert.equal(iso(getChartWindow('2026-12-27T15:00:00Z', 24, 'Australia/Sydney'))[0], '2026-12-27T03:00:00.000Z')
+  assert.equal(iso(getChartWindow('2026-12-28T03:00:00Z', 24, 'America/New_York'))[0], '2026-12-27T05:00:00.000Z')
 })
 
 test('cumulative iBoost energy is converted to interval power', () => {

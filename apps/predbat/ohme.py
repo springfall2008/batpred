@@ -246,7 +246,7 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         self.queued_events = []
         self.ohme_automatic = ohme_automatic
         # Tri-state: True/False force the Intelligent wiring on or off, None auto-detects it
-        self.ohme_automatic_octopus_intelligent = ohme_automatic_octopus_intelligent
+        self.ohme_automatic_octopus_intelligent = parse_control_setting(ohme_automatic_octopus_intelligent)
         self.ohme_control = parse_control_setting(ohme_control)
         # No control switch: read only mode is what releases an Ohme charger. The storage keeps the held
         # charger and its saved target across a restart, so one an earlier session held is still released

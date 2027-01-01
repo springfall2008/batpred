@@ -13,7 +13,7 @@ export default function AnnualCompare({ runs, selected, onSelect, onDelete }: An
   if (!runs.length) return <p className="annual-card">No runs are stored yet. Run some simulations to compare them here.</p>
   return (
     <section className="annual-card">
-      <div className="annual-scroll"><table className="annual-compare">
+      <div className="annual-scroll" tabIndex={0} role="region" aria-label="Plan comparison"><table className="annual-compare">
         <thead><tr>{['Run', 'Solar', 'Battery', 'System cost', 'Baseline', 'Import', 'Export', 'Cost with Predbat', 'Saving against no system', 'PV only pays back in', 'PV + battery pays back in', 'With Predbat pays back in'].map((heading) => <th scope="col" key={heading}>{heading}</th>)}<td /></tr></thead>
         <tbody>{runs.map((run) => {
           const { summary, tariffs } = run
@@ -27,7 +27,7 @@ export default function AnnualCompare({ runs, selected, onSelect, onDelete }: An
               <td>{pence(summary.cost_with_predbat_p)}</td>
               <td>{pence(summary.saving_vs_none_p)}</td>
               {(['pv_only', 'pv_battery', 'pv_battery_predbat'] as const).map((key) => { const { text, title } = comparePayback(summary, key); return <td key={key} title={title || undefined}>{text}{title && <span className="visually-hidden">{title}</span>}</td> })}
-              <td><button type="button" className="annual-button" aria-label={`Delete ${run.label} (${run.id})`} onClick={() => setDeleting(run)}>Delete</button></td>
+              <td><button type="button" className="button" aria-label={`Delete ${run.label} (${run.id})`} onClick={() => setDeleting(run)}>Delete</button></td>
             </tr>
           )
         })}</tbody>

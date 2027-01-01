@@ -15,10 +15,11 @@ import {
 
 import type { PowerChartData } from '../types/charts'
 import { chartPlanOverlay } from '../utils/chartPlanOverlay'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import type { Plan } from '../types/plan'
 import { useStoredState } from '../hooks/useStoredState'
-import { formatPlanAction, pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
+import { formatPlanAction, heldPointsInWindow, pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
 import { clippedSolar, cumulativeEnergyToPower, getPowerChartWindow, gridPowerPeaks } from '../utils/powerChart'
 
 import './BatteryChart.css'
@@ -130,11 +131,12 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
   )
 
   const points = useMemo(() => ({
-    battery: pointsInWindow(toChartPoints(data.series.battery), window),
-    solar: pointsInWindow(toChartPoints(data.series.solar), window),
-    clipped: pointsInWindow(toChartPoints(clippedSolar(data.series)), window),
-    grid: pointsInWindow(toChartPoints(data.series.grid), window),
-    load: pointsInWindow(toChartPoints(data.series.load), window),
+    battery: heldPointsInWindow(toChartPoints(data.series.battery), window),
+    solar: heldPointsInWindow(toChartPoints(data.series.solar), window),
+    clipped: heldPointsInWindow(toChartPoints(clippedSolar(data.series)), window),
+    grid: heldPointsInWindow(toChartPoints(data.series.grid), window),
+    load: heldPointsInWindow(toChartPoints(data.series.load), window),
+    // Not held: power worked out from energy is zero after the first point of a flat stretch, not equal to it
     iboost: pointsInWindow(cumulativeEnergyToPower(data.series.iboost_energy), window)
   }), [data.series, window])
   const visibleItems = useMemo(() => legendItems.filter((item) => (item.key !== 'iboost' || points.iboost.some((point) => point.y > 0)) && (item.key !== 'clipped' || points.clipped.length > 0)), [points])
@@ -188,6 +190,7 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
         scales: {
           x: {
             type: 'linear',
+            afterBuildTicks: roundTimeTicks(plan.timezone),
             min: window.start,
             max: window.end,
             grid: { color: gridColour },
@@ -254,7 +257,7 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
           <p>{hasActual ? "Actual power since midnight, then Predbat's optimised forecast." : "Predbat's optimised forecast for generation, demand and energy flow."}</p>
         </div>
 
-        <div className="battery-chart-range" aria-label="Forecast range">
+        <div className="battery-chart-range" role="group" aria-label="Forecast range">
           {[12, 24, 48].map((hours) => (
             <button
               type="button"
@@ -276,7 +279,7 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
         <div><span>Peak grid export</span><strong>{formatPower(gridPeaks.export)}</strong><small>Forecast</small></div>
       </div>
 
-      <div className="battery-chart-legend" aria-label="Chart series">
+      <div className="battery-chart-legend" role="group" aria-label="Chart series">
         {visibleItems.map((item) => <PowerLegendItem item={item} key={item.key} />)}
       </div>
 
@@ -284,7 +287,7 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
         <canvas ref={canvasRef} role="img" aria-label={`${hasActual ? 'Actual and predicted' : 'Predicted'} solar, home, battery and grid power`} />
       </div>
 
-      <div className="battery-chart-band-key" aria-label="Plan action shading">
+      <div className="battery-chart-band-key" role="group" aria-label="Plan action shading">
         <PowerLegendItem
           square
           item={{

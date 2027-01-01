@@ -103,7 +103,7 @@ export default function AnnualForm({ setup, form, onChange }: FormProps) {
         <Section title="Solar">
           {arrays.map((array, index) => (
             <div className="annual-array" role="group" aria-label={`Solar array ${index + 1}`} key={array.id}>
-              <header><strong>Array {index + 1}</strong><button type="button" className="annual-button" aria-label={`Remove array ${index + 1}`} onClick={() => onChange({ ...form, arrays: arrays.filter(({ id }) => id !== array.id) })}>Remove</button></header>
+              <header><strong>Array {index + 1}</strong><button type="button" className="button" aria-label={`Remove array ${index + 1}`} onClick={() => onChange({ ...form, arrays: arrays.filter(({ id }) => id !== array.id) })}>Remove</button></header>
               <Select label="Describe this array by" value={array.mode} options={[['kwp', 'Peak power (kWp)'], ['panels', 'Number of panels']]} onChange={(mode) => setArray(array.id, { mode: mode as SolarArray['mode'] })} />
               {array.mode === 'kwp'
                 ? <Field label="Peak power" unit="kWp" value={array.kwp} onChange={(kwp) => setArray(array.id, { kwp })} />
@@ -114,7 +114,7 @@ export default function AnnualForm({ setup, form, onChange }: FormProps) {
           ))}
           <p className="annual-note">{arrays.length ? solar.total : 'No solar arrays, so the battery is modelled on its own.'}</p>
           {solar.hints.map((hint) => <p className="annual-notice is-warning" role="status" key={hint}>{hint}</p>)}
-          <button type="button" className="annual-button" onClick={() => onChange({ ...form, arrays: [...arrays, solarArray()] })}>Add {arrays.length ? 'another' : 'an'} array</button>
+          <button type="button" className="button" onClick={() => onChange({ ...form, arrays: [...arrays, solarArray()] })}>Add {arrays.length ? 'another' : 'an'} array</button>
         </Section>
 
         <Section title="Electricity use">

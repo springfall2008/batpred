@@ -72,15 +72,15 @@ export default function EntityHistoryPage() {
           <label>History <select value={days} onChange={(event) => { const next = Number(event.target.value); setChoice((current) => ({ ...current, days: next })) }}>
             {HISTORY_DAYS.map((option) => <option key={option} value={option}>{option} {option === 1 ? 'day' : 'days'}</option>)}
           </select></label>
-          <button type="button" onClick={() => setPicking(true)}><FontAwesomeIcon icon={faPlus} /> Add entity</button>
-          <button type="button" onClick={refresh} disabled={loading}><FontAwesomeIcon icon={faRotate} /> Refresh</button>
+          <button type="button" className="button" onClick={() => setPicking(true)}><FontAwesomeIcon icon={faPlus} /> Add entity</button>
+          <button type="button" className="button" onClick={refresh} disabled={loading}><FontAwesomeIcon icon={faRotate} /> Refresh</button>
         </div>
       </header>
 
       {error && <div className="entity-history-error" role="alert">Unable to load the history: {error}</div>}
       {!data && !error && <p className="entity-history-message" role="status">Loading history…</p>}
 
-      {data?.entities.map((entity) => <EntityHistoryCard key={entity.entity_id} entity={entity} selections={selections} onSelect={select} onSaved={refresh} />)}
+      {data?.entities.map((entity) => <EntityHistoryCard key={entity.entity_id} entity={entity} selections={selections} onSelect={select} onSaved={refresh} timezone={data.timezone} />)}
 
       {data?.charts.map((chart) => (
         <section className="entity-history-card" key={chart.unit} aria-label={`History chart${chart.unit ? `, ${chart.unit}` : ''}`}>

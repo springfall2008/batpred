@@ -43,31 +43,7 @@
 }
 
 .apps-editor-actions span.is-error {
-  color: var(--color-danger);
-}
-
-.apps-editor-actions button,
-.apps-editor-error button {
-  padding: 0.45rem 0.8rem;
-  border: 1px solid var(--color-current);
-  border-radius: 7px;
-  background: var(--color-current);
-  color: var(--color-semantic-contrast);
-  font: inherit;
-  font-size: 0.8rem;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.apps-editor-actions button.secondary {
-  border-color: var(--color-border);
-  background: var(--color-surface);
-  color: var(--color-text);
-}
-
-.apps-editor-actions button:disabled {
-  opacity: 0.45;
-  cursor: default;
+  color: var(--color-danger-text);
 }
 
 .apps-editor-codemirror {
@@ -127,6 +103,10 @@
   border-color: var(--color-border);
   background: var(--color-surface);
   color: var(--color-text);
+}
+
+.apps-editor-codemirror .cm-gutters {
+  color: var(--color-text-muted);
 }
 
 .apps-editor-codemirror .cm-cursor {

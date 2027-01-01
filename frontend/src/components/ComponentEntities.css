@@ -9,7 +9,7 @@
   font-size: 0.75rem;
 }
 
-.component-entities-message.is-error { color: var(--color-danger); }
+.component-entities-message.is-error { color: var(--color-danger-text); }
 
 .component-entities input {
   min-width: 0;

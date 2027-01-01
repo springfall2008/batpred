@@ -363,6 +363,34 @@ export default function AppNavigation({
     }
   }, [mobileOpen])
 
+  /*
+   * The top bar's dropdowns are plain <details>, which only close from their own label. Close them on
+   * Escape, and on a press anywhere else, including inside a frame or Home Assistant (window blur).
+   */
+  useEffect(() => {
+    const openMenu = () => document.querySelector<HTMLDetailsElement>('.app-navigation.is-horizontal:not(.is-mobile-open) .navigation-group[open]')
+    const closeOnEscape = (event: KeyboardEvent) => {
+      const menu = openMenu()
+      if (event.key !== 'Escape' || !menu) return
+      // Stopped here, or the same Escape would also end a batch selection on the page behind
+      event.stopPropagation()
+      if (menu.contains(document.activeElement)) menu.querySelector('summary')?.focus()
+      menu.open = false
+    }
+    const closeOutside = (event: Event) => {
+      const menu = openMenu()
+      if (menu && !(event.target instanceof Node && menu.contains(event.target))) menu.open = false
+    }
+    window.addEventListener('keydown', closeOnEscape, true)
+    window.addEventListener('pointerdown', closeOutside, true)
+    window.addEventListener('blur', closeOutside)
+    return () => {
+      window.removeEventListener('keydown', closeOnEscape, true)
+      window.removeEventListener('pointerdown', closeOutside, true)
+      window.removeEventListener('blur', closeOutside)
+    }
+  }, [])
+
   const currentPluginHref = currentPage === 'plugin' ? './plugin?id=' + encodeURIComponent(new URLSearchParams(window.location.search).get('id') ?? '') : null
   const groups = withPluginPages(navigationGroups, pluginPages)
   const planStatusLabel = planStatus === 'calculating' ? 'Predbat is calculating' : planStatus === 'ready' ? 'Plan generated' : planStatus === 'stale' ? 'Showing a cached plan' : 'Plan status unavailable'

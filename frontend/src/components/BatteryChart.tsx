@@ -16,6 +16,7 @@ import {
 
 import type { BatteryChartData, BatteryChartSeries } from '../types/charts'
 import { chartPlanOverlay } from '../utils/chartPlanOverlay'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { formatPlanTime } from '../utils/planTime'
 import type { Plan } from '../types/plan'
@@ -24,6 +25,7 @@ import {
   actionAtTime,
   formatPlanAction,
   getChartWindow,
+  heldPointsInWindow,
   hasSeriesData,
   pointsInWindow,
   predictionEndTime,
@@ -155,6 +157,7 @@ function LegendHelpItem({ item, square = false }: { item: LegendItem; square?: b
     <span
       className={`battery-chart-legend-item ${square ? 'is-square' : ''} ${item.dashed ? 'is-hollow' : ''}`}
       tabIndex={0}
+      role="note"
       aria-label={`${item.label}: ${item.description}`}
     >
       <span
@@ -188,12 +191,12 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
 
   const generatedAt = Date.parse(data.generated_at)
   const window = useMemo(
-    () => getChartWindow(data.generated_at, forecastHours),
-    [data.generated_at, forecastHours]
+    () => getChartWindow(data.generated_at, forecastHours, plan.timezone),
+    [data.generated_at, forecastHours, plan.timezone]
   )
   const actualPoints = useMemo(() => toChartPoints(data.series.actual), [data.series.actual])
   const optimizedPoints = useMemo(
-    () => pointsInWindow(toChartPoints(data.series.optimized), window),
+    () => heldPointsInWindow(toChartPoints(data.series.optimized), window),
     [data.series.optimized, window]
   )
 
@@ -275,7 +278,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
       },
       {
         label: 'Charge limit',
-        data: pointsInWindow(toChartPoints(data.series.charge_limit_optimized), window),
+        data: heldPointsInWindow(toChartPoints(data.series.charge_limit_optimized), window),
         borderColor: chargeColour,
         backgroundColor: chargeColour,
         borderWidth: 1.5,
@@ -285,7 +288,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
       },
       {
         label: 'Export limit',
-        data: pointsInWindow(toChartPoints(data.series.export_limit_optimized), window),
+        data: heldPointsInWindow(toChartPoints(data.series.export_limit_optimized), window),
         borderColor: exportColour,
         backgroundColor: exportColour,
         borderWidth: 1.5,
@@ -302,7 +305,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
 
       datasets.push({
         label,
-        data: pointsInWindow(toChartPoints(data.series[key] as BatteryChartSeries[ComparisonKey]), window),
+        data: heldPointsInWindow(toChartPoints(data.series[key] as BatteryChartSeries[ComparisonKey]), window),
         borderColor: colour,
         backgroundColor: colour,
         borderWidth: 1.5,
@@ -345,6 +348,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
         scales: {
           x: {
             type: 'linear',
+            afterBuildTicks: roundTimeTicks(plan.timezone),
             min: window.start,
             max: window.end,
             grid: { color: gridColour },
@@ -443,7 +447,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
           <p>Recent state of charge and Predbat's optimised forecast.</p>
         </div>
 
-        <div className="battery-chart-range" aria-label="Forecast range">
+        <div className="battery-chart-range" role="group" aria-label="Forecast range">
           {[12, 24, 48].map((hours) => (
             <button
               type="button"
@@ -465,6 +469,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
           <span
             className="battery-chart-summary-help"
             tabIndex={0}
+            role="note"
             aria-label="Battery at chart end: forecast battery energy at the end of the selected chart range."
           >
             Battery at chart end
@@ -481,7 +486,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
         </div>
       </div>
 
-      <div className="battery-chart-legend" aria-label="Chart series">
+      <div className="battery-chart-legend" role="group" aria-label="Chart series">
         {primaryLegendItems.map((item) => <LegendHelpItem item={item} key={item.key} />)}
         {comparisonOptions
           .filter(({ key }) => comparisons.has(key) && comparisonAvailability[key])
@@ -531,7 +536,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
         </details>
       )}
 
-      <div className="battery-chart-band-key" aria-label="Plan action shading">
+      <div className="battery-chart-band-key" role="group" aria-label="Plan action shading">
         <LegendHelpItem
           square
           item={{

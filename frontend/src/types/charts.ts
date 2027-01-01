@@ -1,5 +1,8 @@
 export type TimestampSeries = Record<string, number>
 
+/** The low and high forecast around each value. Both are the value itself where there is no range. */
+export type TimestampRangeSeries = Record<string, [number, number]>
+
 export type BatteryChartSeries = {
   actual: TimestampSeries
   optimized: TimestampSeries
@@ -66,6 +69,9 @@ export type CostChartData = {
 export type RatesChartSeries = {
   import: TimestampSeries
   export: TimestampSeries
+  /** Empty when no rate source gave a range. */
+  import_range: TimestampRangeSeries
+  export_range: TimestampRangeSeries
   gas: TimestampSeries
   actual_hourly: TimestampSeries
   actual_today: TimestampSeries

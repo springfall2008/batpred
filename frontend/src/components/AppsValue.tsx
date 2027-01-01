@@ -24,7 +24,7 @@ function CurrentValue({ node }: { node: AppsNode }) {
   if (node.secret) return <span className="apps-secret">Hidden</span>
   return (
     <span className="apps-current">
-      {node.entity_id
+      {node.entity_id && !node.hidden
         ? <a href={`./entity?entity_id=${encodeURIComponent(node.entity_id)}`}>{nodeText(node)}</a>
         : <span>{nodeText(node) || '(empty)'}</span>}
       {node.resolved !== undefined && node.resolved !== node.value && <small>Resolves to {node.resolved}</small>}
@@ -38,6 +38,7 @@ function CurrentValue({ node }: { node: AppsNode }) {
 export default function AppsValue({ node, label, changes, actions }: AppsValueProps) {
   if (node.children) {
     const isList = node.type === 'list'
+    const addText = node.path === COMPARE_LIST ? 'Add tariff' : isList ? 'Add item' : 'Add setting'
     const adding = pendingAdds(changes, node)
     return (
       <div className="apps-nested">
@@ -52,8 +53,8 @@ export default function AppsValue({ node, label, changes, actions }: AppsValuePr
                 <span className="apps-label">{childLabel}</span>
                 {deleted ? <span className="apps-note">Will be deleted</span> : <AppsValue node={child} label={name} changes={changes} actions={actions} />}
                 {actions && (deleted
-                  ? <button type="button" className="apps-button" aria-label={`Undo deleting ${name}`} onClick={() => actions.undo(`${child.path}#delete`)}><FontAwesomeIcon icon={faRotateLeft} /> Undo</button>
-                  : <button type="button" className="apps-button apps-delete" aria-label={`Delete ${name}`} onClick={() => actions.remove(child)}><FontAwesomeIcon icon={faTrash} /><span>Delete</span></button>)}
+                  ? <button type="button" className="button" aria-label={`Undo deleting ${name}`} onClick={() => actions.undo(`${child.path}#delete`)}><FontAwesomeIcon icon={faRotateLeft} /> Undo</button>
+                  : <button type="button" className="button apps-delete" aria-label={`Delete ${name}`} onClick={() => actions.remove(child)}><FontAwesomeIcon icon={faTrash} /><span>Delete</span></button>)}
               </li>
             )
           })}
@@ -61,11 +62,11 @@ export default function AppsValue({ node, label, changes, actions }: AppsValuePr
             <li key={key} className="is-changed">
               <span className="apps-label">{name || 'New item'}</span>
               <pre>{value}</pre>
-              <button type="button" className="apps-button" aria-label={`Remove the new ${name || 'item'} from ${label}`} onClick={() => actions?.undo(key)}><FontAwesomeIcon icon={faRotateLeft} /> Remove</button>
+              <button type="button" className="button" aria-label={`Remove the new ${name || 'item'} from ${label}`} onClick={() => actions?.undo(key)}><FontAwesomeIcon icon={faRotateLeft} /> Remove</button>
             </li>
           ))}
         </ul>
-        {actions && <button type="button" className="apps-button" onClick={() => actions.add(node)} aria-label={`Add to ${label}`}><FontAwesomeIcon icon={faPlus} /> {node.path === COMPARE_LIST ? 'Add tariff' : isList ? 'Add item' : 'Add setting'}</button>}
+        {actions && <button type="button" className="button" onClick={() => actions.add(node)} aria-label={`${addText} to ${label}`}><FontAwesomeIcon icon={faPlus} /> {addText}</button>}
       </div>
     )
   }
@@ -74,17 +75,17 @@ export default function AppsValue({ node, label, changes, actions }: AppsValuePr
   if (node.type === 'boolean') {
     const checked = change ? change.newValue === 'true' : Boolean(node.value)
     return (
-      <label className="config-switch apps-scalar">
-        <input type="checkbox" aria-label={label} checked={checked} disabled={!actions} onChange={(event) => actions?.toggle(node, event.target.checked)} />
-        <i aria-hidden="true" /><span>{String(checked)}</span>
+      <label className="switch-label apps-scalar">
+        <input type="checkbox" className="switch" aria-label={label} checked={checked} disabled={!actions} onChange={(event) => actions?.toggle(node, event.target.checked)} />
+        <span>{String(checked)}</span>
       </label>
     )
   }
   return (
     <div className="apps-scalar">
       {change ? <span className="apps-current"><strong>{node.secret ? 'New value set' : change.newValue}</strong>{!node.secret && <small>Was {nodeText(node) || '(empty)'}</small>}</span> : <CurrentValue node={node} />}
-      {actions && node.type !== 'other' && <button type="button" className="apps-button" aria-label={`Edit ${label}`} onClick={() => actions.edit(node)}><FontAwesomeIcon icon={faPen} /> Edit</button>}
-      {actions && change && <button type="button" className="apps-button" aria-label={`Undo changing ${label}`} onClick={() => actions.undo(node.path)}><FontAwesomeIcon icon={faRotateLeft} /> Undo</button>}
+      {actions && node.type !== 'other' && <button type="button" className="button" aria-label={`Edit ${label}`} onClick={() => actions.edit(node)}><FontAwesomeIcon icon={faPen} /> Edit</button>}
+      {actions && change && <button type="button" className="button" aria-label={`Undo changing ${label}`} onClick={() => actions.undo(node.path)}><FontAwesomeIcon icon={faRotateLeft} /> Undo</button>}
     </div>
   )
 }

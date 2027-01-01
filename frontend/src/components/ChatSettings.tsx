@@ -68,7 +68,7 @@ function ProviderForm({ provider, adding, others, types, onDone, onClose }: Prov
         <label>API key<input type="password" {...NOT_A_LOGIN} autoComplete="new-password" value={key} onChange={(event) => setKey(event.target.value)} /><small>{keyHelp(draft, type)}</small></label>
         <label>Default model<input type="text" {...NOT_A_LOGIN} list={`${id}-models`} value={draft.model} onChange={(event) => setDraft({ ...draft, model: event.target.value })} /></label>
         <datalist id={`${id}-models`}>{models.map((model) => <option key={model.id} value={model.id}>{model.name || model.id}</option>)}</datalist>
-        <div className="chat-form-row"><button type="button" className="chat-button" disabled={fetching} onClick={() => void fetchModels()}>Fetch models</button><small role="status">{modelNote}</small></div>
+        <div className="chat-form-row"><button type="button" className="button" disabled={fetching} onClick={() => void fetchModels()}>Fetch models</button><small role="status">{modelNote}</small></div>
         {error && <p className="chat-form-error" role="alert">{error}</p>}
       </form>
     </Modal>
@@ -163,12 +163,12 @@ export default function ChatSettings({ settings, onSaved, onClose }: ChatSetting
                 <small>{provider.model || 'No default model'}{provider.api_key ? ' · new key entered' : provider.has_key ? ' · key saved' : ''}</small>
                 {provider.needs_key && !provider.has_key && !provider.api_key && <small className="chat-form-error">Needs an API key before it can answer.</small>}
               </div>
-              <button type="button" className="chat-button" aria-label={`Edit ${provider.name}`} onClick={() => setEditing({ index, provider })}>Edit</button>
-              <button type="button" className="chat-button" aria-label={`Remove ${provider.name}`} onClick={() => setProviders(providers.filter((_, position) => position !== index))}>Remove</button>
+              <button type="button" className="button" aria-label={`Edit ${provider.name}`} onClick={() => setEditing({ index, provider })}>Edit</button>
+              <button type="button" className="button" aria-label={`Remove ${provider.name}`} onClick={() => setProviders(providers.filter((_, position) => position !== index))}>Remove</button>
             </li>
           ))}</ul>
           {!providers.length && <p>No providers yet. Add one to start chatting.</p>}
-          <button type="button" className="chat-button" onClick={add}>Add provider</button>
+          <button type="button" className="button" onClick={add}>Add provider</button>
         </section>
         <section>
           <h3><label htmlFor={contextId}>System context</label></h3>

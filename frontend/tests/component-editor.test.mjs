@@ -61,7 +61,7 @@ function componentEditor() {
   }
 }
 
-const arg = (config_key, extra = {}) => ({ config_key, type: 'text', required: false, required_or: false, secret: false, current_value: null, default: null, ...extra })
+const arg = (config_key, extra = {}) => ({ config_key, type: 'text', required: false, required_or: false, secret: false, current_value: null, default: null, options: null, ...extra })
 
 test('a setting the registry marks secret is masked, whatever its name', async () => {
   const editor = componentEditor()
@@ -109,4 +109,30 @@ test('saving and closing with edits ask in a dialog, and only its confirm button
   dialog().props.onConfirm()
   assert.equal(editor.requests[1].url, '../component_config_save')
   assert.deepEqual(JSON.parse(editor.requests[1].body).changes, { wallbox_username: 'new' })
+})
+
+test('a setting with fixed choices is a dropdown, and keeps a value that is not one of them', async () => {
+  const editor = componentEditor()
+  await editor.respond(0, {
+    success: true, component_name: 'solax', display_name: 'SolaX',
+    args: [arg('solax_region', { options: ['eu', 'us', 'cn'], current_value: 'eu' }), arg('kraken_provider', { options: ['edf', 'eon'], current_value: 'other' }), arg('fox_auth_method', { options: ['api_key', 'oauth'] })]
+  })
+  const selects = () => Object.fromEntries(editor.nodes().filter(node => node.type === 'select').map(node => [node.props['aria-label'], node]))
+  const values = node => [node.props.children].flat(Infinity).map(option => option.props.value)
+  assert.deepEqual(values(selects().solax_region), ['', 'eu', 'us', 'cn'])
+  assert.deepEqual(values(selects().kraken_provider), ['', 'other', 'edf', 'eon'])
+  assert.equal(selects().fox_auth_method.props.value, '')
+  selects().solax_region.props.onChange({ target: { value: 'us' } })
+  selects().kraken_provider.props.onChange({ target: { value: '' } })
+  editor.nodes().find(node => node.props.title === 'Edit Wallbox Charger').props.footer.props.children[1].props.onClick()
+  editor.nodes().find(node => node.type === ConfirmDialog).props.onConfirm()
+  assert.deepEqual(JSON.parse(editor.requests[1].body), { component_name: 'wallbox', changes: { solax_region: 'us' }, deletions: ['kraken_provider'] })
+})
+
+test('an on/off setting is a toggle', async () => {
+  const editor = componentEditor()
+  await editor.respond(0, { success: true, component_name: 'wallbox', display_name: 'Wallbox Charger', args: [arg('wallbox_automatic', { type: 'boolean', current_value: true })] })
+  const toggle = editor.nodes().find(node => node.props?.role === 'switch')
+  assert.equal(toggle.props['aria-label'], 'wallbox_automatic')
+  assert.equal(toggle.props.checked, true)
 })

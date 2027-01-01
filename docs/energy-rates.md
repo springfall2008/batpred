@@ -731,7 +731,7 @@ Add the following entries to `apps.yaml` to define the pattern of rates over 24 
       rate: pence
 ```
 
-**start** and **end** are in the time format of "HH:MM:SS" e.g. "12:30:00" and should be aligned to 30 minute slots normally, i.e. end with ":30:00" or ":00:00".
+**start** and **end** are in the time format of "HH:MM:SS" e.g. "12:30:00", should be written in quotes, and should be aligned to 30 minute slots normally, i.e. end with ":30:00" or ":00:00".
 If you have set a different [plan interval duration](#plan-interval) for your energy provider, e.g. 15 minute intervals, then make sure the start and end times align with the interval periods.
 
 The start and end times for the different rates **must** cover the whole 24 hour period with no gaps!
@@ -792,7 +792,7 @@ continue to come from the Octopus integration, so you do not have to maintain th
       end: "22:00:00"
 ```
 
-Entries use the same start/end format as the rate bands above, and any number of off-peak blocks a
+Entries use the same start/end format as the rate bands above, including the quotes, and any number of off-peak blocks a
 day can be given - useful for an Economy 10 style meter with several off-peak periods. Every period
 not covered by an entry is charged at the day rate.
 

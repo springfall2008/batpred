@@ -53,6 +53,7 @@ from utils import (
     filter_payment_method,
     is_edge_block_body,
     is_entity_id,
+    yaml_time_to_string,
     Backoff,
     parse_retry_after,
     TOKEN_MINT_BACKOFF_BASE_SECONDS,
@@ -837,7 +838,8 @@ def _night_time_to_minutes(value):
     """
     if not value:
         return None
-    parts = str(value).split(":")
+    # An unquoted time such as 23:30 arrives from apps.yaml as an integer
+    parts = yaml_time_to_string(value).split(":")
     try:
         hour = int(parts[0])
         minute = int(parts[1]) if len(parts) > 1 else 0
@@ -3194,7 +3196,7 @@ class OctopusAPI(ComponentBase):
                     for error in response_body.get("errors", []):
                         error_code = error.get("extensions", {}).get("errorCode")
                         if error_code in ("KT-CT-1139", "KT-CT-1111", "KT-CT-1143"):
-                            self.log(f"OctopusAPI: Kraken token invalid (error {error_code}), forcing refresh and retry")
+                            self.log(f"Warn: OctopusAPI: Kraken token invalid (error {error_code}), forcing refresh and retry")
                             record_api_call("octopus", False, "auth_error")
                             self.graphql_token = None
                             retry_token = await self.async_refresh_token()

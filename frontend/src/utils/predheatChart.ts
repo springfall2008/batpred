@@ -60,8 +60,8 @@ export function gappedPoints(series: PredheatSeries | undefined): ChartPoint[] {
 }
 
 /** The times to show: around now for temperatures, today and the forecast for cost, and all there is for calibration. */
-export function predheatWindow(data: PredheatChartData, hours: number): ChartWindow {
-  const around = getChartWindow(data.generated_at, hours)
+export function predheatWindow(data: PredheatChartData, hours: number, timezone?: string): ChartWindow {
+  const around = getChartWindow(data.generated_at, hours, timezone)
   if (data.chart === 'predheat') return around
 
   const now = Date.parse(data.generated_at)
