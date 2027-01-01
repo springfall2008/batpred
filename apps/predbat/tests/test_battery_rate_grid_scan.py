@@ -517,4 +517,126 @@ def run_battery_rate_grid_scan_tests(my_predbat_unused=None):
     block = _charge(BATTERY_RATE_GRID_RUN_MINUTES, power=1560) + idle_gap + short_right + idle_gap + short_right
     segments, warnings = scan_logged(block, False)
     failed |= _check("t16 right-way minutes outnumbering wrong-way ones do not warn", segments == [] and warnings == [], (segments, warnings))
+
+    from config import INVERTER_DEF
+    from tests.test_inverter_rate_no_entity import SCRIPT_TYPE
+
+    try:
+        failed |= _held_rate_tests()
+    finally:
+        # _make_script() registers the script type in the global INVERTER_DEF, which outlives this test's PredBat
+        INVERTER_DEF.pop(SCRIPT_TYPE, None)
+    return failed
+
+
+def _make_script(held_history=True):
+    """
+    A SolaX Mode 8 style inverter (#6468): driven by start services that send the rate as {power}, with no
+    charge_rate/discharge_rate, so Predbat holds the rate itself. With held_history its published held-rate entities
+    read the rate history _install() writes for number.charge_rate/number.discharge_rate, otherwise they have none.
+    """
+    from tests.test_inverter_rate_no_entity import SCRIPT_TYPE, _template_inverter_def
+
+    my_predbat, _ = _make()
+    my_predbat.args.pop("charge_rate", None)
+    my_predbat.args.pop("discharge_rate", None)
+    my_predbat.args["inverter_type"] = [SCRIPT_TYPE]
+    my_predbat.args["inverter"] = _template_inverter_def()
+    my_predbat.args["givtcp_rest"] = None
+    my_predbat.args["charge_start_service"] = {"service": "script.solax_remote_control_mode_8", "power": "{power}", "operation": "Force Charge"}
+    my_predbat.args["discharge_start_service"] = {"service": "script.solax_remote_control_mode_8", "power": "{power}", "operation": "Force Discharge"}
+    inv = Inverter(my_predbat, 0)
+    inv.battery_rate_max_charge = RATED_W / 60000
+    inv.battery_rate_max_discharge = RATED_W / 60000
+    inv.battery_rate_max_export = RATED_W / 60000
+    inv.soc_max = 10.0
+    inv.battery_scaling = 1.0
+    logs = []
+    inv.log = logs.append
+
+    def install(block):
+        """Install the block, with the held-rate entities reading the written rate history (or none)."""
+        _install(my_predbat, block)
+        single = my_predbat.ha_interface.get_history
+        aliases = {"predbat.charge_rate_held": "number.charge_rate", "predbat.discharge_rate_held": "number.discharge_rate"}
+
+        def mock_get_history(entity_id, now=None, days=30):
+            """The held-rate entities read the written rate's history, or have none."""
+            if entity_id in aliases:
+                return single(aliases[entity_id], now=now, days=days) if held_history else None
+            # The real rate entities are not configured, so reading them would be a bug
+            if entity_id in aliases.values():
+                return None
+            return single(entity_id, now=now, days=days)
+
+        my_predbat.ha_interface.get_history = mock_get_history
+
+    return my_predbat, inv, logs, install
+
+
+def _held_rate_tests():
+    """A rate Predbat holds itself is published and learned from (#6468), and the settings-missing message level."""
+    failed = False
+
+    print("Test 18: settings missing is a warning with battery_rate_grid_auto on, and info with it off (#6435)")
+    for auto, level in ((True, "Warn:"), (False, "Info:")):
+        my_predbat, inv = _make()
+        my_predbat.args.pop("charge_rate", None)
+        my_predbat.battery_rate_grid_auto = auto
+        _install(my_predbat, _charge(25))
+        logs = []
+        inv.log = logs.append
+        samples = inv.find_rate_grid_samples(False)
+        missing = [line for line in logs if "settings missing" in line]
+        failed |= _check("t18 auto {} level".format(auto), samples is None and len(missing) == 1 and missing[0].startswith(level), logs)
+
+    print("Test 17: a SolaX Mode 8 style inverter with no charge_rate gathers rate grid evidence from the held rate Predbat publishes (#6468)")
+    my_predbat, inv, logs, install = _make_script()
+    failed |= _check("t17 rate held by Predbat", inv.rate_without_entity("charge") and inv.rate_without_entity("discharge"))
+    install(_charge(25))
+    segments = _segments(inv.find_rate_grid_samples(False))
+    failed |= _check("t17 charge evidence", len(segments) == 3 and all(abs(s[2] - 0.6) < 1e-6 for s in segments), segments)
+    install(_export(25))
+    segments = _segments(inv.find_rate_grid_samples(True))
+    failed |= _check("t17 discharge evidence", len(segments) == 3, segments)
+    failed |= _check("t17 reads the held rate", any("predbat.charge_rate_held" in line for line in logs) and any("predbat.discharge_rate_held" in line for line in logs), logs)
+    failed |= _check("t17 no settings missing message", not any("settings missing" in line for line in logs), logs)
+
+    print("Test 17a: while the held rate has no history yet there is one info line per scan and no warning")
+    my_predbat, inv, logs, install = _make_script(held_history=False)
+    install(_charge(25))
+    samples = inv.find_rate_grid_samples(False)
+    failed |= _check("t17a no evidence yet", samples is None, samples)
+    no_history = [line for line in logs if "has no history yet" in line]
+    failed |= _check("t17a one info line", len(no_history) == 1 and no_history[0].startswith("Info:") and "predbat.charge_rate_held" in no_history[0], logs)
+    failed |= _check("t17a no warning", not any(line.startswith("Warn:") for line in logs), logs)
+
+    print("Test 17b: the held rate is published as it is set, the value sent as {power}, and on every status update")
+    my_predbat, inv, logs, install = _make_script()
+    inv.adjust_charge_rate(1500, notify=False)
+    inv.adjust_discharge_rate(1200, notify=False)
+    published = {entity: my_predbat.dashboard_values.get(entity, {}).get("state") for entity in ("predbat.charge_rate_held", "predbat.discharge_rate_held")}
+    failed |= _check("t17b published on change", published == {"predbat.charge_rate_held": 1500, "predbat.discharge_rate_held": 1200}, published)
+    held_charge = my_predbat.dashboard_values.get("predbat.charge_rate_held", {})
+    failed |= _check("t17b in W", held_charge.get("attributes", {}).get("unit_of_measurement") == "W", held_charge)
+    my_predbat.dashboard_values.clear()
+    inv.publish_held_rates()
+    published = {entity: my_predbat.dashboard_values.get(entity, {}).get("state") for entity in ("predbat.charge_rate_held", "predbat.discharge_rate_held")}
+    failed |= _check("t17b published each cycle", published == {"predbat.charge_rate_held": inv.get_current_charge_rate(), "predbat.discharge_rate_held": inv.get_current_discharge_rate()}, published)
+    # The status update is the only place the cycle publishes from: from start-up, before any rate has been set, it
+    # must create both entities holding the maximum rate
+    my_predbat, inv, logs, install = _make_script()
+    my_predbat.dashboard_values.clear()
+    inv.update_status(my_predbat.minutes_now)
+    published = {entity: my_predbat.dashboard_values.get(entity, {}).get("state") for entity in ("predbat.charge_rate_held", "predbat.discharge_rate_held")}
+    expected = {"predbat.charge_rate_held": inv.get_current_charge_rate(), "predbat.discharge_rate_held": inv.get_current_discharge_rate()}
+    failed |= _check("t17b published by update_status", published == expected and None not in published.values(), (published, expected))
+    inv.id = 1
+    failed |= _check("t17b inverter 1 has its own entity", inv.held_rate_entity("discharge") == "predbat.discharge_rate_held_1", inv.held_rate_entity("discharge"))
+    inv.id = 0
+
+    print("Test 17c: an inverter with a rate entity publishes no held rate")
+    my_predbat, inv = _make()
+    inv.publish_held_rates()
+    failed |= _check("t17c nothing published", not any("_rate_held" in entity for entity in my_predbat.dashboard_values), list(my_predbat.dashboard_values))
     return failed

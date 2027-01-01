@@ -598,6 +598,8 @@ You'll need to change the hard-coded timestamp "2024-12-12..." to the date/time 
 ## Battery data
 
 - sensor.predbat_soc_max_calculated[_N] - Created if [automatic battery size scaling is enabled in apps.yaml](apps-yaml-advanced.md#battery-size-scaling), contains a 7 day rolling history of daily estimates of usable battery capacity, calculated from historical charging data compared to nominal capacity.
+- predbat.charge_rate_held[_N], predbat.discharge_rate_held[_N] - Created for an inverter whose charge/discharge rate Predbat holds itself and sends to a script as `{power}`
+(for example SolaX Mode 8, with `charge_rate` / `discharge_rate` not set). The rate in W Predbat last set, which the [battery rate grids](apps-yaml-advanced.md#battery-rate-grids) are learned from.
 
 ## Car data
 

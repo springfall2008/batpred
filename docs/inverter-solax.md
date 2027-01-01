@@ -241,6 +241,12 @@ max: 10
 The fix was to enable the hidden HA entity 'VPP Exit Idle Enable' and then change the entity value from Disabled to Enabled. Once this was Enabled the inverter responded correctly to Predbat commands.
 
 - When you first start Predbat, check the [Predbat log](output-data.md#predbat-logfile) to confirm that the correct sensor names are identified by the regular expressions in `apps.yaml`. Any non-matching expressions should be investigated and resolved.
-- You may well get a warning message in the logs that Predbat [cannot learn the battery rate grids](faq.md#warn-cannot-find-battery-charge-rate-grid). Either configure [battery charge and discharge rates](apps-yaml-advanced.md#battery-chargedischarge-curves) in `apps.yaml` using appropriate inverter sensors (if available) or create a dummy default curve based on manufacturers information.
+- Leave `charge_rate` and `discharge_rate` unset: the scripts are sent the rate as `{power}` and Predbat holds that rate itself. Setting them hands rate control to those entities,
+and an entity sitting at 0 then sends the script a power of 0, so charging stops.
+- Predbat publishes the rate it holds to `predbat.charge_rate_held` and `predbat.discharge_rate_held`, and learns the [battery rate grids](apps-yaml-advanced.md#battery-rate-grids)
+from their history, so no extra sensors are needed. Until some history has been recorded the log shows an `Info:` line saying the held rate "has no history yet"; keep both entities in the
+Home Assistant recorder (see the [FAQ recorder example](faq.md#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log)).
+If the grids still cannot be learned see [cannot learn the battery rate grids](faq.md#warn-cannot-find-battery-charge-rate-grid); you can also set the
+[battery charge and discharge curves](apps-yaml-advanced.md#battery-chargedischarge-curves) in `apps.yaml` by hand from the manufacturer's information.
 
 Please see this ticket in Github for ongoing discussion: <https://github.com/springfall2008/batpred/issues/259>
