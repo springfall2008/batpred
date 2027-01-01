@@ -3246,7 +3246,11 @@ class GatewayMQTT(ComponentBase):
             # A count of two can itself be partial when a peer goes dark.
             # Without a known multi-battery Gateway, require an actual
             # election among peers before accepting it during a conflict.
-            uncertain = self._conflicted_gateway and self._startup_multiple != self._conflicted_gateway and len(status.inverters) < 3
+            # A stale peer can also remain listed. A one-child fragment
+            # with conflicting identities cannot establish a coordinator.
+            stale_peer = isinstance(nodes, list) and any(isinstance(node, dict) and isinstance(node.get("attributes"), dict) and node["attributes"].get("stale") for node in nodes)
+            single_child = stale_peer and self._gateway_child_count(self._startup_topology) == (self._conflicted_gateway, 1)
+            uncertain = self._conflicted_gateway and self._startup_multiple != self._conflicted_gateway and (len(status.inverters) < 3 or single_child)
             if uncertain and len(status.inverters) == 1:
                 return False
             if uncertain or (self._awaiting_plant_status and (len(status.inverters) < 2 or status.dongle_count != len(status.inverters))):

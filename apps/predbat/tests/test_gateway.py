@@ -5392,7 +5392,11 @@ class TestGatewayUnitControlBinding:
         solar.serial = "ZZ00000002"
         doc["nodes"][-1]["id"] = doc["relationships"][1]["to"] = solar.serial
         reconnect()
-        assert gw._inverter_slot_serials == [gateway.serial]
+        assert not gw._inverter_slot_serials and not gw._suffix_to_serial
+        for index in (-1, 2):
+            doc["nodes"][index]["attributes"]["stale"] = False
+        reconnect()
+        assert gw._inverter_slot_serials == [aio.serial]
 
     def test_gateway_pv_unidentified_peer_beside_gateway(self):
         """A capacity and a default election do not licence commands to an unknown peer."""
@@ -5593,7 +5597,7 @@ class TestGatewayUnitControlBinding:
         """A changed AIO and a stale PV node do not prove that the Gateway should coordinate."""
         for restart in (False, True):
             for children in (1, 2):
-                for frame in ("alone", "aio", "solar", "elected"):
+                for frame in ("alone", "aio", "solar", "elected", "listed_dark", "listed_unknown"):
                     status, gateway, aio, solar = self._gateway_aio_solar()
                     gw = self._writable(self._listed_gateway([]))
                     self._deliver_fragment(gw, status)
@@ -5606,7 +5610,12 @@ class TestGatewayUnitControlBinding:
                     if restart:
                         gw = self._pv_restart(gw, status)
                         self._deliver_fragment(gw, status, doc)
-                    if frame == "alone":
+                    if frame in ("listed_dark", "listed_unknown"):
+                        aio.serial = "CH2414G319"
+                        solar.active = solar.connected = False
+                        if frame == "listed_unknown":
+                            gateway.primary = solar.primary = True
+                    elif frame == "alone":
                         del status.inverters[1:]
                         gateway.primary = True
                     elif frame == "aio":
@@ -5628,6 +5637,19 @@ class TestGatewayUnitControlBinding:
                         assert not gw._published and not gw._inverter_slot_serials, (restart, frame)
                     else:
                         assert gw._published == [("set_target_soc", {"target_soc": 73, "serial": gateway.serial})], (restart, frame)
+
+                    if children == 1:
+                        # Once a fresh fragment confirms the new AIO, resume on that serial only.
+                        status, gateway, aio, solar = self._gateway_aio_solar()
+                        aio.serial = "CH2414G319"
+                        doc["nodes"][-1]["attributes"]["stale"] = False
+                        self._deliver_fragment(gw, status, doc)
+                        gw._process_telemetry(status.SerializeToString())
+                        assert gw._inverter_slot_serials == [aio.serial], (restart, frame)
+                        gw._published.clear()
+                        for suffix in ("47g077", "14g318", "14g319"):
+                            asyncio.run(gw.number_event(f"number.predbat_gateway_{suffix}_target_soc", 73))
+                        assert gw._published == [("set_target_soc", {"target_soc": 73, "serial": aio.serial})]
 
     def test_gateway_pv_sole_gateway_cannot_elect_itself(self):
         """A Hub with no election can mark its only visible device primary."""
