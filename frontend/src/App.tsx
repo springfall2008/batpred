@@ -14,7 +14,7 @@ import PlanPage from './pages/PlanPage'
 import { useStoredState } from './hooks/useStoredState'
 import { useThemeSettings } from './hooks/useThemeSettings'
 import ThemePage from './pages/ThemePage'
-import { defaultPageStorageKey, lastPageStorageKey, LAST_PAGE, readPageSetting, resolveStartPage, shouldRememberPage, writePageSetting } from './utils/defaultPage'
+import { defaultPageStorageKey, lastPageStorageKey, LAST_PAGE, offeredStartPages, readPageSetting, resolveStartPage, shouldRememberPage, writePageSetting } from './utils/defaultPage'
 import { planDataQuery, resolvePlanData, type PlanDataResponse } from './utils/planData'
 import { navigatePlanPage, reloadOnChunkError, resolvePage } from './utils/uiNavigation'
 
@@ -659,7 +659,7 @@ function App() {
         {...themeSettings}
         defaultPage={defaultPage}
         onDefaultPageChange={changeDefaultPage}
-        defaultPageOptions={startPageOptions}
+        defaultPageOptions={offeredStartPages(startPageOptions, defaultPage)}
         appearance={{ theme: themePreference, setTheme: setThemePreference, layout: navigationLayout, setLayout: setNavigationLayout, textSize, setTextSize }}
         hasCar={planData ? planData.plan.num_cars > 0 : undefined}
         hasHeatPump={powerFlowData ? powerFlowData.ashp !== null : undefined}

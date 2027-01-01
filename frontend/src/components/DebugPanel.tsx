@@ -10,7 +10,8 @@ import {
   faClockRotateLeft,
   faRotateRight,
   faDatabase,
-  faChevronDown
+  faChevronDown,
+  faChevronUp
 } from '@fortawesome/free-solid-svg-icons'
 
 import type { PlanData } from '../types/plan'
@@ -42,6 +43,7 @@ function DebugJson({ title, data }: { title: string; data: unknown }) {
 
 export default function DebugPanel({ planData, statusData, powerFlowData }: DebugPanelProps) {
   const [restartOpen, setRestartOpen] = useState(false)
+  const [filesOpen, setFilesOpen] = useState(false)
 
   // Asked in a Modal, like Restart: some WebViews suppress the browser's confirm(), which then always returns false
   const [appsSource, setAppsSource] = useState<'live' | 'file' | null>(null)
@@ -78,113 +80,6 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
 
       <div className="debug-panel-content">
         {/*
-         * apps.yaml
-         */}
-        <div className="debug-action-row">
-          <div className="debug-action-icon">
-            <FontAwesomeIcon icon={faFileCode} />
-          </div>
-
-          <div className="debug-action-description">
-            <strong>apps.yaml</strong>
-
-            <span>Download Predbat configuration</span>
-          </div>
-
-          <div className="debug-action-buttons">
-            <button type="button" className="button" onClick={() => setAppsSource('live')}>
-              <FontAwesomeIcon icon={faDownload} />
-              Live
-            </button>
-
-            <button type="button" className="button" onClick={() => setAppsSource('file')}>
-              <FontAwesomeIcon icon={faDownload} />
-              File
-            </button>
-          </div>
-        </div>
-
-        {/*
-         * Predbat debug YAML
-         */}
-        <div className="debug-action-row">
-          <div className="debug-action-icon">
-            <FontAwesomeIcon icon={faBug} />
-          </div>
-
-          <div className="debug-action-description">
-            <strong>Predbat debug YAML</strong>
-
-            <span>Generate a diagnostic snapshot</span>
-          </div>
-
-          <a className="button" href="../debug_yaml">
-            <FontAwesomeIcon icon={faDownload} />
-            Create
-          </a>
-        </div>
-
-        {/*
-         * Log file
-         */}
-        <div className="debug-action-row">
-          <div className="debug-action-icon">
-            <FontAwesomeIcon icon={faFileLines} />
-          </div>
-
-          <div className="debug-action-description">
-            <strong>predbat.log</strong>
-
-            <span>Download the current Predbat log</span>
-          </div>
-
-          <a className="button" href="../debug_log">
-            <FontAwesomeIcon icon={faDownload} />
-            Download
-          </a>
-        </div>
-
-        {/*
-         * HTML plan
-         */}
-        <div className="debug-action-row">
-          <div className="debug-action-icon">
-            <FontAwesomeIcon icon={faFileCode} />
-          </div>
-
-          <div className="debug-action-description">
-            <strong>predbat_plan.html</strong>
-
-            <span>Download the current generated plan</span>
-          </div>
-
-          <a className="button" href="../debug_plan">
-            <FontAwesomeIcon icon={faDownload} />
-            Download
-          </a>
-        </div>
-
-        {/*
-         * Debug history
-         */}
-        <div className="debug-action-row">
-          <div className="debug-action-icon">
-            <FontAwesomeIcon icon={faClockRotateLeft} />
-          </div>
-
-          <div className="debug-action-description">
-            <strong>Debug history</strong>
-
-            <span>Download recent debug snapshots</span>
-          </div>
-
-          <a className="button" href="../debug_history_download_recent">
-            <FontAwesomeIcon icon={faDownload} />
-            Download recent
-          </a>
-        </div>
-
-        {/*
          * Restart
          */}
         <div className="debug-action-row debug-action-row-danger">
@@ -209,44 +104,158 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
           </button>
         </div>
 
-        {/*
-         * HA Companion warning retained from the original UI.
-         */}
-        <div className="debug-companion-note">
-          <strong>Home Assistant Companion app</strong>
-
-          <span>
-            File downloads may not save correctly from the Companion app. Files can instead be found
-            in
-            <code>/config/debug/</code>.
-          </span>
-        </div>
-
-        {/*
-         * Raw data from the new dashboard APIs.
-         *
-         * This isn't part of the old dashboard but is useful
-         * for development, so keep it as a secondary section.
-         */}
-        <details className="debug-api-data" onToggle={(event) => setApiDataOpen(event.currentTarget.open)}>
-          <summary className="debug-api-summary">
-            <div className="debug-api-summary-label">
-              <FontAwesomeIcon icon={faDatabase} />
-              Raw API data
-            </div>
-
-            <FontAwesomeIcon icon={faChevronDown} className="debug-api-chevron" />
+        <details className="debug-files" onToggle={(event) => setFilesOpen(event.currentTarget.open)}>
+          <summary className="button">
+            <FontAwesomeIcon icon={filesOpen ? faChevronUp : faChevronDown} />
+            Debug files
           </summary>
 
-          {apiDataOpen && (
-            <div className="debug-api-data-content">
-              <DebugJson title="Status API" data={statusData} />
-
-              <DebugJson title="Plan API" data={planData} />
-
-              <DebugJson title="Power Flow API" data={powerFlowData} />
+          {/*
+           * apps.yaml
+           */}
+          <div className="debug-action-row">
+            <div className="debug-action-icon">
+              <FontAwesomeIcon icon={faFileCode} />
             </div>
-          )}
+
+            <div className="debug-action-description">
+              <strong>apps.yaml</strong>
+
+              <span>Download Predbat configuration</span>
+            </div>
+
+            <div className="debug-action-buttons">
+              <button type="button" className="button" onClick={() => setAppsSource('live')}>
+                <FontAwesomeIcon icon={faDownload} />
+                Live
+              </button>
+
+              <button type="button" className="button" onClick={() => setAppsSource('file')}>
+                <FontAwesomeIcon icon={faDownload} />
+                File
+              </button>
+            </div>
+          </div>
+
+          {/*
+           * Predbat debug YAML
+           */}
+          <div className="debug-action-row">
+            <div className="debug-action-icon">
+              <FontAwesomeIcon icon={faBug} />
+            </div>
+
+            <div className="debug-action-description">
+              <strong>Predbat debug YAML</strong>
+
+              <span>Generate a diagnostic snapshot</span>
+            </div>
+
+            <a className="button" href="../debug_yaml">
+              <FontAwesomeIcon icon={faDownload} />
+              Create
+            </a>
+          </div>
+
+          {/*
+           * Log file
+           */}
+          <div className="debug-action-row">
+            <div className="debug-action-icon">
+              <FontAwesomeIcon icon={faFileLines} />
+            </div>
+
+            <div className="debug-action-description">
+              <strong>predbat.log</strong>
+
+              <span>Download the current Predbat log</span>
+            </div>
+
+            <a className="button" href="../debug_log">
+              <FontAwesomeIcon icon={faDownload} />
+              Download
+            </a>
+          </div>
+
+          {/*
+           * HTML plan
+           */}
+          <div className="debug-action-row">
+            <div className="debug-action-icon">
+              <FontAwesomeIcon icon={faFileCode} />
+            </div>
+
+            <div className="debug-action-description">
+              <strong>predbat_plan.html</strong>
+
+              <span>Download the current generated plan</span>
+            </div>
+
+            <a className="button" href="../debug_plan">
+              <FontAwesomeIcon icon={faDownload} />
+              Download
+            </a>
+          </div>
+
+          {/*
+           * Debug history
+           */}
+          <div className="debug-action-row">
+            <div className="debug-action-icon">
+              <FontAwesomeIcon icon={faClockRotateLeft} />
+            </div>
+
+            <div className="debug-action-description">
+              <strong>Debug history</strong>
+
+              <span>Download recent debug snapshots</span>
+            </div>
+
+            <a className="button" href="../debug_history_download_recent">
+              <FontAwesomeIcon icon={faDownload} />
+              Download recent
+            </a>
+          </div>
+
+          {/*
+           * HA Companion warning retained from the original UI.
+           */}
+          <div className="debug-companion-note">
+            <strong>Home Assistant Companion app</strong>
+
+            <span>
+              File downloads may not save correctly from the Companion app. Files can instead be found
+              in
+              <code>/config/debug/</code>.
+            </span>
+          </div>
+
+          {/*
+           * Raw data from the new dashboard APIs.
+           *
+           * This isn't part of the old dashboard but is useful
+           * for development, so keep it as a secondary section.
+           */}
+          <details className="debug-api-data" onToggle={(event) => setApiDataOpen(event.currentTarget.open)}>
+            <summary className="debug-api-summary">
+              <div className="debug-api-summary-label">
+                <FontAwesomeIcon icon={faDatabase} />
+                Raw API data
+              </div>
+
+              <FontAwesomeIcon icon={faChevronDown} className="debug-api-chevron" />
+            </summary>
+
+            {filesOpen && apiDataOpen && (
+              <div className="debug-api-data-content">
+                <DebugJson title="Status API" data={statusData} />
+
+                <DebugJson title="Plan API" data={planData} />
+
+                <DebugJson title="Power Flow API" data={powerFlowData} />
+              </div>
+            )}
+          </details>
         </details>
       </div>
 
