@@ -994,6 +994,9 @@ so it retires itself automatically once the first holiday day has been recorded.
 Just set holiday mode for the days you are away and Predbat does the rest - **turn it off as soon as you are back**,
 so that the plan switches straight back to your normal load history.
 
+Holiday mode does not change [Predheat](predheat.md)'s heating forecast. If you use Predheat and turn the heating down while
+you are away, see [Holidays and temporary schedule changes](predheat.md#holidays-and-temporary-schedule-changes).
+
 ### Holiday mode with days_previous_auto off
 
 If [days_previous_auto](apps-yaml.md#days_previous_auto-weighted-historical-load-forecast) is disabled, when Predbat's 'holiday mode' is active the historical load data will be taken from yesterday's data (1 day ago) rather than from the **days_previous** setting in `apps.yaml`.
