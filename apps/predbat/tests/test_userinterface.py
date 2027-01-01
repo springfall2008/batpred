@@ -438,8 +438,7 @@ def test_load_long_list_from_db(my_predbat):
                 print("ERROR: {}: expected {} loads, got {}".format(label, expected.count("?"), item["value"]))
                 failed = True
     finally:
-        ha_interface.db_primary = False
-        del ha_interface.ha_key
+        ha_interface.db_primary, ha_interface.ha_key = False, None
         ha_interface.dummy_items.pop(entity, None)
         if ha_item is not None:
             ha_interface.dummy_items[entity] = ha_item

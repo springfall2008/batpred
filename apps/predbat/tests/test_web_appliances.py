@@ -273,6 +273,42 @@ def check_edits(my_predbat):
     assert planned(answer) == {"Hob": {EVENING: 1}} and answer["others"] == [] and list(commands(my_predbat)) == ["Hob"]
 
 
+def check_edits_while_running(my_predbat):
+    """Check that a use that has already started is not started again by an edit, and goes when its appliance is deleted."""
+    # Each has 3 of the print's 8 hours left, from the next plan slot
+    for slot, minutes, next_slot in ((EVENING, 22 * 60, 22), (AFTERNOON, 19 * 60 + 5, 19.5)):
+        api = make_api(my_predbat)
+        oven, printer = {"name": "Oven", "energy": 1.5, "hours": 1}, {"name": "3D printer", "energy": 1, "hours": 8}
+        call(api.post, {"revision": 0, "appliances": [oven, printer]})
+        tick(api, "3D printer", slot)
+        tick(api, "3D printer", TOMORROW_MORNING)
+        set_additional_load_test_clock(my_predbat, minutes)
+        running = commands(my_predbat)["3D printer"]
+        assert forecast_energy(my_predbat, next_slot, 30) == 0.38
+
+        # New details are for the uses still to come
+        answer = call(api.post, {"revision": 1, "appliances": [oven, {**printer, "energy": 3}]})
+        assert planned(answer) == {"3D printer": {EVENING: 1, TOMORROW_MORNING: 3}} and commands(my_predbat)["3D printer"] == running, slot
+        assert forecast_energy(my_predbat, next_slot, 30) == 0.38, slot
+
+        # So is a new name, and the one under way is still on the page
+        answer = call(api.post, {"revision": 2, "appliances": [oven, {**printer, "name": "Resin printer"}]})
+        assert planned(answer) == {"Resin printer": {TOMORROW_MORNING: 1}} and [load["name"] for load in answer["others"]] == ["3D printer"], slot
+        assert commands(my_predbat)["3D printer"] == running and forecast_energy(my_predbat, next_slot, 30) == 0.38, slot
+
+        call(api.post, {"revision": 3, "appliances": [oven, printer]})
+        answer = call(api.post, {"revision": 4, "appliances": [oven]})
+        assert not planned(answer) and answer["others"] == [] and not commands(my_predbat), "Deleting it takes out the one under way too"
+        assert forecast_energy(my_predbat, next_slot, 72) == 0, slot
+
+    # One ticked for the part under way starts at the next plan slot, so until then an edit still changes it
+    api = make_api(my_predbat)
+    tick(api, "Oven", AFTERNOON)
+    set_additional_load_test_clock(my_predbat, 14 * 60 + 25)
+    answer = call(api.post, {"revision": 0, "appliances": [{"name": "Oven", "energy": 2, "hours": 1} if appliance["name"] == "Oven" else appliance for appliance in DEFAULT_APPLIANCES]})
+    assert planned(answer) == {"Oven": {AFTERNOON: 2}} and forecast_energy(my_predbat, 14.5, 17) == 2
+
+
 def check_other_loads(my_predbat):
     """Check that loads from apps.yaml and automations are shown, and that only an automation's can be removed."""
     api = make_api(my_predbat)
@@ -361,6 +397,7 @@ def run_web_appliances_tests(my_predbat):
     check_long_runs(my_predbat)
     check_names(my_predbat)
     check_edits(my_predbat)
+    check_edits_while_running(my_predbat)
     check_other_loads(my_predbat)
     check_engine_refusals(my_predbat)
     run_async(check_routes(make_api(my_predbat)))

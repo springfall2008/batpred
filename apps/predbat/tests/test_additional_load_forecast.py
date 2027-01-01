@@ -398,6 +398,25 @@ def test_additional_load_delete_buttons(my_predbat):
     return failed
 
 
+def test_additional_load_asks_for_plan(my_predbat):
+    """Test that storing or deleting a command asks for a new plan whoever calls, and that a call which changes nothing does not."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = []
+    for label, change, value, expected in [
+        ("storing a command", lambda value: my_predbat.api_select("load_forecast_delta_api", value), "dishwasher?start_time=20:00&duration=1&energy=0.4", True),
+        ("a bad command", lambda value: my_predbat.api_select("load_forecast_delta_api", value), "dryer", False),
+        ("deleting a command", my_predbat.delete_additional_load_forecast, "dishwasher", True),
+        ("deleting it again", my_predbat.delete_additional_load_forecast, "dishwasher", False),
+    ]:
+        my_predbat.update_pending, my_predbat.plan_valid = False, True
+        change(value)
+        if (my_predbat.update_pending, my_predbat.plan_valid) != (expected, not expected):
+            print("ERROR: {}: new plan expected {}, got update_pending={} plan_valid={}".format(label, expected, my_predbat.update_pending, my_predbat.plan_valid))
+            failed = 1
+    return failed
+
+
 def test_additional_load_restart_cleanup(my_predbat):
     """Test the first publish after a restart deletes entities left by a load removed while Predbat was down."""
     failed = 0
@@ -2588,6 +2607,7 @@ def run_additional_load_forecast_tests(my_predbat):
         test_additional_load_multiple_and_api_override,
         test_additional_load_select_api_and_events,
         test_additional_load_delete_buttons,
+        test_additional_load_asks_for_plan,
         test_additional_load_restart_cleanup,
         test_additional_load_rejects_duplicate_safe_names,
         test_additional_load_publishing_and_expiry,

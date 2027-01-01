@@ -1026,9 +1026,7 @@ class UserInterface:
                 name = self.additional_load_name_from_entity(entity_id)
                 if name:
                     loop = asyncio.get_running_loop()
-                    if await loop.run_in_executor(None, self.delete_additional_load_forecast, name):
-                        self.update_pending = True
-                        self.plan_valid = False
+                    await loop.run_in_executor(None, self.delete_additional_load_forecast, name)
 
     def get_ha_config(self, name, default):
         """
@@ -1643,7 +1641,7 @@ class UserInterface:
         manual slots or named loads can not come from there. It is in predbat_config.json, but with db_primary that
         file is not used and the database has it instead.
         """
-        if not self.ha_interface.db_primary or not getattr(self.ha_interface, "ha_key", None):
+        if not self.ha_interface.db_primary or not self.ha_interface.ha_key:
             return None
         history = self.get_history_wrapper(entity_id=entity, required=False, tracked=False)
         if not history or not history[0]:
@@ -2247,6 +2245,10 @@ class UserInterface:
         if not item_value:
             item_value = "off"
         self.api_select_update(config_item, new_value=item_value)
+
+        # Re-plan now the command is stored, so every caller (select entity, web page) gets it straight away, as in manual_select()
+        self.update_pending = True
+        self.plan_valid = False
 
     def api_select_update(self, config_item, new_value=None):
         """

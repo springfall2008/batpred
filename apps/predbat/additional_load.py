@@ -649,11 +649,13 @@ class AdditionalLoad:
 
     def delete_additional_load_forecast(self, name):
         """
-        Delete a named one-shot additional load forecast; returns True if it was active.
+        Delete a named one-shot additional load forecast and ask for a new plan; returns True if it was active.
         """
         active = self.has_additional_load_api_command(name)
         if active:
             self.remove_additional_load_api_commands([name])
+            self.update_pending = True
+            self.plan_valid = False
         else:
             self.log("Warn: Ignoring delete for inactive additional load forecast {}".format(name))
         self.unpublish_additional_load_name(name)

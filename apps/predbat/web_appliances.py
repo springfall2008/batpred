@@ -182,11 +182,6 @@ class WebAppliances:
         }
         return web.json_response(data, headers={"Cache-Control": "no-store"})
 
-    def request_plan(self):
-        """Ask for a new plan straight away, as a change to the load_forecast_delta_api select does."""
-        self.base.update_pending = True
-        self.base.plan_valid = False
-
     async def add(self, appliance, slot, appliances):
         """Plan a use of an appliance, spread over the part of the day or, when that is longer, the hours it runs for."""
         in_use = [other["name"] for other in appliances if other["name"] != appliance["name"]]
@@ -201,7 +196,6 @@ class WebAppliances:
         await self.base.async_api_select("load_forecast_delta_api", command)
         if not self.base.has_additional_load_api_command(name):
             raise web.HTTPServiceUnavailable(text=f"Predbat could not add {name} to the forecast.")
-        self.request_plan()
 
     async def remove(self, name):
         """Take a load out of the forecast, if it is still in it."""
@@ -211,18 +205,19 @@ class WebAppliances:
         await self.base.run_in_executor(self.base.delete_additional_load_forecast, name)
         if self.base.has_additional_load_api_command(name):
             raise web.HTTPServiceUnavailable(text=f"Predbat could not remove {name} from the forecast.")
-        self.request_plan()
 
     async def update_runs(self, before, after):
         """Plan the ticked uses of an edited appliance again with its new details, and remove those of a deleted one."""
+        # The page changes one appliance at a time, so in a list of the same length one has been edited
+        edited = len(after) == len(before)
+        _, minutes_now = self.base.additional_load_time_origin()
         for name, owner, slot, _, start, _ in self.runs(before):
             index = next(index for index, appliance in enumerate(before) if appliance["name"] == owner)
-            # One still running from an earlier part of the day is left alone, as planning it again would start it afresh
-            if before[index] in after or start < slot["opens"]:
+            # A use that has already started keeps its old details, as planning it again would start it afresh
+            if before[index] in after or (edited and start < minutes_now):
                 continue
             await self.remove(name)
-            # The page changes one appliance at a time, so in a list of the same length this is the same one, edited
-            if len(after) == len(before):
+            if edited:
                 await self.add(after[index], slot, after)
 
     async def read(self, request):
