@@ -371,8 +371,7 @@
   }
 
   /* Size mobile columns from their content and scroll only when the data needs it. */
-  .plan-table,
-  .plan-table.is-debug {
+  .plan-table {
     width: max-content;
     min-width: 100%;
     table-layout: auto;
@@ -535,8 +534,7 @@
 
 /* In phone landscape there is room to share spare space across the data columns. */
 @media (max-width: 950px) and (max-height: 500px) and (orientation: landscape) {
-  .plan-table,
-  .plan-table.is-debug {
+  .plan-table {
     table-layout: fixed;
   }
 
