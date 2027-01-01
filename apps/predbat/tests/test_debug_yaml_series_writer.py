@@ -68,7 +68,7 @@ def old_dump(debug):
 def new_dump(debug):
     """The dump as dump_debug_yaml writes it now."""
     stream = io.StringIO()
-    dump_debug_yaml(debug, stream)
+    dump_debug_yaml(debug, stream, None)
     return stream.getvalue()
 
 

@@ -228,6 +228,8 @@ from tests.test_web_theme import run_web_theme_tests
 from tests.test_web_house import run_web_house_tests
 from tests.test_web_security import run_web_security_tests
 from tests.test_web_curve_data import run_web_curve_data_tests
+from tests.test_interval_bounds import test_interval_bounds
+from tests.test_debug_redaction import run_debug_redaction_tests
 from tests.test_web_discovery import run_web_discovery_tests
 from tests.test_web_component_config import run_web_component_config_tests
 from tests.test_web_components_layout import run_web_components_layout_tests
@@ -966,6 +968,8 @@ def main():
         ("plan_page_shared_money_helper", test_plan_page_uses_shared_money_helper, "Plan page formats money with the shared helper", False),
         ("metrics_adjusted_predbat_saving", test_metrics_publish_adjusted_predbat_saving, "Metrics publish the battery-adjusted PredBat saving", False),
         ("web_functions", run_web_functions_tests, "Web function unit tests", False),
+        ("interval_bounds", test_interval_bounds, "Bounded provider time intervals", False),
+        ("debug_redaction", run_debug_redaction_tests, "Diagnostic export redaction and kernel input guard", False),
         ("web_power_flow", run_web_power_flow_tests, "Power flow diagram car charging tests", False),
         ("web_theme", run_web_theme_tests, "Shared theme settings tests", False),
         ("web_security", run_web_security_tests, "Web listener and file security regressions", False),

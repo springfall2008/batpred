@@ -596,7 +596,7 @@ def test_ems_discharge_slot_kept_at_whole_day(my_predbat):
 
         # The hold is in every debug dump, so it has to read back or the dump that reports the failure cannot be replayed
         stream = io.StringIO()
-        dump_debug_yaml({"ems_discharge_slot_hold": my_predbat.ems_discharge_slot_hold}, stream)
+        dump_debug_yaml({"ems_discharge_slot_hold": my_predbat.ems_discharge_slot_hold}, stream, None)
         try:
             replayed = yaml.load(stream.getvalue(), Loader=DEBUG_YAML_LOADER)["ems_discharge_slot_hold"]
         except yaml.YAMLError as exc:

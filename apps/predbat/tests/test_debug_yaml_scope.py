@@ -187,7 +187,7 @@ def test_per_key_dump_loads_as_one_document(my_predbat=None):
         pass
 
     stream = io.StringIO()
-    dump_debug_yaml(debug, stream)
+    dump_debug_yaml(debug, stream, None)
     text = stream.getvalue()
 
     try:
@@ -242,7 +242,7 @@ def test_per_key_dump_bounds_the_node_tree(my_predbat=None):
         return peak
 
     whole = peak_of(lambda debug, stream: yaml.dump(debug, stream, Dumper=yaml.Dumper))
-    per_key = peak_of(dump_debug_yaml)
+    per_key = peak_of(lambda data, stream: dump_debug_yaml(data, stream, None))
 
     if per_key > whole * 0.5:
         print("ERROR: per-key dump peaked at {} bytes against {} for the whole dict, expected under half".format(per_key, whole))
@@ -541,7 +541,7 @@ def test_numpy_values_dump_as_plain_values(my_predbat=None):
         "array": np.array([1.5, 2.5]),
     }
     stream = io.StringIO()
-    dump_debug_yaml(debug, stream)
+    dump_debug_yaml(debug, stream, None)
     text = stream.getvalue()
 
     if "numpy" in text:
