@@ -5357,6 +5357,149 @@ def run_execute_tests(my_predbat):
             reserve=2,
             assert_status="Hold exporting",
         )
+
+        # A manual export is a full-power discharge to the reserve (GH#6858): the near-target cap must not taper it,
+        # nor stop it one SoC step above the reserve - the inverter's own reserve cut-off ends it
+        saved_manual_export_times = my_predbat.manual_export_times
+        my_predbat.manual_export_times = [export_window_best[0]["start"]]
+        try:
+            failed |= run_execute_test(
+                my_predbat,
+                "discharge_near_reserve_manual",
+                export_window_best=export_window_best,
+                export_limits_best=export_limits_best,
+                assert_force_export=True,
+                set_charge_window=True,
+                set_export_window=True,
+                soc_kw=2.75,
+                reserve=2,
+                assert_status="Exporting",
+                assert_immediate_soc_target=0,
+                assert_discharge_start_time_minutes=my_predbat.minutes_now,
+                assert_discharge_end_time_minutes=my_predbat.minutes_now + 60 + 1,
+                battery_max_rate=6300,
+                assert_discharge_rate=6300,
+            )
+            failed |= run_execute_test(
+                my_predbat,
+                "discharge_without_reserve_headroom_manual",
+                export_window_best=export_window_best,
+                export_limits_best=export_limits_best,
+                assert_force_export=True,
+                set_charge_window=True,
+                set_export_window=True,
+                soc_kw=2.062,
+                reserve=2,
+                assert_status="Exporting",
+                assert_immediate_soc_target=0,
+                assert_discharge_start_time_minutes=my_predbat.minutes_now,
+                assert_discharge_end_time_minutes=my_predbat.minutes_now + 60 + 1,
+            )
+
+            # With best_soc_min above the reserve the export stops at best_soc_min, which no inverter cut-off holds,
+            # so a manual export keeps the cap there: tapered near that floor and held one SoC step above it
+            saved_best_soc_min = my_predbat.best_soc_min
+            my_predbat.best_soc_min = 3.0
+            try:
+                failed |= run_execute_test(
+                    my_predbat,
+                    "discharge_near_best_soc_min_manual",
+                    export_window_best=export_window_best,
+                    export_limits_best=export_limits_best,
+                    assert_force_export=True,
+                    set_charge_window=True,
+                    set_export_window=True,
+                    soc_kw=3.75,
+                    reserve=2,
+                    assert_status="Exporting",
+                    assert_immediate_soc_target=0,
+                    assert_discharge_start_time_minutes=my_predbat.minutes_now,
+                    assert_discharge_end_time_minutes=my_predbat.minutes_now + 60 + 1,
+                    battery_max_rate=6300,
+                    assert_discharge_rate=3250,
+                )
+                failed |= run_execute_test(
+                    my_predbat,
+                    "discharge_without_best_soc_min_headroom_manual",
+                    export_window_best=export_window_best,
+                    export_limits_best=export_limits_best,
+                    set_charge_window=True,
+                    set_export_window=True,
+                    soc_kw=3.062,
+                    reserve=2,
+                    assert_status="Hold exporting",
+                )
+            finally:
+                my_predbat.best_soc_min = saved_best_soc_min
+        finally:
+            my_predbat.manual_export_times = saved_manual_export_times
+
+        # Before the window opens: a planned export near the reserve is left unarmed until the active cycle can cap it,
+        # but a manual export is armed whenever the SoC is above its target, matching the uncapped active cycle
+        failed |= run_execute_test(
+            my_predbat,
+            "discharge_near_reserve_prewindow",
+            export_window_best=export_window_best3,
+            export_limits_best=export_limits_best,
+            set_charge_window=True,
+            set_export_window=True,
+            soc_kw=2.75,
+            reserve=2,
+            battery_max_rate=6300,
+            assert_discharge_rate=6300,
+            assert_force_export=False,
+        )
+        my_predbat.manual_export_times = [export_window_best3[0]["start"]]
+        try:
+            failed |= run_execute_test(
+                my_predbat,
+                "discharge_near_reserve_prewindow_manual",
+                export_window_best=export_window_best3,
+                export_limits_best=export_limits_best,
+                set_charge_window=True,
+                set_export_window=True,
+                soc_kw=2.75,
+                reserve=2,
+                battery_max_rate=6300,
+                assert_discharge_rate=6300,
+                assert_force_export=True,
+                assert_discharge_start_time_minutes=my_predbat.minutes_now + 30,
+                assert_discharge_end_time_minutes=my_predbat.minutes_now + 90 + 1,
+            )
+            failed |= run_execute_test(
+                my_predbat,
+                "discharge_at_reserve_prewindow_manual",
+                export_window_best=export_window_best3,
+                export_limits_best=export_limits_best,
+                set_charge_window=True,
+                set_export_window=True,
+                soc_kw=2,
+                reserve=2,
+                battery_max_rate=6300,
+                assert_discharge_rate=6300,
+                assert_force_export=False,
+            )
+            # Near a best_soc_min above the reserve the manual export is capped, so it is left unarmed like a planned one
+            saved_best_soc_min = my_predbat.best_soc_min
+            my_predbat.best_soc_min = 3.0
+            try:
+                failed |= run_execute_test(
+                    my_predbat,
+                    "discharge_near_best_soc_min_prewindow_manual",
+                    export_window_best=export_window_best3,
+                    export_limits_best=export_limits_best,
+                    set_charge_window=True,
+                    set_export_window=True,
+                    soc_kw=3.75,
+                    reserve=2,
+                    battery_max_rate=6300,
+                    assert_discharge_rate=6300,
+                    assert_force_export=False,
+                )
+            finally:
+                my_predbat.best_soc_min = saved_best_soc_min
+        finally:
+            my_predbat.manual_export_times = saved_manual_export_times
     finally:
         my_predbat.battery_loss_discharge = saved_efficiency
     if failed:
