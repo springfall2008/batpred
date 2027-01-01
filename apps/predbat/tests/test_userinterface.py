@@ -20,6 +20,7 @@ same way.
 import io
 import json
 import os
+from unittest.mock import patch
 
 import yaml
 
@@ -396,6 +397,57 @@ def test_load_config_json_paths(my_predbat):
     return failed
 
 
+def test_load_long_list_from_db(my_predbat):
+    """load_user_config(): with db_primary, a list too long for Home Assistant comes back from the database, unless Home Assistant has a later one."""
+    failed = False
+    name = "load_forecast_delta_api"
+    entity = "select.predbat_" + name
+    item = my_predbat.config_index[name]
+    snapshot, options = _item_snapshot(item), item["options"]
+    ha_interface = my_predbat.ha_interface
+    ha_item = ha_interface.dummy_items.get(entity)
+    loads = ["load{}?start_time=17:00&duration=6&energy=1&_requested_start=2026-12-31T17:00:00".format(number) for number in range(4)]
+    short, long = "+" + loads[0], "+" + ",".join(loads)
+    noon, one, two = "2026-12-31T12:00:00+00:00", "2026-12-31T13:00:00.000000Z", "2026-12-31T14:00:00+00:00"
+
+    def saved(*rows):
+        """The database's history of the list, oldest first."""
+        return [[{"state": state, "attributes": {}, "last_updated": when} for state, when in rows]]
+
+    # Each is a name, db_primary, ha_key, what Home Assistant has, what the database has and the list expected
+    cases = [
+        ("Home Assistant refused the last one", True, "key", (short, noon), saved((short, noon), (long, one)), long),
+        ("Home Assistant has none", True, "key", None, saved((long, one)), long),
+        ("Home Assistant has a later one", True, "key", (short, two), saved((long, one)), short),
+        ("the last one fits, so Home Assistant's is used as ever", True, "key", (short, noon), saved((long, noon), ("+" + loads[1], one)), short),
+        ("the database has none", True, "key", (short, noon), [[]], short),
+        ("the database could not be read", True, "key", (short, noon), None, short),
+        ("the settings file is in use", False, "key", (short, noon), saved((long, one)), short),
+        ("there is no Home Assistant", True, None, (short, noon), saved((long, one)), short),
+    ]
+    try:
+        for label, db_primary, ha_key, ha_state, history, expected in cases:
+            ha_interface.db_primary, ha_interface.ha_key = db_primary, ha_key
+            ha_interface.dummy_items.pop(entity, None)
+            if ha_state:
+                ha_interface.dummy_items[entity] = {"state": ha_state[0], "last_changed": ha_state[1]}
+            item["value"] = None
+            with patch.object(my_predbat, "get_history_wrapper", side_effect=lambda entity_id, **kwargs: history if entity_id == entity else None):
+                my_predbat.load_user_config()
+            if item["value"] != expected:
+                print("ERROR: {}: expected {} loads, got {}".format(label, expected.count("?"), item["value"]))
+                failed = True
+    finally:
+        ha_interface.db_primary = False
+        del ha_interface.ha_key
+        ha_interface.dummy_items.pop(entity, None)
+        if ha_item is not None:
+            ha_interface.dummy_items[entity] = ha_item
+        _item_restore(item, snapshot)
+        item["options"] = options
+    return failed
+
+
 def test_load_user_config_variants(my_predbat):
     """load_user_config(): the switch string conversion, the input_number float failure and service registration."""
     failed = False
@@ -589,6 +641,7 @@ def run_userinterface_tests(my_predbat):
     failed |= test_manual_select_paths(my_predbat)
     failed |= test_api_select_paths(my_predbat)
     failed |= test_load_config_json_paths(my_predbat)
+    failed |= test_load_long_list_from_db(my_predbat)
     failed |= test_load_user_config_variants(my_predbat)
     failed |= test_new_install_mode_default(my_predbat)
     failed |= test_config_resolution(my_predbat)
