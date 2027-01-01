@@ -8,7 +8,8 @@
 # pylint: disable=line-too-long
 # pylint: disable=attribute-defined-outside-init
 
-from datetime import datetime
+import copy
+from datetime import datetime, timedelta
 import pytz
 
 
@@ -216,6 +217,44 @@ def test_minute_data_import_export(my_predbat):
 
     if not any("Unable to fetch history" in message for message in captured_logs):
         print("ERROR: Test 9 failed - a required entity with no history should still be reported, got {}".format(captured_logs))
+        failed = True
+
+    # Test 10: mark_covered says how far back every sensor in the sum was read, whatever the padding (GH#6263)
+    print("Test 10: mark_covered gives the minutes every sensor covers")
+
+    def record(state, hours):
+        """One kWh record from a number of hours ago."""
+        return {"state": state, "last_updated": (now - timedelta(hours=hours)).isoformat(), "attributes": {"unit_of_measurement": "kWh"}}
+
+    histories = {
+        "sensor.long": [record("0.0", 47), record("4.0", 1)],
+        "sensor.short": [record("0.0", 10), record("2.0", 1)],
+        "sensor.late": [record("unavailable", 40), record("1.0", 5), record("2.0", 1)],
+        "sensor.off": [record("unavailable", 30)],
+        "sensor.gone": [],
+    }
+    my_predbat.get_history_wrapper = lambda entity_id, days=30, required=True, tracked=True: [copy.deepcopy(histories[entity_id])]
+    for sensors, pad, expected in (
+        (["sensor.long"], True, 47 * 60),
+        (["sensor.long"], False, 24 * 60),  # Without padding only whole days are kept
+        (["sensor.short", "sensor.long"], True, 10 * 60),
+        (["sensor.long", "sensor.short"], True, 10 * 60),
+        (["sensor.long", "0", None], True, 47 * 60),
+        (["sensor.late"], True, 5 * 60),
+        (["sensor.off"], True, 30 * 60),
+        (["sensor.long", "sensor.gone"], True, 0),
+    ):
+        try:
+            result = my_predbat.minute_data_import_export(max_days_previous=2, now_utc=now, key=sensors, required_unit="kWh", pad=pad, mark_covered=True)
+            covered = result.covered_minutes
+        except Exception as exc:
+            covered = repr(exc)
+        if covered != expected:
+            print("ERROR: Test 10 failed - {} with pad {} should cover {} minutes, got {}".format(sensors, pad, expected, covered))
+            failed = True
+    # The debug dump only writes a MinuteArray quickly when it holds nothing but its data
+    if set(vars(my_predbat.minute_data_import_export(max_days_previous=2, now_utc=now, key=["sensor.long"], required_unit="kWh"))) != {"_data"}:
+        print("ERROR: Test 10 failed - a series should only be marked when asked for")
         failed = True
 
     my_predbat.log = original_log
