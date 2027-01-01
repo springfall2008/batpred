@@ -2248,8 +2248,9 @@ class GatewayMQTT(ComponentBase):
                 bound = self._inverter_slot_serials[0]
                 if units.get(gateway) == pb.INVERTER_TYPE_GIVENERGY_GATEWAY and units.get(bound) == pb.INVERTER_TYPE_GIVENERGY:
                     conflict, retire = gateway, bound
-        if conflict or match:
+        if self._displaced_plant and (conflict or match):
             self._displaced_plant = None
+            self._discovery_dirty = True
         if conflict:
             self._startup_topology = doc
             self._remember_plant(None)
@@ -2257,7 +2258,8 @@ class GatewayMQTT(ComponentBase):
             self._conflicted_gateway = conflict
             self._discovery_dirty = True
             provisional = self._bound_gateway_serial in self._inverter_slot_serials and self._bound_gateway_serial != self._startup_multiple
-            if retire or provisional:
+            replacement = previous and any(serial not in previous and self._discovery.get(serial.upper(), {}).get("type") == pb.INVERTER_TYPE_GIVENERGY for serial in self._inverter_slot_serials)
+            if retire or provisional or replacement:
                 # Status can precede topology and bind the Gateway provisionally.
                 # Only an original AIO keeps the existing stop-only exception.
                 self._retired_aio = retire
@@ -2563,10 +2565,11 @@ class GatewayMQTT(ComponentBase):
         listed = self._listed_serials()
         # Losing a serial invalidates its saved election, but a late fragment
         # still has to be compared with the previous identities. This witness
-        # is never persisted or used to grant control.
+        # can detect a conflict across a restart, never grant control.
         prior = self._active_plant or self._verified_plant
-        if prior and any(inv.serial not in prior for inv in status.inverters):
+        if prior and self._displaced_plant != prior and any(inv.serial not in prior for inv in status.inverters):
             self._displaced_plant = prior
+            self._discovery_dirty = True
         if len(status.inverters) >= 3 and (self._lattice_plant or self._verified_plant):
             match = self._lattice_plant
             if match and status.device_id == self.gateway_device_id and self._gateway_single_battery(status) == match[1] and {inv.serial for inv in status.inverters} == set(match):
@@ -2638,10 +2641,14 @@ class GatewayMQTT(ComponentBase):
             self._conflicted_gateway = conflict
             self._awaiting_plant_status = True
             self.log(f"Warn: GatewayMQTT: stored topology conflict for {conflict}, waiting for matching Gateway status or verified replacement wiring")
-        plant = saved.get("verified_plant")
+        verified = "verified_plant" in saved
+        plant = saved.get("verified_plant" if verified else "displaced_plant")
         if isinstance(plant, list) and len(plant) == 3 and all(isinstance(serial, str) and serial.strip() for serial in plant) and len({serial.upper() for serial in plant}) == 3:
-            self._verified_plant = tuple(plant)
-            self._last_solar_serial = plant[2]
+            if verified:
+                self._verified_plant = tuple(plant)
+                self._last_solar_serial = plant[2]
+            elif not self._conflicted_gateway:
+                self._displaced_plant = tuple(plant)
         # A temporary serial filter must not erase evidence for an omitted
         # battery. Keep only its identity, never a dormant control binding.
         prior = saved.get("unlisted_batteries", [])
@@ -2715,6 +2722,8 @@ class GatewayMQTT(ComponentBase):
                 data["conflicted_gateway"] = self._conflicted_gateway
             if self._verified_plant:
                 data["verified_plant"] = list(self._verified_plant)
+            elif self._displaced_plant and not self._conflicted_gateway:
+                data["displaced_plant"] = list(self._displaced_plant)
             saved = await storage.save(GATEWAY_STORAGE_MODULE, self._discovery_filename(), data, format="json")
         except Exception as e:
             self.log(f"Warn: GatewayMQTT: failed to save inverter discovery: {e}")

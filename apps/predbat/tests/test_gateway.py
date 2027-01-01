@@ -5593,6 +5593,44 @@ class TestGatewayUnitControlBinding:
             if not restart:
                 assert gw._inverter_slot_serials == [aio.serial]
 
+    def test_gateway_pv_interrupted_replacement(self):
+        """An extra restart or a missing Gateway must not hide a later conflict."""
+        for partial in (True, False):
+            for restart in (False, True):
+                gw = self._writable(self._listed_gateway([]))
+                status, gateway, aio, solar = self._gateway_aio_solar()
+                self._deliver_fragment(gw, status)
+                gw._process_telemetry(status.SerializeToString())
+                if restart:
+                    gw = self._pv_restart(gw, status)
+                doc = self._solar_fragment(status)
+                aio.serial = "CH2414G319"
+                doc["nodes"][2]["id"] = doc["relationships"][2]["to"] = doc["relationships"][3]["from"] = aio.serial
+                doc["nodes"][-1]["attributes"]["stale"] = True
+                solar.active = solar.connected = False
+                report = type(status)()
+                report.CopyFrom(status)
+                if partial:
+                    del report.inverters[0]
+                    report.dongle_count = 2
+                gw.topic_status = f"predbat/devices/{status.device_id}/status"
+                asyncio.run(gw._handle_message(SimpleNamespace(topic=gw.topic_status, payload=report.SerializeToString())))
+                if restart:
+                    gw = self._pv_restart(gw, status)
+                self._deliver_fragment(gw, status, doc)
+                for repeat in (False, True):
+                    if repeat:
+                        gw._process_telemetry(report.SerializeToString())
+                    for suffix in ("47g077", "14g319"):
+                        asyncio.run(gw.number_event(f"number.predbat_gateway_{suffix}_target_soc", 73))
+                    assert not gw._published and not gw._inverter_slot_serials, (partial, restart, repeat)
+                doc["nodes"][-1]["attributes"]["stale"] = False
+                self._deliver_fragment(gw, status, doc)
+                gw._process_telemetry(status.SerializeToString())
+                assert gw._inverter_slot_serials == [aio.serial]
+                recovered = self._pv_restart(gw, status)
+                assert not recovered._displaced_plant and not recovered._conflicted_gateway
+
     def test_gateway_pv_status_first_after_hardware_change(self):
         """A replacement seen in status must not erase the evidence needed to reject a late conflict."""
         for restart in (True, False):
