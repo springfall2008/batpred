@@ -66,7 +66,7 @@ def test_load_ml(my_predbat=None):
         ("component_fetch_load_data", _test_component_fetch_load_data, "LoadMLComponent _fetch_load_data method"),
         ("component_publish_entity", _test_component_publish_entity, "LoadMLComponent _publish_entity method"),
         ("component_stale_midnight_baseline", _test_component_stale_midnight_baseline, "LoadMLComponent baseline handling when publishing crosses midnight"),
-        ("car_subtraction_direct", _test_car_subtraction_direct, "Direct car_subtraction method with interpolation and smoothing"),
+        ("car_subtraction_direct", _test_car_subtraction_direct, "Direct car_subtraction method with interpolation"),
         ("component_startup_fetch_days", _test_component_startup_fetch_days, "LoadMLComponent first fetch after loading saved history only covers the days since the save"),
         ("component_run_data_merge", _test_component_run_data_merge, "LoadMLComponent run() data fetch, save and merge across two runs"),
         ("component_retrain_interval", _test_component_retrain_interval, "YAML retraining interval, boundaries, startup and prediction cadence"),
@@ -3478,8 +3478,8 @@ def _test_car_subtraction_direct():
     Tests:
     - Basic subtraction without gaps
     - Gap interpolation (linear)
-    - Median smoothing to reduce noise
-    - Adaptive matching (searches ±2 intervals)
+    - Varying car power, taken off in the step it was reported
+    - Car data that stops short of now
     - No negative values in output
     - Edge cases (empty data, no overlap, large gaps)
     """
@@ -3612,18 +3612,17 @@ def _test_car_subtraction_direct():
 
     print("PASS")
 
-    # Test 4: Smoothing reduces noise
-    print("    Test 4: Smoothing effectiveness...", end=" ")
-    load_cumulative = {i: 20.0 - i * 0.1 for i in range(0, 55, 5)}
+    # Test 4: Car power that varies from step to step
+    print("    Test 4: Varying car power...", end=" ")
+    load_cumulative = {i: 20.0 - i * 0.2 for i in range(0, 55, 5)}  # Delta 1.0
 
-    # Create noisy car data with spikes
     car_cumulative_noisy = {
         0: 5.0,
         5: 4.2,  # Delta 0.8
-        10: 3.9,  # Delta 0.3 (spike down)
+        10: 3.9,  # Delta 0.3
         15: 3.5,  # Delta 0.4
         20: 3.1,  # Delta 0.4
-        25: 2.3,  # Delta 0.8 (spike up)
+        25: 2.3,  # Delta 0.8
         30: 1.9,  # Delta 0.4
         35: 1.5,  # Delta 0.4
         40: 1.1,  # Delta 0.4
@@ -3631,19 +3630,18 @@ def _test_car_subtraction_direct():
         50: 0.3,  # Delta 0.4
     }
 
-    # Smoothing window of 3-5 should reduce impact of spikes
-    result = component.car_subtraction(load_cumulative, car_cumulative_noisy, step=5, smoothing_window=3)
+    result = component.car_subtraction(load_cumulative, car_cumulative_noisy, step=5)
 
-    assert result is not None, "Smoothing result should not be None"
-    # Verify smoothing produces reasonable output (no extreme values)
-    for minute, value in result.items():
-        assert value >= 0, f"Smoothed result at minute {minute} should be non-negative"
-        assert value < 25.0, f"Smoothed result at minute {minute} should be reasonable, got {value}"
+    # Each step loses its own car delta, not a neighbour's
+    for minute in range(0, 50, 5):
+        car_delta = car_cumulative_noisy[minute] - car_cumulative_noisy[minute + 5]
+        left = result[minute] - result[minute + 5]
+        assert abs(left - (1.0 - car_delta)) < 1e-6, f"Step at minute {minute} should keep {1.0 - car_delta} kWh, got {left}"
 
     print("PASS")
 
-    # Test 5: Adaptive matching (timing misalignment)
-    print("    Test 5: Adaptive matching...", end=" ")
+    # Test 5: Car data that stops 10 minutes before now
+    print("    Test 5: Car data stops short of now...", end=" ")
     load_cumulative = {
         0: 10.0,
         5: 9.0,  # Delta 1.0
@@ -3652,24 +3650,19 @@ def _test_car_subtraction_direct():
         20: 6.0,  # Delta 1.0
     }
 
-    # Car data offset by 2 intervals (10 minutes) - adaptive search should find it
     car_cumulative_offset = {
-        10: 3.0,  # Aligns with load at minute 0 (2 intervals ahead)
+        10: 3.0,
         15: 2.5,  # Delta 0.5
         20: 2.0,  # Delta 0.5
         25: 1.5,  # Delta 0.5
         30: 1.0,  # Delta 0.5
     }
 
-    # With search_window=2, should find car delta within ±2 intervals (±10 minutes)
     result = component.car_subtraction(load_cumulative, car_cumulative_offset, step=5)
 
-    assert result is not None, "Adaptive matching result should not be None"
-    assert len(result) > 0, "Adaptive matching should produce results"
-
-    # Verify results are reasonable despite offset
-    for minute, value in result.items():
-        assert value >= 0, f"Adaptive result at minute {minute} should be non-negative"
+    # The steps the car reported lose 0.5 kWh each; the newest two have no car data and keep all their load
+    steps = [round(result[minute] - result[minute + 5], 4) for minute in range(0, 20, 5)]
+    assert steps == [1.0, 1.0, 0.5, 0.5], f"Only the steps with car data should lose energy, got {steps}"
 
     print("PASS")
 

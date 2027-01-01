@@ -120,7 +120,6 @@ def test_load_ml_component(my_predbat=None):
         ("initialize_hold_and_calculating", _test_initialize_hold_and_calculating, "initialize() drops the car hold when car energy is reported as load; is_calculating mirrors the flag"),
         ("init_predictor_model_rejection", _test_init_predictor_model_rejection, "_init_predictor marks a stale model fallback and replaces a corrupt one"),
         ("incrementing_and_channel_helpers", _test_incrementing_and_channel_helpers, "get_from_incrementing wraps negative indexes; _shift_channel and the subtraction helpers"),
-        ("car_subtraction_negative_window", _test_car_subtraction_negative_window, "car_subtraction with a negative smoothing window uses the raw car deltas"),
         ("fetch_load_data_variants", _test_fetch_load_data_variants, "_fetch_load_data car-hold, PV history and PV forecast branches"),
         ("get_predictions_guards", _test_get_predictions_guards, "_get_predictions guard branches and get_current_prediction"),
         ("log_prediction_input_table", _test_log_prediction_input_table, "_log_prediction_input_table logs one row per 5-minute sample"),
@@ -223,22 +222,6 @@ def _test_incrementing_and_channel_helpers():
     # iboost_subtraction with no load history returns empty without reading the iboost series
     assert component.iboost_subtraction({}, {}) == {}
     assert component.iboost_subtraction({}, {0: 1.0}) == {}
-
-
-def _test_car_subtraction_negative_window():
-    """A negative smoothing window empties the median window, so the raw car deltas are used."""
-    base = _make_base(load_today=["sensor.load_today"])
-    component = LoadMLComponent(base, load_ml_enable=True)
-    load_cumulative = {0: 10.0, 5: 10.5, 10: 11.0}
-    car_cumulative = {0: 1.0, 5: 1.5, 10: 2.0}
-    result = component.car_subtraction(load_cumulative, car_cumulative, smoothing_window=-1)
-    assert sorted(result.keys()) == [0, 5, 10]
-    assert all(value >= 0 for value in result.values())
-    # The cumulative total only grows as the scan walks from the oldest minute towards now
-    assert result[10] <= result[5] <= result[0]
-
-    # An empty car series is passed straight through
-    assert component.car_subtraction(load_cumulative, {}) == load_cumulative
 
 
 def _test_fetch_load_data_variants():
