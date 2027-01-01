@@ -597,9 +597,7 @@ def test_sunsynk_two_inverters_give_two_records_with_their_own_entities():
         print("ERROR: both inverters report the same data, so they bind the same settings: {} vs {}".format(sorted(first), sorted(second)))
         failed = True
     for setting in sorted(set(first) & set(second)):
-        first_entity_id = first[setting].get("entity_id")
-        second_entity_id = second[setting].get("entity_id")
-        if first_entity_id is not None and first_entity_id == second_entity_id:
+        if first[setting]["entity_id"] == second[setting]["entity_id"]:
             print("ERROR: {} is bound to the same entity {} for both inverters".format(setting, first[setting]["entity_id"]))
             failed = True
     return failed
