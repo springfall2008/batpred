@@ -10,24 +10,64 @@
 
 """
 Scanning the battery history for the rate grid evidence (battery_rate_grid.py): full-rate charges and forced exports,
-cut into 5-minute segments of SoC, battery temperature and rate (find_rate_grid_samples).
+cut into 5-minute segments of SoC, battery temperature and rate (find_rate_grid_samples), or for charging the history of a
+sensor for the power the battery would accept, when there is one (find_available_power_samples).
 
 BatteryCurve is a mixin of Inverter, so the scanners read the inverter's own settings and history; the module-level functions are pure.
 """
 
+import math
 from datetime import timedelta
 
 from const import (
     BATTERY_POWER_CURVE_EXPORT_LIMIT_MARGIN,
     BATTERY_RATE_GRID_EDGE_MINUTES,
     BATTERY_RATE_GRID_FULL_RATE,
+    BATTERY_RATE_GRID_FULL_SOC,
+    BATTERY_RATE_GRID_MAX,
     BATTERY_RATE_GRID_MIN_POWER,
     BATTERY_RATE_GRID_RUN_MINUTES,
     BATTERY_RATE_GRID_SEGMENT_MINUTES,
     EXPORT_LIMIT_DEFAULT_W,
     MINUTE_WATT,
 )
-from utils import average_temperature_minutes, battery_temperature_entities, dp0, dp2, dp4, is_entity_id, minute_data, minute_data_state
+from battery_rate_grid import grid_temperature_index
+from utils import average_temperature_minutes, battery_temperature_entities, dp0, dp2, dp4, is_entity_id, minute_data, minute_data_state, str2time
+
+
+def unreadable_minutes(entries, now_utc):
+    """
+    The minutes before now in which an entity had no reading, from its raw history records (oldest first).
+
+    A state that is not a number, such as unavailable, unknown or nan, lasts until the next record. minute_data() holds the
+    last reading across that gap, which would count as evidence here. BATTERY_RATE_GRID_EDGE_MINUTES either side go too, as
+    an integration that is stopping or starting up can publish a wrong value.
+    """
+    unreadable = set()
+    since = None  # how many minutes back the current gap started
+    for entry in entries:
+        try:
+            age = int((now_utc - str2time(entry["last_updated"])).total_seconds() // 60)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if since is not None:
+            unreadable.update(range(max(age + 1 - BATTERY_RATE_GRID_EDGE_MINUTES, 0), since + 1 + BATTERY_RATE_GRID_EDGE_MINUTES))
+            since = None
+        try:
+            readable = math.isfinite(float(entry.get("state")))
+        except (TypeError, ValueError):
+            readable = False
+        if not readable:
+            since = age
+    if since is not None:
+        unreadable.update(range(0, since + 1 + BATTERY_RATE_GRID_EDGE_MINUTES))
+    return unreadable
+
+
+def available_power_sensors(base):
+    """The entities battery_charge_power_available names, empty when it is not set or resolves to none (a re: pattern with no match gives [None])."""
+    sensors = base.get_arg("battery_charge_power_available", indirect=False)
+    return [sensor for sensor in (sensors if isinstance(sensors, list) else [sensors]) if is_entity_id(sensor)]
 
 
 def charge_day(now_utc, minutes_ago, local_tz=None):
@@ -80,6 +120,40 @@ class BatteryCurve:
         coverage = self.__dict__.setdefault("curve_scan_coverage", {})
         coverage[kind] = charge_day(self.base.now_utc, max(minutes - 1, 0), getattr(self.base, "local_tz", None)) if minutes > 0 else None
 
+    def history_minutes(self, entries, days, scale=1.0, required_unit=None):
+        """
+        Minute series (minutes before now) from one entity's history, covering only the history that exists: padding the
+        window before it would count as evidence and as coverage.
+        """
+        values, _ = minute_data(
+            entries,
+            days,
+            self.base.now_utc,
+            "state",
+            "last_updated",
+            backwards=True,
+            clean_increment=False,
+            smoothing=False,
+            divide_by=1.0,
+            scale=scale,
+            required_unit=required_unit,
+            can_modify_history=True,  # history is not accessed after this point, so minute_data can freely modify it
+            pad=False,
+        )
+        return values
+
+    def curve_soc_sensor(self):
+        """The setting this inverter's SoC history is read from (soc_percent, else soc_kw) and its entity: (setting, entity)."""
+        label = "soc_percent" if "soc_percent" in self.base.args else "soc_kw"
+        return label, self.base.get_arg(label, indirect=False, index=self.id)
+
+    def curve_soc_kwh(self, label, entries, days):
+        """This inverter's SoC in kWh by minute before now, from the history of its curve_soc_sensor()."""
+        if label == "soc_percent":
+            # A percent is already of usable capacity, and soc_max already includes battery_scaling (#6183)
+            return {minute: dp4(value * self.soc_max / 100.0) for minute, value in self.history_minutes(entries, days, required_unit="%").items()}
+        return self.history_minutes(entries, days, scale=self.battery_scaling, required_unit="kWh")
+
     def load_curve_history(self, discharge, purpose, fleet=None, days=None):
         """
         Load the SoC, written rate, battery power and Predbat status history the curve learners scan, for the whole fleet.
@@ -116,25 +190,6 @@ class BatteryCurve:
         predbat_status_sensor = self.base.prefix + ".status"
         predbat_status_data = self.base.get_history_wrapper(entity_id=predbat_status_sensor, days=days, required=False, tracked=tracked)
 
-        def to_minutes(entries, scale=1.0, required_unit=None):
-            """Minute series (minutes before now) from one entity's history."""
-            values, _ = minute_data(
-                entries,
-                days,
-                self.base.now_utc,
-                "state",
-                "last_updated",
-                backwards=True,
-                clean_increment=False,
-                smoothing=False,
-                divide_by=1.0,
-                scale=scale,
-                required_unit=required_unit,
-                can_modify_history=True,  # history is not accessed after this point, so minute_data can freely modify it
-                pad=False,  # only the history that exists: padding the window before it would count as evidence and as coverage
-            )
-            return values
-
         def counted_in_site_total(inverter):
             """
             True when this inverter's battery_power is a 0 or blank rather than a sensor, on any inverter but the first: the
@@ -159,14 +214,7 @@ class BatteryCurve:
 
         per_inverter = []
         for inverter in fleet:
-            if "soc_percent" in self.base.args:
-                soc_sensor = self.base.get_arg("soc_percent", indirect=False, index=inverter.id)
-                soc_percent_sensor = True
-                soc_label = "soc_percent"
-            else:
-                soc_sensor = self.base.get_arg("soc_kw", indirect=False, index=inverter.id)
-                soc_percent_sensor = False
-                soc_label = "soc_kw"
+            soc_label, soc_sensor = inverter.curve_soc_sensor()
             rate_sensor = self.base.get_arg(rate_name, indirect=False, index=inverter.id)
             battery_power_sensor = self.base.get_arg("battery_power", indirect=False, index=inverter.id)
             battery_power_invert = self.base.get_arg("battery_power_invert", False, index=inverter.id)
@@ -196,14 +244,10 @@ class BatteryCurve:
                 self.log("Warn: Inverter {} Cannot find {} (missing history), no history found for {} - check the entity name in apps.yaml and that Home Assistant is recording its history".format(inverter.id, purpose, ", ".join(no_history)))
                 self.log("Warn: Inverter {} Sensor history record counts: {}".format(inverter.id, ", ".join("{} {}".format(setting, len(data[0]) if data else 0) for setting, entity_id, data in history_checks)))
                 return None
-            if soc_percent_sensor:
-                # A percent is already of usable capacity, and soc_max already includes battery_scaling (#6183)
-                soc_kwh = {minute: dp4(value * inverter.soc_max / 100.0) for minute, value in to_minutes(soc_data[0], required_unit="%").items()}
-            else:
-                soc_kwh = to_minutes(soc_data[0], scale=inverter.battery_scaling, required_unit="kWh")
+            soc_kwh = inverter.curve_soc_kwh(soc_label, soc_data[0], days)
             # A site-total inverter adds no power of its own (the first inverter's sensor holds it) but its SoC, written rate
             # and rated maximum still count, so the site's power is measured against the whole fleet's rate
-            battery_power = {} if site_total else to_minutes(battery_power_data[0], required_unit="W")
+            battery_power = {} if site_total else self.history_minutes(battery_power_data[0], days, required_unit="W")
             if battery_power_invert:
                 battery_power = {minute: -value for minute, value in battery_power.items()}
             if discharge:
@@ -211,7 +255,7 @@ class BatteryCurve:
                 rated_power = inverter.battery_rate_max_discharge * MINUTE_WATT
             else:
                 max_power = rated_power = inverter.battery_rate_max_charge * MINUTE_WATT
-            per_inverter.append({"soc_kwh": soc_kwh, "rate": to_minutes(rate_data[0], required_unit="W"), "battery_power": battery_power, "max_power": max_power, "rated_power": rated_power, "site_total": site_total})
+            per_inverter.append({"soc_kwh": soc_kwh, "rate": self.history_minutes(rate_data[0], days, required_unit="W"), "battery_power": battery_power, "max_power": max_power, "rated_power": rated_power, "site_total": site_total})
 
         # Not padded (nor the series above): a window longer than the history (28 days asked, Home Assistant keeping 10) must
         # stop where the history does, or the padding would count as evidence and as coverage, and the per-day merge would
@@ -323,41 +367,159 @@ class BatteryCurve:
             grid_power = {minute: -power for minute, power in grid_power.items()}
         return grid_power
 
-    def load_battery_temperature_minutes(self, days):
+    def load_battery_temperature_entries(self, days):
+        """The raw history of each battery_temperature_history sensor: [(entity, records or None)], empty when it is not set."""
+        entries = []
+        for temperature_sensor in battery_temperature_entities(self.base.get_arg("battery_temperature_history", indirect=False)):
+            temperature_data = self.base.get_history_wrapper(entity_id=temperature_sensor, days=days, required=False, tracked=days <= self.base.max_days_previous)
+            entries.append((temperature_sensor, temperature_data[0] if temperature_data else None))
+        return entries
+
+    def load_battery_temperature_minutes(self, days, entries=None):
         """
         The battery temperature history by minute before now, or None when battery_temperature_history is not set, has
-        no history, or only ever reads exactly 0 (how several integrations report a missing reading).
+        no history, or only ever reads exactly 0 (how several integrations report a missing reading). entries is what
+        load_battery_temperature_entries() returned, when the caller has read it already.
         """
         series = []
         # One sensor or a list of them (one per inverter): the combined battery's temperature is their average, the same
         # one the plan reads (fetch_battery_temperature)
-        for temperature_sensor in battery_temperature_entities(self.base.get_arg("battery_temperature_history", indirect=False)):
-            temperature_data = self.base.get_history_wrapper(entity_id=temperature_sensor, days=days, required=False, tracked=days <= self.base.max_days_previous)
-            if not temperature_data:
+        for _, records in self.load_battery_temperature_entries(days) if entries is None else entries:
+            if not records:
                 continue
-            temperature, _ = minute_data(
-                temperature_data[0],
-                days,
-                self.base.now_utc,
-                "state",
-                "last_updated",
-                backwards=True,
-                clean_increment=False,
-                smoothing=False,
-                divide_by=1.0,
-                scale=1.0,
-                can_modify_history=True,  # history is not accessed after this point
-                pad=False,  # only the history that exists, so the scan stops where it does
-            )
+            temperature = self.history_minutes(records, days)
             series.append(temperature)
         temperature = average_temperature_minutes(series)
         if not any(value != 0 for value in temperature.values()):
             return None
         return temperature
 
+    def find_available_power_samples(self, days):
+        """
+        Scan the recent history of battery_charge_power_available - a sensor for the most power the battery would accept,
+        whether or not it is charging - for the charge rate grid evidence (#7055).
+
+        Unlike a full-rate charge this needs nothing of what Predbat was doing, so every minute counts, except one where a
+        sensor was unavailable or read under BATTERY_RATE_GRID_MIN_POWER of the rated rate (a full battery reads 0, and so do
+        some integrations with no reading) or the temperature reads exactly 0 (a missing reading). When only some of the
+        inverters are full (BATTERY_RATE_GRID_FULL_SOC) their 0 counts, as the others are then all the fleet can take. A day of minutes is averaged into one
+        sample per SoC percent and whole degree, the cells of the grid, so the stored evidence stays small.
+
+        The rate is relative to the rated maximum with battery_loss and battery_rate_max_scaling divided out, as for a
+        full-rate charge, and capped at BATTERY_RATE_GRID_MAX: a battery that would take far more than the inverter's rated
+        rate must not outweigh the cells beside it. With more than one inverter their SoC and available power are summed.
+
+        Args:
+            days: how many days of history to read
+
+        Returns:
+            {day: [[soc_percent, temperature or None, rate], ...]} keyed by charge_day(), or None (after logging why) when
+            there is no usable history. As for load_curve_history(), None leaves the stored evidence alone and the scan is
+            retried: looking for full-rate charges instead would replace the days this sensor taught with the few they gave.
+        """
+        fleet = self.curve_fleet()
+        tracked = days <= self.base.max_days_previous
+        rated_power = sum(inverter.battery_rate_max_charge for inverter in fleet) * MINUTE_WATT
+        soc_max = sum(inverter.soc_max for inverter in fleet)
+        if rated_power <= 0 or soc_max <= 0:
+            return None
+        if len(set(available_power_sensors(self.base))) < len(fleet):
+            # One sensor for the whole site would be counted once for each inverter
+            self.log("Warn: Inverter {} Cannot learn the battery charge rate grid from battery_charge_power_available, it needs a different sensor for each of the {} inverters".format(self.id, len(fleet)))
+            return None
+
+        def gone(label, sensor):
+            """True, after a warning, for an entity no longer in Home Assistant: its history just stops, and would be read as its last value until now."""
+            if self.base.get_state_wrapper(sensor) is not None:
+                return False
+            self.log("Warn: Inverter {} Cannot learn the battery charge rate grid from battery_charge_power_available, {} ({}) is no longer in Home Assistant".format(self.id, label, sensor))
+            return True
+
+        series = []  # (SoC in kWh, available W, the least W that is a reading, minutes with no reading, the kWh it is full at) of each inverter
+        sensors = []
+        for inverter in fleet:
+            soc_label, soc_sensor = inverter.curve_soc_sensor()
+            available_sensor = self.base.get_arg("battery_charge_power_available", indirect=False, index=inverter.id)
+            minutes = {}
+            unreadable = set()
+            for label, sensor in ((soc_label, soc_sensor), ("battery_charge_power_available", available_sensor)):
+                data = self.base.get_history_wrapper(entity_id=sensor, days=days, required=False, tracked=tracked) if is_entity_id(sensor) else None
+                if data and gone(label, sensor):
+                    return None
+                if data:
+                    unreadable |= unreadable_minutes(data[0], self.base.now_utc)
+                    minutes[label] = inverter.curve_soc_kwh(label, data[0], days) if label == soc_label else self.history_minutes(data[0], days, required_unit="W")
+                if not minutes.get(label):
+                    self.log("Warn: Inverter {} Cannot learn the battery charge rate grid from battery_charge_power_available, {} ({}) has no history".format(inverter.id, label, sensor))
+                    return None
+            least = max(inverter.battery_rate_max_charge * MINUTE_WATT * BATTERY_RATE_GRID_MIN_POWER, 1.0)
+            available = minutes["battery_charge_power_available"]
+            if not any(value >= least for value in available.values()):
+                # minute_data() skips readings in a unit it cannot convert, such as A, which leaves a series of zeros
+                self.log("Warn: Inverter {} Cannot learn the battery charge rate grid from battery_charge_power_available, {} has no reading of {}W or more - check that it is in W or kW".format(inverter.id, available_sensor, dp0(least)))
+                return None
+            series.append((minutes[soc_label], available, least, unreadable, inverter.soc_max * BATTERY_RATE_GRID_FULL_SOC / 100.0))
+            sensors.append(available_sensor)
+        temperature_entries = self.load_battery_temperature_entries(days)
+        temperature_unreadable = set()
+        for sensor, records in temperature_entries:
+            if not records:
+                # Samples with no temperature would replace the stored days that have one
+                self.log("Warn: Inverter {} Cannot learn the battery charge rate grid from battery_charge_power_available, battery_temperature_history ({}) has no history".format(self.id, sensor))
+                return None
+            if gone("battery_temperature_history", sensor):
+                return None
+            temperature_unreadable |= unreadable_minutes(records, self.base.now_utc)
+        temperature = self.load_battery_temperature_minutes(days, temperature_entries)
+        if temperature is None and temperature_unreadable:
+            self.log("Warn: Inverter {} Cannot learn the battery charge rate grid from battery_charge_power_available, battery_temperature_history has no readings".format(self.id))
+            return None
+        min_len = min([len(values) for soc, available, *_ in series for values in (soc, available)] + ([len(temperature)] if temperature is not None else []))
+        self.record_curve_scan_coverage("grid_charge", min_len)
+        battery_loss = self.base.battery_loss if self.base.battery_loss > 0 else 1.0
+        scaling = self.base.battery_rate_max_scaling if self.base.battery_rate_max_scaling > 0 else 1.0
+        reference_power = rated_power * battery_loss * scaling
+        local_tz = getattr(self.base, "local_tz", None)
+        cells = {}  # day -> {(SoC percent, degree): [SoC sum, temperature sum, rate sum, minutes]}
+        found = 0
+        for minute in range(min_len):
+            temp = temperature.get(minute) if temperature is not None else None
+            if temperature is not None and (not temp or minute in temperature_unreadable):
+                continue
+            total = 0.0
+            for soc, available, least, unreadable, full_kwh in series:
+                power = available.get(minute, 0)
+                if minute in unreadable or minute not in soc or (power < least and soc[minute] < full_kwh):
+                    total = None
+                    break
+                total += power
+            if total is None or total < rated_power * BATTERY_RATE_GRID_MIN_POWER:
+                continue
+            # Rounded, as a SoC of 57% can come back from kWh as 56.999..., which is the cell below
+            soc_percent = min(dp2(sum(soc[minute] for soc, *_ in series) / soc_max * 100.0), 100.0)
+            rate = min(total / reference_power, BATTERY_RATE_GRID_MAX)
+            degree = grid_temperature_index(temp) if temp is not None else None
+            cell = cells.setdefault(charge_day(self.base.now_utc, minute, local_tz), {}).setdefault((int(soc_percent), degree), [0.0, 0.0, 0.0, 0])
+            cell[0] += soc_percent
+            cell[1] += temp or 0.0
+            cell[2] += rate
+            cell[3] += 1
+            found += 1
+        samples = {}
+        for day, day_cells in cells.items():
+            # The SoC is kept inside its percent, as rounding 41.999 up would move the sample to the next cell
+            samples[day] = [[min(dp2(soc / count), column + 0.99), None if degree is None else round(temp / count, 2), dp4(rate / count)] for (column, degree), (soc, temp, rate, count) in day_cells.items()]
+        self.log(
+            "Inverter {} battery charge rate grid: {} minutes of available charging power from {} gave {} samples in {} days of history{}".format(
+                self.id, found, ", ".join(sensors), sum(len(entries) for entries in samples.values()), days, "" if temperature is not None else " (no battery temperature)"
+            )
+        )
+        return samples
+
     def find_rate_grid_samples(self, discharge, days=None):
         """
         Scan the recent history for the rate grid evidence: runs at the full written rate, cut into 5-minute segments.
+        For charging, a battery_charge_power_available sensor is read instead when one is set (find_available_power_samples).
 
         A minute counts when Predbat was Charging (or, for discharge, in a forced export - status Exporting), the rate
         was written at BATTERY_RATE_GRID_FULL_RATE of the maximum or more, the battery moved at BATTERY_RATE_GRID_MIN_POWER
@@ -401,6 +563,8 @@ class BatteryCurve:
             # No coverage: a coverage left from an earlier scan would make the merge drop the stored days after it as "found nothing"
             self.record_curve_scan_coverage("grid_discharge", 0)
             return {}
+        if not discharge and available_power_sensors(self.base):
+            return self.find_available_power_samples(days)
         history = self.load_curve_history(discharge, purpose, days=days)
         if history is None:
             return None

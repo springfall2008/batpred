@@ -44,7 +44,7 @@ from utils import (
     load_exclude_split,
 )
 from battery_rate_grid import clean_rate_grid_samples, combine_rate_grid, fit_rate_grid, manual_rate_grid, merge_rate_grid_samples, rate_grid_table
-from battery_curve import charge_day
+from battery_curve import available_power_sensors, charge_day
 from car_bindings import hand_wired_note
 from heating_load import normalise_setting
 from const import (
@@ -89,6 +89,7 @@ from rate_band import RateBand
 from axle import fetch_axle_sessions, load_axle_slot, fetch_axle_active
 
 import ast
+import hashlib
 import math
 import re
 
@@ -4743,6 +4744,16 @@ class Fetch:
 
         kind = "discharge" if discharge else "charge"
         key = "battery_rate_grid_" + kind
+        available_sensors = None if discharge else available_power_sensors(self)
+        if available_sensors:
+            # Evidence from an available power sensor is stored apart for each sensor, so one that turns out to be unsuitable
+            # leaves nothing behind when the setting is changed or removed (#7055)
+            key += "_available_" + hashlib.sha256(str(available_sensors).encode()).hexdigest()[:8]
+        if self.battery_rate_grid_key.get(kind, key) != key:
+            # The setting was changed in the web interface, which takes effect before the restart: start again from the other store
+            for state in ("samples", "loaded", "learned", "updated", "last_scan", "last_success", "last_save", "load_failures", "pending_save"):
+                getattr(self, "battery_rate_grid_" + state).pop(kind, None)
+        self.battery_rate_grid_key[kind] = key
         storage = self.components.get_component("storage") if self.components else None
         manual, manual_key, configured = self.rate_grid_manual(discharge)
         today = charge_day(self.now_utc, 0, self.local_tz)
@@ -4798,6 +4809,8 @@ class Fetch:
                 gap_days = int((self.now_utc - last_success).total_seconds() / (24 * 60 * 60) + 0.5) + 1
                 days = min(max(self.battery_rate_grid_scan_days, gap_days), self.battery_rate_grid_history_days)
             scanned = inverter.find_rate_grid_samples(discharge, days=days)
+            if not discharge and available_power_sensors(self) != available_sensors:
+                scanned = None  # the setting was changed during the scan, so this may be the other store's evidence
             if scanned is not None:
                 # None means the settings or history were missing this time: the stored samples are left alone
                 self.battery_rate_grid_last_success[kind] = self.now_utc

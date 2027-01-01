@@ -21,6 +21,9 @@ To integrate your Sigenergy Sigenstor inverter with Predbat, you will need to fo
     - select.sigen_plant_remote_ems_control_mode ("Remote EMS Control Mode")
     - number.sigen_plant_grid_import_limitation ("Grid Import Limitation")
 
+    To use the optional **battery_charge_power_available** setting in the template
+    ([learn the charge curve without full-rate charges](apps-yaml-advanced.md#learning-the-charge-grid-from-an-available-power-sensor)), also enable **sensor.sigen_plant_available_max_charging_power** if it is not already on.
+
     Without **select.sigen_plant_remote_ems_control_mode** the mode automation below can't set the plant's mode.
     With Remote EMS on, the plant is left in a remote mode Predbat never asked for, which can leave the battery charging from solar while the grid supplies the house
     (see [batpred#6357](https://github.com/springfall2008/batpred/issues/6357)). The select is only available while Remote EMS is on, so it shows as unavailable while Remote EMS is off.
