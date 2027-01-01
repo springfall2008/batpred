@@ -1834,8 +1834,9 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             }
             if (!c->car_energy_reported_load) {
                 // Export can end up in a car outside the CT clamp: the car-cost block above
-                // already bills that share at its own rate, so it must not also earn export
-                // credit - crediting it here would value the car's energy twice - prediction.py:1131-1135
+                // does not bill the car for that share, which is already the value of this
+                // export, so it must not also earn export credit - crediting it here would
+                // value the car's energy twice - prediction.py:1131-1135
                 metric -= export_rate * std::max(0.0, energy - car_load_energy_bypass);
             } else {
                 metric -= export_rate * energy;

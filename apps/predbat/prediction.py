@@ -1605,9 +1605,10 @@ class Prediction(PredictionBatch):
 
                 if not car_energy_reported_load:
                     # If the car is not reporting load, but we export then this export can
-                    # end up in the car. The car-cost block above already bills the car for
-                    # that share at its own rate, so this export must not also earn credit
-                    # for it - crediting it here would value the car's energy twice.
+                    # end up in the car. The car-cost block above does not bill the car for
+                    # that share, which is already the value of this export, so it must not
+                    # also earn credit for it - crediting it here would value the car's
+                    # energy twice.
                     metric -= export_rate * max(0, energy - car_load_energy_bypass)
                 else:
                     metric -= export_rate * energy
