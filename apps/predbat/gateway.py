@@ -2265,7 +2265,7 @@ class GatewayMQTT(ComponentBase):
                 # battery that could already have received a positive rate.
                 if replacement and not retire and len(self._inverter_slot_serials) == 1:
                     bound = self._inverter_slot_serials[0]
-                    if self._discovery[bound.upper()].get("battery_read"):
+                    if self._discovery[bound.upper()].get("battery_read") or bound.upper() in self._listed_serials():
                         retire = bound
                 self._retired_aio = retire
                 self._active_plant = None
@@ -3355,8 +3355,9 @@ class GatewayMQTT(ComponentBase):
             if len(status.inverters) == 3:
                 solar = next(inv.serial for inv in status.inverters if inv.type == pb.INVERTER_TYPE_GIVENERGY and inv.serial != single)
                 self._active_plant = gateway_units[0].serial, single, solar
-                if self._displaced_plant and self._active_plant[0] == self._displaced_plant[0]:
-                    # The same Gateway now has a complete, positive election.
+                if self._displaced_plant:
+                    # The Hub now has a complete, positive election. The old
+                    # identities must not override this one on the next boot.
                     self._displaced_plant = None
                     self._discovery_dirty = True
             solar = self._active_plant[2]
