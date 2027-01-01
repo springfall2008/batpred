@@ -45,6 +45,127 @@ def test_foxess_support_discharge_freeze_matches_foxcloud():
     return failed
 
 
+def test_sfmb_freeze_services(test_name, my_predbat):
+    """SFMB controls call package automations that share Predbat's battery rate limit."""
+    print("**** Running Test: {} ****".format(test_name))
+    template_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "templates")
+    template_path = os.path.join(template_dir, "sofar_modbus.yaml")
+    with open(template_path) as template_file:
+        template = yaml.safe_load(template_file)["pred_bat"]
+    package_path = os.path.join(template_dir, "sofar_modbus_package.yaml")
+    with open(package_path) as package_file:
+        package = yaml.safe_load(package_file)
+
+    failed = False
+    for capability in ("support_charge_freeze", "support_discharge_freeze"):
+        if INVERTER_DEF["SFMB"][capability] is not True:
+            print("ERROR: SFMB {} should be True".format(capability))
+            failed = True
+    battery_rate_entity = "input_number.predbat_sofar_battery_rate_max"
+    if package["input_number"]["predbat_sofar_battery_rate_max"]["initial"] != 20000:
+        print("ERROR: SFMB package battery rate initial value should be 20000 W")
+        failed = True
+
+    if template["battery_rate_max"] != [battery_rate_entity]:
+        print("ERROR: SFMB template battery_rate_max should use the shared package helper")
+        failed = True
+
+    expected_operations = {
+        "predbat_sofar_force_charge": "force_charge",
+        "predbat_sofar_self_use": "self_use",
+        "predbat_sofar_charge_freeze": "charge_freeze",
+        "predbat_sofar_force_discharge": "force_discharge",
+        "predbat_sofar_discharge_freeze": "discharge_freeze",
+    }
+    package_automations = {automation["id"]: automation for automation in package["automation"]}
+    for automation_id, expected_operation in expected_operations.items():
+        automation = package_automations.get(automation_id, {})
+        actions = automation.get("actions", [])
+        if len(actions) != 1 or actions[0].get("action") != "script.predbat_sofar_write_registers":
+            print("ERROR: SFMB automation {} should call the shared register script".format(automation_id))
+            failed = True
+            continue
+        if actions[0].get("data", {}).get("operation") != expected_operation:
+            failed = True
+
+    script_sequence = package["script"]["predbat_sofar_write_registers"]["sequence"]
+    register_action = next((action for action in script_sequence if action.get("action") == "solarman.write_multiple_registers"), {})
+    register_data = register_action.get("data", {})
+    values_template = register_data.get("values", "")
+    required_value_logic = (
+        "{% set grid_power = limit if operation == 'force_charge' else 0 %}",
+        "{% set min_power = 0 if operation == 'charge_freeze' else 0 - limit %}",
+        "[{{ (grid_unsigned // 65536) | int }}, {{ (grid_unsigned % 65536) | int }}",
+    )
+    if register_data.get("address") != 4487 or battery_rate_entity not in values_template or any(logic not in values_template for logic in required_value_logic):
+        print("ERROR: SFMB register script should encode force-charge grid power from the shared limit")
+        failed = True
+
+    saved_args = copy.deepcopy(my_predbat.args)
+    saved_service_hash = copy.deepcopy(my_predbat.last_service_hash)
+    ha = my_predbat.ha_interface
+    saved_service_store_enable = ha.service_store_enable
+    saved_service_store = copy.deepcopy(ha.service_store)
+    try:
+        my_predbat.args.update(
+            {
+                "inverter_type": ["SFMB"],
+                "inverter": {},
+                "num_inverters": 1,
+            }
+        )
+        for service_name in ("charge_start_service", "charge_stop_service", "charge_freeze_service", "discharge_start_service", "discharge_stop_service", "discharge_freeze_service"):
+            my_predbat.args[service_name] = template[service_name]
+        inverter = Inverter(my_predbat, 0)
+        inverter.soc_percent = 50
+        ha.service_store_enable = True
+
+        self_use = ["input_button/press", {"entity_id": "input_button.predbat_sofar_self_use"}]
+        force_charge = ["input_button/press", {"entity_id": "input_button.predbat_sofar_force_charge"}]
+        force_discharge = ["input_button/press", {"entity_id": "input_button.predbat_sofar_force_discharge"}]
+        charge_freeze = ["input_button/press", {"entity_id": "input_button.predbat_sofar_charge_freeze"}]
+        discharge_freeze = ["input_button/press", {"entity_id": "input_button.predbat_sofar_discharge_freeze"}]
+        checks = (
+            (
+                "charge start",
+                lambda: inverter.adjust_charge_immediate(100),
+                [self_use, force_charge],
+            ),
+            ("charge stop", lambda: inverter.adjust_charge_immediate(0), [self_use]),
+            (
+                "charge freeze",
+                lambda: inverter.adjust_charge_immediate(50, freeze=True),
+                [self_use, charge_freeze],
+            ),
+            (
+                "discharge start",
+                lambda: inverter.adjust_export_immediate(10),
+                [self_use, force_discharge],
+            ),
+            ("discharge stop", lambda: inverter.adjust_export_immediate(100), [self_use]),
+            (
+                "discharge freeze",
+                lambda: inverter.adjust_export_immediate(10, freeze=True),
+                [self_use, discharge_freeze],
+            ),
+        )
+        for name, action, expected in checks:
+            ha.service_store = []
+            my_predbat.last_service_hash.clear()
+            action()
+            actual = ha.get_service_store()
+            if actual != expected:
+                print("ERROR: SFMB {} services should be {} got {}".format(name, json.dumps(expected), json.dumps(actual)))
+                failed = True
+    finally:
+        ha.service_store_enable = saved_service_store_enable
+        ha.service_store = saved_service_store
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        my_predbat.last_service_hash = saved_service_hash
+    return failed
+
+
 def test_has_solis_energy_control_is_opt_in():
     """
     has_solis_energy_control says Predbat drives the Solis Energy Storage Control Switch. Both
@@ -7158,6 +7279,7 @@ def run_inverter_tests(my_predbat_dummy):
     failed = False
     print("**** Running Inverter tests ****")
     failed |= test_foxess_support_discharge_freeze_matches_foxcloud()
+    failed |= test_sfmb_freeze_services("inverter_sfmb_freeze_services", my_predbat)
     failed |= test_support_feedin_first_is_opt_in()
     failed |= test_has_solis_energy_control_is_opt_in()
     failed |= test_custom_type_respects_configured_time_entity(my_predbat)
