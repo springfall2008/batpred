@@ -702,7 +702,7 @@ class CarChargerControl:
 
         Never while the grid is down, as the car would be charged from the house battery.
         """
-        if self.base.grid_down:
+        if self.grid_down:
             return False
         return in_car_plan_window(self.charger_control_windows.get(car_n, []), now) or self.charger_control_dispatch_active(car_n, now)
 

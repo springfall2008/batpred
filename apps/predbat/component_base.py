@@ -714,6 +714,11 @@ class ComponentBase(ABC):
         return self.base.num_cars
 
     @property
+    def grid_down(self):
+        """True while the grid is down, or has not been back for long enough to follow the plan again."""
+        return self.base.grid_down
+
+    @property
     def config_root(self):
         """Get the configuration root directory"""
         return self.base.config_root

@@ -118,6 +118,11 @@ class FakeComponent(CarChargerControl):
         """Mirror ComponentBase.num_cars."""
         return self.base.num_cars
 
+    @property
+    def grid_down(self):
+        """Mirror ComponentBase.grid_down."""
+        return self.base.grid_down
+
     def log(self, message):
         """Record a log line."""
         self.logs.append(message)

@@ -908,7 +908,7 @@ class GatewayMQTT(ComponentBase):
 
         With the grid down the car would be charged from the house battery.
         """
-        if self.base.grid_down:
+        if self.grid_down:
             return False
         return in_car_plan_window(self._ev_windows, datetime.datetime.now(self.local_tz))
 
