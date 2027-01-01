@@ -5593,26 +5593,41 @@ class TestGatewayUnitControlBinding:
         """A changed AIO and a stale PV node do not prove that the Gateway should coordinate."""
         for restart in (False, True):
             for children in (1, 2):
-                status, gateway, aio, solar = self._gateway_aio_solar()
-                gw = self._writable(self._listed_gateway([]))
-                self._deliver_fragment(gw, status)
-                gw._process_telemetry(status.SerializeToString())
-                doc = self._solar_fragment(status)
-                doc["nodes"][1]["attributes"]["configuredChildren"] = children
-                doc["nodes"][2]["id"] = doc["relationships"][2]["to"] = doc["relationships"][3]["from"] = "CH2414G319"
-                doc["nodes"][-1]["attributes"]["stale"] = True
-                self._deliver_fragment(gw, status, doc)
-                if restart:
-                    gw = self._pv_restart(gw, status)
+                for frame in ("alone", "aio", "solar", "elected"):
+                    status, gateway, aio, solar = self._gateway_aio_solar()
+                    gw = self._writable(self._listed_gateway([]))
+                    self._deliver_fragment(gw, status)
+                    gw._process_telemetry(status.SerializeToString())
+                    doc = self._solar_fragment(status)
+                    doc["nodes"][1]["attributes"]["configuredChildren"] = children
+                    doc["nodes"][2]["id"] = doc["relationships"][2]["to"] = doc["relationships"][3]["from"] = "CH2414G319"
+                    doc["nodes"][-1]["attributes"]["stale"] = True
                     self._deliver_fragment(gw, status, doc)
-                del status.inverters[1:]
-                gateway.primary = True
-                gw._process_telemetry(status.SerializeToString())
-                asyncio.run(gw.number_event("number.predbat_gateway_47g077_target_soc", 73))
-                if children == 1:
-                    assert not gw._published and not gw._inverter_slot_serials, restart
-                else:
-                    assert gw._published == [("set_target_soc", {"target_soc": 73, "serial": gateway.serial})], restart
+                    if restart:
+                        gw = self._pv_restart(gw, status)
+                        self._deliver_fragment(gw, status, doc)
+                    if frame == "alone":
+                        del status.inverters[1:]
+                        gateway.primary = True
+                    elif frame == "aio":
+                        del status.inverters[-1]
+                        aio.serial = "CH2414G319"
+                        status.dongle_count = 2
+                    elif frame == "solar":
+                        del status.inverters[1]
+                        gateway.primary = solar.primary = True
+                        status.dongle_count = 2
+                    else:
+                        del status.inverters[-1]
+                        aio.serial = "CH2414G319"
+                        gateway.primary, aio.primary = True, False
+                        status.dongle_count = 2
+                    gw._process_telemetry(status.SerializeToString())
+                    asyncio.run(gw.number_event("number.predbat_gateway_47g077_target_soc", 73))
+                    if children == 1 and frame != "elected":
+                        assert not gw._published and not gw._inverter_slot_serials, (restart, frame)
+                    else:
+                        assert gw._published == [("set_target_soc", {"target_soc": 73, "serial": gateway.serial})], (restart, frame)
 
     def test_gateway_pv_sole_gateway_cannot_elect_itself(self):
         """A Hub with no election can mark its only visible device primary."""

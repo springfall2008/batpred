@@ -3243,10 +3243,13 @@ class GatewayMQTT(ComponentBase):
                 # A queued status for hardware absent from the replacement
                 # fragment cannot supersede the existing stop-only route.
                 return False
-            # A lone primary flag also means "no election" after a hardware change.
-            if len(status.inverters) == 1 and self._conflicted_gateway and self._startup_multiple != self._conflicted_gateway:
+            # A count of two can itself be partial when a peer goes dark.
+            # Without a known multi-battery Gateway, require an actual
+            # election among peers before accepting it during a conflict.
+            uncertain = self._conflicted_gateway and self._startup_multiple != self._conflicted_gateway and len(status.inverters) < 3
+            if uncertain and len(status.inverters) == 1:
                 return False
-            if self._awaiting_plant_status and (len(status.inverters) < 2 or status.dongle_count != len(status.inverters)):
+            if uncertain or (self._awaiting_plant_status and (len(status.inverters) < 2 or status.dongle_count != len(status.inverters))):
                 if not (status.device_id == self.gateway_device_id and old.active and old.connected and old.primary and sum(inv.primary for inv in status.inverters) == 1):
                     return False
         elif self._awaiting_plant_status and (len(status.inverters) < 3 or status.dongle_count != len(status.inverters)):
