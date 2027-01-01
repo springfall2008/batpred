@@ -1204,7 +1204,7 @@ def run_cancel_context_tests():
 
     def table(table_steps, slot_flat):
         """A two-slot table with the given horizon and slot lookup"""
-        return CarCancelTable(slots, 0b10, table_steps, slot_flat, [0b01, 0, 0b11, 0], [0, 1, 0, 0], [-1.0, 30.0, 30.0, -1.0], 30.0, [7.4, 11.0])
+        return CarCancelTable(slots, 0b10, table_steps, slot_flat, [0b01, 0, 0b11, 0], [0, 1, 0, 0], [float("-inf"), 30.0, 30.0, float("-inf")], 30.0, [7.4, 11.0])
 
     ctx = prediction_kernel.PkContext()
     if not prediction_kernel.set_cancel_context(ctx, None, n_steps, 1) or ctx.cancel_count != 0 or ctx.cancel_need_mask:

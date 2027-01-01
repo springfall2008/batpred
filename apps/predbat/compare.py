@@ -152,6 +152,7 @@ COMPARE_RESTORED_STATE = (
         "soc_kw",
         # Rebuilt by each tariff's fetch, which the live plan's Prediction must not inherit
         "io_confirmed_credit",
+        "edf_dispatch_base_rates",
     )
 )
 # Car state the comparison rebuilds per tariff, deep-copied as the lists are changed in place
@@ -235,6 +236,8 @@ class Compare:
         import_replaced = False
         export_replaced = False
 
+        # The comparison installs its own rates and rebuilds its car plan.
+        pb.edf_dispatch_base_rates = None
         # Intelligent Octopus dispatch markers go with the import rates they came from (#5286)
         pb.io_adjusted = {}
 

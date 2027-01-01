@@ -5930,7 +5930,11 @@ class Octopus:
                 if slot.get("kwh", 0) > 0 or slot.get("kwh_cancelled", 0) > 0:
                     start_minutes, end_minutes = round_out_to_period(slot["start"], slot["end"])
                     usable_minutes.update(range(start_minutes, min(end_minutes, usable_until)))
-        return {minute for minute in dispatch_minutes - usable_minutes if not self.in_iog_fixed_window(minute)}
+        unused_minutes = dispatch_minutes - usable_minutes
+        if self.edf_dispatch_base_rates is not None:
+            # Withholding EDF's separate overlay preserves the underlying tariff, including firm off-peak.
+            return unused_minutes
+        return {minute for minute in unused_minutes if not self.in_iog_fixed_window(minute)}
 
     def octopus_strip_withdrawn_feed_rates(self, rates, save=True):
         """

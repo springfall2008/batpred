@@ -16,6 +16,7 @@ The cancel table works out, once per plan, everything a prediction needs per ste
 so the engines' hot loops only look things up.
 """
 
+from math import isfinite
 from typing import NamedTuple
 
 from const import EXPORT_MODE_TARGET, PREDICT_STEP
@@ -32,6 +33,9 @@ CAR_CANCEL_MAX_SLOTS = 64
 # With car_charging_cancel_export_rate above 0 the penalty is the dearest cancellable slot's import rate times this margin,
 # or the cheapest base import rate if higher, instead (see build_car_cancel_table())
 CAR_CANCEL_PENALTY_MARGIN = 1.1
+
+# The kernel uses the same non-finite sentinel, leaving every finite price available for cancellation.
+NO_DISPATCH_REVERT_RATE = float("-inf")
 
 
 class CancelSlot(NamedTuple):
@@ -113,7 +117,7 @@ class CarCancelTable:
       when the slot it picks is not cancellable (or there is none).
     - need_mask: per step, the bits of the cancellable dispatches covering it (rounded out to half hours).
     - trusted: per step, 1 when a dispatch that cannot be cancelled covers it, so its rate stays cheap.
-    - revert_rate: per step, rate_max_base where a cancelled dispatch would go back to peak, else -1.
+    - revert_rate: per step, the rate after cancelling a dispatch, or NO_DISPATCH_REVERT_RATE.
     - penalty_rate: what each cancelled kWh costs to buy back, rate_max_base times CAR_CANCEL_PENALTY_MARGIN, or, when
       car_charging_cancel_export_rate is above 0, the highest of the cheapest base import rate, the dearest non-forced
       cancellable slot's import rate (slot_import_rate()) times CAR_CANCEL_PENALTY_MARGIN, and 0.
@@ -160,10 +164,10 @@ def build_car_cancel_table(base, car_slots_model, slots, threshold=None):
     threshold is the car_charging_cancel_export_rate the slots were gated on, read from the base when None.
 
     car_slots_model is the list the prediction models (car_charging_slots_model()), which slots index into.
-    A dispatch is a slot marked octopus. A step reverts to rate_max_base only when it is io_adjusted, outside
-    the fixed IOG window, not in a saving session and dispatches are not billed by window (the static half,
-    held in revert_rate), and no uncancellable dispatch covers it while every cancellable one that does is
-    cancelled (decided per prediction by step_reverted()).
+    A dispatch is a slot marked octopus. Reversion prices apply only to dispatch discounts that vanish
+    on cancellation and have no independent saving session. Native EDF uses the supplied tariff price
+    for that minute. Other sources retain the peak fallback outside the fixed IOG window.
+    A step reverts only if every dispatch covering it is cancelled (see step_reverted()).
     """
     if not slots:
         return None
@@ -216,20 +220,30 @@ def build_car_cancel_table(base, car_slots_model, slots, threshold=None):
         penalty_rate = max(float(base.rate_min_base), dearest_slot * CAR_CANCEL_PENALTY_MARGIN, 0.0)
     else:
         penalty_rate = peak_rate * CAR_CANCEL_PENALTY_MARGIN
-    revert_rate = [-1.0] * n_steps
+    revert_rate = [NO_DISPATCH_REVERT_RATE] * n_steps
     if not base.dispatch_billing_window():
         io_adjusted = base.io_adjusted
         saving_minutes = base.rate_import_saving_minutes
+        edf_rates = base.edf_dispatch_base_rates
         for k in range(n_steps):
             minute = minutes_now + k * PREDICT_STEP
-            if io_adjusted.get(minute, False) and not base.in_iog_fixed_window(minute) and minute not in saving_minutes:
-                revert_rate[k] = peak_rate
+            if not io_adjusted.get(minute, False) or minute in saving_minutes:
+                continue
+            if edf_rates is None:
+                if peak_rate >= 0 and not base.in_iog_fixed_window(minute):
+                    revert_rate[k] = peak_rate
+                continue
+            if base.rate_import_replicated.get(minute) in ("manual", "user"):
+                continue
+            tariff_rate = edf_rates.get(minute)
+            if type(tariff_rate) in (int, float) and isfinite(tariff_rate) and tariff_rate > base.rate_import.get(minute, tariff_rate):
+                revert_rate[k] = tariff_rate
     car_rate = base.car_charging_rate
     floor_kw = [float(car_rate[slot.car_n]) if slot.car_n < len(car_rate) else 0.0 for slot in slots]
     return CarCancelTable(slots, forced_mask, n_steps, slot_flat, need_mask, trusted, revert_rate, penalty_rate, floor_kw)
 
 
 def step_reverted(table, k, mask):
-    """Whether step k's dispatch rate goes back to peak: it can revert, nothing trusted covers it, and every dispatch covering it is cancelled."""
+    """Whether step k's dispatch rate reverts: it can revert, nothing trusted covers it, and every dispatch covering it is cancelled."""
     need = table.need_mask[k]
-    return table.revert_rate[k] >= 0 and not table.trusted[k] and need != 0 and not (need & ~mask)
+    return isfinite(table.revert_rate[k]) and not table.trusted[k] and need != 0 and not (need & ~mask)

@@ -889,7 +889,7 @@ class Prediction(PredictionBatch):
             dispatch_gone = io_adjusted.get(minute_absolute, 0) and pv_scenario == PV_SCENARIO_PV10 and minute > 30
             dispatch_risk = 0
             if car_cancel is not None and step_reverted(car_cancel, minute // PREDICT_STEP, cancel_mask):
-                # Every dispatch here is cancelled, so the half hour is billed at peak, and it is no longer a dispatch that can go away
+                # Every dispatch here is cancelled. Use the replacement price and drop the dispatch risk.
                 import_rate = car_cancel.revert_rate[minute // PREDICT_STEP]
                 dispatch_rate = import_rate
                 dispatch_gone = False
