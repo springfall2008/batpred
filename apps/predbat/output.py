@@ -36,6 +36,7 @@ from const import (
     EXPORT_STATE_PRECEDENCE,
     COMPONENT_ERROR_STATUS_PREFIX,
     COMPONENT_ERROR_STATUS_SUFFIX,
+    RUN_STATE_CHARGING,
     RUN_STATE_NAMES,
     STATUS_STATE_MAX_LENGTH,
     EXPORT_STATUS_NONE,
@@ -83,6 +84,8 @@ REASON_TEMPLATES = {
     "demand_before_export_steady": "Until {split_time}, the battery level is expected to stay steady.",
     "freeze_charge": "Freeze charging — the battery holds at the current level rather than charging further this slot (import rate {rate}p/kWh vs. the calculated {threshold}p/kWh threshold).",
     "hold_charge_at_target": "Holding — the battery is already predicted to be at or above the {target_percent}% target for this window without charging further.",
+    # History view only: the recorded status says a charge was asked for, but the recorded SoC did not go up
+    "charge_no_rise": "Charging — Predbat asked for a charge this slot, but the battery level did not noticeably rise: it ended the slot at {soc_percent}%.",
     "charge_low_rate": "Charging up to {target_percent}% at {rate_kw}kW at the import rate for this slot of ({rate}p/kWh).",
     "freeze_export": "Freezing export — solar surplus passes straight to the grid, but it's not worth discharging the battery to sell more this slot.",
     "hold_export_unreachable": "Export window active but not triggered — the battery isn't predicted to reach the {target_percent}% level needed to export this slot.",
@@ -1101,6 +1104,9 @@ class Output:
         """Return True if a charge window whose SoC never falls below lowest_soc_percent is shown as HoldChrg, holding at its target."""
         if self.is_freeze_charge(self.charge_limit_best[charge_window_n]):
             return False
+        if self.charge_window_best[charge_window_n].get("recorded_charging"):
+            # A past slot Predbat recorded as Charging was below its real target, however flat its SoC (#6375)
+            return False
         return self.charge_window_target_percent(charge_window_n) <= lowest_soc_percent
 
     def get_charge_export_text(self, minutes_now, charge_window_n, export_window_n):
@@ -1838,8 +1844,11 @@ class Output:
             if charge_window_n >= 0:
                 limit = self.charge_limit_best[charge_window_n]
                 limit_percent = self.charge_window_target_percent(charge_window_n)
+                # Only replay_history_day() sets this. Its limit is the SoC the slot reached, so a charge that
+                # delivered nothing has a limit that looks like a hold, or like a freeze at the reserve (#6375)
+                recorded_charging = self.charge_window_best[charge_window_n].get("recorded_charging", False)
                 if limit > 0.0:
-                    if self.is_freeze_charge(limit):
+                    if self.is_freeze_charge(limit) and not recorded_charging:
                         state = "FrzChrg&rarr;"
                         state_color = "#EEEEEE"
                         raw_state = "FrzChrg"
@@ -1850,6 +1859,11 @@ class Output:
                         state_color = "#34DBEB"
                         raw_state = "HoldChrg"
                         reason_parts.append({"code": "hold_charge_at_target", "params": {"target_percent": limit_percent}})
+                    elif recorded_charging and limit_percent <= soc_percent_min_window:
+                        state = "Chrg&rarr;"
+                        state_color = "#3AEE85"
+                        raw_state = "Chrg"
+                        reason_parts.append({"code": "charge_no_rise", "params": {"soc_percent": limit_percent}})
                     else:
                         state = "Chrg&nearr;"
                         state_color = "#3AEE85"
@@ -4543,6 +4557,11 @@ class Output:
                     charge_window = {"start": charge_start_minute, "end": charge_end_minute}
                     if len(charge_minute_counts) > 1:
                         charge_window["mixed"] = list(charge_minute_counts.keys())
+                    if charge_during_slot.startswith(RUN_STATE_CHARGING.lower()):
+                        # execute_plan() records Charging only below the target, and Hold charging at or above it. The
+                        # target itself is not in the status, so the limit below is the SoC reached: keep what was
+                        # recorded, or a charge that delivered nothing looks like a hold at its target (#6375)
+                        charge_window["recorded_charging"] = True
                     self.charge_window_best.append(charge_window)
                     if "freeze" in charge_during_slot:
                         # Assume freeze charge

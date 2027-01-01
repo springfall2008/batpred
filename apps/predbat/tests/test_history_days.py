@@ -966,6 +966,62 @@ def _test_recorded_events_read_untracked(my_predbat, failed):
     return failed
 
 
+def _render_recorded_day(my_predbat, status, soc_points):
+    """Render the real yesterday + today History view for one recorded status and a list of (hours before now, soc kWh) points, returning its plan JSON."""
+    from tests.test_calculate_yesterday import _make_mock_step_data, _make_mock_run_prediction
+
+    now_utc = _setup_base(my_predbat, minutes_now=360)
+    prefix = my_predbat.prefix
+    soc_history = [[{"state": str(soc), "last_updated": (now_utc - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%S+00:00"), "attributes": {}} for hours, soc in soc_points]]
+    histories = {prefix + ".cost_today": _make_constant_history(100.0, now_utc), prefix + ".soc_kw_h0": soc_history, prefix + ".status": _make_constant_history(status, now_utc)}
+    original_run_pred = my_predbat.run_prediction
+    original_reserve_percent = my_predbat.reserve_percent
+    my_predbat.reserve_percent = 5  # _setup_base() has a 0.5 kWh reserve on a 10 kWh battery
+    my_predbat.step_data_history = _make_mock_step_data(my_predbat.pv_today)
+    my_predbat.get_history_wrapper = lambda entity_id, days=30, required=True, tracked=True: histories.get(entity_id)
+    my_predbat.plan_write_debug = lambda *a, **kw: ("", {})
+    my_predbat.run_prediction = lambda *a, **kw: _make_mock_run_prediction([])(my_predbat, *a, **kw)
+    try:
+        my_predbat.calculate_yesterday()
+        return my_predbat.get_state_wrapper(prefix + ".cost_yesterday", attribute="json")
+    finally:
+        _restore_methods(my_predbat, original_run_pred)
+        my_predbat.reserve_percent = original_reserve_percent
+        my_predbat.savings_last_updated = None
+
+
+def _test_recorded_charge_that_delivered_nothing(my_predbat, failed):
+    """A slot recorded as Charging whose SoC never moved is shown as a charge that did nothing, not as a deliberate hold or freeze (#6375)."""
+    print("history_days: a recorded charge that delivered nothing is not drawn as a hold")
+    # Status, recorded SoC points, then the state and reason every slot should show. The SoC is flat at 19%, or at
+    # the 5% reserve, where the rebuilt limit matches the freeze charge marker
+    flat = [(48, 1.9)]
+    at_reserve = [(48, 0.5)]
+    rising = [(30 - step / 4, round(0.8 + step * 0.075, 3)) for step in range(30 * 4 + 1)]  # 1.5% a slot over the 30 hour view
+    cases = [
+        ("Charging", flat, "Chrg", "charge_no_rise"),
+        ("Charging", at_reserve, "Chrg", "charge_no_rise"),
+        ("Warn: Something else went wrong [Charging]", flat, "Chrg", "charge_no_rise"),
+        ("Charging", rising, "Chrg", "charge_low_rate"),
+        ("Hold charging", flat, "HoldChrg", "hold_charge_at_target"),
+        ("Freeze charging", flat, "FrzChrg", "freeze_charge"),
+    ]
+    for status, soc_points, expect_state, expect_code in cases:
+        plan_json = _render_recorded_day(my_predbat, status, soc_points)
+        # The last row ends at now, where the view has no later SoC to compare with
+        rows = (plan_json or {}).get("rows", [])[:-1]
+        shown = {(row.get("state"), (row.get("reasons") or [{}])[0].get("code")) for row in rows}
+        if shown != {(expect_state, expect_code)}:
+            print("ERROR: status {!r} from {}kWh should show every slot as {} ({}), got {}".format(status, soc_points[0][1], expect_state, expect_code, shown))
+            failed = True
+        elif expect_code == "charge_no_rise":
+            expect_percent = int(soc_points[0][1] * 10)
+            if {row["reasons"][0]["params"].get("soc_percent") for row in rows} != {expect_percent} or "{soc_percent}" not in plan_json["reason_templates"].get(expect_code, ""):
+                print("ERROR: the reason should name the {}% the battery stayed at, got {}".format(expect_percent, rows[0]["reasons"][0]))
+                failed = True
+    return failed
+
+
 def _alert_history(points):
     """A recorded alert feed status: [(UTC instant, state)] as history points."""
     return [[{"state": state, "last_updated": when.strftime("%Y-%m-%dT%H:%M:%S+00:00")} for when, state in points]]
@@ -1100,5 +1156,6 @@ def run_history_days_tests(my_predbat):
     failed = _test_rate_override_sensors(my_predbat, failed)
     failed = _test_older_days_mark_rate_overrides(my_predbat, failed)
     failed = _test_recorded_events_read_untracked(my_predbat, failed)
+    failed = _test_recorded_charge_that_delivered_nothing(my_predbat, failed)
     failed = _test_history_marks_recorded_alerts(my_predbat, failed)
     return failed

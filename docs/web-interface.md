@@ -109,6 +109,8 @@ This means the starting SoC shown in the 'Yesterday without Predbat' view can di
 A time slot in the 'History' view where Predbat reported a warning or error is marked with 🚩 next to its state - the state shown is still the one Predbat carried out, and hovering over it names the problem.
 A slot that was inside a [weather alert](apps-yaml-advanced.md#weather-alert-system) shows the same cloud with lightning as the plan does. Alerts are read from the recorded history of `sensor.predbat_alertfeed_status`.
 
+A slot in the 'History' view where Predbat asked for a charge but the battery level did not rise is still shown as a charge, and hovering over it says so. A hold charge there means Predbat chose to hold the battery at its target.
+
 A row of day buttons under the view buttons lets you look back over the last week as well as the default 'Yesterday + today' view. The older days are rebuilt once a day from what was recorded (and again when new billing arrives), and only as far back as Home Assistant's history (and your `days_previous` load history) reaches.
 
 If Predbat reads your rates directly from Octopus or a Kraken supplier (EDF, E.ON Next), the 'History' view also shows what you were actually billed:
