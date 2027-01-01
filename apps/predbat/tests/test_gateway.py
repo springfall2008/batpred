@@ -5573,12 +5573,214 @@ class TestGatewayUnitControlBinding:
                 fresh._process_telemetry(status.SerializeToString())
                 assert fresh._inverter_slot_serials == [target]
 
+    def test_gateway_pv_gateway_only_is_not_an_election(self):
+        for restart in (True, False):
+            status, gateway, aio, solar = self._gateway_aio_solar()
+            gw = self._writable(self._listed_gateway([]))
+            self._deliver_fragment(gw, status)
+            gw._process_telemetry(status.SerializeToString())
+            if restart:
+                gw = self._pv_restart(gw, status)
+            del status.inverters[1:]
+            gateway.primary = True
+            gw._process_telemetry(status.SerializeToString())
+            asyncio.run(gw.number_event("number.predbat_gateway_47g077_target_soc", 73))
+            assert not gw._published and gateway.serial not in gw._inverter_slot_serials
+            if not restart:
+                assert gw._inverter_slot_serials == [aio.serial]
+
+    def test_gateway_pv_dark_pinned_aio_after_restart(self):
+        for primary in (False, True):
+            status, gateway, aio, solar = self._gateway_aio_solar()
+            first = self._listed_gateway([aio.serial])
+            self._deliver_fragment(first, status)
+            first._process_telemetry(status.SerializeToString())
+            asyncio.run(first._save_discovery())
+            gw = self._writable(self._listed_gateway([aio.serial]))
+            gw.gateway_device_id = status.device_id
+            gw._saved.update(first._saved)
+            asyncio.run(gw._load_discovery())
+            del status.inverters[-1]
+            aio.connected = False
+            aio.ClearField("battery")
+            gateway.primary = aio.primary = primary
+            gw._process_telemetry(status.SerializeToString())
+            asyncio.run(gw.number_event("number.predbat_gateway_14g318_discharge_rate", 0))
+            assert gw._published == [("set_discharge_rate", {"power_w": 0, "serial": aio.serial})]
+
+    def test_gateway_pv_old_status_without_replacement_proof(self):
+        for kind in ("direct", "swap", "like_for_like"):
+            for order in ("before_restart", "after_restart", "empty"):
+                gw, status, doc = self._pv_rewired(kind)
+                old, _, aio, _ = self._gateway_aio_solar()
+                if kind == "like_for_like":
+                    status, gateway, _, _ = self._gateway_aio_solar()
+                    doc = self._solar_fragment(status)
+                    gateway.serial = "GW2347G088"
+                    doc["nodes"][1]["id"] = doc["relationships"][0]["to"] = doc["relationships"][2]["from"] = gateway.serial
+                self._deliver_fragment(gw, status, doc)
+                if order == "after_restart":
+                    gw = self._pv_restart(gw, status)
+                elif order == "empty":
+                    self._deliver_fragment(gw, status, dict(doc, nodes=[], relationships=[]))
+                gw._process_telemetry(old.SerializeToString())
+                asyncio.run(gw.number_event("number.predbat_gateway_47g077_target_soc", 73))
+                assert not gw._published and not gw._suffix_to_serial, (kind, order)
+                if order != "after_restart":
+                    asyncio.run(gw.number_event("number.predbat_gateway_14g318_discharge_rate", 0))
+                    assert gw._published == [("set_discharge_rate", {"power_w": 0, "serial": aio.serial})]
+                self._deliver_fragment(gw, status, doc)
+                gw._process_telemetry(status.SerializeToString())
+                assert gw._inverter_slot_serials == ["GW2347G088" if kind == "swap" else aio.serial], (kind, order)
+
+    def test_gateway_pv_two_changes(self):
+        """A known AIO is not a new device when a conflicted Gateway is subsequently removed."""
+        gw = self._writable(self._listed_gateway([]))
+        status, gateway, aio, solar = self._gateway_aio_solar()
+        self._deliver_fragment(gw, status)
+        gw._process_telemetry(status.SerializeToString())
+        doc = self._solar_fragment(status)
+        doc["nodes"][1]["attributes"]["configuredChildren"] = 2
+        self._deliver_fragment(gw, status, doc)
+        gw._process_telemetry(status.SerializeToString())
+        assert gw._conflicted_gateway == gateway.serial
+        assert gw._inverter_slot_serials == [gateway.serial]
+        _, replacement, topology = self._pv_rewired("direct")
+        self._deliver_fragment(gw, replacement, topology)
+        gw._process_telemetry(replacement.SerializeToString())
+        assert gw._inverter_slot_serials == [aio.serial]
+        for suffix in ("47g077", "14g318"):
+            asyncio.run(gw.number_event(f"number.predbat_gateway_{suffix}_target_soc", 73))
+        assert gw._published == [("set_target_soc", {"target_soc": 73, "serial": aio.serial})]
+
+    def test_gateway_pv_elected_battery_unread_at_restart(self):
+        """Do not promote a frozen Gateway just because the elected AIO is still booting."""
+        for source in ("model", "lattice"):
+            for lost in ("reading", "gateway", "rating", "unmarked", "all_primary"):
+                gw = self._writable(self._listed_gateway([]))
+                status, gateway, aio, solar = self._gateway_aio_solar()
+                gw.gateway_device_id = status.device_id
+                if source == "model":
+                    solar.model = "PV"
+                else:
+                    self._deliver_fragment(gw, status)
+                gw._process_telemetry(status.SerializeToString())
+                gw = self._pv_restart(gw, status)
+                if source == "lattice":
+                    self._deliver_fragment(gw, status)
+                if lost in ("unmarked", "all_primary"):
+                    for inv in status.inverters:
+                        inv.primary = lost == "all_primary"
+                    aio.ClearField("battery")
+                gateway.active = lost != "gateway"
+                aio.connected = lost != "reading"
+                if lost == "rating":
+                    aio.battery.capacity_wh = 0
+                gw._process_telemetry(status.SerializeToString())
+                asyncio.run(gw.number_event("number.predbat_gateway_47g077_target_soc", 73))
+                assert not gw._published and not gw._inverter_slot_serials, (source, lost)
+                gateway.active = aio.connected = aio.primary = True
+                gateway.primary = solar.primary = False
+                aio.battery.capacity_wh = 13500
+                gw._process_telemetry(status.SerializeToString())
+                assert gw._inverter_slot_serials == [aio.serial]
+
+    def test_gateway_pv_unread_after_restart_or_omission(self):
+        """A missing election during recovery must never hand the plan to the frozen Gateway."""
+        for recovery in ("restart", "omission"):
+            for primary in (True, False):
+                gw = self._writable(self._listed_gateway([]))
+                status, gateway, aio, solar = self._gateway_aio_solar()
+                self._deliver_fragment(gw, status)
+                gw._process_telemetry(status.SerializeToString())
+                if recovery == "restart":
+                    gw = self._pv_restart(gw, status)
+                    self._deliver_fragment(gw, status)
+                else:
+                    partial = type(status)()
+                    partial.CopyFrom(status)
+                    del partial.inverters[1]
+                    for unit in partial.inverters:
+                        unit.primary = primary
+                    gw._process_telemetry(partial.SerializeToString())
+                    assert gw._inverter_slot_serials == [aio.serial]
+                gateway.primary = aio.primary = solar.primary = primary
+                aio.connected = False
+                aio.ClearField("battery")
+                gw._process_telemetry(status.SerializeToString())
+                asyncio.run(gw.number_event("number.predbat_gateway_47g077_target_soc", 73))
+                assert not gw._published and gateway.serial not in gw._inverter_slot_serials, (recovery, primary)
+                gateway.primary = solar.primary = False
+                aio.primary = aio.connected = True
+                aio.battery.capacity_wh, aio.battery.soc_percent = 13500, 41
+                gw._process_telemetry(status.SerializeToString())
+                assert gw._inverter_slot_serials == [aio.serial]
+
+    def test_gateway_pv_replacement_election_tracks_children(self):
+        """A replacement Gateway can later lose a child. A complete election must then win."""
+        for kind in ("one", "three", "direct_pair", "shrink"):
+            gw, status, doc = self._pv_rewired("swap")
+            gateway, aio, second = status.inverters
+            if kind == "shrink":
+                self._deliver_fragment(gw, status, doc)
+                gw._process_telemetry(status.SerializeToString())
+                assert gw._inverter_slot_serials == [gateway.serial]
+            if kind in ("one", "shrink"):
+                doc["nodes"].pop()
+                doc["relationships"].pop(1)
+                doc["nodes"][1]["attributes"]["configuredChildren"] = 1
+                del status.inverters[-1]
+                gateway.primary, aio.primary = False, True
+                targets = [aio.serial]
+            elif kind == "three":
+                third = status.inverters.add()
+                third.CopyFrom(second)
+                third.serial = "CH2414G320"
+                doc["nodes"].append(dict(doc["nodes"][-1], id=third.serial))
+                doc["relationships"].append(dict(doc["relationships"][1], to=third.serial))
+                doc["nodes"][1]["attributes"]["configuredChildren"] = 3
+                targets = [gateway.serial]
+            else:
+                doc["nodes"].pop(1)
+                doc["relationships"].pop(0)
+                for edge in doc["relationships"][:2]:
+                    edge["from"] = status.device_id
+                del status.inverters[0]
+                aio.primary = second.primary = True
+                targets = [aio.serial, second.serial]
+            status.dongle_count = len(status.inverters)
+            gw = self._pv_restart(gw, status)
+            self._deliver_fragment(gw, status, doc)
+            gw._process_telemetry(status.SerializeToString())
+            assert gw._inverter_slot_serials == targets, kind
+            for suffix in ("47g077", "47g088", "14g318", "14g319", "14g320"):
+                asyncio.run(gw.number_event(f"number.predbat_gateway_{suffix}_target_soc", 73))
+            assert [args["serial"] for _, args in gw._published] == targets, kind
+
+    def test_gateway_pv_zero_soc_does_not_lose_stop(self):
+        for model, voltage in (("GivEnergy WP00000001", 51), ("", 51), ("", 0), ("GivEnergy WP00000001", 0)):
+            gw, status, doc = self._pv_rewired("direct_pv")
+            self._deliver_fragment(gw, status, doc)
+            gw._process_telemetry(status.SerializeToString())
+            peer = status.inverters[1]
+            peer.model, peer.primary, peer.battery.soc_percent = model, True, 65
+            gw._process_telemetry(status.SerializeToString())
+            assert peer.serial in gw._inverter_slot_serials
+            peer.battery.soc_percent, peer.battery.voltage_v = 0, voltage
+            gw._process_telemetry(status.SerializeToString())
+            asyncio.run(gw.number_event("number.predbat_gateway_000001_discharge_rate", 0))
+            assert gw._published == [("set_discharge_rate", {"power_w": 0, "serial": peer.serial})]
+
     def test_gateway_pv_rewire_survives_late_old_status(self):
         """The final pre-rewire status may be queued after the topology."""
         gw, status, doc = self._pv_rewired("direct")
         self._deliver_fragment(gw, status, doc)
         old, _, _, _ = self._gateway_aio_solar()
         gw._process_telemetry(old.SerializeToString())
+        asyncio.run(gw.number_event("number.predbat_gateway_47g077_target_soc", 73))
+        asyncio.run(gw.number_event("number.predbat_gateway_14g318_discharge_rate", 0))
+        assert gw._published == [("set_discharge_rate", {"power_w": 0, "serial": "CH2414G318"})]
+        gw._published.clear()
         gw._process_telemetry(status.SerializeToString())
         for suffix in ("47g077", "14g318"):
             asyncio.run(gw.number_event(f"number.predbat_gateway_{suffix}_target_soc", 73))

@@ -2141,7 +2141,7 @@ class GatewayMQTT(ComponentBase):
         if not self._auto_configured or self._ev_register_failed:
             return True
         # A queued status for the previous Gateway can arrive after a rewire.
-        if self._conflicted_gateway and not any(inv.serial == self._conflicted_gateway for inv in status.inverters) and self._confirmed_rewire(status):
+        if self._conflicted_gateway and self._confirmed_rewire(status):
             return True
         sized = sorted(inv.serial for inv in status.inverters if inv.serial in self._slots_without_capacity and inv.battery.capacity_wh > 0)
         if sized:
@@ -2222,7 +2222,7 @@ class GatewayMQTT(ComponentBase):
         self._startup_topology = None if previous or match else doc
         # Remember the positive child count separately. An unknown count cannot
         # undo it, but the new fragment can still carry contradictory device types.
-        serial, count = self._gateway_child_count(self._startup_topology)
+        serial, count = self._gateway_child_count(doc)
         gateway = serial if count > 1 else None
         multiple = gateway or self._startup_multiple
         if match or (count == 1 and serial == multiple):
@@ -2268,8 +2268,12 @@ class GatewayMQTT(ComponentBase):
         elif previous and not match and previous == self._lattice_plant:
             return
         if match and self._conflicted_gateway:
-            self._conflicted_gateway = None
-            self._discovery_dirty = True
+            if match[0] == self._conflicted_gateway:
+                self._conflicted_gateway = None
+                self._discovery_dirty = True
+            else:
+                # A like-for-like swap still needs status from the new Gateway.
+                self._startup_topology = doc
         self._lattice_plant = match
 
     @staticmethod
@@ -2381,16 +2385,45 @@ class GatewayMQTT(ComponentBase):
             self._verified_plant = plant
             self._discovery_dirty = True
 
+    def _lost_election(self, status, plant):
+        """An outage is not a new control election. At startup this can only defer selection."""
+        if not plant or status.dongle_count > 3 or any(inv.serial not in plant for inv in status.inverters):
+            return False
+        gateway, aio, _ = plant
+        primary = {inv.serial for inv in status.inverters if inv.primary}
+        # The Hub marks everyone primary when there is no election.
+        if primary and primary != {aio} and len(primary) != len(status.inverters):
+            return False
+        battery = next((inv for inv in status.inverters if inv.serial == aio), None)
+        return not battery or self._aio_unread(battery) or any(inv.serial == gateway and not inv.active for inv in status.inverters)
+
+    def _startup_outage(self, status):
+        """Stored identity or a current PV label can rule out the Gateway, never authorise a write."""
+        if self._verified_plant:
+            # An explicit AIO list can restore its existing discovery slot
+            # when the PV peer is absent. It cannot select the Gateway.
+            gateway, aio, solar = self._verified_plant
+            listed = self._listed_serials()
+            if aio.upper() in listed and gateway.upper() not in listed and not any(inv.serial == solar for inv in status.inverters):
+                return False
+            return self._lost_election(status, self._verified_plant)
+        if len(status.inverters) != 3 or self._conflicted_gateway:
+            return False
+        gateways = [inv for inv in status.inverters if inv.type == pb.INVERTER_TYPE_GIVENERGY_GATEWAY]
+        leaves = [inv for inv in status.inverters if inv.type == pb.INVERTER_TYPE_GIVENERGY]
+        if len(gateways) != 1 or len(leaves) != 2:
+            return False
+        aio, solar = sorted(leaves, key=lambda inv: inv.model == "PV")
+        plant = gateways[0].serial, aio.serial, solar.serial
+        return solar.model == "PV" and self._solar_evidence(solar, plant, status) and self._lost_election(status, plant)
+
     def _gateway_single_battery(self, status):
         """Use a positive PV classification only when the Hub also elects the sole battery in this status."""
         # A partial report can maintain a verified election, never create one.
         # In particular a missing AIO must not promote the remaining PV unit.
         # The publisher marks *every* entry primary if it has no election.
         # Treat that like an unmarked report only for the same unread AIO.
-        hold_lost = False
-        if self._active_plant and len(status.inverters) == 3:
-            marked = sum(inv.primary for inv in status.inverters)
-            hold_lost = marked in (0, 3) and any(inv.serial == self._active_plant[1] and self._aio_unread(inv) for inv in status.inverters)
+        hold_lost = self._lost_election(status, self._active_plant)
         if self._active_plant and status.dongle_count <= 3 and (hold_lost or len(status.inverters) < 3 or status.dongle_count < 3):
             gateway, aio, solar = self._active_plant
             units = {inv.serial: inv for inv in status.inverters}
@@ -2442,6 +2475,8 @@ class GatewayMQTT(ComponentBase):
         if inv.type != pb.INVERTER_TYPE_GIVENERGY or inv.battery.soc_percent or inv.battery.power_w:
             return False
         stored = self._discovery.get(inv.serial.upper(), {})
+        if stored.get("battery_read") and inv.model != "PV" and (self._solar_has_battery(inv) or (inv.primary and inv.serial in self._inverter_slot_serials)):
+            return False
         return inv.model == "PV" or stored.get("model") == "PV" or inv.serial == self._last_solar_serial or bool(self._lattice_plant and inv.serial == self._lattice_plant[2])
 
     def _stored_solar(self, record):
@@ -2556,6 +2591,8 @@ class GatewayMQTT(ComponentBase):
             # Keep evidence across serial-list changes, but never promote a
             # nominal rating or a disconnected or foreign device's data.
             reading = status.device_id and status.device_id == self.gateway_device_id and inv.active and inv.connected and self._solar_has_battery(inv)
+            if reading and record["model"] == "PV" and not inv.model and (inv.battery.soc_percent or inv.battery.power_w):
+                record["model"] = ""
             if inv.type == pb.INVERTER_TYPE_GIVENERGY and record["model"] != "PV" and (known.get("battery_read") or reading or key in self._unlisted_batteries):
                 record["battery_read"] = True
             if record != known:
@@ -3104,11 +3141,10 @@ class GatewayMQTT(ComponentBase):
         if not doc or status.device_id != self.gateway_device_id or status.dongle_count != len(status.inverters):
             return False
         units = {inv.serial: inv for inv in status.inverters}
-        elected = [inv for inv in status.inverters if inv.primary]
-        if len(elected) != 1 or len(units) != len(status.inverters) or not all(units):
+        elected = {inv.serial for inv in status.inverters if inv.primary}
+        if not elected or len(units) != len(status.inverters) or not all(units):
             return False
-        target = elected[0]
-        if not target.active or not target.connected:
+        if any(not units[key].active or not units[key].connected for key in elected):
             return False
         try:
             nodes = {node["id"]: node for node in doc["nodes"]}
@@ -3119,34 +3155,37 @@ class GatewayMQTT(ComponentBase):
             packs = {key for key, node in nodes.items() if node["kind"] == "battery"}
             if set(nodes) != {self.gateway_device_id, *units, *packs}:
                 return False
-            # A new Gateway must explicitly own both batteries. With no Gateway,
-            # the AIO itself must be directly attached to the Hub and readable.
-            root = self.gateway_device_id
-            coordinated = target.type == pb.INVERTER_TYPE_GIVENERGY_GATEWAY
-            if coordinated:
-                if self._gateway_child_count(doc) != (target.serial, 2) or len(units) != 3:
-                    return False
-                root = target.serial
-            elif len(units) > 2 or self._aio_unread(target) or not self._solar_has_battery(target):
-                return False
-            expected = {(self.gateway_device_id, target.serial)}
+            # Validate the complete wiring, not just a list of known layouts.
+            # A Gateway controls multiple children. A single child or directly
+            # connected batteries must each be elected and reading a battery.
+            hub = self.gateway_device_id
+            gateway, count = self._gateway_child_count(doc)
+            expected = {(hub, gateway)} if gateway else set()
             batteries = set()
             for serial, inv in units.items():
                 node = nodes[serial]
                 dtc = node["attributes"]["dtc"]
                 if type(dtc) is not int:
                     return False
-                if coordinated and serial == root:
-                    continue
-                if node["kind"] != "inverter" or inv.type != pb.INVERTER_TYPE_GIVENERGY:
-                    return False
-                if coordinated or serial == target.serial:
-                    if dtc >> 8 != 0x80 or inv.model == "PV":
+                if serial == gateway:
+                    if inv.type != pb.INVERTER_TYPE_GIVENERGY_GATEWAY:
                         return False
-                    batteries.add(serial)
-                elif dtc >> 8 != 0x23 or self._solar_has_battery(inv):
+                elif node["kind"] != "inverter" or inv.type != pb.INVERTER_TYPE_GIVENERGY:
                     return False
-                expected.add((root, serial))
+                elif dtc >> 8 == 0x80 and inv.model != "PV":
+                    batteries.add(serial)
+                    expected.add((gateway or hub, serial))
+                elif dtc >> 8 == 0x23 and not self._solar_has_battery(inv):
+                    expected.add((hub, serial))
+                else:
+                    return False
+            if not batteries or (gateway and len(batteries) != count):
+                return False
+            if count > 1:
+                if elected != {gateway}:
+                    return False
+            elif elected != batteries or any(self._aio_unread(units[key]) or not self._solar_has_battery(units[key]) for key in batteries):
+                return False
             edges = {(edge["from"], edge["to"]) for edge in doc["relationships"] if edge["type"] == "contains"}
             for pack in packs:
                 parents = [parent for parent, child in edges if child == pack]
@@ -3177,21 +3216,34 @@ class GatewayMQTT(ComponentBase):
             return False
 
         status = self._last_status
+        # Persisted identity can veto a fallback, never elect a control target.
+        if not self._active_plant and self._startup_outage(status):
+            return False
         if self._conflicted_gateway:
             old = next((inv for inv in status.inverters if inv.serial == self._conflicted_gateway and inv.type == pb.INVERTER_TYPE_GIVENERGY_GATEWAY), None)
-            if old is None:
-                if not self._confirmed_rewire(status):
-                    return False
-                # Retire only the superseded discovery record. A sticky coordinator
-                # otherwise hides the direct solar meter after a physical removal.
-                self._discovery = {key: record for key, record in self._discovery.items() if key != self._conflicted_gateway.upper()}
-                self._conflicted_gateway = next((inv.serial for inv in status.inverters if inv.type == pb.INVERTER_TYPE_GIVENERGY_GATEWAY), None)
-                self._coordinator_seen = bool(self._conflicted_gateway)
-                if not self._conflicted_gateway:
-                    self._last_solar_serial = next((inv.serial for inv in status.inverters if not inv.primary), None)
+            nodes = self._startup_topology.get("nodes") if self._startup_topology else None
+            if self._confirmed_rewire(status):
+                if old is None:
+                    self._discovery = {key: record for key, record in self._discovery.items() if key != self._conflicted_gateway.upper()}
+                gateway, count = self._gateway_child_count(self._startup_topology)
+                self._startup_multiple = gateway if count > 1 else None
+                self._conflicted_gateway = None
+                self._coordinator_seen = bool(gateway)
+                self._last_solar_serial = next((inv.serial for inv in status.inverters if not inv.primary), None) if not gateway else None
                 self._awaiting_plant_status = False
                 self._discovery_dirty = True
-            elif self._awaiting_plant_status and (len(status.inverters) < 2 or status.dongle_count != len(status.inverters)):
+            elif old is None:
+                return False
+            elif not isinstance(nodes, list) or not nodes:
+                # No usable fragment since restart. Only a positive count
+                # belonging to this Gateway can distinguish it from a removal.
+                if self._startup_multiple != old.serial:
+                    return False
+            elif not any(isinstance(node, dict) and node.get("id") == old.serial for node in nodes):
+                # A queued status for hardware absent from the replacement
+                # fragment cannot supersede the existing stop-only route.
+                return False
+            if self._awaiting_plant_status and (len(status.inverters) < 2 or status.dongle_count != len(status.inverters)):
                 if not (status.device_id == self.gateway_device_id and old.active and old.connected and old.primary and sum(inv.primary for inv in status.inverters) == 1):
                     return False
         elif self._awaiting_plant_status and (len(status.inverters) < 3 or status.dongle_count != len(status.inverters)):
