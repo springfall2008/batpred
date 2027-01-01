@@ -2530,7 +2530,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
                 # The write reply can time out or error after the datalogger has already applied the value,
                 # so what the inverter reports decides it
                 if not result:
-                    self.log(f"Solis API: CID {cid} {field_description} on {inverter_sn} is set to {value}, although the write reported an error")
+                    self.log(f"Warn: Solis API: CID {cid} {field_description} on {inverter_sn} is set to {value}, although the write reported an error")
                 else:
                     self.log(f"Solis API: CID {cid} {field_description} on {inverter_sn} is set to {value}")
                 return True

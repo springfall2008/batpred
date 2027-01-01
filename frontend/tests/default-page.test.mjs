@@ -10,7 +10,7 @@ const module = { exports: {} }
 const storage = new Map()
 const localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }
 vm.runInNewContext(code, { module, exports: module.exports, URLSearchParams, localStorage })
-const { defaultPageStorageKey, lastPageStorageKey, pageFromLink, readPageSetting, resolveStartPage, shouldRememberPage, writePageSetting } = module.exports
+const { defaultPageStorageKey, lastPageStorageKey, offeredStartPages, pageFromLink, readPageSetting, resolveStartPage, shouldRememberPage, writePageSetting } = module.exports
 const pages = ['dash', 'plan', 'overview', 'charts', 'entity', 'cards']
 const navigation = { exports: {} }
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(new URL('../src/utils/uiNavigation.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { module: navigation, exports: navigation.exports, URLSearchParams })
@@ -85,4 +85,12 @@ test('App saves the visited page and the chosen default under this installation'
   for (const currentPage of ['plan', 'theme', 'plugin']) vm.runInNewContext(`if (shouldRememberPage(currentPage, defaultPages)) ${remember[1]}`, { ...context, currentPage })
   vm.runInNewContext(`(page => {\n${change[1]}\n})('last')`, context)
   assert.deepEqual(written, [['predbat-last-page:/api/hassio_ingress/token/', 'plan'], ['predbat-default-page:/api/hassio_ingress/token/', 'last']])
+})
+
+test('only the useful start pages are offered, plus one chosen before the list was shortened', () => {
+  const options = ['last', 'dash', 'plan', 'overview', 'charts', 'entity', 'compare', 'log'].map(value => ({ value }))
+  const offered = chosen => offeredStartPages(options, chosen).map(({ value }) => value)
+  assert.deepEqual(offered('dash'), ['last', 'dash', 'plan', 'overview', 'charts'])
+  assert.deepEqual(offered('log'), ['last', 'dash', 'plan', 'overview', 'charts', 'log'])
+  assert.ok(offeredStartPages([...options, { value: 'solar' }], 'dash').some(({ value }) => value === 'solar'))
 })

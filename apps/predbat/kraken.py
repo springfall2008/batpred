@@ -480,7 +480,7 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
                 for error in body.get("errors", []):
                     error_code = error.get("extensions", {}).get("errorCode", "")
                     if error_code in KRAKEN_AUTH_ERROR_CODES:
-                        self.log(f"Kraken: Auth error {error_code}, refreshing token and retrying")
+                        self.log(f"Warn: Kraken: Auth error {error_code}, refreshing token and retrying")
                         refreshed = await self.handle_oauth_401()
                         if refreshed:
                             return await self.async_graphql_query(query, request_context, _retry_count=1)
