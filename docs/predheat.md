@@ -249,14 +249,15 @@ to historical setpoint prediction when explicit HVAC-mode changes are scheduled.
 
 ### Weather Compensation
 
-If your heat source makes use of weather compensation then add the following to the configuration to map out your heat curve. The example has a flow temp of 45C at -3C outside and 25C at 15C outside:
+If your heat source makes use of weather compensation then add the following to the `predheat:` section of `apps.yaml` to map out your heat curve. The example has a flow temp of 45C at -3C outside and 25C at 15C outside:
 
 ```yaml
-  weather_compensation:
-    -20: 45.0
-    -3: 45.0
-    15: 25.0
-    20: 25.0
+  predheat:
+    weather_compensation:
+      -20: 45.0
+      -3: 45.0
+      15: 25.0
+      20: 25.0
 ```
 
 Predheat will fill in the gaps between the points provided.
