@@ -3519,6 +3519,7 @@ APPS_SCHEMA = {
     "octopus_api_key": {"type": "string", "empty": False, "description": "Octopus Energy API key used to retrieve account tariffs, rates and supported smart-tariff data."},
     "octopus_api_account": {"type": "string", "empty": False, "description": "Octopus Energy account number associated with the configured API key."},
     "octopus_automatic": {"type": "boolean", "description": "Sets up the import, export and gas rates and Intelligent car slots from your Octopus Energy account (default true)."},
+    "octopus_billing_enable": {"type": "boolean", "description": "Read and publish Octopus billing data (default true)."},
     "ohme_login": {"type": "string", "description": "Ohme account email address."},
     "ohme_password": {"type": "string|integer", "description": "Ohme account password. Keep it in secrets.yaml."},
     "ohme_automatic": {"type": "boolean", "description": "Registers the Ohme charger with Predbat as a car."},
