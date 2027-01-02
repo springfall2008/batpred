@@ -133,6 +133,14 @@ class FakeComponent(CarChargerControl):
             return self.cancelled.get(entity_id, default)
         return self.sensors.get(entity_id, {}).get(attribute or "state", default)
 
+    def car_dispatch_list(self, entity_id, attribute):
+        """A dispatch list under either spelling, as Fetch.car_dispatch_list reads it from the cache."""
+        return Fetch.car_dispatch_list(self, entity_id, attribute)
+
+    def car_planned_slot_entity(self, car_n, slot):
+        """The planned sensor rule, as Fetch.car_planned_slot_entity decides it."""
+        return Fetch.car_planned_slot_entity(self, car_n, slot)
+
     def charger_control_chargers(self):
         """Chargers in car order."""
         return [(charger.key, charger) for charger in self.chargers]
@@ -690,6 +698,144 @@ def test_smart_control_off_ignores_planned_dispatches():
     component.base.smart_control_off = {1: True}
     component.sensors[DISPATCH]["planned_dispatches"] = [smart]
     assert component.charger_control_dispatch_active(0, now) is True
+
+
+PLANNED = "binary_sensor.car_planned_dispatches"
+
+
+def test_smart_control_off_keeps_the_planned_slot_sensor_plan():
+    """While Smart Control is off the dispatches from octopus_intelligent_planned_slot are the charger's own
+    schedule, which still runs, so the charger follows them as the car's plan does (Fetch.smart_control_off_slots())."""
+    component = _octopus_component(control=True)
+    now = _now()  # 01:30 London, 00:30 UTC
+    running = {"start": "2026-06-01T00:15:00+00:00", "end": "2026-06-01T01:00:00+00:00"}
+    component.args["octopus_intelligent_planned_slot"] = [PLANNED]
+    component.sensors[PLANNED] = {"state": "on", "planned_dispatches": [running]}
+    component.base.smart_control_off[0] = True
+    assert component.charger_control_dispatch_active(0, now) is True
+    # Without the planned sensor the slot sensor's plan, which Octopus will not act on, is still dropped
+    del component.args["octopus_intelligent_planned_slot"]
+    component.sensors[DISPATCH]["planned_dispatches"] = [running]
+    assert component.charger_control_dispatch_active(0, now) is False
+
+
+def test_planned_slot_sensor_replaces_the_slot_sensor_plan():
+    """With octopus_intelligent_planned_slot set, its dispatches are the plan the charger follows, as they are
+    for the car's plan, so a dispatch it leaves out does not run the charger from the slot sensor."""
+    # The charger whose Octopus arrangement cannot be told, with control set to true
+    component = _octopus_component(control=True)
+    running = [{"start": "2026-06-01T00:00:00+00:00", "end": "2026-06-01T01:00:00+00:00"}]
+    component.sensors[DISPATCH].update({"state": "on", "planned_dispatches": running})
+    component.args["octopus_intelligent_planned_slot"] = [PLANNED]
+    component.sensors[PLANNED] = {"state": "on", "planned_dispatches": []}
+    run_async(component.charger_control_tick(_now()))
+    assert component.commands == [("a", "off", 0)], component.commands
+
+    # Nothing on either sensor: the slot sensor's state does not stand in for the planned sensor's empty plan
+    component.sensors[DISPATCH]["planned_dispatches"] = []
+    assert component.charger_control_dispatch_active(0, _now()) is False
+
+    # The planned sensor keeps the dispatch, and the charger runs before the plan shows it
+    component.sensors[PLANNED]["planned_dispatches"] = running
+    run_async(component.charger_control_tick(_now()))
+    assert component.commands == [("a", "off", 0), ("a", "on", 0)], component.commands
+
+    # One the planned sensor has seen finish counts too, as it does for the car's plan
+    component.sensors[PLANNED] = {"state": "off", "planned_dispatches": [], "completed_dispatches": running}
+    assert component.charger_control_dispatch_active(0, _now()) is True
+
+    # Naming the slot sensor itself, or a regex that matched nothing, leaves the slot sensor as the plan
+    component.sensors[DISPATCH]["planned_dispatches"] = running
+    component.sensors[PLANNED] = {"state": "off", "planned_dispatches": []}
+    for planned in (DISPATCH, [DISPATCH], ["re:(binary_sensor.nothing)"], [None]):
+        component.args["octopus_intelligent_planned_slot"] = planned
+        assert component.charger_control_dispatch_active(0, _now()) is True, planned
+
+    # The car plan does not read the planned sensor while an action config supplies the slots, so neither does the charger
+    component.args["octopus_intelligent_planned_slot"] = [PLANNED]
+    component.args["octopus_intelligent_slot_action_config"] = {"device_id": "x"}
+    assert component.charger_control_dispatch_active(0, _now()) is True
+
+
+def test_planned_slot_sensor_camel_case_attributes_are_read():
+    """A planned sensor publishing plannedDispatches / completedDispatches is read as the fetcher reads it, so removing the
+    state fallback does not leave its dispatches unseen and the charger held off while Octopus runs a dispatch."""
+    component = _octopus_component(control=True)
+    running = [{"start": "2026-06-01T00:00:00+00:00", "end": "2026-06-01T01:00:00+00:00"}]
+    component.args["octopus_intelligent_planned_slot"] = [PLANNED]
+    component.sensors[DISPATCH].update({"state": "off", "planned_dispatches": []})
+
+    # plannedDispatches alone
+    component.sensors[PLANNED] = {"state": "off", "plannedDispatches": running}
+    assert component.charger_control_dispatch_active(0, _now()) is True
+
+    # completedDispatches alone
+    component.sensors[PLANNED] = {"state": "off", "completedDispatches": running}
+    assert component.charger_control_dispatch_active(0, _now()) is True
+
+    # An explicit empty snake_case list wins over the other spelling, as it does for the car's plan
+    component.sensors[PLANNED] = {"state": "off", "planned_dispatches": [], "plannedDispatches": running}
+    assert component.charger_control_dispatch_active(0, _now()) is False
+
+    # Smart Control off keeps the planned sensor's camelCase dispatches as the charger's own schedule, as it does the snake_case list
+    component.base.smart_control_off[0] = True
+    component.sensors[PLANNED] = {"state": "off", "plannedDispatches": [dict(running[0], source="smart-charge")]}
+    assert component.charger_control_dispatch_active(0, _now()) is True
+
+
+class _RuleBase(FakeBase):
+    """A base whose planned sensor rule is the fetcher's own, as PredBat's is."""
+
+    car_planned_slot_entity = Fetch.car_planned_slot_entity
+
+    def __init__(self, args):
+        """Share the component's args."""
+        super().__init__()
+        self.args = args
+
+    def get_arg(self, name, default=None, **kwargs):
+        """Config args, as ComponentBase.get_arg."""
+        return self.args.get(name, default)
+
+
+class _SharedRuleComponent(FakeComponent):
+    """A charger component reaching the planned sensor rule through ComponentBase, as the real ones do."""
+
+    car_planned_slot_entity = ComponentBase.car_planned_slot_entity
+
+
+def test_planned_sensor_rule_is_the_car_plans():
+    """The charger and the car's plan pick the planned sensor through one rule, the fetcher's, so a change to it
+    cannot leave the charger on a different dispatch list from the plan's."""
+    component = _SharedRuleComponent([FakeCharger("a")])
+    component.base = _RuleBase(component.args)
+    cases = [
+        ({}, None),
+        ({"octopus_intelligent_planned_slot": PLANNED}, PLANNED),
+        ({"octopus_intelligent_planned_slot": [PLANNED]}, PLANNED),
+        ({"octopus_intelligent_planned_slot": []}, None),
+        ({"octopus_intelligent_planned_slot": [None]}, None),
+        ({"octopus_intelligent_planned_slot": ["re:binary_sensor.nothing_.*"]}, None),
+        ({"octopus_intelligent_planned_slot": [DISPATCH]}, None),
+        ({"octopus_intelligent_planned_slot": [PLANNED], "octopus_intelligent_slot_action_config": {"device_id": "x"}}, None),
+    ]
+    for args, expected in cases:
+        component.args.clear()
+        component.args.update(args)
+        assert component.car_planned_slot_entity(0, DISPATCH) == expected, (args, expected)
+        assert Fetch.car_planned_slot_entity(component, 0, DISPATCH) == expected, (args, expected)
+        # Car 1 has no entry in any of these
+        assert component.car_planned_slot_entity(1, DISPATCH) is None, args
+
+    # The charger asks the base, so a change to the rule there is the charger's change too
+    component.args.clear()
+    component.args["octopus_intelligent_slot"] = [DISPATCH]
+    component.args["octopus_intelligent_planned_slot"] = [PLANNED]
+    component.sensors[DISPATCH] = {"state": "off", "planned_dispatches": []}
+    component.sensors["sensor.from_the_base"] = {"state": "off", "planned_dispatches": [{"start": "2026-06-01T00:00:00+00:00", "end": "2026-06-01T01:00:00+00:00"}]}
+    assert component.charger_control_dispatch_active(0, _now()) is False
+    component.base.car_planned_slot_entity = lambda car_n, slot: "sensor.from_the_base"
+    assert component.charger_control_dispatch_active(0, _now()) is True
 
 
 def test_is_charger_that_has_lost_its_value_is_not_a_no():
@@ -2336,6 +2482,10 @@ def run_car_charger_control_tests(my_predbat=None):
     test_octopus_rule_car_integrated_follows_the_dispatch_sensor()
     test_dispatch_times_judged_against_the_clock()
     test_smart_control_off_ignores_planned_dispatches()
+    test_planned_slot_sensor_replaces_the_slot_sensor_plan()
+    test_smart_control_off_keeps_the_planned_slot_sensor_plan()
+    test_planned_slot_sensor_camel_case_attributes_are_read()
+    test_planned_sensor_rule_is_the_car_plans()
     test_is_charger_that_has_lost_its_value_is_not_a_no()
     test_guest_switch_toggle()
     test_octopus_rule_explicit_true_never_overrides_a_charge_point()
