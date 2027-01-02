@@ -345,7 +345,7 @@ Predbat can start and stop a GivEnergy EV charger, an Ohme charger, a myenergi Z
 Each has a control setting, off unless you set it to `true` in `apps.yaml`. Control also needs the automatic setup that maps the charger to its car:
 
 | Charger | Setting | Also needs |
-|---------|---------|------------|
+| --------- | --------- | ------------ |
 | GivEnergy EV charger | `ge_cloud_evc_control` | `ge_cloud_automatic_evc` set to `true` |
 | Ohme | `ohme_control` | `ohme_automatic` set to `true` |
 | myenergi Zappi | `myenergi_zappi_control` | `myenergi_automatic`, `myenergi_automatic_zappi` and `myenergi_enable_controls` (all on by default) |

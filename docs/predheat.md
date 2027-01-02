@@ -102,7 +102,7 @@ Set **internal_temperature** to point to one or more internal temperature sensor
 
 The **weather** configuration points to the Open Weather Map sensor by default so should work as-is.
 
-Set **target_temperature** to a sensor recording your thermostat setpoint. Predheat forecasts future targets using historical setpoints from **days_previous** (seven days ago by default), rather than reading the actual upcoming thermostat schedule. Manual overrides and recent schedule changes can therefore produce misleading forecasts. The current history-reading code expects an entity ID, not a fixed numerical temperature. If no target-temperature history is available, Predheat uses 21.5°C as the fallback setpoint.
+Set **target_temperature** to a sensor recording your thermostat setpoint. Predheat forecasts future targets using historical setpoints from **days_previous** (seven days ago by default), rather than reading the actual upcoming thermostat schedule. Manual overrides and recent schedule changes can therefore produce misleading forecasts. The current history-reading code expects an entity ID, not a fixed numerical temperature. If no target-temperature history is available, Predheat uses 21.5°C as the fallback setpoint. See [Holidays and temporary schedule changes](#holidays-and-temporary-schedule-changes) if you change your heating while you are away.
 
 Set **smart_thermostat** to True if your thermostat starts the boiler ahead of time for the new target temperature or False for regular options.
 When enabled, Predheat models each rise in the historically inferred target temperature over the forecast as a pre-heat: it works out how long the heating takes to reach the new target, using only the heating period the rise belongs to (until the target next falls below the new value), and raises the target that much earlier.
@@ -183,6 +183,36 @@ heating periods.
 Then you can set **heat_gain_static** to be the static heat output of other things in your house eg. computers and people. You can figure this out by looking at how many degrees of
 temperature difference your house can maintain without any heating and multiply up your heat loss watts figure by this.
 
+### Holidays and temporary schedule changes
+
+Predheat doesn't use Predbat's [holiday mode](customisation.md#holiday-mode). It keeps copying your target temperatures
+from **days_previous** days ago, even on days when they were not your normal schedule. So if you turn the heating down
+while you are away, with the default of 7 days:
+
+- While you are away, Predheat still forecasts your normal schedule, and over-predicts your heating.
+- For about a week after you get home, it forecasts your holiday temperatures, and under-predicts your heating. Predbat
+  may then plan to export energy that the heating will need.
+
+To avoid this, change the existing **days_previous** entry in the `predheat:` section of `apps.yaml` (inside `pred_bat:`)
+to 1 while you are away and for a week after you get home. This is Predheat's own setting, not Predbat's setting of the
+same name:
+
+```yaml
+  predheat:
+    days_previous:
+      - 1
+```
+
+Predheat then copies yesterday's target temperatures, so the forecast is right again 24 hours after each change of
+schedule. Put it back to 7 once a week has passed since you returned. While it is set to 1, Predheat forecasts the same
+schedule every day, so any weekday/weekend differences are lost.
+
+Don't use a larger value such as 14 instead. Home Assistant only keeps 10 days of history by default, and Predheat then
+uses the oldest day it has, which may be the wrong day of the week or a holiday day.
+
+The same applies to any other temporary change to your heating schedule. If you use Climate Scheduler, the next section
+avoids this, because Predheat reads your future schedule instead.
+
 ### Scheduled target temperatures (Climate Scheduler)
 
 By default, Predheat estimates future thermostat setpoints from the history of
@@ -191,9 +221,9 @@ integration to control your thermostat, you can optionally use its future
 setpoint changes in the Predheat forecast instead:
 
 ```yaml
-predheat:
-  target_temperature: sensor.my_heating_setpoint
-  target_temperature_schedule: climate.my_thermostat
+  predheat:
+    target_temperature: sensor.my_heating_setpoint
+    target_temperature_schedule: climate.my_thermostat
 ```
 
 Keep `target_temperature` pointing to the **current effective setpoint** (including
@@ -219,14 +249,15 @@ to historical setpoint prediction when explicit HVAC-mode changes are scheduled.
 
 ### Weather Compensation
 
-If your heat source makes use of weather compensation then add the following to the configuration to map out your heat curve. The example has a flow temp of 45C at -3C outside and 25C at 15C outside:
+If your heat source makes use of weather compensation then add the following to the `predheat:` section of `apps.yaml` to map out your heat curve. The example has a flow temp of 45C at -3C outside and 25C at 15C outside:
 
 ```yaml
-  weather_compensation:
-    -20: 45.0
-    -3: 45.0
-    15: 25.0
-    20: 25.0
+  predheat:
+    weather_compensation:
+      -20: 45.0
+      -3: 45.0
+      15: 25.0
+      20: 25.0
 ```
 
 Predheat will fill in the gaps between the points provided.

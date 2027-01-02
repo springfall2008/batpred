@@ -42,8 +42,8 @@ If you get an error 'Custom element doesn't exist: html-template-card' then you'
 
 For every period (slot) that Predbat has planned for (the *forecast_hours* setting in `apps.yaml`), the Predbat plan shows:
 
-- The import rate in pence for that slot
-- The export rate in pence for that slot
+- The import rate in currency minor unit (pence, cents, etc) for that slot
+- The export rate in currency minor unit (pence, cents, etc) for that slot
 - What 'status' Predbat will be in (e.g. Charging, Discharging)
 - Any limit applied (e.g. charging to 70%)
 - Forecast Solar generation (from Solcast)
@@ -88,8 +88,8 @@ Explaining each column in the Predbat plan in more detail:
 The Predbat slots are therefore aligned to Octopus Agile slots or rate change times on any other tariff.
 The slot length defaults to being 30 minutes long, but can be changed by setting **[plan_interval_minutes](energy-rates.md#plan-interval)** in `apps.yaml`.
 
-- **Import** - The import rate for that time slot in pence.<BR>
-The rate will be coloured Blue if the price is zero pence or negative,
+- **Import** - The import rate for that time slot in currency minor unit (pence, cents, etc).<BR>
+The rate will be coloured Blue if the price is zero or negative,
 Green if the rate is less than the import rate threshold,
 Red if the rate is more than 1.5 times the import rate threshold,
 and Yellow if the rate is between 1 and 1.5 times the import rate threshold.<BR>
@@ -97,7 +97,7 @@ See the [Predbat customisation guide](customisation.md#battery-margins-and-metri
 Predbat will consider blue and green-coloured slots as preferred candidates for importing, yellow and red (higher rates) will not.<BR>
 If battery charging is planned by Predbat for a particular slot, the import rate for that slot will be highlighted in bold text.
 
-- **Export** - Similarly, the export rate for that time slot in pence.<BR>
+- **Export** - Similarly, the export rate for that time slot in currency minor unit (pence, cents, etc).<BR>
 The rate will be coloured White if the price is less than the export rate threshold,
 Yellow if it is more than the export rate threshold,
 and pale Red if the rate is more than 1.5 times the export rate threshold.<BR>
@@ -161,7 +161,7 @@ A cloud with lightning (&#127785;) before the arrow means the slot is inside an 
 a pencil (&#9998;) means a manual SoC target applies to the slot, and a down arrow (&#11015;) means a manual SoC maximum applies to it.<BR>
 If the SoC is 50% or greater it will be coloured Green, 20% or greater, Yellow, and if less than 20%, Orangey-Red.
 
-- **Cost** - The estimated cost in pence for the time slot together with an arrow indicating whether the total cost today is increasing, staying flat or decreasing.<BR>
+- **Cost** - The estimated cost in currency minor unit (pence, cents, etc) for the time slot together with an arrow indicating whether the total cost today is increasing, staying flat or decreasing.<BR>
 If the cost for the slot is 10p or more it will be coloured Orangey-Red, &frac12;p or more it will be coloured Yellow, -&frac12;p or less it will be coloured Green,
 otherwise, it will be coloured White.
 
@@ -275,3 +275,68 @@ See the [PV Card Preview repository](https://github.com/pacemaker82/PV-Card-Prev
 
 Install it as a custom repository (Dashboard) with the link `https://github.com/mimikm/Predbat-Card`:
 on Home Assistant 2026.11 or newer use **Add from link** in the [Marketplace](install.md#hacs-and-the-marketplace), or on 2026.10 or older add it to HACS as a custom repository.
+
+## Predbat Visual Timeline Card
+
+[Predbat Visual Timeline Card](https://github.com/peterbuch4/predbat-visual-timeline) is an independent community card that brings a version of the web interface's plan timeline to your Home Assistant dashboard:
+
+- Overview tiles for battery SoC, cost today, an optional savings sensor, and the next charge and export windows
+- Colour-coded plan timeline of charge, hold, demand, export and freeze slots, with Octopus Power Down / Power Up and Axle VPP events marked
+- Predicted SoC chart, current import and export planning rates, upcoming actions and an expandable detailed plan
+
+![Predbat Visual Timeline Card](images/predbat-visual-timeline.png)
+
+It reads the plan from `predbat.plan_html`, so it needs no extra template sensors or recorder changes, and it is read-only: it doesn't control Predbat or your inverter.
+It currently formats times, money and rates for the UK (Europe/London time, £ and p/kWh).
+
+Install it as a custom repository (Dashboard) with the link `https://github.com/peterbuch4/predbat-visual-timeline`:
+on Home Assistant 2026.11 or newer use **Add from link** in the [Marketplace](install.md#hacs-and-the-marketplace), or on 2026.10 or older add it to HACS as a custom repository.
+Then add the **Predbat Visual Timeline** card to your dashboard (in a Sections view, use a wide section), or add it in YAML:
+
+```yaml
+type: custom:predbat-visual-timeline
+```
+
+See the card's repository for its optional settings (your own battery SoC, battery capacity and savings sensors) and troubleshooting.
+
+## Predbat Savings Card
+
+[Predbat Savings Card](https://github.com/peterbuch4/predbat-savings-card) is an independent community card, a companion to the [Predbat Visual Timeline Card](#predbat-visual-timeline-card),
+that shows the financial benefit of Predbat's optimisation separately from the overall value of your solar and battery system:
+
+- Total Predbat savings, average daily savings and the date tracking began
+- Yesterday's real and battery-adjusted Predbat savings, and yesterday's actual energy cost against Predbat's simulated alternatives
+- Total system savings compared with having no solar or battery
+- 7-day, 30-day, 1-year and lifetime history views, with partial history clearly labelled
+- Visual editor, with a custom title, currency (automatic or a chosen ISO currency, falling back to GBP) and optional entity overrides
+
+![Predbat Savings Card](images/predbat-savings-card.jpg)
+
+It reads Predbat's own [cost saving sensors](output-data.md#cost-saving-data) (`predbat.savings_total_predbat`, `predbat.savings_total_pvbat`, `predbat.savings_total_actual`,
+`predbat.savings_yesterday_predbat` and `predbat.savings_yesterday_pvbat`), so it needs no extra helpers or template sensors, and it is read-only.
+If you run Predbat with a different `prefix`, set it (or the individual entities) in the card's settings.
+
+Predbat's savings are the extra benefit of its optimisation over a simulated baseline that already charges the battery at the cheapest rate, not everything your solar and battery save you,
+and the total system savings already include them, so don't add the two totals together. The figures are Predbat's estimates, not supplier bills.
+
+The history views use Home Assistant's recorder history of `predbat.savings_total_predbat`. If your recorder only keeps the entities you list,
+add it to your existing `include` list (see the [recorder example in the FAQ](faq.md#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log)):
+
+```yaml
+recorder:
+  include:
+    entities:
+      - predbat.savings_total_predbat
+```
+
+A history period only shows what your recorder has kept: a 1-year view needs a year of recorder history, not just a year-old install. The lifetime total always comes from Predbat itself.
+
+Install it as a custom repository (Dashboard) with the link `https://github.com/peterbuch4/predbat-savings-card`:
+on Home Assistant 2026.11 or newer use **Add from link** in the [Marketplace](install.md#hacs-and-the-marketplace), or on 2026.10 or older add it to HACS as a custom repository.
+Then add the **Predbat Savings Card** card to your dashboard, or add it in YAML:
+
+```yaml
+type: custom:predbat-savings-card
+```
+
+See the card's repository for manual installation, its optional settings and troubleshooting.
