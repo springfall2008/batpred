@@ -49,7 +49,7 @@ function mount(respond, page = 'dash', search = '') {
       if (name.includes('useThemeSettings')) return { useThemeSettings: () => ({ draft: { socBoundaries: {} } }) }
       if (name.includes('dataFreshness')) return { snapshotState: () => 'unavailable' }
       if (name.includes('uiNavigation')) return { navigatePlanPage() {}, reloadOnChunkError: load => load, resolvePage: () => page }
-      if (name.includes('defaultPage')) return { LAST_PAGE: 'last', defaultPageStorageKey: () => 'default', lastPageStorageKey: () => 'last', readPageSetting: (_key, _allowed, fallback) => fallback, resolveStartPage: page => page, shouldRememberPage: () => false, writePageSetting() {} }
+      if (name.includes('defaultPage')) return { LAST_PAGE: 'last', offeredStartPages: options => options, defaultPageStorageKey: () => 'default', lastPageStorageKey: () => 'last', readPageSetting: (_key, _allowed, fallback) => fallback, resolveStartPage: page => page, shouldRememberPage: () => false, writePageSetting() {} }
       if (name.endsWith('/AppNavigation')) return { __esModule: true, default: component(name), defaultPageOptions: [{ value: 'plan', label: 'Plan' }] }
       if (name.includes('planData')) return { planDataQuery: () => '', resolvePlanData: (response, cached) => response.unchanged ? cached : response.plan ? response : null }
       return { __esModule: true, default: component(name), PlanDescription: component('PlanDescription') }

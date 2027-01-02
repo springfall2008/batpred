@@ -1217,18 +1217,45 @@ def read_predbat_log(logfile=PREDBAT_LOG_FILE, logfile_prev=None):
     return logdata
 
 
+LOG_STAMP = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{6})?:?\s*")
+# The component name is matched lazily, so "Warn: Error downloading..." is a warning
+LOG_LEVEL = re.compile(r"(?:[^:]{1,30}: )??(error|warn|info)(?:ing)?\b", re.IGNORECASE)
+
+
 def classify_log_line(line):
     """
     Return the severity bucket ("error", "warning", "info" or "log") for one predbat.log line.
+
+    The level is the word that starts the message, or that follows a component name ("GECloud: Warn: ...").
     """
-    line_lower = line.lower()
-    if "error" in line_lower:
-        return "error"
-    if "warn" in line_lower:
-        return "warning"
-    if "info" in line_lower:
-        return "info"
-    return "log"
+    stamp = LOG_STAMP.match(line)
+    level = LOG_LEVEL.match(line, stamp.end() if stamp else 0)
+    if not level:
+        return "log"
+    level = level.group(1).lower()
+    return "warning" if level == "warn" else level
+
+
+def log_entry_start(loglines, lineno):
+    """
+    Return the first line of the log entry that line lineno belongs to, as the later lines of a traceback have no stamp or level.
+    """
+    for index in range(lineno, -1, -1):
+        if LOG_STAMP.match(loglines[index]):
+            return loglines[index]
+    return loglines[lineno]
+
+
+def log_entry_text(loglines, lineno):
+    """
+    Return the whole log entry that line lineno belongs to, with the later lines of a traceback, as one string.
+    """
+    start, end = lineno, lineno + 1
+    while start > 0 and not LOG_STAMP.match(loglines[start]):
+        start -= 1
+    while end < len(loglines) and not LOG_STAMP.match(loglines[end]):
+        end += 1
+    return "\n".join(loglines[start:end])
 
 
 def log_line_included(line_type, filter_type):

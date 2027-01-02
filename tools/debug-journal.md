@@ -929,7 +929,7 @@ What a report or log shows, and where to start. Where a symptom belongs to one i
 - **An emailed reply carries no attachment** — GitHub posts the mail body only (tell: a quoted `On <date> ... wrote:` trail). Ask for a browser reply naming the log window wanted (GH#6313).
 - **HA history CSV exports cannot prove who wrote a value.** Match value and time against `Wrote X to Y successfully` / `Calling service` in `predbat.log` (GH#5951).
 - **HA core's `Referenced entities ... are missing` on each control write** is noise on older builds; fixed in PR #6230 (2026-11-21).
-- **Log severity has two readers**: the console prints a quiet line only if it *starts* with error/warn/info; `classify_log_line()` matches anywhere, so "warn" mid-line reaches the web Warnings tab. De-noise a repeating warn by making it Info.
+- **Log severity has two readers**: the console prints a quiet line only if it *starts* with error/warn/info; `classify_log_line()` also accepts the level after a component name ("GECloud: Warn: ..."), and lines with no timestamp take the level of the entry above. De-noise a repeating warn by making it Info.
 - **"Predbat did not react until ..." usually quotes the latest repeat of a per-cycle line** (`Car N is charging now outside its plan`, `Current SoC X% is less than Target SoC Y`). Grep every occurrence and anchor on the first.
 - **A unit test shows what the code does, not what the inverter did**; a flat SoC is not necessarily a stall (1% can be ~10 minutes at 2 kW).
 - **Check the report's premise exists** — reports have cited AI-invented settings (GH#4918), unmerged features (GH#4917) and false "expert gated" claims (GH#5237). Grep `config.py`/`APPS_SCHEMA` and read each item's `enable:`.
