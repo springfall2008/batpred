@@ -41,6 +41,17 @@ test('Apps: deleting an item drops the changes inside it, but not beside it', ()
   assert.ok(apps.keyProblem(dict, {}, 'a.b'))
   assert.equal(apps.keyProblem(dict, {}, 'model'), '')
   assert.ok(apps.keyProblem(dict, apps.stageAdd({}, dict, '1', 2, 'model'), 'model'))
+
+  // Only the heating curve takes points between whole numbers, and 14.5 is beside 14, not inside it
+  const whole = { path: 'predheat.weather_compensation.14', key: '14', type: 'number', value: 30 }
+  const half = { path: 'predheat.weather_compensation.14.5', key: '14.5', type: 'number', value: 29 }
+  const curve = { path: 'predheat.weather_compensation', key: 'weather_compensation', type: 'dict', children: [whole, half] }
+  assert.ok(apps.keyProblem(dict, {}, '14.5'))
+  assert.ok(apps.keyProblem(curve, {}, '14.5'))
+  assert.equal(apps.keyProblem(curve, {}, '-0.5'), '')
+  assert.ok(apps.keyProblem({ ...curve, path: 'predheat.heat_pump_efficiency' }, {}, '20.5'))
+  same(apps.pendingAdds(apps.stageAdd({}, curve, '38', 3, '-0.5'), curve).map(({ name }) => name), ['-0.5'])
+  same(Object.keys(apps.stageDelete(apps.stageEdit({}, half, '28'), whole)), [half.path, `${whole.path}#delete`])
 })
 
 test('Apps: the filter finds nested values and descriptions, never a mask', () => {

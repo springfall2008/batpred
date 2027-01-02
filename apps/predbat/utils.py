@@ -1488,20 +1488,21 @@ def parse_yaml_path(path):
     """
     Split a dot-notation apps.yaml path into its segments, with "[n]" indexes as their own entry.
 
-    "forecast_solar[0].azimuth" becomes ["forecast_solar", "[0]", "azimuth"]. Shared by
-    update_nested_yaml_value(), resolve_nested_yaml_value() and set_apps_config()'s guards so all
-    three agree on what a path means - a second copy of this parsing would eventually disagree
+    "forecast_solar[0].azimuth" becomes ["forecast_solar", "[0]", "azimuth"]. The dot in a decimal
+    number is part of the key, so "predheat.weather_compensation.14.5" ends in "14.5". Shared by the
+    apps.yaml editor, update_nested_yaml_value(), resolve_nested_yaml_value() and set_apps_config()'s guards so they
+    all agree on what a path means - a second copy of this parsing would eventually disagree
     with the writer about which segment is the leaf, which is the segment the credential checks
     depend on.
     """
     keys = []
-    for component in path.split("."):
+    # shortcut: whole number keys nested in each other ("a.1.2") would read as one, no setting has them
+    for component in re.findall(r"(?<=\.)-?[0-9]+\.[0-9]+(?=\.|\[|$)|[^.]+", path):
         # Split every bracket group into its own key, so a directly nested index - "foo[0][1]" -
         # becomes "foo", "[0]", "[1]". The earlier version split on the first "[" and unpacked
         # into two, which raised ValueError on any path with more than one index rather than
         # returning anything: reachable from set_apps_config, where it surfaced as a failed tool
-        # call against the user's real configuration. Matches WebInterface._split_yaml_path, which
-        # arrived at the same algorithm independently for the apps.yaml editor.
+        # call against the user's real configuration.
         for token in re.split(r"(\[[^\[\]]*\])", component):
             if token:
                 keys.append(token)

@@ -89,6 +89,8 @@ from utils import (
     predbat_log_file_prev,
     is_secret_key,
     PackedRates,
+    convert_temperature,
+    temperature_scale,
     write_apps_yaml,
 )
 from utils import is_data_numerical, ROOT_YAML_KEY, SECRET_MASK, YAML_DUMP_WIDTH, parse_yaml_path, resolve_nested_yaml_value, update_nested_yaml_value  # noqa: F401 - re-exported: moved to utils.py, agent_tools.py/chat_tools.py must not import from web.py
@@ -122,7 +124,7 @@ PLOTLY_GL3D_URL = "https://cdn.jsdelivr.net/npm/plotly.js-gl3d-dist-min@2.35.2/p
 PREDHEAT_CHARTS = ("PredHeat", "PredHeatCost", "PredHeatCalibration")  # Charts menu pages drawn from PredHeat's own entities, listed only while PredHeat is on
 from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
 from component_base import ComponentBase
-from config import APPS_SCHEMA, CONFIG_ITEMS
+from config import APPS_SCHEMA, CONFIG_ITEMS, PREDHEAT_SETTINGS
 from battery_curve import charge_day
 from battery_rate_grid import rate_grid_curve, rate_grid_table
 from compare import check_compare_list
@@ -131,6 +133,7 @@ from web_metrics_dashboard import get_metrics_dashboard_css, get_metrics_dashboa
 from predbat_metrics import metrics_handler, metrics_json_handler, metrics, PROMETHEUS_AVAILABLE
 from web_theme import WebTheme
 from web_house import WebHouse
+from web_predheat import WebPredheat
 from web_pv_calibration_data import pv_calibration_chart_data
 from marginal import MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS
 
@@ -316,6 +319,28 @@ def _apps_schema_value(spec):
     return schema
 
 
+def predheat_json_schema():
+    """
+    Describe the predheat section for the apps.yaml editor, which offers entity names where x-ha-entity is set.
+    An error stops the whole file being saved, so this allows every form predheat.py reads: a single value for a list, a list
+    for a sensor, a fixed value in place of one, and a setting left blank.
+    """
+    entity = {"type": ["string", "number", "boolean", "array", "null"], "x-ha-entity": True, "items": {"type": "string", "x-ha-entity": True}}
+    number = {"type": ["number", "string", "null"]}
+    number_list = {"type": ["number", "array", "null"], "items": {"type": "number"}}
+    kinds = {
+        "entity": entity,
+        "entity_list": entity,
+        "number": number,
+        "integer": number,
+        "boolean": {"type": ["boolean", "number", "string", "null"]},
+        "integer_list": number_list,
+        "number_list": number_list,
+        "table": {"type": ["object", "null"]},
+    }
+    return {name: {**({"enum": item["allowed"] + [None]} if item["type"] == "choice" else kinds[item["type"]]), "description": item["description"]} for name, item in PREDHEAT_SETTINGS.items()}
+
+
 def component_field_type(config_key):
     """Return the input the component editors use for one apps.yaml setting, which is also how a save converts its value.
 
@@ -391,31 +416,9 @@ def build_apps_json_schema():
         if isinstance(item.get("default"), (str, int, float, bool, list, dict)):
             value_schema["default"] = item["default"]
 
-    # PredHeat already owns these entity mappings. Describing the nested keys
-    # here lets the editor offer the same Home Assistant entity autocomplete inside
-    # the predheat block instead of encouraging duplicate Overview settings.
-    properties["predheat"].update(
-        {
-            "properties": {
-                "mode": {
-                    "type": "string",
-                    "enum": ["gas", "pump"],
-                    "description": "Heating-system type modelled by PredHeat. Pump mode also enables the Overview heat-pump card.",
-                },
-                "weather": {
-                    "type": "string",
-                    "x-ha-entity": True,
-                    "description": "Home Assistant weather entity used by PredHeat and by Overview for current conditions and weather effects.",
-                },
-                "heating_energy": {
-                    "type": "string",
-                    "x-ha-entity": True,
-                    "description": "Cumulative heating-energy entity used by PredHeat to calculate today's heat-pump energy for Overview.",
-                },
-            },
-            "additionalProperties": True,
-        }
-    )
+    # Describing the nested keys lets the editor offer the same Home Assistant entity autocomplete inside
+    # the predheat block, instead of encouraging duplicate Overview settings.
+    properties["predheat"].update({"properties": predheat_json_schema(), "additionalProperties": True})
 
     # Only the AppDaemon loader keys must be written in the file. APPS_SCHEMA "required" items such as
     # load_today are often bound at runtime by a cloud integration (GE Cloud, Fox, Solis, ...), so their
@@ -914,6 +917,7 @@ WEB_AUTH_PROTECTED_PREFIXES = (
     "/api/discovery",
     "/api/browse",
     "/api/internals",
+    "/api/predheat",
     "/kraken_key",
     "/ui/kraken_key",
     "/download",
@@ -952,6 +956,7 @@ class WebInterface(ComponentBase):
         self.chat_page = LazyPage(lambda: make_chat_page(self))
         self.theme_page = WebTheme(self)
         self.house_page = WebHouse(self)
+        self.predheat_page = WebPredheat(self)
 
     def web_auth_enabled(self):
         """Return True when a web username or password is configured, so the login gate is active."""
@@ -3647,7 +3652,10 @@ chart.render();
                 if internal_temperature is None and internal_temperature_entity:
                     internal_temperature = _optional_float(self.get_state_wrapper(entity_id=internal_temperature_entity, default=None))
 
-                ashp = {"power": ashp_power, "status": ashp_status, "energy_today": ashp_energy, "internal_temperature": internal_temperature}
+                hot_water_entity = (predheat_config.get("hot_water_temperature") if predheat_is_pump else None) or self.get_arg("hot_water_temperature", default=None, indirect=False)
+                hot_water_temperature = self.read_temperature(hot_water_entity, "°C")
+
+                ashp = {"power": ashp_power, "status": ashp_status, "energy_today": ashp_energy, "internal_temperature": internal_temperature, "hot_water_temperature": hot_water_temperature}
 
             # Match the existing diagram's direction thresholds/sign conventions.
             grid_importing = grid_power <= -10
@@ -3738,6 +3746,19 @@ chart.render();
         if not isinstance(predheat_config, dict):
             predheat_config = {}
         return predheat_config.get("weather") or self.get_arg("weather", default=None, indirect=False) or "weather.forecast_home"
+
+    def read_temperature(self, entity_id, required_unit):
+        """
+        Return an entity's temperature in the required unit, or None without one. An entity with no temperature unit, such as an
+        attribute of a water heater, is in Home Assistant's unit, which the weather entity reports.
+        """
+        value = _optional_float(self.get_state_wrapper(entity_id=entity_id, default=None)) if is_entity_id(entity_id) else None
+        if value is None:
+            return None
+        unit = self.get_state_wrapper(entity_id=entity_id.split("$")[0], attribute="unit_of_measurement", default=None)
+        if not temperature_scale(unit):
+            unit = self.get_state_wrapper(entity_id=self.overview_weather_entity(), attribute="temperature_unit", default=None)
+        return convert_temperature(value, unit, required_unit) if temperature_scale(unit) else value
 
     def fetch_weather_forecast(self, entity_id):
         """
@@ -4546,6 +4567,10 @@ chart.render();
         """Mount modern pages and their assets alongside the classic interface."""
         app.router.add_get("/api/theme", self.theme_page.get)
         app.router.add_post("/api/theme", self.theme_page.post)
+        app.router.add_get("/api/predheat", self.predheat_page.get)
+        app.router.add_post("/api/predheat", self.predheat_page.post)
+        app.router.add_get("/api/predheat/summary", self.predheat_page.summary)
+        app.router.add_get("/api/predheat/suggestions", self.predheat_page.suggest)
         app.router.add_get("/api/house", self.house_page.get)
         app.router.add_delete("/api/house", self.house_page.reset)
         app.router.add_put("/api/house/positions", self.house_page.put_positions)
@@ -4554,7 +4579,7 @@ chart.render();
         app.router.add_delete("/api/house/image/{variant}", self.house_page.delete_image)
         app.router.add_get("/ui", self.html_modern_ui_redirect)
         app.router.add_get("/ui/", self.html_modern_ui)
-        for page in ("dash", "plan", "overview", "charts", "solar", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme", "kraken_key"):
+        for page in ("dash", "plan", "overview", "charts", "solar", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme", "kraken_key", "predheat"):
             app.router.add_get("/ui/" + page, self.html_modern_ui)
         # Plugin pages: a flat /ui/plugin?id=<page_id> keeps relative asset and API URLs one level under /ui/
         app.router.add_get("/ui/plugin", self.html_modern_ui)
@@ -6256,20 +6281,6 @@ chart.render();
         text += "</body></html>\n"
         return web.Response(content_type="text/html", text=text)
 
-    def _split_yaml_path(self, path):
-        """
-        Split a dot-notation path into keys, with each list index as its own '[n]' key
-        """
-        keys = []
-        # Split out every set of square brackets into its own key, e.g. "battery_charge_low[0]"
-        # into "battery_charge_low", "[0]", and a directly nested list's "foo[0][1]" into
-        # "foo", "[0]", "[1]"
-        for component in path.split("."):
-            for token in re.split(r"(\[[^\[\]]*\])", component):
-                if token:
-                    keys.append(token)
-        return keys
-
     def _yaml_path_index(self, key, path):
         """
         Return the integer index held by a '[n]' path key, raising KeyError if it is not one
@@ -6298,24 +6309,25 @@ chart.render();
     def _yaml_dict_key(self, container, key, path):
         """
         Return the key a path segment names, raising KeyError if there is none. YAML reads a key
-        such as 97 or -10 as a number, while a path is text
+        such as 97, -10 or 14.5 as a number, while a path is text
         """
         if key in container:
             return key
-        try:
-            number = int(key)
-        except ValueError:
-            number = None
-        if number is None or not isinstance(container, dict) or number not in container:
-            raise KeyError(f"Key '{key}' not found in path '{path}'")
-        return number
+        if isinstance(container, dict):
+            for number_type in (int, float):
+                try:
+                    if number_type(key) in container:
+                        return number_type(key)
+                except ValueError:
+                    pass
+        raise KeyError(f"Key '{key}' not found in path '{path}'")
 
     def _yaml_path_sort_key(self, path):
         """
         Return a sort key for a path so that deeper paths and higher list indices sort last
         """
         sort_key = []
-        for key in self._split_yaml_path(path):
+        for key in parse_yaml_path(path):
             if key.startswith("[") and key.endswith("]") and key[1:-1].isdigit():
                 sort_key.append((0, int(key[1:-1]), ""))
             else:
@@ -6337,7 +6349,7 @@ chart.render();
         """
         Delete a nested list item or dictionary key from YAML data using a dot-notation path
         """
-        keys = self._split_yaml_path(path)
+        keys = parse_yaml_path(path)
         current = self._navigate_yaml_path(data, keys, path)
 
         key = keys[-1]
@@ -6356,7 +6368,7 @@ chart.render();
         """
         Add a new list item (path ending in '[]') or dictionary key to YAML data using a dot-notation path
         """
-        keys = self._split_yaml_path(path)
+        keys = parse_yaml_path(path)
         current = self._navigate_yaml_path(data, keys, path)
 
         key = keys[-1]
@@ -6368,16 +6380,26 @@ chart.render();
             raise KeyError(f"Cannot add at an existing list index, use [] to append in path '{path}'")
         elif not isinstance(current, dict):
             raise KeyError(f"Path '{path}' does not refer to a dictionary")
-        elif key in current:
-            raise KeyError(f"Key '{key}' already exists in path '{path}'")
         else:
+            # YAML reads a key such as -3 as a number, so a point added to a table must be one too or it can't be sorted.
+            # Elsewhere a key can be a serial number, which has to stay text to keep its leading zeros
+            is_table = keys[0] == "predheat" or "int_float_dict" in APPS_SCHEMA.get(keys[0], {}).get("type", "") or any(isinstance(name, int) for name in current)
+            if is_table and re.fullmatch(r"-?[0-9]+", key):
+                key = int(key)
+            elif keys[0] == "predheat" and re.fullmatch(r"-?[0-9]+\.[0-9]+", key):
+                # Predheat fails to start with one of these in its other tables
+                if keys[1] != "weather_compensation":
+                    raise KeyError(f"Key '{key}' must be a whole number in path '{path}'")
+                key = float(key)
+            if key in current or str(key) in current:
+                raise KeyError(f"Key '{key}' already exists in path '{path}'")
             current[key] = value
 
     def _update_nested_yaml_value(self, data, path, value):
         """
         Update a nested value in YAML data using a dot-notation path
         """
-        keys = self._split_yaml_path(path)
+        keys = parse_yaml_path(path)
         current = self._navigate_yaml_path(data, keys, path)
 
         # Set the final value
@@ -6489,7 +6511,7 @@ chart.render();
                     # Determine nesting from the parsed path itself, not the client-supplied
                     # isNested flag, so a delete posted with isNested spoofed true still cannot
                     # reach a bare top-level key
-                    if len(self._split_yaml_path(path_or_arg)) < 2:
+                    if len(parse_yaml_path(path_or_arg)) < 2:
                         return web.json_response({"success": False, "message": f"Only nested values can be added or deleted, not {path_or_arg}"})
 
                 if change_type == "delete":
@@ -6514,7 +6536,7 @@ chart.render();
 
                 # The browser takes the type from the old value, which is wrong when a rejected value is
                 # corrected: a number typed over a wrong entity name must not be saved as text
-                kind = self._setting_value_kind(self._split_yaml_path(path_or_arg)[0])
+                kind = self._setting_value_kind(parse_yaml_path(path_or_arg)[0])
                 if change_type in ("string", "entity") and kind == "number" and re.fullmatch(r"-?([0-9]+\.?[0-9]*|\.[0-9]+)", new_value.strip()):
                     change_type = "numerical"
                 elif change_type == "numerical" and kind == "text":
@@ -6595,7 +6617,7 @@ chart.render();
                 self.args.clear()
                 self.args.update(live_args)
                 # What was wrong with these settings is checked again on the restart, so don't show it beside the new value
-                changed = {self._split_yaml_path(change.get("path") or key)[0] for key, change in changes.items()}
+                changed = {parse_yaml_path(change.get("path") or key)[0] for key, change in changes.items()}
                 self.base.arg_errors = {arg: message for arg, message in self.base.arg_errors.items() if arg not in changed}
                 # A credential value or the redact_strings/redact_strings_labelled denylists
                 # themselves can change in this batch, so log()'s cached redaction pattern

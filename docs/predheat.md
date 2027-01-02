@@ -69,7 +69,54 @@ Create a new Apex chart for each chart in this template and copy the YAML code i
 
 ## Configuration guide
 
-You need to edit your Predbat `apps.yaml` to configure your system.
+There are two ways to configure your system. Both change the `predheat` section of `apps.yaml`, so you can switch between them:
+
+- In the modern web interface, open **Configuration** > **Predheat**. See [Change the settings in the web interface](#change-the-settings-in-the-web-interface).
+- Edit `apps.yaml` yourself, as described below.
+
+The rest of this page explains how to work out each value, and applies to both.
+
+### Change the settings in the web interface
+
+The **Predheat** page lists every setting with a short description and its default. The search button beside a sensor finds it by name.
+Change as many settings as required, then press **Save**. They are all written to `apps.yaml` together and Predbat restarts once.
+If any value is not valid, nothing is saved and the page marks what to correct.
+
+- Leave a setting empty to remove it from `apps.yaml` and use its default.
+- Most settings that take a number can also take a Home Assistant entity, such as `number.boiler_flow_temperature`.
+- To set Predheat up for the first time, choose the weather forecast and the outdoor and indoor temperature sensors, fill in what you know about your heating, turn **Predheat** on at the top and press **Save**.
+- Anything else in the `predheat` section is left as it is, and so are your comments, except any inside a list or a table, such as **weather_compensation**, when you change it. The previous file is kept as `apps.yaml.backup`.
+
+### What Predheat has worked out
+
+While Predheat is on, the top of the **Predheat** page shows what it knows. A card is left out when there is no sensor for it.
+
+- **COP** - the heat pump's measured efficiency over recent days and today. It needs **heat_delivered**.
+- **SCOP** - the seasonal COP, which is the same over up to a year, from the long-term statistics Home Assistant keeps for sensors with a state class. It counts only the days that both **heat_delivered** and **heating_energy** have, needs 30 of them, and becomes a true seasonal figure once it covers a whole heating season.
+- **Energy today** and **Cost today** - so far, and expected by midnight.
+- **Indoors** - the temperature now, and expected in 8 hours.
+- **Outdoors** - the temperature now, and the lowest forecast for the next 24 hours.
+- **Heating circuit water** - the temperature of the water going round the radiators or underfloor heating, estimated when **volume_temp** is not set.
+- **Hot water** - the temperature of your hot water cylinder. It needs **hot_water_temperature**.
+
+### Work out settings from your data
+
+Some of these settings are hard to know, but can be worked out from what your sensors have recorded. Save your sensors first, then press **Work out from my data** on the **Predheat** page.
+Tick the values you want and press **Use selected** to fill them in. Nothing is changed until you save.
+
+| Setting | How it is worked out | Sensors it needs |
+| ------- | -------------------- | ---------------- |
+| Heat loss (**heat_loss_watts**) | The average heat going into the house, plus **heat_gain_static**, divided by the average difference between indoors and outdoors. With five or more days, each day is worked out and the middle one is used. Days with the heating off are left out | **heat_delivered**, or **heating_energy** with **heating_cop** set |
+| Heating curve (**weather_compensation**) | A straight line through the flow temperature at each outdoor temperature while the heating was on | **flow_temp** as a sensor, and **heating_active** or one of the energy sensors |
+| Radiator output (**heat_output**) | The rating that gives out that much heat at the water and room temperatures there were. Hot water runs are left out when **heating_active** is set | **volume_temp**, and the same energy sensors as heat loss |
+
+- It reads up to 10 days of history, which is what Home Assistant keeps by default, and needs at least 3. If a setting can't be worked out, the page says why.
+- A few unusual days, when sun, cooking or visitors did much of the heating, can make the heat loss too low. The reason shown with it gives the range from day to day: if that is wide, try again after more ordinary days.
+- For the heating curve, point **flow_temp** at the flow temperature your controller is aiming for, if there is a sensor for it. In mild weather a heat pump at its lowest output can run hotter than its target, so the measured flow temperature gives a curve that is too high and too flat.
+- The heat loss includes the help you get from the sun, people and appliances, so it is lower than a survey would give. That is what the forecast needs. Work it out again as the seasons change.
+- The energy sensors should leave out hot water. If they can't, choose a **heating_active** sensor that is on only for central heating, and energy used at other times is ignored. This needs energy sensors that update every few minutes: one that updates hourly can count heating and hot water in the same reading, which makes the heat loss too high.
+
+### Edit apps.yaml
 
 Copy the following [predheat.yaml](https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/predheat.yaml) template and append it to the end of Predbat's `apps.yaml`, after your existing inverter/battery configuration.
 
@@ -77,7 +124,7 @@ Predheat works in °C internally. Temperatures that come from Home Assistant ent
 **target_temperature**, and **flow_temp** or **volume_temp** when they point at a sensor - are converted from each entity's unit (°F or K), so °F sensors
 work and can be mixed with °C ones. An entity with no unit, such as a template sensor or helper without one, is read in Home Assistant's unit as your weather entity reports it.
 Temperatures you type in as numbers (**flow_temp**, **volume_temp**,
-**hysteresis**, **hysteresis_off**, **flow_difference_target**, the **weather_compensation** curve) are in °C, and **heat_loss_degrees** and **heat_loss_watts** are per °C.
+**hysteresis**, **hysteresis_off**, **flow_difference_target**, **heating_limit**, **weather_compensation_setpoint**, **emitter_rating_delta**, the **weather_compensation** curve) are in °C, and **heat_loss_degrees** and **heat_loss_watts** are per °C.
 The temperatures Predheat publishes (predheat.internal_temp and so on) are in the unit of your internal temperature sensor, or Home Assistant's if it has none.
 If they change to °F after an update, Home Assistant may report a one-off change of unit for their long-term statistics, which you can fix in Developer Tools > Statistics.
 
@@ -120,7 +167,7 @@ For example, for a thermostat that starts heating up to 60 minutes early:
     smart_thermostat_max_minutes: 60
 ```
 
-Set **heating_energy** to a cumulative kWh sensor measuring energy consumed by the boiler or heat pump, rather than instantaneous power or delivered thermal energy. Use **heating_energy_scaling** where a unit conversion or correction is required.
+Set **heating_energy** to a cumulative kWh sensor measuring energy consumed by the boiler or heat pump, rather than instantaneous power or delivered thermal energy. Choose one that leaves out hot water if you can, as Predheat doesn't model it. Use **heating_energy_scaling** where a unit conversion or correction is required.
 You can also comment this line out if you don't have a sensor, but no historical cost information will be produced.
 
 Now you need to make a list of all your radiators in the house, measure them and look up their BTU output at Delta 50 and their volume in Litres. The links below may be useful for various standard radiators:
@@ -131,25 +178,42 @@ Now you need to make a list of all your radiators in the house, measure them and
 - <https://www.bestheating.com/milano-compact-type-21-double-panel-plus-radiator-multi-sizes-available-74175>
 
 Add up all the BTUs and divide by 3.41 to gain the heat output in Watts and set that in **heat_output** configuration option.
+
+Heat pump designs often quote radiators at the design water temperatures instead, such as 45°C flow and 40°C return. (The 5°C between them is sometimes written as Delta T5.) Don't use that total on its own, as Predheat would take it for a Delta 50 figure and forecast far too little heat.
+Set **emitter_rating_delta** to how much warmer the average water is than the room, and set **emitter_exponent** too, as the rating difference is only used with it. In a 21°C room, 45/40 water averages 42.5°C, which is 21.5°C warmer:
+
+```yaml
+  heat_output: 4000
+  emitter_rating_delta: 21.5
+  emitter_exponent: 1.3
+```
+
 Add up all the litres of water, add in some extra for the piping and an expansion vessel if present (e.g. 5-10 litres) and set **heat_volume** accordingly.
 
-Set **heat_min_power** and **heat_max_power** to the minimum and maximum **thermal output** of the boiler or heat pump in watts, not electrical input. For example, a heat pump delivering 7 kW of heat at COP 4 consumes approximately 1.75 kW of electricity.
+Set **heat_min_power** and **heat_max_power** to the minimum and maximum **thermal output** of the boiler or heat pump in watts, not electrical input. Set both for a small heat pump: the minimum is 7000 W by default, and a minimum above the maximum makes Predheat forecast too much energy. For example, a heat pump delivering 7 kW of heat at COP 4 consumes approximately 1.75 kW of electricity.
 
 Set **hysteresis** (default 0.5°C) to the amount below target at which the model turns heating **on**. Set **hysteresis_off** (default 0.1°C) to the amount above target at which heating turns **off**.
 
 Set **heating_cop** to the maximum COP used by the model (existing configurations using **heat_cop** are still supported). For a gas boiler, use 1.0; gas efficiency is adjusted separately. For a heat pump, use an appropriate best-case COP for your installation. Predheat scales this using **heat_pump_efficiency** according to outdoor temperature. The code default is 0.9 when neither key is set, so heat-pump users should set this explicitly.
 
+**heating_cop** can also be a sensor. It must be the best-case COP, not a seasonal average (SCOP), because Predheat lowers it again for colder weather. If the sensor is unavailable or reads 0, as a live COP does while the heat pump is off, Predheat keeps the last value it read, or uses 4.3 if it has not read one since Predbat started.
+
+Set **heat_delivered** to a cumulative kWh sensor of the heat your heat pump puts out, if it has one, and Predheat works out the COP for you. It divides the heat delivered by **heating_energy**, over the same days of history it reads for everything else (8 days by default), and allows for how cold it was. The result is used instead of **heating_cop** once there are 10 kWh of heat to go on; until then, and in summer, **heating_cop** is used. Both sensors must cover the same thing, either both with hot water or both without. The measured COP is published as **predheat.heating_cop**, with today's COP in its **today** attribute and the best-case COP used by the model in **highest_cop**. It covers recent days, so it is not a SCOP; the **Predheat** page shows that separately.
+
 Set **flow_temp** To the target flow temperature of your system, either via a sensor or as a fixed value. E.g. gas boilers are often set to say 60 or 70 degrees while heat pumps are much lower e.g. 30 or 40.
 
 Set **flow_difference_target** to the difference between the target flow temperature and Predheat's modelled heating-water temperature (`volume_temp`) at which the model reaches full heating power. This is **not** the measured flow-minus-return temperature difference. A boiler might use approximately 40°C, while a heat pump generally needs a smaller value.
 
+Set **hot_water_temperature** to a sensor on your hot water cylinder to see it on the **Predheat** page and the Overview **Heat pump** card. It is only shown, as Predheat doesn't model hot water.
+
 Set **volume_temp** If you have a sensor on your radiators which can confirm the water temperature, this must not be near the heat pump/boiler but instead as close to the
 interior temperature sensor as possible. If you do not have a sensor then instead PredHeat will calculate the next temperature and store it in **next_volume_temp** for use
-in the next calculation cycle.
+in the next calculation cycle. A sensor near the heat pump also reads the hot water runs, so a forecast made during one starts with heating water that is too hot. Set **heating_active** as well, so that those runs are left out of the suggested radiator output.
 
 For energy rates, they will come from the Predbat configuration, ensure you have your electric or gas rates set correctly.
 
 Note you can also change the tables for **gas_efficiency**, **heat_pump_efficiency** and **delta_correction** in the Predheat configuration but the defaults should be fine to get going.
+The points you set are mixed in with the built-in ones, which are every 2°C from -20 to 20°C for **heat_pump_efficiency**. Setting only a few leaves the built-in values between them, so the COP can jump up and down as the temperature changes. Either set every one of those points or leave the table out. With **heat_delivered** set, you don't normally need it.
 
 Set **run_every** to how often you want Predheat to update its heat energy prediction. By default this is every 5 minutes.
 
@@ -223,15 +287,60 @@ If your heat source makes use of weather compensation then add the following to 
 
 ```yaml
   weather_compensation:
-    -20: 45.0
     -3: 45.0
     15: 25.0
-    20: 25.0
 ```
 
 Predheat will fill in the gaps between the points provided.
 
-IMPORTANT: The weather compensation curve must have a low value of -20 degrees C and a high value of 20 degrees C. You can have whatever other points you want between the upper and lower bounds and Predheat will fill in the gaps, but if you don't have -20 and 20 Predheat will error when it tries to calculate the weather-adjusted flow temperature.
+When it is colder than the lowest point or warmer than the highest, Predheat uses the flow temperature at that end of the curve.
+
+#### Curves that move with the setpoint
+
+Some controllers move the whole heating curve when their room setpoint changes, so a night setback lowers the flow temperature.
+To model this, set **weather_compensation_setpoint** to the setpoint your curve was read at, and point **target_temperature** (or **target_temperature_schedule**) at the controller's setpoint.
+Predheat then moves the curve by the difference, along the 45° line: `flow = curve(outdoor - difference) + difference`.
+
+```yaml
+  weather_compensation_setpoint: 20
+```
+
+#### Heating run by weather compensation only
+
+By default Predheat models a room thermostat. If your heat pump has none, and runs whenever it is cold enough outside, set:
+
+```yaml
+  heating_control: weather_compensation
+  heating_limit: 16
+```
+
+- The heating runs while the forecast outdoor temperature is below **heating_limit** (default 16°C, often called the summer limit), at the flow temperature from your curve. The room settles where the heating balances the heat loss.
+- You don't need **target_temperature**. Without it, Predheat publishes no target temperature.
+- If you set **target_temperature** but not **weather_compensation_setpoint**, it is treated as a room thermostat that can only stop the heating: off at **hysteresis_off** above the target, and allowed again at **hysteresis** below it.
+- An `off` period in Climate Scheduler still stops the heating.
+- The forecast doesn't use **heating_active** or **smart_thermostat**. **Work out from my data** still uses **heating_active**, to leave out hot water.
+
+Predictions depend on your calibration, and some conditions are less certain:
+
+- This mode has not been checked against measurements below about 5°C outside.
+- Working out heat loss and COP from an electricity meter alone is the least accurate way. A heat meter, or temperature probes on the pipes, helps a lot.
+- Predheat doesn't model hot water, so a meter that includes it gives worse results.
+
+### Underfloor heating
+
+Underfloor heating works with water only a few degrees warmer than the room, where the built-in radiator table is too coarse. Set **emitter_exponent** to use a formula instead:
+
+`output = heat_output x (water to room difference / emitter_rating_delta) ^ emitter_exponent`
+
+```yaml
+  # 6 kW from the floor with water 10 degrees warmer than the room
+  heat_output: 6000
+  emitter_rating_delta: 10
+  emitter_exponent: 1.1
+```
+
+An exponent of about 1.1 suits underfloor heating and 1.3 suits radiators. **emitter_rating_delta** is the difference your **heat_output** figure is quoted at, 50 by default.
+When **emitter_exponent** is set, **delta_correction** is not used.
 
 ### Link Predheat to Predbat
 

@@ -40,6 +40,10 @@ predbat:
     # Turn heating OFF above target by this many degrees (default 0.1)
     hysteresis_off: 0.1
 
+    # Set to weather_compensation if the heating has no room thermostat and runs whenever it is colder outside than heating_limit
+    # heating_control: thermostat
+    # heating_limit: 16
+
     # When true models a smart thermostat that turns the heating ahead of the target temperature so it reaches it just in time
     smart_thermostat: True
 
@@ -49,6 +53,11 @@ predbat:
     # Cumulative gas/electrical energy consumed in kWh (not thermal output), scaled with heating_energy_scaling
     heating_energy: sensor.boiler_nrgheat
     heating_energy_scaling: 1.4
+    # Heat pumps only: cumulative heat delivered in kWh, to work out the COP instead of using heating_cop
+    # heat_delivered: sensor.heat_pump_heat_delivered
+
+    # Hot water cylinder temperature, only shown on the Predheat page and the Overview
+    # hot_water_temperature: sensor.hot_water_cylinder_temperature
 
     # Heating is turned on history
     heating_active: binary_sensor.boiler_heatingactive
@@ -68,6 +77,11 @@ predbat:
     # https://www.bestheating.com/milano-compact-type-22-double-panel-radiator-multi-sizes-available-74176
     # https://www.bestheating.com/milano-compact-type-21-double-panel-plus-radiator-multi-sizes-available-74175
     heat_output: 17000
+
+    # For underfloor heating, use a formula for the output instead of delta_correction. heat_output is then the output
+    # when the water is emitter_rating_delta degrees warmer than the room
+    # emitter_exponent: 1.1
+    # emitter_rating_delta: 10
 
     # Add up radiator volume + any pipework or expansion vessel
     heat_volume: 75

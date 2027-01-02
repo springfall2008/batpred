@@ -39,6 +39,7 @@ import {
   faXmark,
   faCircleHalfStroke,
   faTableColumns,
+  faTemperatureHalf,
 } from '@fortawesome/free-solid-svg-icons'
 
 import {
@@ -171,6 +172,11 @@ const navigationGroups: NavigationGroup[] = [
         label: 'Components',
         href: './components',
         icon: faMicrochip
+      },
+      {
+        label: 'Predheat',
+        href: './predheat',
+        icon: faTemperatureHalf
       }
     ]
   },

@@ -28,7 +28,7 @@ import yaml as pyyaml
 from ruamel.yaml import YAML
 
 from web import WebInterface
-from utils import compile_log_secret_pattern, mask_secret_args, SECRET_MASK
+from utils import compile_log_secret_pattern, mask_secret_args, parse_yaml_path, SECRET_MASK
 from web_helper import get_apps_js
 
 APPS_YAML_FIXTURE = """pred_bat:
@@ -421,11 +421,11 @@ def run_web_apps_edit_tests(my_predbat):
 
         # ---------------------------------------------------------------------
         print("Test: a directly nested list tokenizes every bracket pair in a path component")
-        if web_interface._split_yaml_path("foo[0][1]") != ["foo", "[0]", "[1]"]:
-            print("  ERROR: expected foo[0][1] to split into foo, [0], [1], got: {}".format(web_interface._split_yaml_path("foo[0][1]")))
+        if parse_yaml_path("foo[0][1]") != ["foo", "[0]", "[1]"]:
+            print("  ERROR: expected foo[0][1] to split into foo, [0], [1], got: {}".format(parse_yaml_path("foo[0][1]")))
             failed += 1
-        if web_interface._split_yaml_path("foo[0][]") != ["foo", "[0]", "[]"]:
-            print("  ERROR: expected foo[0][] to split into foo, [0], [], got: {}".format(web_interface._split_yaml_path("foo[0][]")))
+        if parse_yaml_path("foo[0][]") != ["foo", "[0]", "[]"]:
+            print("  ERROR: expected foo[0][] to split into foo, [0], [], got: {}".format(parse_yaml_path("foo[0][]")))
             failed += 1
 
         # ---------------------------------------------------------------------

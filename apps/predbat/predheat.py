@@ -33,6 +33,12 @@ TEMPERATURE_UNIT = "°C"  # The heat model works in °C: its efficiency tables, 
 TEMPERATURE_LABELS = {"C": "°C", "F": "°F", "K": "K"}  # The unit to publish for each temperature scale
 # Target setpoint (°C) used when no target-temperature history is available.
 DEFAULT_TARGET_TEMPERATURE = 21.5
+# Outdoor temperature (°C) above which heating run by weather compensation stays off
+DEFAULT_HEATING_LIMIT = 16.0
+# Water to room difference (°C) heat_output is quoted at, for the emitter formula
+DEFAULT_EMITTER_RATING_DELTA = 50.0
+# Watt hours needed to raise a litre of water by 1 degree
+WATTS_TO_DEGREES = 1.16
 
 
 """
@@ -84,6 +90,10 @@ GAS_EFFICIENCY = {0: 0.995, 10: 0.995, 20: 0.99, 30: 0.98, 40: 0.95, 50: 0.90, 6
 HEAT_PUMP_EFFICIENCY = {-20: 2.10, -18: 2.15, -16: 2.2, -14: 2.25, -12: 2.3, -10: 2.4, -8: 2.5, -6: 2.6, -4: 2.7, -2: 2.8, 0: 2.9, 2: 3.1, 4: 3.3, 6: 3.6, 8: 3.8, 10: 3.9, 12: 4.1, 14: 4.3, 16: 4.3, 18: 4.3, 20: 4.3}
 
 
+# Heat delivered (kWh) needed before the measured COP is used, so a few warm days can't swing it
+MIN_COP_HEAT = 10
+
+
 class PredHeat:
     """
     The heating prediction class itself
@@ -118,6 +128,17 @@ class PredHeat:
                 new_table[key] = last_value
         return new_table
 
+    @staticmethod
+    def interpolate(curve, position):
+        """Return the value of a {position: value} curve at any position, holding its end values beyond them (#6880)."""
+        points = sorted(curve.items())
+        if position <= points[0][0]:
+            return points[0][1]
+        for (start, first), (end, last) in zip(points, points[1:]):
+            if position <= end:
+                return round(first + (last - first) * (position - start) / (end - start), 4)
+        return points[-1][1]
+
     def __init__(self, base):
         self.base = base
         self.log = base.log
@@ -146,35 +167,45 @@ class PredHeat:
         self.delta_correction = DELTA_CORRECTION.copy()
         self.weather_compensation = {}
         self.weather_compensation_enabled = False
+        # Opt-in model settings, read by load_model_settings() (#6879)
+        self.weather_controlled = False
+        self.heating_limit = DEFAULT_HEATING_LIMIT
+        self.weather_compensation_setpoint = None
+        self.emitter_exponent = None
+        self.emitter_rating_delta = DEFAULT_EMITTER_RATING_DELTA
+        self.target_configured = False
+        self.mode = "pump"
+        self.heat_cop = None
         # Plan-axis minute of the real start of today: 0 except on a clock-change day (GH#5760), set by update_pred()
         self.day_start_minute = 0
+        self.midnight_utc = None  # Set by update_pred(), so None until the first run
         self.hysteresis_on = abs(self.get_arg("hysteresis", 0.5, domain="predheat"))
         self.hysteresis_off = abs(self.get_arg("hysteresis_off", 0.1, domain="predheat"))
 
         # Collect predheat settings
-        heat_pump_efficiency = self.get_arg("heat_pump_efficiency", {}, domain="predheat")
+        heat_pump_efficiency = self.get_arg("heat_pump_efficiency", {}, domain="predheat") or {}
         for key, value in heat_pump_efficiency.items():
             self.heat_pump_efficiency[key] = value
 
-        gas_efficiency = self.get_arg("gas_efficiency", {}, domain="predheat")
+        gas_efficiency = self.get_arg("gas_efficiency", {}, domain="predheat") or {}
         for key, value in gas_efficiency.items():
             self.gas_efficiency[key] = value
 
-        delta_correction = self.get_arg("delta_correction", {}, domain="predheat")
+        delta_correction = self.get_arg("delta_correction", {}, domain="predheat") or {}
         for key, value in delta_correction.items():
             self.delta_correction[key] = value
 
         weather_compensation = self.get_arg("weather_compensation", {}, domain="predheat")
         if weather_compensation:
             for key, value in weather_compensation.items():
-                self.weather_compensation[key] = value
+                # As numbers, since a point can have been saved with its temperature as text
+                self.weather_compensation[float(key)] = float(value)
             self.weather_compensation_enabled = True
 
         # Fill gaps in tables
         self.delta_correction = self.fill_table_gaps(self.delta_correction)
         self.gas_efficiency = self.fill_table_gaps(self.gas_efficiency)
         self.heat_pump_efficiency = self.fill_table_gaps(self.heat_pump_efficiency)
-        self.weather_compensation = self.fill_table_gaps(self.weather_compensation)
 
         self.heat_pump_efficiency_max = max(self.heat_pump_efficiency.values())
         self.log("Predheat: Delta correction {}".format(self.delta_correction))
@@ -622,9 +653,13 @@ class PredHeat:
         heat_to_predict_stamp = {}
         heat_to_predict_temperature = {}
         heating_on = False
+        # With weather compensation in control a room thermostat, if there is one, can only stop the heating. When the
+        # target is the controller's own setpoint it moves the curve instead.
+        room_cut_off = self.target_configured and self.weather_compensation_setpoint is None
+        room_allows = True
+        show_target = self.target_configured or not self.weather_controlled
         next_volume_temp = volume_temp
         volume_temp_stamp = {}
-        WATTS_TO_DEGREES = 1.16
         cost = self.import_today_cost
         cost_stamp = {}
         cost_minute = {}
@@ -633,7 +668,7 @@ class PredHeat:
 
         # Find temperature adjustment points (thermostat turned up)
         adjust_ptr = -1
-        if last_predict_minute:
+        if last_predict_minute and not self.weather_controlled:
             forecast_minutes = self.forecast_days * 24 * 60
             max_minutes = self.smart_thermostat_max_minutes
             last_target_temp = self.get_target_temperature(0)
@@ -707,6 +742,13 @@ class PredHeat:
             # any smart-thermostat preheat. The thermal model still cools.
             if not self.get_heating_enabled(minute):
                 heating_on = False
+            elif self.weather_controlled:
+                if room_cut_off:
+                    if temp_diff_inside <= -self.hysteresis_off:
+                        room_allows = False
+                    elif temp_diff_inside >= self.hysteresis_on:
+                        room_allows = True
+                heating_on = room_allows and external_temp < self.heating_limit
             elif minute == 0:
                 heating_on = heating_active
             elif heating_on and temp_diff_inside <= -self.hysteresis_off:
@@ -724,12 +766,8 @@ class PredHeat:
             if heating_on:
                 out_temp = int(external_temp + 0.5)
                 out_temp = min(max(out_temp, -20), 20)
-                heat_to = target_temp
-
-                if self.weather_compensation_enabled:
-                    flow_temp = self.weather_compensation.get(out_temp)
-                else:
-                    flow_temp = self.flow_temp
+                heat_to = target_temp if show_target else None
+                flow_temp = self.get_flow_temperature(external_temp, target_temp)
 
                 if volume_temp < flow_temp:
                     flow_temp_diff = min(flow_temp - volume_temp, self.flow_difference_target)
@@ -760,10 +798,7 @@ class PredHeat:
                 # 1.16 watts required to raise water by 1 degree in 1 hour
                 volume_temp += (heat_power_out / WATTS_TO_DEGREES / self.heat_volume) * PREDICT_STEP / 60.0
 
-            flow_delta = volume_temp - internal_temp
-            flow_delta_rounded = min(max(int(flow_delta), 0), 75)
-            correction = self.delta_correction.get(flow_delta_rounded, 1.0)
-            heat_output = self.heat_output * correction
+            heat_output = self.get_emitter_output(volume_temp, internal_temp)
 
             # Cooling of the radiators
             volume_temp -= (heat_output / WATTS_TO_DEGREES / self.heat_volume) * PREDICT_STEP / 60.0
@@ -778,7 +813,7 @@ class PredHeat:
                 stamp = minute_timestamp.strftime(TIME_FORMAT)
                 internal_temp_predict_stamp[stamp] = dp2(internal_temp)
                 external_temp_predict_stamp[stamp] = dp2(external_temp)
-                target_temp_predict_stamp[stamp] = dp2(target_temp)
+                target_temp_predict_stamp[stamp] = dp2(target_temp) if show_target else None
                 heat_to_predict_stamp[stamp] = dp2(heat_to) if heat_to is not None else None
                 heat_energy_predict_stamp[stamp] = dp2(heat_energy)
                 volume_temp_stamp[stamp] = dp2(volume_temp)
@@ -790,7 +825,7 @@ class PredHeat:
                 energy_today_external.append(entry)
 
             # Store raw data
-            target_temp_predict_minute[minute] = dp2(target_temp)
+            target_temp_predict_minute[minute] = dp2(target_temp) if show_target else None
             internal_temp_predict_minute[minute] = dp2(internal_temp)
             heat_to_predict_temperature[minute] = dp2(heat_to) if heat_to is not None else None
             heat_energy_predict_minute[minute] = dp2(heat_energy)
@@ -812,7 +847,7 @@ class PredHeat:
             )
             self.set_state(
                 self.prefix + ".target_temp",
-                state=self.display_temperature(target_temp_predict_minute[0]),
+                state=self.display_temperature(target_temp_predict_minute[0]) if show_target else "unknown",
                 attributes={"results": self.display_series(target_temp_predict_stamp), "friendly_name": "Target Temperature Predicted", "state_class": "measurement", "unit_of_measurement": self.display_unit},
             )
             self.set_state(
@@ -898,12 +933,131 @@ class PredHeat:
             self.record_status("Warn: Predheat: smart_thermostat_max_minutes {} is not a finite number".format(max_minutes), had_errors=True)
             return None
 
+    def get_optional_number(self, name, above=None, report=True):
+        """Return a setting as a number, or None when it is not set or is not a usable number, which is an error unless report is off."""
+        value = self.get_arg(name, None, domain="predheat")
+        if value is None:
+            return None
+        try:
+            number = float(value)
+            if math.isfinite(number) and (above is None or number > above):
+                return number
+        except (ValueError, TypeError):
+            pass
+        self.log("Warn: Predheat: {} {} is not a usable number, ignoring it".format(name, value))
+        if report:
+            self.record_status("Warn: Predheat: {} {} is not a usable number".format(name, value), had_errors=True)
+        return None
+
+    def get_optional_temperature(self, name):
+        """Return a setting in °C, converted from its unit when it is a sensor, or None when it is not set or can't be read."""
+        value = self.get_optional_number(name)
+        entity_id = self.first_entity(name)
+        if value is None or not entity_id:
+            return value
+        return convert_temperature(value, self.temperature_unit(entity_id), TEMPERATURE_UNIT)
+
+    def load_model_settings(self):
+        """Read the opt-in settings for heating run by weather compensation and for the emitter formula (#6879)."""
+        control = str(self.get_arg("heating_control", "thermostat", domain="predheat")).lower()
+        if control not in ("thermostat", "weather_compensation"):
+            self.log("Warn: Predheat: heating_control {} is not thermostat or weather_compensation, using thermostat".format(control))
+            self.record_status("Warn: Predheat: heating_control {} is not valid".format(control), had_errors=True)
+        self.weather_controlled = control == "weather_compensation"
+        limit = self.get_optional_temperature("heating_limit")
+        self.heating_limit = DEFAULT_HEATING_LIMIT if limit is None else limit
+        self.weather_compensation_setpoint = self.get_optional_temperature("weather_compensation_setpoint")
+        self.emitter_exponent = self.get_optional_number("emitter_exponent", above=0)
+        self.emitter_rating_delta = self.get_optional_number("emitter_rating_delta", above=0) or DEFAULT_EMITTER_RATING_DELTA
+        self.target_configured = bool(self.get_arg("target_temperature", None, indirect=False, domain="predheat")) or self.schedule_change_minutes is not None
+
+    def get_flow_temperature(self, external_temp, target_temp):
+        """Return the flow temperature: the fixed one, or the heating curve's at this outdoor temperature."""
+        if not self.weather_compensation_enabled:
+            return self.flow_temp
+        if self.weather_compensation_setpoint is not None:
+            # A controller moves its curve along the 45 degree line as its setpoint changes
+            shift = target_temp - self.weather_compensation_setpoint if self.target_configured else 0
+            return self.interpolate(self.weather_compensation, external_temp - shift) + shift
+        if not self.weather_controlled:
+            external_temp = min(max(int(external_temp + 0.5), -20), 20)
+        return self.interpolate(self.weather_compensation, external_temp)
+
+    def get_emitter_output(self, volume_temp, internal_temp):
+        """Return the heat in watts the radiators or floor give the room."""
+        flow_delta = volume_temp - internal_temp
+        if self.emitter_exponent is None:
+            return self.heat_output * self.delta_correction.get(min(max(int(flow_delta), 0), 75), 1.0)
+        if flow_delta <= 0:
+            return 0
+        output = self.heat_output * (flow_delta / self.emitter_rating_delta) ** self.emitter_exponent
+        # One step can't cool the water below the room
+        return min(output, flow_delta * WATTS_TO_DEGREES * self.heat_volume * 60.0 / PREDICT_STEP)
+
     def get_heating_cop(self):
-        """Return the configured COP, preferring the documented key and retaining the legacy key."""
-        heating_cop = self.get_arg("heating_cop", None, domain="predheat")
-        if heating_cop is None:
-            heating_cop = self.get_arg("heat_cop", 0.9, domain="predheat")
-        return heating_cop
+        """
+        Return the configured COP, preferring the documented key and retaining the legacy key.
+        A sensor of the live COP reads 0 whenever the heat pump is idle, so that keeps the last one, or uses the best on the
+        built-in table when there hasn't been one since Predbat started.
+        """
+        cop = self.get_optional_number("heating_cop", above=0, report=False) or self.get_optional_number("heat_cop", above=0, report=False) or self.heat_cop
+        if cop:
+            return cop
+        is_sensor = self.first_entity("heating_cop") or self.first_entity("heat_cop")
+        return self.heat_pump_efficiency_max if is_sensor and self.mode != "gas" else 0.9
+
+    def get_cop_factor(self, outside):
+        """Return how far the COP is below its best at an outdoor temperature. A reading that is not a number is left out of it."""
+        if not math.isfinite(outside):
+            return 1.0
+        return self.heat_pump_efficiency.get(min(max(int(outside + 0.5), -20), 20), self.heat_pump_efficiency_max) / self.heat_pump_efficiency_max
+
+    def get_measured_cop(self, now_utc):
+        """
+        Work out the heat pump's COP from the heat it delivered and the electricity it used, and publish it.
+        Returns the highest COP that makes the model use the same electricity for the same heat at the outdoor
+        temperatures there were, or None when there is no heat sensor or too little history.
+        """
+        if self.mode == "gas" or not self.get_arg("heat_delivered", None, indirect=False, domain="predheat"):
+            return None
+
+        delivered, delivered_days = self.minute_data_entity(now_utc, "heat_delivered", incrementing=True, smoothing=True)
+        days = min(delivered_days, self.heating_energy_days, self.max_days_previous)
+        heat = heat_at_best = used = 0
+        for minute in range(0, days * 24 * 60, PREDICT_STEP):
+            step_heat, step_used = [data.get(minute, 0) - data.get(minute + PREDICT_STEP, data.get(minute, 0)) for data in (delivered, self.heating_energy)]
+            heat += step_heat
+            used += step_used
+            heat_at_best += step_heat / self.get_cop_factor(self.external_temperature.get(minute, self.external_temperature[0]))
+
+        cop = best = problem = None
+        if heat < MIN_COP_HEAT or used <= 0:
+            problem = "Needs a full day and {} kWh of heat".format(MIN_COP_HEAT)
+            self.log("Predheat: Not enough history to measure the COP, {} kWh of heat from {} kWh over {} days".format(dp2(heat), dp2(used), days))
+        elif not 1 <= heat / used <= 10:
+            problem = "Not possible. Check both energy sensors are in kWh"
+            self.log("Warn: Predheat: Measured COP {} is not possible, check heat_delivered and heating_energy are both in kWh and cover the same thing".format(dp2(heat / used)))
+            self.record_status("Warn: Predheat: Measured COP {} is not possible".format(dp2(heat / used)), had_errors=True)
+        else:
+            cop, best = dp2(heat / used), heat_at_best / used
+            self.log("Predheat: Measured COP {} over {} days, highest COP {}".format(cop, days, dp2(best)))
+
+        heat_today = delivered.get(0, 0) - delivered.get(self.minutes_now - self.day_start_minute, 0)
+        cop_today = heat_today / self.heat_energy_today if self.heat_energy_today > 0 else 0
+        self.set_state(
+            self.prefix + ".heating_cop",
+            state=cop if cop is not None else "unknown",
+            attributes={
+                "today": dp2(cop_today) if 1 <= cop_today <= 10 else None,
+                "problem": problem,
+                "days": days,
+                "highest_cop": dp2(best) if best else None,
+                "friendly_name": "Measured heating COP",
+                "state_class": "measurement",
+                "icon": "mdi:heat-pump",
+            },
+        )
+        return best
 
     def update_pred(self, scheduled):
         """
@@ -944,26 +1098,28 @@ class PredHeat:
             microsecond=0,
         )
         self.load_target_schedule(schedule_start)
-        self.heating_energy, _ = self.minute_data_entity(now_utc, "heating_energy", incrementing=True, smoothing=True, scaling=self.heating_energy_scaling)
+        self.heating_energy, self.heating_energy_days = self.minute_data_entity(now_utc, "heating_energy", incrementing=True, smoothing=True, scaling=self.heating_energy_scaling)
 
         self.heat_energy_today = self.heating_energy.get(0, 0) - self.heating_energy.get(self.minutes_now - self.day_start_minute, 0)
+
+        self.load_model_settings()
 
         self.mode = self.get_arg("mode", "pump", domain="predheat")
         self.flow_temp = self.get_temperature_arg("flow_temp", 40.0)
         if self.mode == "gas":
             self.flow_difference_target = self.get_arg("flow_difference_target", 20.0, domain="predheat")
         else:
-            self.flow_difference_target = self.get_arg("flow_difference_target", 5, domain="predheat")
+            self.flow_difference_target = self.get_arg("flow_difference_target", 5.0, domain="predheat")
         self.log("Predheat: has {} days of historical data".format(self.minute_data_age))
-        self.heat_loss_watts = self.get_arg("heat_loss_watts", 100, domain="predheat")
+        self.heat_loss_watts = self.get_arg("heat_loss_watts", 100.0, domain="predheat")
         self.heat_loss_degrees = self.get_arg("heat_loss_degrees", 0.02, domain="predheat")
         self.heat_gain_static = self.get_arg("heat_gain_static", 0, domain="predheat")
         self.watt_per_degree = self.heat_loss_watts / self.heat_loss_degrees
         self.heat_output = self.get_arg("heat_output", 7000, domain="predheat")
-        self.heat_volume = self.get_arg("heat_volume", 200, domain="predheat")
+        self.heat_volume = self.get_arg("heat_volume", 200.0, domain="predheat")
         self.heat_max_power = self.get_arg("heat_max_power", 30000, domain="predheat")
         self.heat_min_power = self.get_arg("heat_min_power", 7000, domain="predheat")
-        self.heat_cop = self.get_heating_cop()
+        self.heat_cop = self.get_measured_cop(now_utc) or self.get_heating_cop()
         self.smart_thermostat = self.get_arg("smart_thermostat", False, domain="predheat")
         self.smart_thermostat_max_minutes = self.get_smart_thermostat_max_minutes()
         self.heating_active = self.get_arg("heating_active", False, domain="predheat")

@@ -885,3 +885,180 @@ def test_predheat_heat_to_temp_off_marker(my_predbat):
         failed = True
 
     return failed
+
+
+def test_predheat_weather_compensation_ends(my_predbat):
+    """A curve that doesn't cover the forecast holds its end values instead of crashing (#6880)."""
+    print("**** Running Predheat weather compensation curve tests ****")
+    failed = False
+
+    def water(outside, curve=None, flow_temp=0.0):
+        """Return the water temperature after two days of constant heating, from a curve or a fixed flow temperature."""
+        predheat = _make_simulation(my_predbat, [(0, SIM_MINUTES, 50.0)], smart_thermostat=False)
+        predheat.external_temperature = {0: outside}
+        predheat.flow_temp = flow_temp
+        if curve:
+            predheat.weather_compensation = curve
+            predheat.weather_compensation_enabled = True
+        return predheat.run_simulation(BASE_TEMP, True)[0]
+
+    curve = {-2: 47.0, 16: 23.0}
+    for outside, flow_temp in ((-15.0, 47.0), (-2.0, 47.0), (7.0, 35.0), (16.0, 23.0), (19.0, 23.0)):
+        got, expected = water(outside, curve), water(outside, flow_temp=flow_temp)
+        if got != expected:
+            print("  ERROR: at {} °C outside the curve should give a flow temperature of {}, water {} not {}".format(outside, flow_temp, got, expected))
+            failed = True
+    return failed
+
+
+def test_predheat_weather_controlled(my_predbat):
+    """Heating run by weather compensation, the curve setpoint and the emitter formula (#6879)."""
+    print("**** Running Predheat weather compensation control tests ****")
+    curve = {-3: 45.0, 15: 25.0}
+
+    def make(outside, inside=20.0, target=None, setpoint=None, **settings):
+        """Build a simulation run by weather compensation, with a room target only when one is given."""
+        predheat = _make_simulation(my_predbat, [(0, SIM_MINUTES, target)] if target is not None else [], smart_thermostat=True)
+        predheat.weather_controlled = True
+        predheat.weather_compensation = curve
+        predheat.weather_compensation_enabled = True
+        predheat.weather_compensation_setpoint = setpoint
+        predheat.target_configured = target is not None
+        predheat.external_temperature = {0: outside}
+        predheat.internal_temperature = {0: inside}
+        for name, value in settings.items():
+            setattr(predheat, name, value)
+        return predheat
+
+    def run(predheat):
+        """Run both passes as update_pred() does, and return the published attributes with the energy used."""
+        _, first = predheat.run_simulation(20.0, False)
+        predheat.run_simulation(20.0, False, last_predict_minute=first, save="best")
+        return predheat.published, list(predheat.published["predheat.heat_energy"]["results"].values())[-1]
+
+    # Runs below the limit with no target and whatever heating_active says, and never above it
+    published, energy = run(make(5.0))
+    assert energy > 0
+    assert set(published["predheat.target_temp"]["results"].values()) == {None}, "no made-up target is published"
+    assert run(make(16.0))[1] == 0 and run(make(15.9))[1] > 0 and run(make(12.0, heating_limit=10.0))[1] == 0
+
+    # The room settles where the heating balances the loss, not at a target
+    room = list(run(make(5.0, heat_output=20000, emitter_exponent=1.1))[0]["predheat.internal_temp"]["results"].values())
+    assert abs(room[-1] - room[-30]) < 0.3 and room[-1] > 21.5, room[-1]
+
+    # A thermostat can stop it, and Climate Scheduler can turn it off
+    assert run(make(5.0, inside=22.0, target=18.0, heat_loss_watts=1, watt_per_degree=1000))[1] == 0
+    off = make(5.0)
+    off.schedule_mode_minutes, off.schedule_initial_enabled = [], False
+    assert run(off)[1] == 0
+
+    # A setpoint moves the curve along the 45 degree line rather than stopping the heating
+    warm = make(5.0, inside=22.0, target=18.0, setpoint=20.0)
+    slope = (25.0 - 45.0) / 18
+    assert abs(warm.get_flow_temperature(5.0, 21.0) - warm.get_flow_temperature(5.0, 20.0) - (1 - slope)) < 0.001
+    assert warm.get_flow_temperature(5.0, 20.0) == round(45 + slope * 8, 4)
+    assert run(warm)[1] > 0
+    no_target = make(5.0, setpoint=20.0)
+    assert no_target.get_flow_temperature(5.0, 21.5) == warm.get_flow_temperature(5.0, 20.0), "the fallback target must not move the curve"
+
+    # The formula gives today's table for radiators, keeps fractions of a degree, and can't cool the water below the room
+    predheat = make(5.0, heat_volume=10000)
+    table = [predheat.get_emitter_output(20.0 + delta, 20.0) for delta in (10, 30, 50, 75)]
+    predheat.emitter_exponent = 1.3
+    assert all(abs(predheat.get_emitter_output(20.0 + delta, 20.0) - old) <= 0.01 * predheat.heat_output for delta, old in zip((10, 30, 50, 75), table))
+    assert predheat.get_emitter_output(21.9, 20.0) > predheat.get_emitter_output(21.1, 20.0) > 0
+    assert predheat.get_emitter_output(19.0, 20.0) == 0
+    predheat.heat_volume, predheat.heat_output, predheat.emitter_rating_delta = 10, 100000, 5.0
+    assert abs(predheat.get_emitter_output(23.0, 20.0) * 5 / 60 / 1.16 / 10 - 3.0) < 0.001
+
+    # Settings are read from apps.yaml, with unusable ones reported and ignored
+    saved, record_status = my_predbat.args.get("predheat"), my_predbat.record_status
+    warnings = []
+    my_predbat.record_status = lambda message, **kwargs: warnings.append(message)
+    try:
+        my_predbat.args["predheat"] = {
+            "heating_control": "Weather_Compensation",
+            "heating_limit": 14.5,
+            "emitter_exponent": 1.1,
+            "emitter_rating_delta": 5,
+            "weather_compensation_setpoint": 20,
+            "weather_compensation": {"-3": 45, 14.5: 25},
+            "target_temperature": "sensor.target",
+        }
+        heat = PredHeat(my_predbat)
+        heat.load_model_settings()
+        assert (heat.weather_controlled, heat.heating_limit, heat.emitter_exponent, heat.emitter_rating_delta, heat.weather_compensation_setpoint, heat.target_configured) == (True, 14.5, 1.1, 5.0, 20.0, True)
+        assert heat.weather_compensation == {-3.0: 45.0, 14.5: 25.0} and not warnings
+        my_predbat.args["predheat"] = {"heating_control": "magic", "heating_limit": "warm", "emitter_exponent": -1}
+        heat = PredHeat(my_predbat)
+        heat.load_model_settings()
+        assert (heat.weather_controlled, heat.heating_limit, heat.emitter_exponent, heat.target_configured) == (False, 16.0, None, False) and len(warnings) == 3
+    finally:
+        my_predbat.record_status = record_status
+        if saved is None:
+            my_predbat.args.pop("predheat", None)
+        else:
+            my_predbat.args["predheat"] = saved
+    return False
+
+
+def test_predheat_measured_cop(my_predbat):
+    """The COP comes from heat delivered and electricity used when both are known, or from a sensor (#6879)."""
+    print("**** Running Predheat measured COP tests ****")
+    saved, get_state, record_status = my_predbat.args.get("predheat"), my_predbat.get_state_wrapper, my_predbat.record_status
+    warnings, states = [], {"sensor.cop": "3.9"}
+    my_predbat.record_status = lambda message, **kwargs: warnings.append(message)
+    my_predbat.get_state_wrapper = lambda entity_id=None, default=None, **kwargs: states.get(entity_id, default)
+    try:
+        my_predbat.args["predheat"] = {"heat_delivered": "sensor.heat"}
+        predheat = _make_simulation(my_predbat, [])
+        predheat.max_days_previous, predheat.minutes_now = 8, 600
+
+        def measure(cop, outside=0.0, days=2, rate=0.01):
+            """Return the COP to use after steady running at one COP and outdoor temperature."""
+            minutes = range(0, 2 * 24 * 60 + 1)
+            predheat.external_temperature = {minute: outside for minute in minutes}
+            predheat.heating_energy, predheat.heating_energy_days = {minute: (minutes[-1] - minute) * rate for minute in minutes}, 2
+            predheat.heat_energy_today = 600 * rate
+            predheat.minute_data_entity = lambda now, key, **kwargs: ({minute: (minutes[-1] - minute) * rate * cop for minute in minutes}, days)
+            return predheat.get_measured_cop(None)
+
+        # The model must use the electricity that was really used, so the COP at 0C is the measured one
+        best = measure(3.0)
+        assert abs(best * predheat.heat_pump_efficiency[0] / predheat.heat_pump_efficiency_max - 3.0) < 0.001, best
+        published = predheat.published["predheat.heating_cop"]
+        assert (published["today"], published["days"], published["highest_cop"]) == (3.0, 2, round(best, 2)), published
+        assert abs(measure(4.0, outside=20.0) - 4.0) < 0.001 and not warnings
+
+        # A reading that is not a number doesn't stop the forecast
+        assert abs(measure(4.0, outside=float("nan")) - 4.0) < 0.001 and predheat.get_cop_factor(float("nan")) == 1.0
+
+        # Too little heat or history is normal, but an impossible COP is reported
+        assert measure(3.0, rate=0.0001) is None and measure(3.0, days=0) is None and not warnings
+        assert measure(3000) is None and len(warnings) == 1
+        predheat.mode = "gas"
+        assert measure(3.0) is None
+        warnings.clear()
+
+        # A sensor gives a number, and its last value is kept while it is unavailable
+        my_predbat.args["predheat"] = {"heating_cop": "sensor.cop"}
+        predheat = PredHeat(my_predbat)
+        predheat.mode = "pump"
+        assert predheat.get_measured_cop(None) is None
+        predheat.heat_cop = predheat.get_heating_cop()
+        assert predheat.heat_cop == 3.9
+        states["sensor.cop"] = "unavailable"
+        assert predheat.get_heating_cop() == 3.9
+
+        # An idle heat pump reads 0, which is not worth a warning in the status, and the best on the table is a better guess than a boiler's 0.9
+        states["sensor.cop"] = "0"
+        assert predheat.get_heating_cop() == 3.9
+        predheat.heat_cop = None
+        assert predheat.get_heating_cop() == predheat.heat_pump_efficiency_max and not warnings
+    finally:
+        my_predbat.record_status, my_predbat.get_state_wrapper = record_status, get_state
+        if saved is None:
+            my_predbat.args.pop("predheat", None)
+        else:
+            my_predbat.args["predheat"] = saved
+    return False

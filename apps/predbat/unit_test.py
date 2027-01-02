@@ -56,8 +56,12 @@ from tests.test_predheat import (
     test_predheat_volume_temp,
     test_predheat_volume_temp_persistence,
     test_predheat_heat_to_temp_off_marker,
+    test_predheat_weather_compensation_ends,
+    test_predheat_weather_controlled,
+    test_predheat_measured_cop,
 )
 from tests.test_predheat_climate_scheduler import test_predheat_climate_scheduler
+from tests.test_predheat_suggest import test_predheat_suggest
 from tests.test_debug_enable_auto_scope import test_debug_enable_auto_scope
 from tests.test_temperature_units import test_temperature_unit_conversion
 from tests.test_charge_hold import run_charge_hold_tests
@@ -226,6 +230,7 @@ from tests.test_web_functions import run_web_functions_tests, run_web_logo_image
 from tests.test_web_power_flow import run_web_power_flow_tests
 from tests.test_web_theme import run_web_theme_tests
 from tests.test_web_house import run_web_house_tests
+from tests.test_web_predheat import run_web_predheat_tests
 from tests.test_web_security import run_web_security_tests
 from tests.test_web_curve_data import run_web_curve_data_tests
 from tests.test_web_discovery import run_web_discovery_tests
@@ -808,6 +813,10 @@ def main():
         ("temperature_units", test_temperature_unit_conversion, "Shared unit conversion handles temperatures, other units unchanged (#5153)", False),
         ("predheat_volume_temp_persistence", test_predheat_volume_temp_persistence, "Predheat persisted volume temperature range tests", False),
         ("predheat_heat_to_temp_off", test_predheat_heat_to_temp_off_marker, "Predheat heat_to_temp off-marker tests (#6078)", False),
+        ("predheat_weather_compensation_ends", test_predheat_weather_compensation_ends, "Predheat weather compensation curve end tests (#6880)", False),
+        ("predheat_weather_controlled", test_predheat_weather_controlled, "Predheat weather compensation control, setpoint and emitter formula tests (#6879)", False),
+        ("predheat_measured_cop", test_predheat_measured_cop, "Predheat COP from heat delivered or a sensor tests (#6879)", False),
+        ("predheat_suggest", test_predheat_suggest, "Predheat settings worked out from history tests (#6879)", False),
         ("predheat_climate_scheduler", test_predheat_climate_scheduler, "Predheat Climate Scheduler regression tests", False),
         ("debug_enable_auto_scope", test_debug_enable_auto_scope, "debug_enable auto-disable-after-N-hours tests (#4438 review)", False),
         ("charge_hold", run_charge_hold_tests, "Charge freeze hold modelling tests", False),
@@ -974,6 +983,7 @@ def main():
         ("web_power_flow", run_web_power_flow_tests, "Power flow diagram car charging tests", False),
         ("web_theme", run_web_theme_tests, "Shared theme settings tests", False),
         ("web_security", run_web_security_tests, "Web listener and file security regressions", False),
+        ("web_predheat", run_web_predheat_tests, "Predheat settings page API tests", False),
         ("web_house", run_web_house_tests, "Custom house artwork storage and connector positions tests", False),
         ("web_curve_data", run_web_curve_data_tests, "Battery rate grid curves chart data tests", False),
         ("web_discovery", run_web_discovery_tests, "Discovery catalogue web page tests", False),

@@ -37,7 +37,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from const import TIME_FORMAT
 from marginal import MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS
-from utils import SECRET_MASK, is_secret_key
+from utils import SECRET_MASK, is_secret_key, parse_yaml_path
 import web as web_module
 from web import BROWSE_PREVIEW_MAX_BYTES, WebInterface, YAML, subtract_series
 
@@ -249,17 +249,20 @@ def test_yaml_path_editing_helpers(my_predbat):
     print("**** Testing the YAML path editing helpers ****")
     w = _bare_web()
 
-    # _split_yaml_path() breaks a path into keys, each list index on its own.
+    # parse_yaml_path() breaks a path into keys, each list index on its own.
     cases = [
         ("battery_charge_low[0].foo", ["battery_charge_low", "[0]", "foo"]),
         ("foo[0][1]", ["foo", "[0]", "[1]"]),
         ("a.b.c", ["a", "b", "c"]),
         ("plain[]", ["plain", "[]"]),
+        ("predheat.curve.14.5", ["predheat", "curve", "14.5"]),
+        ("predheat.curve.-0.5", ["predheat", "curve", "-0.5"]),
+        ("list[0].1.name", ["list", "[0]", "1", "name"]),
     ]
     for path, want in cases:
-        got = w._split_yaml_path(path)
+        got = parse_yaml_path(path)
         if got != want:
-            print("ERROR: _split_yaml_path({!r}) gave {} want {}".format(path, got, want))
+            print("ERROR: parse_yaml_path({!r}) gave {} want {}".format(path, got, want))
             failed = True
 
     # _yaml_path_index() reads the integer out of a '[n]' key and refuses anything else.
@@ -275,7 +278,7 @@ def test_yaml_path_editing_helpers(my_predbat):
 
     # _navigate_yaml_path() walks all but the last key and returns the containing structure.
     data = {"battery": {"charge_low": [10, 20]}, "flag": True}
-    got = w._navigate_yaml_path(data, w._split_yaml_path("battery.charge_low[0]"), "battery.charge_low[0]")
+    got = w._navigate_yaml_path(data, parse_yaml_path("battery.charge_low[0]"), "battery.charge_low[0]")
     if got != [10, 20]:
         print("ERROR: _navigate_yaml_path should return the list holding the final key: {}".format(got))
         failed = True
@@ -350,8 +353,25 @@ def test_yaml_path_editing_helpers(my_predbat):
     if data.get("fresh") != 1:
         print("ERROR: add should set a new dictionary key")
         failed = True
-    for bad_path in ("battery.charge_low[0]", "flag", "battery.charge_low.0"):
-        data2 = {"battery": {"charge_low": [10]}, "flag": True}
+    # A point added to a table keyed by numbers must be keyed by a number too, as YAML reads it, or it can't be sorted
+    data = {"predheat": {"curve": {-20: 45.0, 20: 25.0}}, "names": {"a": 1}}
+    w._add_nested_yaml_value(data, "predheat.curve.-3", 40.0)
+    # Anywhere else a name made of digits, such as a serial, stays as it was typed
+    w._add_nested_yaml_value(data, "names.0123", 2)
+    if sorted(data["predheat"]["curve"]) != [-20, -3, 20] or list(data["names"]) != ["a", "0123"]:
+        print("ERROR: add should give the key of a table as a number: {}".format(data))
+        failed = True
+    # The heating curve takes points between whole numbers, which can then be changed and deleted
+    data = {"predheat": {"weather_compensation": {-20: 45.0, 14: 30.0}}}
+    w._add_nested_yaml_value(data, "predheat.weather_compensation.14.5", 29.0)
+    w._add_nested_yaml_value(data, "predheat.weather_compensation.-0.5", 38.0)
+    w._update_nested_yaml_value(data, "predheat.weather_compensation.14.5", 28.0)
+    w._delete_nested_yaml_value(data, "predheat.weather_compensation.-0.5")
+    if data != {"predheat": {"weather_compensation": {-20: 45.0, 14: 30.0, 14.5: 28.0}}}:
+        print("ERROR: a point such as 14.5 should be added, changed and deleted: {}".format(data))
+        failed = True
+    for bad_path in ("battery.charge_low[0]", "flag", "battery.charge_low.0", "curve.20", "predheat.heat_pump_efficiency.20.5"):
+        data2 = {"battery": {"charge_low": [10]}, "flag": True, "curve": {20: 25.0}, "predheat": {"heat_pump_efficiency": {20: 4.0}}}
         try:
             w._add_nested_yaml_value(data2, bad_path, 1)
             print("ERROR: add of {!r} should raise KeyError".format(bad_path))

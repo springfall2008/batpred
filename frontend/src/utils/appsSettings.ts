@@ -49,9 +49,9 @@ function without(changes: AppsChanges, key: string): AppsChanges {
   return Object.fromEntries(Object.entries(changes).filter(([name]) => name !== key))
 }
 
-/** Whether a path is inside a container: `a.b` and `a[0]` are inside `a`. */
-function isInside(path: string, container: string) {
-  return path.startsWith(`${container}.`) || path.startsWith(`${container}[`)
+/** Whether a path is inside a group or list: `a.b` and `a[0]` are inside `a`, but the point `a.14.5` is not inside the point `a.14`. */
+function isInside(path: string, { path: container, type }: AppsNode) {
+  return (type === 'dict' || type === 'list') && (path.startsWith(`${container}.`) || path.startsWith(`${container}[`))
 }
 
 /** Say why a new value can't be used, or return '' when it can. */
@@ -73,7 +73,7 @@ export function stageEdit(changes: AppsChanges, node: AppsNode, text: string, or
 
 /** Stage a deletion, dropping any change waiting inside the deleted item. */
 export function stageDelete(changes: AppsChanges, node: AppsNode): AppsChanges {
-  const kept = Object.fromEntries(Object.entries(changes).filter(([, change]) => change.path !== node.path && !isInside(change.path, node.path)))
+  const kept = Object.fromEntries(Object.entries(changes).filter(([, change]) => change.path !== node.path && !isInside(change.path, node)))
   return { ...kept, [`${node.path}#delete`]: { path: node.path, newValue: '', type: 'delete', isNested: true, originalValue: '' } }
 }
 
@@ -89,14 +89,16 @@ export const unstage = without
 export function pendingAdds(changes: AppsChanges, node: AppsNode) {
   return Object.entries(changes)
     .filter(([, change]) => change.type === 'add' && change.path.startsWith(node.path) && (
-      node.type === 'list' ? change.path === `${node.path}[]` : /^\.[A-Za-z0-9_-]+$/.test(change.path.slice(node.path.length))
+      node.type === 'list' ? change.path === `${node.path}[]` : /^\.([A-Za-z0-9_-]+|-?\d+\.\d+)$/.test(change.path.slice(node.path.length))
     ))
     .map(([key, change]) => ({ key, name: node.type === 'list' ? '' : change.path.slice(node.path.length + 1), value: change.newValue }))
 }
 
 /** Say why a new setting name can't be used, or return '' when it can. */
 export function keyProblem(node: AppsNode, changes: AppsChanges, key: string) {
-  if (!/^[A-Za-z0-9_-]+$/.test(key)) return 'Use only letters, numbers, dashes and underscores in the name.'
+  // Only the heating curve takes points between whole numbers, such as 14.5
+  const isPoint = node.path === 'predheat.weather_compensation' && /^-?\d+\.\d+$/.test(key)
+  if (!isPoint && !/^[A-Za-z0-9_-]+$/.test(key)) return 'Use only letters, numbers, dashes and underscores in the name.'
   if (node.children?.some((child) => child.key === key) || pendingAdds(changes, node).some(({ name }) => name === key)) return `${key} is already set.`
   return ''
 }

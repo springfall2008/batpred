@@ -55,5 +55,6 @@ export type PowerFlowData = {
     status: string | null
     energy_today: number | null
     internal_temperature: number | null
+    hot_water_temperature: number | null
   } | null
 }

@@ -1,0 +1,48 @@
+/* The shared settings look comes from ConfigPage.css and AppsPage.css. */
+.predheat-page .config-toolbar .switch-label strong { color: var(--color-text); font-size: 0.9rem; }
+.predheat-page .apps-setting-name em { color: var(--color-text-muted); font-size: 0.75rem; font-style: normal; font-weight: 400; }
+.predheat-page .apps-setting :is(input[type='text'], select) {
+  min-width: 0; padding: 0.5rem 0.6rem; border: 1px solid var(--color-field-border); border-radius: 7px;
+  background: var(--color-bg); color: var(--color-text); font: inherit;
+}
+.predheat-page .apps-setting-name label { cursor: pointer; }
+/* Clear of the bar that stays at the top */
+.predheat-page .apps-setting :is(input, select, button) { scroll-margin-top: 5rem; }
+.app-shell.navigation-horizontal .predheat-page .apps-setting :is(input, select, button) { scroll-margin-top: 9rem; }
+.predheat-page .apps-setting input[aria-invalid='true'] { border-color: var(--color-danger); }
+.predheat-page .apps-setting select { justify-self: start; }
+/* The column can be narrower than a text box, so the buttons beside it stay on a narrow screen */
+.predheat-entities, .predheat-table { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 0.4rem; min-width: 0; }
+.predheat-entity { display: flex; align-items: center; gap: 0.4rem; width: min(30rem, 100%); }
+.predheat-entity input { flex: 1; }
+.predheat-number { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; min-width: 0; }
+.predheat-number input { width: min(16rem, 100%); }
+.predheat-point { display: grid; grid-template-columns: 7rem 7rem auto; align-items: center; gap: 0.4rem; }
+.predheat-point.is-heading { color: var(--color-text-muted); font-size: 0.8rem; font-weight: 700; }
+
+.predheat-suggestions { display: grid; gap: 0.9rem; margin: 0; padding: 0; list-style: none; }
+.predheat-suggestions label { display: flex; align-items: start; gap: 0.6rem; cursor: pointer; }
+.predheat-suggestions :is(li, label > span) { display: grid; gap: 0.2rem; }
+.predheat-suggestions small { color: var(--color-text-muted); }
+
+.predheat-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 0.75rem; margin: 0 0 1rem; }
+/* Room for all of them on one row, with the side menu too */
+@media (min-width: 901px) { .predheat-summary { grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); } }
+/* The names and values line up across a row, even when a long name wraps */
+.predheat-summary > div { display: grid; grid-row: span 2; grid-template-rows: subgrid; row-gap: 0; padding: 0.8rem 1rem; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface); }
+.predheat-summary dt { color: var(--color-text-muted); font-size: 0.8rem; font-weight: 700; }
+.predheat-summary dd { margin: 0.2rem 0 0; }
+.predheat-summary :is(strong, small) { display: block; }
+.predheat-summary strong { color: var(--color-text); font-size: 1.35rem; }
+.predheat-summary small { color: var(--color-text-muted); }
+/* Keeps a value such as 11.4 kWh on one line in the narrower cards */
+@media (min-width: 901px) and (max-width: 1400px) {
+  .predheat-summary > div { padding-inline: 0.6rem; }
+  .predheat-summary strong { font-size: 1.2rem; }
+}
+
+@media (pointer: coarse) {
+  .predheat-page .apps-setting :is(input[type='text'], select, .button) { min-width: 44px; min-height: 44px; }
+  /* iOS zooms in on a field with smaller text */
+  .predheat-page .apps-setting :is(input[type='text'], select) { font-size: max(1rem, 16px); }
+}

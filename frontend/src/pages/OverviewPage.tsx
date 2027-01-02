@@ -711,6 +711,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
             >
               {powerFlow.ashp.status !== null && <Detail label="Status" value={formatOverviewStatus(powerFlow.ashp.status)} />}
               {powerFlow.ashp.internal_temperature !== null && <Detail label="Indoor temperature" value={formatTemperature(powerFlow.ashp.internal_temperature, 'C')} />}
+              {powerFlow.ashp.hot_water_temperature !== null && <Detail label="Hot water" value={formatTemperature(powerFlow.ashp.hot_water_temperature, 'C')} />}
               {powerFlow.ashp.energy_today !== null && <Detail label="Energy today" value={formatEnergy(powerFlow.ashp.energy_today)} />}
             </OverviewCard>
           )}

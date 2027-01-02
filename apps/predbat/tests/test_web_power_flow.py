@@ -587,6 +587,9 @@ def run_overview_api_tests(my_predbat, web_interface):
         "sensor.ashp_status",
         "sensor.ashp_energy",
         "sensor.internal_temperature",
+        "sensor.cylinder",
+        "sensor.cylinder_f",
+        "water_heater.tank",
     ]
     original_entities = {name: my_predbat.ha_interface.dummy_items.get(name) for name in added_entities}
 
@@ -603,6 +606,7 @@ def run_overview_api_tests(my_predbat, web_interface):
                 "ashp_power": "sensor.ashp_power",
                 "ashp_status": "sensor.ashp_status",
                 "internal_temperature": "sensor.internal_temperature",
+                "hot_water_temperature": "sensor.cylinder",
                 "heat_energy": "sensor.ashp_energy",
             }
         )
@@ -620,6 +624,8 @@ def run_overview_api_tests(my_predbat, web_interface):
                 "sensor.ashp_status": {"state": "heating"},
                 "sensor.ashp_energy": {"state": 5.6, "unit_of_measurement": "kWh"},
                 "sensor.internal_temperature": {"state": 20.4, "unit_of_measurement": "°C"},
+                "sensor.cylinder": {"state": 48.5, "unit_of_measurement": "°C"},
+                "sensor.cylinder_f": {"state": 122, "unit_of_measurement": "°F"},
             }
         )
         my_predbat.load_minutes_now = 10.1
@@ -847,7 +853,7 @@ def run_overview_api_tests(my_predbat, web_interface):
         if fallback_status != "Planned":
             print(f"  ERROR: missing status entity did not fall back to car_charging_planned: {fallback_status!r}")
             failed += 1
-        if data.get("ashp") != {"power": 1250.0, "status": "heating", "energy_today": 5.6, "internal_temperature": 20.4}:
+        if data.get("ashp") != {"power": 1250.0, "status": "heating", "energy_today": 5.6, "internal_temperature": 20.4, "hot_water_temperature": 48.5}:
             print("  ERROR: the complete ASHP configuration was not returned with converted power and indoor temperature")
             failed += 1
         if data.get("totals") != {"load_today": 10.1, "pv_today": 6.2, "import_today": 3.3, "export_today": 1.4, "cost_today": 87.5}:
@@ -856,7 +862,7 @@ def run_overview_api_tests(my_predbat, web_interface):
 
         my_predbat.args.pop("ashp_status")
         partial_data = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)
-        if partial_data.get("ashp") != {"power": 1250.0, "status": None, "energy_today": 5.6, "internal_temperature": 20.4}:
+        if partial_data.get("ashp") != {"power": 1250.0, "status": None, "energy_today": 5.6, "internal_temperature": 20.4, "hot_water_temperature": 48.5}:
             print("  ERROR: enabled ASHP should retain available values when an optional entity is missing")
             failed += 1
 
@@ -867,6 +873,7 @@ def run_overview_api_tests(my_predbat, web_interface):
             "mode": "pump",
             "weather": "weather.predheat_test",
             "heating_energy": "sensor.ashp_energy",
+            "hot_water_temperature": "sensor.cylinder_f",
         }
         my_predbat.predheat = SimpleNamespace(heat_energy_today=3.25, internal_temperature={0: 19.7})
         my_predbat.ha_interface.dummy_items["weather.predheat_test"] = {"state": "rainy", "temperature": 9.5, "temperature_unit": "C"}
@@ -875,8 +882,19 @@ def run_overview_api_tests(my_predbat, web_interface):
         if predheat_data.get("weather") != {"state": "rainy", "temperature": 9.5, "temperature_unit": "C", "cloud_coverage": None, "wind_speed": None, "wind_speed_unit": None, "wind_bearing": None}:
             print("  ERROR: Overview did not reuse the PredHeat weather entity")
             failed += 1
-        if predheat_data.get("ashp") != {"power": 1250.0, "status": None, "energy_today": 3.25, "internal_temperature": 19.7}:
+        if predheat_data.get("ashp") != {"power": 1250.0, "status": None, "energy_today": 3.25, "internal_temperature": 19.7, "hot_water_temperature": 50.0}:
             print("  ERROR: pump-mode PredHeat should enable ASHP and provide its calculated daily energy and indoor temperature")
+            failed += 1
+
+        # With no unit of its own, such as a water heater's, it is in Home Assistant's unit, which the weather entity reports
+        my_predbat.ha_interface.dummy_items["water_heater.tank"] = {"state": "eco", "current_temperature": 122}
+        for system_unit, wanted in (("°F", 50.0), ("°C", 122.0)):
+            my_predbat.ha_interface.dummy_items["weather.predheat_test"]["temperature_unit"] = system_unit
+            if web_interface.read_temperature("water_heater.tank$current_temperature", "°C") != wanted:
+                print(f"  ERROR: a temperature with no unit should be read as {system_unit}")
+                failed += 1
+        if web_interface.read_temperature("water_heater.gone", "°C") is not None or web_interface.read_temperature(45, "°C") is not None:
+            print("  ERROR: a missing or fixed temperature should not be shown")
             failed += 1
 
         my_predbat.args["ashp_enable"] = False
@@ -898,7 +916,7 @@ def run_overview_api_tests(my_predbat, web_interface):
             else:
                 my_predbat.ha_interface.dummy_items[entity_id] = value
 
-    for name in ("car_charging_energy", "car_charging_status", "car_charging_soc", "weather", "ashp_enable", "ashp_power", "ashp_status", "internal_temperature", "heat_energy", "ashp_energy_today"):
+    for name in ("car_charging_energy", "car_charging_status", "car_charging_soc", "weather", "ashp_enable", "ashp_power", "ashp_status", "internal_temperature", "hot_water_temperature", "heat_energy", "ashp_energy_today"):
         if name not in APPS_SCHEMA:
             print(f"  ERROR: {name} is missing from APPS_SCHEMA")
             failed += 1
@@ -911,7 +929,7 @@ def run_overview_api_tests(my_predbat, web_interface):
             print(f"  ERROR: {name} has an unhelpful apps.yaml schema description: {description!r}")
             failed += 1
 
-    for name in ("car_charging_energy", "car_charging_status", "car_charging_soc", "weather", "ashp_power", "ashp_status", "internal_temperature", "heat_energy", "ashp_energy_today"):
+    for name in ("car_charging_energy", "car_charging_status", "car_charging_soc", "weather", "ashp_power", "ashp_status", "internal_temperature", "hot_water_temperature", "heat_energy", "ashp_energy_today"):
         encoded = json.dumps(schema_properties[name])
         if '"x-ha-entity": true' not in encoded:
             print(f"  ERROR: {name} is not marked for Home Assistant entity autocomplete")
