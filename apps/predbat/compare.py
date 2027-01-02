@@ -980,6 +980,8 @@ class Compare:
                         config_snapshot[key] = item.get("value")
 
         self.log("Starting comparison of tariffs")
+        prior_prices = getattr(my_predbat, "_compare_prices", None)
+        my_predbat._compare_prices = {}
 
         try:
             for tariff in compare_list:
@@ -1043,6 +1045,7 @@ class Compare:
                 self.publish_data()
                 self.save_yaml()
         finally:
+            my_predbat._compare_prices = prior_prices
             try:
                 # Restore config values overridden by any tariff's fetch_config() call
                 if config_snapshot:

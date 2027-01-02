@@ -500,6 +500,26 @@ The [solar EV charging example](car-charging-solar.md#example-alert-for-hypervol
 
 ## Energy rate data
 
+### Price source sensors
+
+When Predbat.com manages either [rate source](energy-rates.md#which-rate-source-is-used),
+`sensor.predbat_price_source_import` shows the price for buying electricity and
+`sensor.predbat_price_source_export` shows the price for selling it.
+
+| State | What the planner is using |
+| --- | --- |
+| `live` | Prices from the selected service or sensor |
+| `cached` | Still valid prices saved before a temporary outage |
+| `fixed` | A configured manual rate, including an explicit zero |
+| `fallback` | A configured alternative rate because the usual prices are unavailable |
+| `unavailable` | No usable price. An unconfigured export rate does not count as a fixed zero |
+
+The `source` and `current` attributes show the source and unit price before session adjustments
+and manual overrides. The `revision` identifies the selected agreement where applicable.
+Times are Unix seconds. `observed` is the report time, `until` is the end of the current
+supplier interval and `received` tells you when cached prices were fetched. Check `reason`
+and the Predbat log if a selected supplier cannot provide current prices.
+
 ### Low-rate import entities
 
 - predbat.low_rate_cost - The lowest import rate cost in Pence

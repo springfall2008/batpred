@@ -35,6 +35,22 @@ If your energy provider prices on the basis of smaller (or larger) intervals the
 
 ## Which rate source is used
 
+Predbat.com can select a different supplier for buying and selling electricity. It manages
+`tariff_directions` in `apps.yaml`. Leave this option unset when configuring Predbat yourself.
+For each selected direction this setting takes priority over every source below, including
+`rates_export` and `metric_octopus_export`. For example, selecting a separate export supplier
+leaves the normal import settings in use.
+
+If the price service is temporarily unavailable, Predbat retries once. It can reuse continuous
+prices less than 30 minutes old for the same home, supplier, direction and agreement if they
+cover the current time and the next five minutes. A gap or expired response invalidates the
+saved prices. Only a fallback explicitly selected for that export agreement can replace the
+missing prices. A changed or rejected agreement rules out both the saved prices and its fallback.
+
+Without usable prices for a selected direction, Predbat skips planning and execution for that
+cycle and tries again next time. This does not cancel instructions already sent to the inverter.
+See [Price source sensors](output-data.md#price-source-sensors) to check which prices are in use.
+
 If more than one import rate source is configured, Predbat uses the first of these (in order) that is set:
 `rates_import_octopus_url`, `metric_octopus_import`, `metric_spot_import`, `metric_energidataservice_import`, `metric_stromligning_import_today`/`_tomorrow`, then `rates_import`.
 Export follows the same order with the `export` names.
@@ -442,7 +458,7 @@ or for Agile (DNO region A):
   rates_export_octopus_url: "https://api.oegb-kraken.energy/v1/products/AGILE-OUTGOING-19-05-13/electricity-tariffs/E-1R-AGILE-OUTGOING-19-05-13-A/standard-unit-rates/"
 ```
 
-If you configure `rates_import_octopus_url` (or `rates_export_octopus_url`) Predbat uses it in preference to every other rate source - see [Which rate source is used](#which-rate-source-is-used).
+For a direction without a Predbat.com selection, `rates_import_octopus_url` (or `rates_export_octopus_url`) takes priority over the other rate sources - see [Which rate source is used](#which-rate-source-is-used).
 
 Octopus has moved its API from `api.octopus.energy` to `api.oegb-kraken.energy`, and the old address will stop working in due course.
 If your URLs still use `api.octopus.energy`, Predbat fetches them from the new address for you and logs a reminder; change them to `api.oegb-kraken.energy` when convenient.

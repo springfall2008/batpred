@@ -19,7 +19,7 @@ dictionaries for use by the prediction engine.
 """
 
 from datetime import datetime, timedelta, timezone
-from directional_tariff import directional_prices, publish_source
+from directional_tariff import directional_prices, publish_native
 from utils import (
     average_temperature_minutes,
     battery_temperature_entities,
@@ -1783,6 +1783,7 @@ class Fetch:
                 self.record_status(message="Error: metric_stromligning_import sensors not set correctly or no energy rates can be read", had_errors=True)
 
         # Fallback if no other rate types are set
+        rate_import_dict = None
         live = bool(import_rates)
         if not import_rates:
             # Basic rates defined by user over time
@@ -1790,7 +1791,7 @@ class Fetch:
             if rate_import_dict:
                 import_rates = self.basic_rates(rate_import_dict, "rates_import")
 
-        publish_source(self, "import", source if live else "rates_import", "live" if live else ("fallback" if source else "fixed") if import_rates else "unavailable", import_rates or {})
+        publish_native(self, "import", source, import_rates, live, bool(rate_import_dict))
         return import_rates
 
     def fetch_export_rates(self, band_out=None):
@@ -1847,6 +1848,7 @@ class Fetch:
                 self.record_status(message="Error: metric_stromligning_export sensors not set correctly or no energy rates can be read", had_errors=True)
 
         # Fallback if no other rate types are set
+        rate_export_dict = None
         live = bool(export_rates)
         if not export_rates:
             # Basic rates defined by user over time
@@ -1854,7 +1856,7 @@ class Fetch:
             # Allow all zero export rates, as some users have a feed-in tariff that is zero
             export_rates = self.basic_rates(rate_export_dict, "rates_export")
 
-        publish_source(self, "export", source if live else "rates_export", "live" if live else ("fallback" if source else "fixed") if export_rates else "unavailable", export_rates or {})
+        publish_native(self, "export", source, export_rates, live, bool(rate_export_dict))
         return export_rates
 
     def fetch_sensor_data(self, save=True):
