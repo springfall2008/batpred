@@ -962,8 +962,43 @@ class Inverter(BatteryCurve):
                 self.create_missing_arg(entity_name, "00:00:00")
                 self.base.args[entity_name][self.id] = configured if configured else self.create_entity(entity_name, "00:00:00")
 
+    def battery_size_sensors(self):
+        """
+        The sensors find_battery_size() reads, so track_battery_size_history() tracks exactly those.
+
+        Returns (soc_percent_sensor, soc_kw_sensor, battery_power_setting, battery_power_sensor).
+        battery_size_power, when a driver or the user sets it, is a battery-side power reading
+        better suited to measuring capacity than battery_power (e.g. Sunsynk's BMS power, which
+        counts against the same current the BMS's SoC does). Same sign convention and invert flag.
+        """
+        soc_percent_sensor = self.base.get_arg("soc_percent", indirect=False, index=self.id)
+        soc_kw_sensor = self.base.get_arg("soc_kw", indirect=False, index=self.id)
+        battery_size_power_sensor = self.base.get_arg("battery_size_power", indirect=False, index=self.id)
+        battery_power_setting = "battery_size_power" if battery_size_power_sensor else "battery_power"
+        battery_power_sensor = battery_size_power_sensor or self.base.get_arg("battery_power", indirect=False, index=self.id)
+        return soc_percent_sensor, soc_kw_sensor, battery_power_setting, battery_power_sensor
+
+    def track_battery_size_history(self):
+        """
+        Have HAHistory read the sensors find_battery_size() reads, from its own thread.
+
+        find_battery_size() runs once a day, on the first plan cycle after midnight UTC. After a restart
+        nothing else has read these sensors, so that cycle read max_days_previous days of them from Home Assistant
+        and waited: minutes for a battery power sensor with a reading every few seconds. Tracking them
+        from the first cycle has HAHistory fill its cache in the background, so the read at midnight finds it.
+        """
+        ha_history = self.base.components.get_component("ha_history") if self.base.components else None
+        if not ha_history:
+            return
+        soc_percent_sensor, soc_kw_sensor, _, power_sensor = self.battery_size_sensors()
+        soc_sensor = soc_percent_sensor or soc_kw_sensor
+        if soc_sensor and power_sensor:
+            ha_history.add_entity(soc_sensor, self.base.max_days_previous)
+            ha_history.add_entity(power_sensor, self.base.max_days_previous)
+
     def battery_size_tracking(self):
         # Battery size determination: fused auto-scaling + find_battery_size logic
+        self.track_battery_size_history()
         # If soc_max is unset, automatically enable battery_scaling_auto
         if self.id > 0:
             soc_max_sensor_name = "sensor.{}_soc_max_calculated_{}".format(self.base.prefix, self.id)
@@ -1183,14 +1218,7 @@ class Inverter(BatteryCurve):
         When no period is usable and the SoC fell by 3% or more during most of the periods the battery power read as
         charging, the warning says the power sensor probably has the wrong sign (battery_power_invert).
         """
-        soc_percent_sensor = self.base.get_arg("soc_percent", indirect=False, index=self.id)
-        soc_kw_sensor = self.base.get_arg("soc_kw", indirect=False, index=self.id)
-        # battery_size_power, when a driver or the user sets it, is a battery-side power reading
-        # better suited to measuring capacity than battery_power (e.g. Sunsynk's BMS power, which
-        # counts against the same current the BMS's SoC does). Same sign convention and invert flag.
-        battery_size_power_sensor = self.base.get_arg("battery_size_power", indirect=False, index=self.id)
-        battery_power_setting = "battery_size_power" if battery_size_power_sensor else "battery_power"
-        battery_power_sensor = battery_size_power_sensor or self.base.get_arg("battery_power", indirect=False, index=self.id)
+        soc_percent_sensor, soc_kw_sensor, battery_power_setting, battery_power_sensor = self.battery_size_sensors()
         battery_power_invert = self.base.get_arg("battery_power_invert", False, index=self.id)
 
         if (soc_percent_sensor or soc_kw_sensor) and battery_power_sensor:

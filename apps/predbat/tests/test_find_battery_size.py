@@ -13,6 +13,9 @@ from predbat import PredBat
 from inverter import Inverter
 from datetime import timedelta
 from const import BATTERY_SIZE_RETRY_MINUTES
+from ha import HAHistory
+from tests.test_hahistory import MockBase as HAHistoryMockBase
+from tests.test_infra import run_async
 
 
 def setup_predbat(my_predbat):
@@ -400,6 +403,115 @@ def test_find_battery_size_no_data(my_predbat):
     else:
         print("Correctly returned None with no history data")
 
+    return failed
+
+
+def test_find_battery_size_history_tracked_before_midnight(my_predbat):
+    """
+    The sensors find_battery_size reads are tracked from the first cycle, so HAHistory reads them from its own
+    thread and the first read of the day, on the plan cycle after midnight UTC, finds them cached. Untracked, that
+    read goes to Home Assistant inside the plan cycle: minutes for a battery power sensor on a cold cache.
+    """
+    print("*** Running test: find_battery_size_history_tracked_before_midnight ***")
+    failed = False
+
+    class SlowHA:
+        """Stands in for HAInterface, counting the reads that would each take minutes"""
+
+        def __init__(self):
+            """Start with no reads recorded"""
+            self.reads = []
+
+        def get_history(self, entity_id, now, days=30, from_time=None):
+            """Record the read and answer with one record"""
+            self.reads.append(entity_id)
+            stamp = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%f%z")
+            return [[{"state": "50", "last_updated": stamp, "attributes": {}}]]
+
+    setup_predbat(my_predbat)
+    inv = Inverter(my_predbat, 0)
+    sensors = ["sensor.soc_percent", "sensor.battery_power"]
+    saved_components = my_predbat.components
+
+    def build():
+        base = HAHistoryMockBase()
+        ha_history = HAHistory(base)
+        ha_history.initialize()
+        ha = SlowHA()
+        base.components.register_component("ha", ha)
+        base.components.register_component("ha_history", ha_history)
+        my_predbat.components = base.components
+        return ha, ha_history
+
+    try:
+        # Not tracked: the plan cycle's own read goes to Home Assistant
+        ha, ha_history = build()
+        for sensor in sensors:
+            my_predbat.get_history_wrapper(entity_id=sensor, days=my_predbat.max_days_previous, required=False)
+        if ha.reads != sensors:
+            print("ERROR: untracked read should go to Home Assistant for {}, got {}".format(sensors, ha.reads))
+            failed = True
+
+        # Tracked from the first cycle: HAHistory reads them, then the plan cycle's read is a cache hit
+        ha, ha_history = build()
+        inv.track_battery_size_history()
+        if {sensor: ha_history.history_entities.get(sensor) for sensor in sensors} != {sensor: my_predbat.max_days_previous for sensor in sensors}:
+            print("ERROR: both sensors should be tracked for max_days_previous days, got {}".format(ha_history.history_entities))
+            failed = True
+        run_async(ha_history.run(0, True))
+        if ha.reads != sensors:
+            print("ERROR: HAHistory should read {} in the background, got {}".format(sensors, ha.reads))
+            failed = True
+        ha.reads.clear()
+        for sensor in sensors:
+            my_predbat.get_history_wrapper(entity_id=sensor, days=my_predbat.max_days_previous, required=False)
+        if ha.reads:
+            print("ERROR: the plan cycle's read should be answered from the cache, but read {}".format(ha.reads))
+            failed = True
+
+        # Tracking follows find_battery_size's own sensor choice for every configuration it supports
+        saved_args = dict(my_predbat.args)
+        saved_wrapper = my_predbat.get_history_wrapper
+        configs = [
+            {"soc_percent": ["sensor.a"], "battery_power": ["sensor.b"]},
+            {"soc_kw": ["sensor.c"], "battery_power": ["sensor.b"]},
+            {"soc_percent": ["sensor.a"], "soc_kw": ["sensor.c"], "battery_size_power": ["sensor.d"], "battery_power": ["sensor.b"]},
+        ]
+        try:
+            for config in configs:
+                my_predbat.args = dict(saved_args)
+                for key in ["soc_percent", "soc_kw", "battery_size_power", "battery_power"]:
+                    my_predbat.args.pop(key, None)
+                my_predbat.args.update(config)
+                read = []
+                my_predbat.get_history_wrapper = lambda entity_id, **kwargs: read.append(entity_id)
+                inv.find_battery_size()
+                ha, ha_history = build()
+                inv.track_battery_size_history()
+                if not read or sorted(set(read)) != sorted(ha_history.history_entities):
+                    print("ERROR: tracked {} but find_battery_size reads {} for {}".format(sorted(ha_history.history_entities), sorted(set(read)), config))
+                    failed = True
+        finally:
+            my_predbat.args = saved_args
+            my_predbat.get_history_wrapper = saved_wrapper
+
+        # The daily size check tracks them first
+        tracked = []
+        inv.track_battery_size_history = lambda: tracked.append(True)
+        inv.battery_size_tracking()
+        del inv.track_battery_size_history
+        if not tracked:
+            print("ERROR: battery_size_tracking should track the sensors it will read")
+            failed = True
+
+        # Without an HAHistory component there is nothing to track and no error
+        my_predbat.components = HAHistoryMockBase().components
+        inv.track_battery_size_history()
+    finally:
+        my_predbat.components = saved_components
+
+    if not failed:
+        print("SUCCESS: battery size sensors tracked before the first find_battery_size of the day")
     return failed
 
 
@@ -2448,6 +2560,10 @@ def run_find_battery_size_tests(my_predbat):
         return failed
 
     failed |= test_find_battery_size_no_data(my_predbat)
+    if failed:
+        return failed
+
+    failed |= test_find_battery_size_history_tracked_before_midnight(my_predbat)
     if failed:
         return failed
 

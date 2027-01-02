@@ -5900,6 +5900,10 @@ def test_inverter_type_required(test_name, my_predbat):
             """Display names of the active inverter components."""
             return self.names
 
+        def get_component(self, name):
+            """No component is registered, so nothing is tracked in HAHistory."""
+            return None
+
     saved_args = {key: (key in my_predbat.args, my_predbat.args.get(key)) for key in ("inverter_type", "givtcp_rest", "num_inverters")}
     orig_components = my_predbat.components
     orig_log = my_predbat.log
