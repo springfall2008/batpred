@@ -1103,6 +1103,10 @@ class Output:
             return False
         return self.charge_window_target_percent(charge_window_n) <= lowest_soc_percent
 
+    def plan_start_soc_percent(self):
+        """Return the battery's SoC percentage at the start of the plan, which is the current SoC."""
+        return calc_percent_limit(self.predict_soc_best.get(0, 0.0), self.soc_max)
+
     def get_charge_export_text(self, minutes_now, charge_window_n, export_window_n):
         """
         Get the charge export text for the given minute
@@ -1128,8 +1132,9 @@ class Output:
                 text = "force exporting to {}% for the next {}".format(target_export, self.duration_string(self.export_window_best[export_window_n]["end"] - minutes_now))
         elif charge_window_n >= 0:
             target_charge = self.charge_window_target_percent(charge_window_n)
-            if self.charge_limit_best[charge_window_n] == self.reserve:
-                text = "freeze charging to {}% for the next {}".format(target_charge, self.duration_string(self.charge_window_best[charge_window_n]["end"] - minutes_now))
+            if self.is_freeze_charge(self.charge_limit_best[charge_window_n]):
+                # A freeze is stored as a limit equal to the reserve but holds the battery where it is, so quote the current SoC (GH#7080)
+                text = "freeze charging (holding at {}%) for the next {}".format(self.plan_start_soc_percent(), self.duration_string(self.charge_window_best[charge_window_n]["end"] - minutes_now))
             else:
                 text = "charging to {}% for the next {}".format(target_charge, self.duration_string(self.charge_window_best[charge_window_n]["end"] - minutes_now))
         else:
@@ -1290,7 +1295,7 @@ class Output:
             sentence += ".\n"
 
         # Step 2 - find the current state of charge
-        soc_percent = calc_percent_limit(self.predict_soc_best.get(0, 0.0), self.soc_max)
+        soc_percent = self.plan_start_soc_percent()
 
         # Find if the battery is charging, discharging or force exporting
         charge_window_n = self.in_charge_window(self.charge_window_best, self.minutes_now)
