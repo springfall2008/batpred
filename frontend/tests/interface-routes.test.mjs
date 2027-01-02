@@ -6,35 +6,46 @@ import test from 'node:test'
 const main = fs.readFileSync(new URL('../src/main.tsx', import.meta.url), 'utf8')
 const remember = main.slice(main.indexOf('const uiPath'), main.indexOf('createRoot('))
 const backend = fs.readFileSync(new URL('../../apps/predbat/web.py', import.meta.url), 'utf8')
-const landing = backend.slice(backend.indexOf('const key ='), backend.indexOf('</script>', backend.indexOf('const key ='))).replace('DESTINATION', '"./plan"')
+const landingScript = backend.slice(backend.indexOf('const key ='), backend.indexOf('</script>', backend.indexOf('const key =')))
+const landing = landingScript.replace('MODERN_AVAILABLE', 'true').replace('DESTINATION', '"./plan"')
+
+/** Run the page at the main address and return where it goes. */
+function openMainAddress({ base = '/', search = '', localStorage, script = landing }) {
+  let destination
+  vm.runInNewContext(script, { localStorage, URLSearchParams, location: { pathname: base, search, replace: (value) => { destination = value } } })
+  return destination
+}
 
 for (const base of ['/', '/api/hassio_ingress/example/', '/another-instance/']) {
-  test(`remembers and clears the interface choice under ${base}`, () => {
+  test(`opens the modern interface unless classic was chosen under ${base}`, () => {
     const values = new Map()
     const localStorage = {
       setItem: (key, value) => values.set(key, value),
-      getItem: (key) => values.get(key),
-      removeItem: (key) => values.delete(key),
+      getItem: (key) => values.get(key) ?? null,
     }
-    vm.runInNewContext(remember, { window: { location: { pathname: `${base}ui/plan` } }, localStorage })
-    assert.equal(values.get(`predbat-interface:${base}`), 'modern')
-    assert.equal(values.size, 1)
-    let destination
-    const location = { pathname: base, search: '', replace: (value) => { destination = value } }
-    vm.runInNewContext(landing, { location, localStorage, URLSearchParams })
-    assert.equal(new URL(destination, `https://example.test${base}`).pathname, `${base}ui/`)
-    location.search = '?ui=classic'
-    vm.runInNewContext(landing, { location, localStorage, URLSearchParams })
-    assert.equal(destination, './plan')
+    const open = (search) => openMainAddress({ base, search, localStorage })
+    const openModernPage = () => vm.runInNewContext(remember, { window: { location: { pathname: `${base}ui/plan` } }, localStorage })
+
+    assert.equal(new URL(open(''), `https://example.test${base}`).pathname, `${base}ui/`)
     assert.equal(values.size, 0)
+    assert.equal(open('?ui=classic'), './plan')
+    assert.equal(open(''), './plan', 'the classic choice is remembered')
+    openModernPage()
+    assert.equal(open(''), './ui/', 'opening the modern interface switches back')
+    assert.deepEqual([...values], [[`predbat-interface:${base}`, 'modern']])
     assert.equal(new URL('../api/plan_data', `https://example.test${base}ui/plan`).pathname, `${base}api/plan_data`)
     assert.equal(new URL('./charts', `https://example.test${base}ui/plan`).pathname, `${base}ui/charts`)
   })
 }
 
-test('classic landing still works when browser storage is blocked', () => {
-  let destination
-  const localStorage = { getItem() { throw new Error('Storage blocked') } }
-  vm.runInNewContext(landing, { localStorage, URLSearchParams, location: { pathname: '/', search: '', replace: (value) => { destination = value } } })
-  assert.equal(destination, './plan')
+test('both interfaces can be opened when browser storage is blocked', () => {
+  const blocked = () => { throw new Error('Storage blocked') }
+  const localStorage = { getItem: blocked, setItem: blocked }
+  assert.equal(openMainAddress({ localStorage }), './ui/')
+  assert.equal(openMainAddress({ localStorage, search: '?ui=classic' }), './plan')
+})
+
+test('the classic interface opens when the modern files are missing', () => {
+  const localStorage = { getItem: () => 'modern', setItem() {} }
+  assert.equal(openMainAddress({ localStorage, script: landingScript.replace('MODERN_AVAILABLE', 'false').replace('DESTINATION', '"./plan"') }), './plan')
 })

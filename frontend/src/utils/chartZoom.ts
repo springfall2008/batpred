@@ -1,9 +1,12 @@
 import { Chart, type ChartEvent, type Plugin } from 'chart.js'
 import zoomPlugin from 'chartjs-plugin-zoom'
 
-import { resolvePlanTimeZone } from './planTime'
+import { refreshChartTable, toggleChartTable } from './chartTable'
+import { formatPlanTime } from './planTime'
 
-const chartZoomHint = 'Scroll or pinch to zoom. Drag to pan. Double-click to reset. Keyboard: + and - zoom, left and right arrows pan, Home resets.'
+import './chartZoom.css'
+
+const chartZoomHint = 'Hold Ctrl and scroll, or pinch, to zoom. Drag sideways to pan. Double-click to reset. Keyboard: + and - zoom, left and right arrows pan, Home resets.'
 type ScaleRange = { min?: number; max?: number }
 
 const savedZoomRanges = new WeakMap<HTMLCanvasElement, Record<string, ScaleRange>>()
@@ -14,7 +17,45 @@ const keyboardHandlers = new WeakMap<Chart, (event: KeyboardEvent) => void>()
 export function formatChartTimestamp(value: unknown, options: Intl.DateTimeFormatOptions, timezone?: string): string {
   const timestamp = Number(value)
   const isValidDate = Number.isFinite(timestamp) && Math.abs(timestamp) <= 8.64e15
-  return isValidDate ? new Intl.DateTimeFormat(undefined, { timeZone: resolvePlanTimeZone(timezone), ...options }).format(timestamp) : ''
+  return isValidDate ? formatPlanTime(timestamp, options.timeZone ?? timezone, options) : ''
+}
+
+/** Add buttons under a chart: zoom, for touch screens and anyone who can't pinch or scroll, and a table of its values. */
+function addZoomButtons(canvas: HTMLCanvasElement) {
+  const container = canvas.parentElement
+  // Charts are rebuilt on the same canvas when their data changes. The buttons stay, so one in use keeps its focus.
+  if (!container || container.querySelector('.chart-zoom')) return
+
+  const group = document.createElement('div')
+  group.className = 'chart-zoom'
+  group.setAttribute('role', 'group')
+  group.setAttribute('aria-label', 'Chart controls')
+  const actions: [string, string, (chart: Chart) => void][] = [
+    ['\u2212', 'Zoom out', chart => chart.zoom(1 / 1.5)],
+    ['+', 'Zoom in', chart => chart.zoom(1.5)],
+    ['Reset', 'Reset zoom', chart => chart.resetZoom()]
+  ]
+  for (const [text, label, action] of actions) {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = text
+    button.setAttribute('aria-label', label)
+    button.addEventListener('click', () => {
+      const chart = Chart.getChart(canvas)
+      if (chart) action(chart)
+    })
+    group.append(button)
+  }
+  const table = document.createElement('button')
+  table.type = 'button'
+  table.className = 'chart-table-toggle'
+  table.textContent = 'Show as table'
+  table.addEventListener('click', () => {
+    const chart = Chart.getChart(canvas)
+    if (chart) table.textContent = toggleChartTable(chart) ? 'Show as chart' : 'Show as table'
+  })
+  group.append(table)
+  container.append(group)
 }
 
 const resetZoomOnDoubleClick: Plugin = {
@@ -23,6 +64,8 @@ const resetZoomOnDoubleClick: Plugin = {
     if (chart.options.plugins?.zoom?.pan?.enabled === false) return
     chart.canvas.title = chartZoomHint
     chart.canvas.tabIndex = 0
+    chart.canvas.classList.add('is-zoomable')
+    addZoomButtons(chart.canvas)
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === '+' || event.key === '=') chart.zoom(1.2)
       else if (event.key === '-') chart.zoom(1 / 1.2)
@@ -46,6 +89,9 @@ const resetZoomOnDoubleClick: Plugin = {
       options.max = range.max
     })
     savedZoomRanges.delete(chart.canvas)
+  },
+  afterUpdate(chart) {
+    refreshChartTable(chart)
   },
   beforeDestroy(chart) {
     const handler = keyboardHandlers.get(chart)
@@ -92,7 +138,9 @@ Chart.defaults.plugins.zoom = {
   zoom: {
     wheel: {
       enabled: true,
-      speed: 0.1
+      speed: 0.1,
+      // A plain wheel scrolls the page. Pinching a trackpad also counts as Ctrl.
+      modifierKey: 'ctrl'
     },
     drag: {
       enabled: false

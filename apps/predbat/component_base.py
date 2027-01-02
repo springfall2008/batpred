@@ -704,6 +704,16 @@ class ComponentBase(ABC):
         return self._window_controlled("set_export_window")
 
     @property
+    def curtail_mode(self):
+        """curtail_on_negative_export_price as a CURTAIL_MODE_* number (issue #3986)"""
+        return self.base.curtail_mode
+
+    @property
+    def curtail_mode_known(self):
+        """Whether Predbat has read curtail_on_negative_export_price since it started (issue #3986)"""
+        return self.base.curtail_mode_known
+
+    @property
     def plan_interval_minutes(self):
         """Get the plan interval in minutes"""
         return self.base.plan_interval_minutes

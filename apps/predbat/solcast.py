@@ -39,9 +39,11 @@ from const import (
     PV_CALIBRATION_RESAVE_MINUTES,
     PV_CALIBRATION_LOAD_ATTEMPTS,
     PV_CALIBRATION_LOAD_WAIT_MINUTES,
+    CURTAIL_MODE_OFF,
+    CURTAIL_MODE_EXCESS_NEGATIVE_BUY,
 )
 from pv_calibration import band_scaling, clean_pv_calibration_evidence, evidence_peak_kw, fit_pv_calibration, merge_pv_calibration_evidence, pv_calibration_scan_length, pv_day
-from utils import dp2, dp4, history_attribute_to_minute_data, minute_data, history_attribute, prune_today, str2time, strptime_aware
+from utils import dp2, dp4, exponential_backoff_seconds, history_attribute_to_minute_data, minute_data, history_attribute, parse_retry_after, prune_today, str2time, strptime_aware
 from predbat_metrics import record_api_call, metrics
 from component_base import ComponentBase
 from solar_model import convert_azimuth, gti_hourly_to_period_kwh, pvwatts_cell_temperature  # noqa: F401 - re-exported for tests/test_open_meteo.py parity checks
@@ -70,6 +72,17 @@ FORECAST_ENTITY_ARGS = ("pv_forecast_today", "pv_forecast_tomorrow", "pv_forecas
 # not loaded yet after a restart), SolarAPI.run() retries this often instead of waiting for the next
 # plan_interval_minutes boundary, so the plan is not built on zero PV for half an hour (#6855).
 PV_FORECAST_EMPTY_RETRY_MINUTES = 5
+
+# How long a Solcast URL is left alone after an HTTP 429, doubling for each refusal in a row up to the
+# maximum and starting again after a successful download (#4244). The first wait is one default plan
+# interval, so a brief outage is picked up as soon as before, and only a lasting one is polled less.
+SOLCAST_BACKOFF_MINUTES = 30
+SOLCAST_BACKOFF_MAX_MINUTES = 120
+# Taken off each wait: fetches run on plan interval boundaries, and a wait measured from the 429 (a few
+# seconds after its boundary) would otherwise end just after the boundary it is meant to end on.
+SOLCAST_BACKOFF_SLACK_MINUTES = 5
+# Ceiling on a Retry-After sent with the 429: Solcast's allowance is daily, so nothing longer makes sense
+SOLCAST_RETRY_AFTER_MAX_MINUTES = 24 * 60
 
 # Solcast's forecasts endpoint is always called with "hours": 168 (see download_solcast_data()) -
 # a fixed, genuinely-requested horizon, unlike forecast.solar/Open-Meteo below whose horizon is
@@ -159,6 +172,9 @@ class SolarAPI(ComponentBase):
         # its 7-day expiry, or was never saved), in first-seen order, so health_message() still names them.
         self.uncached_forecast_sources = []
         self.forecast_solar_rate_limit_until = None
+        # Solcast downloads refused with an HTTP 429, by solar_cache_key(): {"until": when to try again (UTC),
+        # "refusals": 429s in a row}. An entry goes once its download succeeds.
+        self.solcast_backoff = {}
         self.last_fetched_timestamp = None
         # When the most recent fetch read a configured pv_forecast_* HA sensor and got no forecast back,
         # the time of that read; None otherwise. Lets run() retry it after PV_FORECAST_EMPTY_RETRY_MINUTES (#6855).
@@ -262,6 +278,17 @@ class SolarAPI(ComponentBase):
             messages.append("{} forecast download failing with no cached copy to use".format(" and ".join(self.uncached_forecast_sources)))
         return "; ".join(messages) if messages else None
 
+    def start_solcast_backoff(self, url, hash_key, retry_after):
+        """Hold off a Solcast URL after an HTTP 429, for longer after each refusal in a row and never for less than its Retry-After header asks, up to a day (#4244)."""
+        refusals = self.solcast_backoff.get(hash_key, {}).get("refusals", 0) + 1
+        minutes = exponential_backoff_seconds(refusals, SOLCAST_BACKOFF_MINUTES * 60, SOLCAST_BACKOFF_MAX_MINUTES * 60) // 60 - SOLCAST_BACKOFF_SLACK_MINUTES
+        retry_after_seconds = parse_retry_after(retry_after)
+        if retry_after_seconds is not None:
+            minutes = max(minutes, math.ceil(min(retry_after_seconds, SOLCAST_RETRY_AFTER_MAX_MINUTES * 60) / 60))
+        until = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+        self.solcast_backoff[hash_key] = {"until": until, "refusals": refusals}
+        self.log("Warn: SolarAPI: Solcast rate limited (429) {} time(s) in a row for {}, will not retry for {} minutes (until {})".format(refusals, url, minutes, until.strftime(TIME_FORMAT)))
+
     async def cache_get_url(self, url, params, max_age=8 * 60):
         # Check if this is a Solcast API call for metrics tracking
         is_solcast_api = "solcast.com" in url.lower() or "api.solcast" in url.lower()
@@ -300,6 +327,13 @@ class SolarAPI(ComponentBase):
                     stale_cached_at = datetime.now(timezone.utc) - timedelta(minutes=age_minutes)
         data = None
 
+        # Still backing off from a Solcast 429: use what a refused download would have, without asking again
+        backoff = self.solcast_backoff.get(hash_key)
+        if backoff and datetime.now(timezone.utc) < backoff["until"]:
+            self.log("SolarAPI: Solcast rate limit active, skipping fetch of {} until {}".format(url, backoff["until"].strftime(TIME_FORMAT)))
+            self.note_failed_forecast(forecast_source, stale_data, stale_cached_at)
+            return stale_data
+
         # Perform fetch
         self.log("SolarAPI: Fetching {}".format(url))
         try:
@@ -312,7 +346,11 @@ class SolarAPI(ComponentBase):
                         self.log("Warn: SolarAPI: Error downloading data from url {}, code {}".format(url, status_code))
                         if is_solcast_api:
                             self.solcast_failures_total += 1
-                            record_api_call("solcast", False, "server_error")
+                            if status_code == 429:
+                                self.start_solcast_backoff(url, hash_key, response.headers.get("Retry-After"))
+                                record_api_call("solcast", False, "rate_limit")
+                            else:
+                                record_api_call("solcast", False, "server_error")
                         if is_forecast_solar_api:
                             self.forecast_solar_failures_total += 1
                             if status_code == 429:
@@ -332,6 +370,7 @@ class SolarAPI(ComponentBase):
                         data = await response.json()
                         if is_solcast_api:
                             self.solcast_last_success_timestamp = datetime.now(timezone.utc)
+                            self.solcast_backoff.pop(hash_key, None)
                             record_api_call("solcast")
                         if is_forecast_solar_api:
                             self.forecast_solar_last_success_timestamp = datetime.now(timezone.utc)
@@ -1326,6 +1365,48 @@ class SolarAPI(ComponentBase):
             )
         return settings
 
+    def minute_curtailed(self, export_rate, import_rate=None):
+        """
+        Whether a past minute, given its export and import rates then, was curtailed by curtail_on_negative_export_price
+        and so must be left out of PV calibration (issue #3986): generation held back on purpose would read as the panels
+        underperforming. A negative export rate is curtailed in any mode but off; in curtail_excess_and_negative_buy a
+        negative import rate is too (the PV may have been off for a charge window - which windows ran is not recorded, so
+        every negative-import minute is left out). An unknown rate (None) is kept, and with the feature off nothing is left out.
+
+        The rates come from the recorded rate entities, which publish 2 decimal places, so a tiny negative rate is recorded as
+        "-0.0". The plan curtails on the unrounded rate, so the sign decides here, not a comparison with zero.
+        """
+        mode = self.curtail_mode
+        if mode == CURTAIL_MODE_OFF:
+            return False
+        if export_rate is not None and math.copysign(1.0, export_rate) < 0:
+            return True
+        return mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY and import_rate is not None and math.copysign(1.0, import_rate) < 0
+
+    def rate_history(self, entity_id, days, tracked=True):
+        """
+        A Predbat rate entity's recorded state (the rate at each point in time) as minute data by minutes ago, for the
+        last `days` days, or {} when there is no history.
+
+        Every recorded change is kept. prune_today() thins a history to one point per 15 minutes for the charts, which
+        on five-minute rates loses most of the minutes each interval spends at its published price.
+        """
+        reader_kwargs = {} if tracked else {"tracked": False}
+        history = self.get_history_wrapper(entity_id, days, required=False, **reader_kwargs)
+        rates, _ = history_attribute_to_minute_data(self.now_utc_exact, history_attribute(history))
+        return rates or {}
+
+    def curtail_rate_history(self, entity_id, days, tracked=True):
+        """rate_history() for leaving curtailed minutes out of a calibration scan, warning when there is none, as they then stay in."""
+        rates = self.rate_history(entity_id, days, tracked=tracked)
+        if not rates:
+            self.log(
+                "Warn: SolarAPI: PV Calibration: no rate history could be read from {} - minutes curtailed on its negative rates (curtail_on_negative_export_price) stay in the calibration and may read as low generation; check your recorder keeps it".format(
+                    entity_id
+                )
+            )
+        return rates
+
     def pv_calibration_scan(self, days, tracked=True):
         """
         The last `days` complete days of history as calibration evidence, {local date: {"slots": {minute of day: [forecast kWh,
@@ -1373,6 +1454,18 @@ class SolarAPI(ComponentBase):
         pv_power_hist_calibrate = self.impute_clipped_pv_history(pv_power_hist, pv_forecast)
         oldest_forecast_minute = max(pv_forecast.keys()) if pv_forecast else -1
 
+        # Minutes curtailed under curtail_on_negative_export_price drop out of both the forecast and the actual, so each slot
+        # compares the two over the same minutes (issue #3986). The rate history is only read when the feature is on
+        curtailed_minutes = set()
+        if self.curtail_mode != CURTAIL_MODE_OFF:
+            export_rates = self.curtail_rate_history(self.prefix + ".rates_export", days + 2, tracked=tracked)
+            import_rates = self.curtail_rate_history(self.prefix + ".rates", days + 2, tracked=tracked) if self.curtail_mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY else {}
+            for minute in set(pv_forecast) | set(pv_power_hist_calibrate):
+                if self.minute_curtailed(export_rates.get(minute), import_rates.get(minute)):
+                    curtailed_minutes.add(minute)
+            if curtailed_minutes:
+                self.log("SolarAPI: PV Calibration: leaving out {} curtailed minutes (negative rates, curtail_on_negative_export_price)".format(len(curtailed_minutes)))
+
         slot_minutes = self.plan_interval_minutes
         per_day = {}
         # minutes_now is local wall-clock time and the history is keyed by real minutes, so a minute's local time is shifted by
@@ -1413,7 +1506,11 @@ class SolarAPI(ComponentBase):
                 if days_prev > days:
                     continue
                 slot = (minute_absolute % (24 * 60)) // slot_minutes * slot_minutes
-                record = per_day.setdefault(days_prev, {"forecast": {}, "actual": {}, "clip_forecast": {}, "clip_measured": {}, "peak": 0.0, "clipped": 0})
+                record = per_day.setdefault(days_prev, {"forecast": {}, "actual": {}, "clip_forecast": {}, "clip_measured": {}, "peak": 0.0, "clipped": 0, "kept_slots": set(), "curtailed_slots": set()})
+                if minute in curtailed_minutes:
+                    record["curtailed_slots"].add(slot)
+                    continue
+                record["kept_slots"].add(slot)
                 if field == "forecast":
                     record["forecast"][slot] = record["forecast"].get(slot, 0.0) + value / 60.0
                     continue
@@ -1446,6 +1543,9 @@ class SolarAPI(ComponentBase):
             slots = {}
             for slot in range(0, 24 * 60, slot_minutes):
                 if day_start_minutes_ago - slot > oldest_forecast_minute:
+                    continue
+                # A slot curtailed throughout has nothing left to compare, so it is left out rather than stored as a zero
+                if slot in record["curtailed_slots"] and slot not in record["kept_slots"]:
                     continue
                 pair = [dp4(record["forecast"].get(slot, 0.0) / self.pv_scaling), dp4(record["actual"].get(slot, 0.0))]
                 if slot in record["clip_forecast"]:
@@ -1528,7 +1628,15 @@ class SolarAPI(ComponentBase):
         # A next scan more than a day ahead means the host clock moved back since it was set (NTP on a container with no RTC,
         # a VM restore - not daylight saving, which moves neither now_utc nor the schedule): don't wait for it
         clock_moved_back = self.pv_calibration_next_scan is not None and self.pv_calibration_next_scan - self.now_utc > timedelta(minutes=PV_CALIBRATION_SCAN_MINUTES)
-        if self.pv_calibration_next_scan is None or self.now_utc >= self.pv_calibration_next_scan or new_day or clock_moved_back:
+        due = self.pv_calibration_next_scan is None or self.now_utc >= self.pv_calibration_next_scan or new_day or clock_moved_back
+        # The scan leaves out curtailed minutes by curtail_mode, which Predbat reads with the rest of its settings after the
+        # Solar component has started. Scanned before then (the first cycle after a restart) it would store the recent days
+        # with their curtailed minutes in, so it waits for the settings; the stored evidence is used meanwhile (issue #3986)
+        if due and not self.curtail_mode_known:
+            due = False
+            self.pv_calibration_scan_status = "waiting for Predbat's settings"
+            self.log("SolarAPI: PV Calibration: history scan waits until Predbat has read its settings (curtailment mode)")
+        if due:
             self.pv_calibration_last_scan = self.now_utc
             days = pv_calibration_scan_length(self.pv_calibration_last_success, self.now_utc, history_days, settings["scan_days"])
             try:

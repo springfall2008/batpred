@@ -10,6 +10,7 @@ import MarginalCostsChart from '../components/MarginalCostsChart'
 import LoadMlChart from '../components/LoadMlChart'
 import PowerChart from '../components/PowerChart'
 import PredheatChart from '../components/PredheatChart'
+import PvCalibrationChart from '../components/PvCalibrationChart'
 import RatesChart from '../components/RatesChart'
 import SavingsChart from '../components/SavingsChart'
 import SolarChart from '../components/SolarChart'
@@ -17,6 +18,7 @@ import SolarChart from '../components/SolarChart'
 import type { ChartData } from '../types/charts'
 import type { Plan } from '../types/plan'
 import { useStoredState } from '../hooks/useStoredState'
+import { SELECTED_CHART_KEY } from '../utils/uiNavigation'
 
 import './ChartsPage.css'
 
@@ -27,7 +29,7 @@ type ChartsPageProps = {
   onLoadingChange?: (loading: boolean) => void
 }
 
-const chartNames = ['battery', 'power', 'cost', 'rates', 'inday', 'solar', 'savings', 'degradation', 'marginal', 'curves', 'carbon', 'loadml', 'predheat'] as const
+const chartNames = ['battery', 'power', 'cost', 'rates', 'inday', 'solar', 'pv_calibration', 'savings', 'degradation', 'marginal', 'curves', 'carbon', 'loadml', 'predheat', 'predheat_cost', 'predheat_calibration'] as const
 type ChartName = typeof chartNames[number]
 
 const chartLabels: Record<ChartName, string> = {
@@ -37,20 +39,23 @@ const chartLabels: Record<ChartName, string> = {
   rates: 'Rates',
   inday: 'In-day',
   solar: 'Solar',
+  pv_calibration: 'PV calibration',
   savings: 'Savings',
   degradation: 'Degradation',
   marginal: 'Marginal costs',
   curves: 'Curves',
   carbon: 'CO₂',
   loadml: 'Load ML',
-  predheat: 'PredHeat'
+  predheat: 'PredHeat',
+  predheat_cost: 'PredHeat cost',
+  predheat_calibration: 'PredHeat calibration'
 }
 
 /** Fetch and display Predbat's modern charts. */
 export default function ChartsPage({ plan, loadMlEnabled, predheatEnabled, onLoadingChange }: ChartsPageProps) {
-  const visibleChartNames = chartNames.filter((chart) => (chart !== 'carbon' || plan.carbon_enable) && (chart !== 'loadml' || loadMlEnabled) && (chart !== 'predheat' || predheatEnabled))
+  const visibleChartNames = chartNames.filter((chart) => (chart !== 'carbon' || plan.carbon_enable) && (chart !== 'loadml' || loadMlEnabled) && (!chart.startsWith('predheat') || predheatEnabled))
   const [storedSelectedChart, setSelectedChart] = useStoredState<ChartName>(
-    'predbat-chart-selected',
+    SELECTED_CHART_KEY,
     'battery',
     visibleChartNames
   )
@@ -119,7 +124,7 @@ export default function ChartsPage({ plan, loadMlEnabled, predheatEnabled, onLoa
           <p>Clear views of Predbat's history, forecast and scheduled actions.</p>
         </div>
 
-        <div className="charts-page-tabs" aria-label="Chart type">
+        <div className="charts-page-tabs" role="group" aria-label="Chart type">
           {visibleChartNames.map((chart) => (
             <button
               type="button"
@@ -140,16 +145,16 @@ export default function ChartsPage({ plan, loadMlEnabled, predheatEnabled, onLoa
       {error && (
         <div className="charts-page-error" role="alert">
           <span>{error}</span>
-          <button type="button" onClick={() => fetchChart()}>Retry</button>
+          <button type="button" className="button" onClick={() => fetchChart()}>Retry</button>
         </div>
       )}
 
       {!data && !error && (
-        <div className="charts-page-loading">Loading {selectedChart} chart…</div>
+        <div className="charts-page-loading">Loading {chartLabels[selectedChart]} chart…</div>
       )}
 
       {data && !data.ready && (
-        <div className="charts-page-loading">Predbat is still preparing the {selectedChart} forecast…</div>
+        <div className="charts-page-loading">Predbat is still preparing the {chartLabels[selectedChart]} chart…</div>
       )}
 
       {data?.ready && data.chart === 'battery' && <BatteryChart data={data} plan={plan} />}
@@ -158,13 +163,14 @@ export default function ChartsPage({ plan, loadMlEnabled, predheatEnabled, onLoa
       {data?.ready && data.chart === 'rates' && <RatesChart data={data} plan={plan} />}
       {data?.ready && data.chart === 'inday' && <InDayChart data={data} timezone={plan.timezone} />}
       {data?.ready && data.chart === 'solar' && <SolarChart data={data} timezone={plan.timezone} />}
+      {data?.ready && data.chart === 'pv_calibration' && <PvCalibrationChart data={data} />}
       {data?.ready && data.chart === 'savings' && <SavingsChart data={data} />}
       {data?.ready && data.chart === 'degradation' && <BatteryDegradationChart data={data} />}
       {data?.ready && data.chart === 'marginal' && <MarginalCostsChart data={data} timezone={plan.timezone} />}
       {data?.ready && data.chart === 'curves' && <CurvesChart data={data} />}
       {plan.carbon_enable && data?.ready && data.chart === 'carbon' && <CarbonChart data={data} timezone={plan.timezone} />}
       {loadMlEnabled && data?.ready && data.chart === 'loadml' && <LoadMlChart data={data} timezone={plan.timezone} />}
-      {predheatEnabled && data?.ready && data.chart === 'predheat' && <PredheatChart data={data} timezone={plan.timezone} />}
+      {predheatEnabled && data?.ready && (data.chart === 'predheat' || data.chart === 'predheat_cost' || data.chart === 'predheat_calibration') && <PredheatChart data={data} timezone={plan.timezone} />}
     </div>
   )
 }

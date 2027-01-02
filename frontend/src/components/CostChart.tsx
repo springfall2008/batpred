@@ -15,6 +15,7 @@ import {
 
 import type { CostChartData, CostChartSeries } from '../types/charts'
 import { chartPlanOverlay } from '../utils/chartPlanOverlay'
+import { roundTimeTicks } from '../utils/chartTicks'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import type { Plan } from '../types/plan'
 import { useStoredState } from '../hooks/useStoredState'
@@ -23,6 +24,7 @@ import {
   formatPlanAction,
   hasSeriesData,
   latestValueAt as latestCostValue,
+  heldPointsInWindow,
   pointsInWindow,
   toChartPoints,
   type ChartPoint
@@ -115,11 +117,11 @@ export default function CostChart({ data, plan }: CostChartProps) {
     [actualPoints, data.generated_at, forecastHours]
   )
   const optimizedPoints = useMemo(
-    () => pointsInWindow(toChartPoints(data.series.optimized), window),
+    () => heldPointsInWindow(toChartPoints(data.series.optimized), window),
     [data.series.optimized, window]
   )
   const basePoints = useMemo(
-    () => pointsInWindow(toChartPoints(data.series.base), window),
+    () => heldPointsInWindow(toChartPoints(data.series.base), window),
     [data.series.base, window]
   )
   const current = latestCostValue(actualPoints, generatedAt)
@@ -176,7 +178,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
 
       datasets.push({
         label,
-        data: pointsInWindow(toChartPoints(data.series[key]), window),
+        data: heldPointsInWindow(toChartPoints(data.series[key]), window),
         borderColor: comparisonColours[key],
         backgroundColor: comparisonColours[key],
         borderWidth: 1.5,
@@ -200,6 +202,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
         scales: {
           x: {
             type: 'linear',
+            afterBuildTicks: roundTimeTicks(plan.timezone),
             min: window.start,
             max: window.end,
             grid: { color: gridColour },
@@ -275,7 +278,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
           <p>Cumulative energy cost today and Predbat's optimised forecast.</p>
         </div>
 
-        <div className="battery-chart-range" aria-label="Forecast range">
+        <div className="battery-chart-range" role="group" aria-label="Forecast range">
           {[12, 24, 48].map((hours) => (
             <button
               type="button"
@@ -297,7 +300,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
         <div><span>Planned saving</span><strong>{formatMinorCurrency(saving, data.currency_symbol, data.currency_code)}</strong></div>
       </div>
 
-      <div className="battery-chart-legend" aria-label="Chart series">
+      <div className="battery-chart-legend" role="group" aria-label="Chart series">
         {primaryLegendItems.map((item) => <CostLegend item={item} key={item.key} />)}
         {comparisonOptions
           .filter(({ key }) => comparisons.has(key) && comparisonAvailability[key])
@@ -330,7 +333,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
         </div>
       </details>
 
-      <div className="battery-chart-band-key" aria-label="Plan action shading">
+      <div className="battery-chart-band-key" role="group" aria-label="Plan action shading">
         <CostLegend
           square
           item={{ key: 'optimized', label: 'Charge period', colour: 'color-mix(in srgb, var(--color-charge) 24%, transparent)' }}

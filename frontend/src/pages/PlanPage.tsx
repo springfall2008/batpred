@@ -7,7 +7,10 @@ import PlanVisual from '../components/PlanVisual'
 import PlanIconKey from '../components/PlanIconKey'
 
 import type { Plan, PlanOverrides } from '../types/plan'
-import { selectPlanView, shouldShowPlanDebug, type PlanView } from '../utils/plan'
+import { EMPTY_OVERRIDES, selectPlanView, shouldShowPlanDebug, storedPlanOption, type PlanView } from '../utils/plan'
+
+import { useDebugSnapshots } from '../hooks/useDebugSnapshots'
+import { usePlanOptionsChange } from '../hooks/usePlanOptionsChange'
 
 import './PlanPage.css'
 
@@ -23,18 +26,6 @@ type PlanPageProps = {
   baseline: Plan | null
   overrides: PlanOverrides
   onOverrideSubmitted: () => void
-}
-
-const EMPTY_OVERRIDES: PlanOverrides = {
-  manual_charge_times: [],
-  manual_export_times: [],
-  manual_freeze_charge_times: [],
-  manual_freeze_export_times: [],
-  manual_demand_times: [],
-  manual_import_rates: [],
-  manual_export_rates: [],
-  manual_load_adjust: [],
-  manual_soc: []
 }
 
 // The dot is hidden from screen readers, which read the event names instead; the title is for mouse users
@@ -62,10 +53,15 @@ export default function PlanPage({
   onOverrideSubmitted
 }: PlanPageProps) {
   const [view, setView] = useState<PlanView>('plan')
+  const debugSnapshots = useDebugSnapshots(view === 'yesterday')
   const [historyDay, setHistoryDay] = useState('yesterday')
   const [olderPlan, setOlderPlan] = useState<{ day: string; plan: Plan } | null>(null)
   const [historyStatus, setHistoryStatus] = useState<'loading' | 'error' | null>(null)
   const [retry, setRetry] = useState(0)
+  // Show debug and Visible sections are among them
+  usePlanOptionsChange()
+  const showSummary = storedPlanOption('predbat-plan-summary') === 'on'
+  const showTimeline = storedPlanOption('predbat-plan-timeline') === 'on'
   const historyDayAvailable = historyDay === 'yesterday' || historyDays.includes(historyDay)
   // The days list is a new array on every plan refresh; its joined value only changes when Predbat rebuilds the days
   const historyDaysKey = historyDays.join()
@@ -104,11 +100,21 @@ export default function PlanPage({
 
           <p>Predbat's planned battery and energy behaviour.</p>
         </div>
+
+        {selectedPlan && (showSummary || showTimeline) && (
+          <button type="button" className="button" onClick={() => {
+            const heading = document.querySelector<HTMLElement>('.plan-table-header h2')
+            heading?.scrollIntoView()
+            heading?.focus({ preventScroll: true })
+          }}>
+            Detailed Plan
+          </button>
+        )}
       </header>
 
-      <PlanSummary plan={plan} mode={mode} batterySoc={batterySoc} batteryStale={batteryStale} socBoundaries={socBoundaries} showPlanLink={false} />
+      {showSummary && <PlanSummary plan={plan} mode={mode} batterySoc={batterySoc} batteryStale={batteryStale} socBoundaries={socBoundaries} showPlanLink={false} />}
 
-      <div className="plan-view-tabs" aria-label="Plan view">
+      <div className="plan-view-tabs" role="group" aria-label="Plan view">
         {([
           ['plan', 'Plan'],
           ['yesterday', 'History'],
@@ -153,7 +159,7 @@ export default function PlanPage({
         </section>
       ) : selectedPlan ? (
         <>
-          <PlanVisual plan={selectedPlan} socBoundaries={socBoundaries} />
+          {showTimeline && <PlanVisual plan={selectedPlan} socBoundaries={socBoundaries} />}
 
           {view === 'yesterday' && <PlanBillingSummary plan={selectedPlan} />}
 
@@ -161,9 +167,12 @@ export default function PlanPage({
             plan={selectedPlan}
             overrides={historical ? EMPTY_OVERRIDES : overrides}
             debugEnabled={showPlanDebug}
+            offerDebug={!historical}
+            offerSections
             readOnly={historical}
             onOverrideSubmitted={onOverrideSubmitted}
             socBoundaries={socBoundaries}
+            debugSnapshots={view === 'yesterday' ? debugSnapshots : undefined}
           />
         </>
       ) : (

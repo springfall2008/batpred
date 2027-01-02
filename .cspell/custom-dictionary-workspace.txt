@@ -202,6 +202,7 @@ dischargefreeze
 Dischg
 Dise
 Disf
+dishcare
 diverter
 dlimit
 dlopen
@@ -500,6 +501,7 @@ maxsoc
 mbat
 mbuhansen
 mdat
+mdata
 mdi
 mdlrc
 measurand
@@ -986,4 +988,5 @@ zcat
 zeroline
 zigbee
 zoneinfo
+zoomable
 ümlaut

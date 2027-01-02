@@ -44,6 +44,7 @@ when changing this behaviour.
 | --- | --- |
 | `GET ./api/status` | Predbat status, calculation state and update state. |
 | `GET ./api/power_flow` | Live power-flow and overview data. |
+| `GET ./api/solar_forecast` | The Dashboard's Solar Forecast card and the Solar Forecast page. |
 | `GET ./api/chart_data?chart=<name>` | Chart series. |
 | `GET/POST ./api/config` | User-facing configuration page. |
 | `GET/POST ./api/apps_yaml` | Raw `apps.yaml` editor. |
@@ -54,3 +55,11 @@ The power-flow response includes `updated_at`, a Unix timestamp in seconds marki
 inverter-data refresh. It stays unchanged between refreshes and is `null` before the first one.
 Overview uses it for the age of the power snapshot; it does not represent individual sensor timestamps
 or the freshness of independently updated weather and daily totals.
+
+The solar-forecast response has one entry in `days` per forecast day from today onwards. `total`, `total10`,
+`total90` and `totalCL` are kWh before calibration, at 10% and 90% likelihood, and calibrated; `calibrated` says
+whether the plan uses `totalCL` or `total`. The figures in `slots` and `now` are kW. `so_far` is the kWh forecast
+from midnight to the present, and only today has it,
+unless the forecast was first fetched too late to cover the morning, or has no next day to check that against. `hours`, also only on today, lists the local hours with sun:
+`forecast` and `generated` are average kW, and `generated` is null for hours still to come or without a reading. `measured` is false without a solar generation sensor, when
+`totals.pv_today` in the power-flow response stays at 0.

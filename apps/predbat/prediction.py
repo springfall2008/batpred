@@ -18,7 +18,23 @@ plans and select the one with the lowest cost metric.
 """
 
 from datetime import timedelta
-from const import KEEP_TARGET_MIN_RATE, PREDICT_STEP, PV_SCENARIO_NOMINAL, PV_SCENARIO_PV10, PV_SCENARIO_PV90, RUN_EVERY, TIME_FORMAT, EXPORT_LIMIT_FREEZE, EXPORT_LIMIT_IDLE, EXPORT_MODE_TARGET, EXPORT_MODE_FREEZE, EXPORT_MODE_IDLE
+from const import (
+    CURTAIL_MODE_OFF,
+    CURTAIL_MODE_SOLAR_OFF,
+    CURTAIL_MODE_EXCESS_NEGATIVE_BUY,
+    KEEP_TARGET_MIN_RATE,
+    PREDICT_STEP,
+    PV_SCENARIO_NOMINAL,
+    PV_SCENARIO_PV10,
+    PV_SCENARIO_PV90,
+    RUN_EVERY,
+    TIME_FORMAT,
+    EXPORT_LIMIT_FREEZE,
+    EXPORT_LIMIT_IDLE,
+    EXPORT_MODE_TARGET,
+    EXPORT_MODE_FREEZE,
+    EXPORT_MODE_IDLE,
+)
 
 from utils import (
     remove_intersecting_windows,
@@ -92,6 +108,20 @@ def get_total_inverted(battery_draw, pv_dc, pv_ac, inverter_loss, inverter_hybri
         total_inverted = total_inverted + pv_ac / inverter_loss
 
     return total_inverted
+
+
+def pv_power_after_clipping(pv_power, clipped_steps, step):
+    """
+    Return the pv_power series (kW by timestamp) less the solar clipped in each step (kWh, in the same order).
+
+    pv_power averages each step with the one after it, so the clipping is averaged the same way: subtracting one
+    step's clipping alone would not line up when the cloud model alternates high and low steps.
+    """
+    result = {}
+    for index, (stamp, power) in enumerate(pv_power.items()):
+        clipped = sum(clipped_steps[index : index + 2]) * (60 / (2 * step))
+        result[stamp] = max(round(power - clipped, 3), 0)
+    return result
 
 
 class Prediction(PredictionBatch):
@@ -202,6 +232,7 @@ class Prediction(PredictionBatch):
             self.inverter_hybrid = base.inverter_hybrid
             self.inverter_limit = base.inverter_limit
             self.export_limit = base.export_limit
+            self.curtail_mode = base.curtail_mode
             self.pv_ac_limit = base.pv_ac_limit
             self.site_import_limit = base.site_import_limit
             self.battery_rate_min = base.battery_rate_min
@@ -223,6 +254,8 @@ class Prediction(PredictionBatch):
             self.car_charging_battery_size = base.car_charging_battery_size
             self.rate_import = base.rate_import
             self.rate_export = base.rate_export
+            # Curtailment goes by the planner's rates, also while the plan is published on the saving session display rates
+            self.curtail_rate_import, self.curtail_rate_export = base.planner_rates()
             self.io_adjusted = base.io_adjusted
             self.io_confirmed_credit = base.io_confirmed_credit
             # The tariff's own highest import rate, without event rewards - the floor for a dispatch that goes away
@@ -675,6 +708,8 @@ class Prediction(PredictionBatch):
 
         rate_import = self.rate_import
         rate_export = self.rate_export
+        curtail_rate_import = self.curtail_rate_import
+        curtail_rate_export = self.curtail_rate_export
         io_adjusted = self.io_adjusted
         io_confirmed_credit = self.io_confirmed_credit
 
@@ -699,6 +734,8 @@ class Prediction(PredictionBatch):
         predict_soc_time = {}
         predict_car_soc_time = [{} for car_n in range(self.num_cars)]
         predict_pv_power = {}
+        # kWh of solar lost to clipping in each step, in step order (only recorded when saving)
+        clipped_steps = []
         predict_state = {}
         predict_grid_power = {}
         predict_load_power = {}
@@ -788,6 +825,7 @@ class Prediction(PredictionBatch):
         car_energy_reported_load = self.car_energy_reported_load
         inverter_limit = self.inverter_limit * step
         export_limit = self.export_limit * step
+        curtail_mode = self.curtail_mode
         pv_ac_limit = self.pv_ac_limit * step
         site_import_limit = self.site_import_limit * step
         set_charge_low_power = self.set_charge_window and self.set_charge_low_power and (save in ["best", "best10", "best90", "test"])
@@ -871,12 +909,14 @@ class Prediction(PredictionBatch):
             band_hold = False
             force_charging = False
             import_rate = rate_import.get(minute_absolute, 0)
+            curtail_import_rate = curtail_rate_import.get(minute_absolute, 0)
             dispatch_rate = import_rate
             dispatch_gone = io_adjusted.get(minute_absolute, 0) and pv_scenario == PV_SCENARIO_PV10 and minute > 30
             dispatch_risk = 0
             if car_cancel is not None and step_reverted(car_cancel, minute // PREDICT_STEP, cancel_mask):
                 # Every dispatch here is cancelled, so the half hour is billed at peak, and it is no longer a dispatch that can go away
                 import_rate = car_cancel.revert_rate[minute // PREDICT_STEP]
+                curtail_import_rate = import_rate
                 dispatch_rate = import_rate
                 dispatch_gone = False
             if dispatch_gone and io_confirmed_credit.get(minute_absolute, 0):
@@ -888,7 +928,17 @@ class Prediction(PredictionBatch):
             if dispatch_gone:
                 # Worst case the slot goes away: the tariff's highest rate, or the slot's own if an event makes it dearer
                 import_rate = max(self.rate_max, import_rate)
+                curtail_import_rate = max(self.rate_max, curtail_import_rate)
             export_rate = rate_export.get(minute_absolute, 0)
+
+            # Model curtailment of export when the export price is negative (issue #3986). In curtail_excess
+            # mode the export is modelled as curtailed to net-zero while PV still charges the battery and serves
+            # the house; in solar_production_off mode the PV is modelled as fully off (see where pv_now is read).
+            # The curtailed limit applies everywhere the export limit does, including Freeze Export.
+            # Predbat does not drive the curtailment, it only models it. The price is the planner's (planner_rates()):
+            # the saving session display rates the plan is published on can be negative when it is not.
+            export_curtailed = curtail_mode != CURTAIL_MODE_OFF and curtail_rate_export.get(minute_absolute, 0) < 0
+            effective_export_limit = 0 if export_curtailed else export_limit
 
             # Alert?
             alert_keep = all_active_keep.get(minute_absolute, 0)
@@ -981,6 +1031,7 @@ class Prediction(PredictionBatch):
                     predict_car_soc_time[car_n][stamp] = round(car_soc[car_n] / self.car_charging_battery_size[car_n] * 100.0, 2)
                 predict_iboost[stamp] = iboost_today_kwh
                 record_time[stamp] = 0 if record else soc_max
+                clipped_before = clipped_today
                 if enable_save_stats or enable_save_scenario:
                     self.predict_soc_best[minute] = round(soc, 3)
                     self.predict_metric_best[minute] = round(metric, 3)
@@ -998,6 +1049,25 @@ class Prediction(PredictionBatch):
 
             # Get load and pv forecast, total up for all values in the step
             pv_now = pv_forecast_minute_step_flat[minute]
+            pv_dc_headroom = False
+            # Model PV as fully off during curtailed slots for inverters that can only disable generation (issue #3986)
+            if export_curtailed and curtail_mode == CURTAIL_MODE_SOLAR_OFF:
+                pv_now = 0
+            # On a negative import rate during a charge window (charging from the grid, or holding/freezing the battery
+            # once it reaches its limit), PV off means the house and battery import more at a rate that pays.
+            # Outside a charge window the PV stays on and keeps filling the battery.
+            elif curtail_mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY and curtail_import_rate < 0 and charge_window_active:
+                # Charging a hybrid whose battery takes more on its DC side than the grid can supply through the AC side:
+                # PV can fill that DC headroom, so the battery charges at its DC limit with the grid at the AC limit. That
+                # only pays when the grid alone cannot reach the charge limit before the window ends - otherwise each kWh of
+                # PV just replaces a kWh the grid would have been paid to deliver, so the PV stays off.
+                charge_window_minutes_left = max(charge_window[charge_window_n]["end"] - minute_absolute, 0)
+                grid_fills = (charge_limit_n - soc) <= battery_rate_max_charge * battery_rate_max_scaling * battery_loss * charge_window_minutes_left
+                if inverter_hybrid and soc < charge_limit_n and battery_rate_max_charge_dc > battery_rate_max_charge and not grid_fills:
+                    pv_now = min(pv_now, (battery_rate_max_charge_dc - battery_rate_max_charge) * step)
+                    pv_dc_headroom = True
+                else:
+                    pv_now = 0
             load_yesterday = load_minutes_step_flat[minute]
 
             # Count PV kWh
@@ -1168,8 +1238,8 @@ class Prediction(PredictionBatch):
 
                 # Exceed export limit?
                 diff = get_diff(battery_draw, pv_dc, pv_ac, load_yesterday, inverter_loss, inverter_loss_recp)
-                if diff < 0 and abs(diff) > export_limit:
-                    over_limit = abs(diff) - export_limit
+                if diff < 0 and abs(diff) > effective_export_limit:
+                    over_limit = abs(diff) - effective_export_limit
                     reduce_by = over_limit
 
                     # Compare the AC over-export against the battery's AC export contribution (battery_draw is DC,
@@ -1252,7 +1322,10 @@ class Prediction(PredictionBatch):
             elif charge_window_active and soc < charge_limit_n:
                 # Charge enable
                 # Only tune charge rate on final plan not every simulation
-                if inverter_hybrid and (battery_rate_max_charge_dc > battery_rate_max_charge):
+                if pv_dc_headroom:
+                    # Negative-buy curtailment kept only the PV the DC headroom takes (above): the grid supplies the AC limit and the PV adds to it
+                    battery_rate_max_charge_combined = battery_rate_max_charge + min(battery_rate_max_charge_dc - battery_rate_max_charge, pv_now / step)
+                elif inverter_hybrid and (battery_rate_max_charge_dc > battery_rate_max_charge):
                     # For a hybrid inverter if the DC rate is higher than the max charge rate then we can use some of the extra for PV charging.
                     pv_above = max((pv_now / step) - battery_rate_max_charge, 0)
                     battery_rate_max_charge_combined = battery_rate_max_charge + min(battery_rate_max_charge_dc - battery_rate_max_charge, pv_above)
@@ -1382,8 +1455,8 @@ class Prediction(PredictionBatch):
                     # charged (not the full charge rate), so freeze still holds SoC flat whenever the
                     # export limit alone can absorb all the surplus - matching the equivalent
                     # recapture logic in the force export branch above.
-                    if diff < 0 and abs(diff) > export_limit and self.inverter_can_charge_during_export and self.inverter_support_feedin_first:
-                        over_limit = abs(diff) - export_limit
+                    if diff < 0 and abs(diff) > effective_export_limit and self.inverter_can_charge_during_export and self.inverter_support_feedin_first:
+                        over_limit = abs(diff) - effective_export_limit
                         if inverter_hybrid:
                             charge_rate_now_curve_dc = charge_rate_lookup(soc, battery_rate_max_charge_dc, soc_max, battery_rate_max_charge_dc, battery_rate_min) * battery_rate_max_scaling
                             charge_rate_now_curve_dc_step = charge_rate_now_curve_dc * step
@@ -1404,8 +1477,8 @@ class Prediction(PredictionBatch):
                     if inverter_freeze_export_discharge_rate > 0 and battery_draw >= 0:
                         freeze_draw = min(inverter_freeze_export_discharge_rate * step * battery_loss_discharge, battery_to_min)
                         freeze_diff = get_diff(freeze_draw, pv_dc, pv_ac, load_yesterday, inverter_loss, inverter_loss_recp)
-                        if freeze_diff < 0 and abs(freeze_diff) > export_limit:
-                            freeze_draw = max(freeze_draw - (abs(freeze_diff) - export_limit) * inverter_loss_recp, 0)
+                        if freeze_diff < 0 and abs(freeze_diff) > effective_export_limit:
+                            freeze_draw = max(freeze_draw - (abs(freeze_diff) - effective_export_limit) * inverter_loss_recp, 0)
                         battery_draw = freeze_draw
 
                     if battery_draw < 0:
@@ -1469,8 +1542,8 @@ class Prediction(PredictionBatch):
 
             # Export limit, clip PV output
             diff = get_diff(battery_draw, pv_dc, pv_ac, load_yesterday, inverter_loss, inverter_loss_recp)
-            if diff < 0 and abs(diff) > export_limit:
-                over_limit = abs(diff) - export_limit
+            if diff < 0 and abs(diff) > effective_export_limit:
+                over_limit = abs(diff) - effective_export_limit
                 # Only solar PV is truly "clipped" (lost energy); excess battery discharge just gets limited
                 pv_ac_before = pv_ac
                 pv_ac = max(pv_ac - over_limit, 0)
@@ -1647,6 +1720,7 @@ class Prediction(PredictionBatch):
                 # simulation's fixed PREDICT_STEP), not plan_interval_minutes, which is unrelated
                 # to how many raw steps are being summed here.
                 predict_pv_power[stamp] = round((pv_forecast_minute_step[minute] + pv_forecast_minute_step.get(minute + step, 0)) * (60 / (2 * step)), 3)
+                clipped_steps.append(clipped_today - clipped_before)
                 predict_grid_power[stamp] = round(diff * (60 / step), 3)
                 predict_load_power[stamp] = round((load_yesterday + car_gone_kwh) * (60 / step), 3)
                 if carbon_enable:
@@ -1679,6 +1753,7 @@ class Prediction(PredictionBatch):
             self.predict_state = predict_state
             self.predict_battery_power = predict_battery_power
             self.predict_pv_power = predict_pv_power
+            self.predict_pv_power_after_clipping = pv_power_after_clipping(predict_pv_power, clipped_steps, step)
             self.predict_grid_power = predict_grid_power
             self.predict_load_power = predict_load_power
             self.predict_iboost = predict_iboost

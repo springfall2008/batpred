@@ -5,6 +5,8 @@ import { faCircleInfo, faPen, faRotate, faServer } from '@fortawesome/free-solid
 
 import ComponentDiscovery from '../components/ComponentDiscovery'
 import ComponentEditor from '../components/ComponentEditor'
+import ComponentEntities from '../components/ComponentEntities'
+import Popup from '../components/Popup'
 import { pollWhileVisible } from '../utils/polling'
 import { withSessionStorage } from '../utils/uiNavigation'
 
@@ -50,6 +52,7 @@ export default function ComponentsPage() {
   const [notice, setNotice] = useState('')
   const [editing, setEditing] = useState<ComponentInfo | null>(null)
   const [discovering, setDiscovering] = useState<ComponentInfo | null>(null)
+  const [listing, setListing] = useState<ComponentInfo | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -94,6 +97,7 @@ export default function ComponentsPage() {
 
   const closeEditor = useCallback(() => setEditing(null), [])
   const closeDiscovery = useCallback(() => setDiscovering(null), [])
+  const closeEntities = useCallback(() => setListing(null), [])
 
   function saved(message: string) {
     setEditing(null)
@@ -115,12 +119,12 @@ export default function ComponentsPage() {
           <h1>Components</h1>
           <p>Health and configuration for Predbat integrations and services.</p>
         </div>
-        <button type="button" onClick={load}>
+        <button type="button" className="button" onClick={load}>
           <FontAwesomeIcon icon={faRotate} /> Refresh
         </button>
       </header>
 
-      <div className="component-summary" aria-label="Component status summary">
+      <div className="component-summary" role="group" aria-label="Component status summary">
         {(['error', 'active', 'disabled'] as ComponentStatus[]).map((status) => (
           <div className={`is-${status}`} key={status}>
             <strong>{counts[status]}</strong>
@@ -147,15 +151,23 @@ export default function ComponentsPage() {
                 </div>
                 <div className="component-actions">
                   {component.can_restart && (
-                    <button type="button" disabled={restarting === component.id} onClick={() => restart(component)}>
+                    <button type="button" className="button" disabled={restarting === component.id} onClick={() => restart(component)}>
                       <FontAwesomeIcon icon={faRotate} /> {restarting === component.id ? 'Restarting…' : 'Restart'}
                     </button>
                   )}
-                  <button type="button" aria-label={`Edit ${component.name}`} title="Edit component configuration" onClick={() => setEditing(component)}>
-                    <FontAwesomeIcon icon={faPen} /> Edit
-                  </button>
+                  {component.settings.length > 0 ? (
+                    <button type="button" className="button" aria-label={`Edit ${component.name}`} title="Edit component configuration" onClick={() => setEditing(component)}>
+                      <FontAwesomeIcon icon={faPen} /> Edit
+                    </button>
+                  ) : (
+                    // aria-disabled, not disabled, so that hover, focus and a tap still open the popup
+                    <button type="button" className="button" aria-label={`Edit ${component.name}`} aria-disabled="true" aria-describedby={`nothing-to-edit-${component.id}`}>
+                      <FontAwesomeIcon icon={faPen} /> Edit
+                      <Popup id={`nothing-to-edit-${component.id}`}>There is nothing to edit for this component.</Popup>
+                    </button>
+                  )}
                   {component.discovery !== null && (
-                    <button type="button" className="is-icon" aria-label={`Discovery info for ${component.name}`} title="Show what this component discovered" onClick={() => setDiscovering(component)}>
+                    <button type="button" className="button" aria-label={`Discovery info for ${component.name}`} title="Show what this component discovered" onClick={() => setDiscovering(component)}>
                       <FontAwesomeIcon icon={faCircleInfo} />
                     </button>
                   )}
@@ -165,7 +177,16 @@ export default function ComponentsPage() {
               <dl className="component-meta">
                 <div><dt>Last updated</dt><dd>{component.last_updated || 'Never'}</dd></div>
                 {component.error_count !== null && <div><dt>Errors</dt><dd className={component.error_count ? 'is-error' : ''}>{component.error_count}</dd></div>}
-                {component.entity_count !== null && <div><dt>Entities</dt><dd>{component.entity_count}</dd></div>}
+                {component.entity_count !== null && (
+                  <div>
+                    <dt>Entities</dt>
+                    <dd>
+                      {component.event_filter && component.entity_count > 0 ? (
+                        <button type="button" aria-label={`${component.entity_count}: show the entities of ${component.name}`} onClick={() => setListing(component)}>{component.entity_count}</button>
+                      ) : component.entity_count}
+                    </dd>
+                  </div>
+                )}
               </dl>
 
               {component.error && <p className="component-error-detail">{component.error}</p>}
@@ -197,6 +218,7 @@ export default function ComponentsPage() {
 
       {editing && <ComponentEditor componentId={editing.id} componentName={editing.name} onClose={closeEditor} onSaved={saved} />}
       {discovering && <ComponentDiscovery componentId={discovering.id} componentName={discovering.name} onClose={closeDiscovery} />}
+      {listing?.event_filter && <ComponentEntities componentName={listing.name} eventFilter={listing.event_filter} onClose={closeEntities} />}
     </section>
   )
 }

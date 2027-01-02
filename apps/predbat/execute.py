@@ -19,6 +19,7 @@ from datetime import timedelta, datetime
 from functools import partial
 from const import (
     MINUTE_WATT,
+    CAR_CHARGING_POWER_NEGATIVE_W,
     RUN_EVERY,
     INVERTER_QUICK_UPDATE_SECONDS,
     EXPORT_LIMIT_IDLE,
@@ -39,6 +40,9 @@ from const import (
     RUN_STATE_HOLD_FOR_IBOOST,
     RUN_STATE_READ_ONLY,
     RUN_STATE_CALIBRATION,
+    EXPORT_STATUS_NONE,
+    EXPORT_STATUS_TARGET,
+    EXPORT_STATUS_FREEZE,
     RESERVE_HOLD_MARGIN_PERCENT,
     RESERVE_HOLD_HYSTERESIS_PERCENT,
 )
@@ -824,6 +828,10 @@ class Execute:
         isExporting = False
         # Control SOC only: a charge the inverter is running in its own window, which Predbat does not command
         soc_only_charging = False
+        # Which kind of export is running, tracked separately from isExporting so the UI can tell
+        # active export (stored capacity going to the grid) from freeze export (PV surplus only) (#5125)
+        exporting_to_target = False
+        exporting_freeze = False
         intent = {}
         # Where a service sends {power}, the immediate calls (adjust_charge_immediate /
         # adjust_export_immediate) are queued here and made after apply_rate_intent(), so the {power}
@@ -1276,6 +1284,7 @@ class Execute:
                         if inverter.inv_charge_discharge_with_rate:
                             charge_rate = 0
                         isExporting = True
+                        exporting_to_target = True
                         # The window carries a plain-number target once clipped; fall back to the
                         # instruction's own target rather than to the instruction itself
                         target = self.export_window_best[0].get("target")
@@ -1314,6 +1323,7 @@ class Execute:
                             # Discharge limit (99) is meaningless when Freeze Exporting so don't display it
                             status_extra_parts.append((inverter.id, "current SoC", status, "{}%".format(inverter.soc_percent)))  # append multi-inverter target SoC's together
                             isExporting = True
+                            exporting_freeze = True
                             target = self.export_window_best[0].get("target")
                             if target is None:
                                 target = export_target_percent_or_zero(self.export_limits_best[0])
@@ -1666,8 +1676,16 @@ class Execute:
         status_extra = build_status_extra(status_extra_parts)
 
         # Set the charge/discharge status information
+        # When inverters disagree, active export wins - stored capacity really is leaving a battery,
+        # which is the state the user needs to be shown (#5125)
+        if exporting_to_target:
+            export_status = EXPORT_STATUS_TARGET
+        elif exporting_freeze:
+            export_status = EXPORT_STATUS_FREEZE
+        else:
+            export_status = EXPORT_STATUS_NONE
         # A Control SOC only charge is a charge for everything but the commands sent above
-        self.set_charge_export_status(isCharging or soc_only_charging, isExporting, not (isCharging or soc_only_charging or isExporting))
+        self.set_charge_export_status(isCharging or soc_only_charging, isExporting, not (isCharging or soc_only_charging or isExporting), export_status=export_status)
         self.isCharging = isCharging or soc_only_charging
         self.isExporting = isExporting
 
@@ -2146,15 +2164,23 @@ class Execute:
         # auto_config(final=True) deletes the key when nothing matched, but until it has run the
         # literal "re:" string is still here - treat it as unconfigured so a household with no
         # charger never gets a car drawn on the power flow diagram.
-        sensors = [sensor for sensor in sensors if sensor and not (isinstance(sensor, str) and sensor.startswith("re:"))]
+        # Each sensor keeps its position in the list, which is the index its car_charging_power_invert entry is read at.
+        sensors = [(index, sensor) for index, sensor in enumerate(sensors) if sensor and not (isinstance(sensor, str) and sensor.startswith("re:"))]
 
         if not sensors:
             self.car_charging_power_configured = False
             self.car_charging_power = 0
             return
 
+        # car_charging_power_invert is one true/false for every charger, or a list matching
+        # car_charging_power by position. Read once and looked up here rather than with
+        # get_arg(index=...), which warns every cycle about a single value read at a later index
+        # and about a list shorter than the sensor list; a missing entry means not inverted.
+        invert_setting = self.get_arg("car_charging_power_invert", False, indirect=False)
+
         car_charging_power = 0.0
-        for sensor in sensors:
+        negative_sensors = []
+        for index, sensor in sensors:
             # Resolved one entity at a time rather than by index, as auto_config() leaves a None
             # in place of a list entry whose regular expression found nothing and an index-based
             # read would then stop at the hole instead of the chargers after it.
@@ -2164,9 +2190,44 @@ class Execute:
             # leave the whole run flagged with errors - which is normal for a charger, not a fault.
             value = self.resolve_arg("car_charging_power", sensor, default=None, required_unit="W")
             try:
-                car_charging_power += float(value)
+                value = float(value)
             except (ValueError, TypeError):
-                pass
+                continue
+            # Predbat's convention is positive while the car charges, as its own charger
+            # integrations report. Some sensors use the battery convention instead (negative while
+            # charging, #6587); car_charging_power_invert flips those, as battery_power_invert and
+            # grid_power_invert do for the inverter sensors.
+            if isinstance(invert_setting, list):
+                invert = invert_setting[index] if index < len(invert_setting) else False
+            else:
+                invert = invert_setting
+            invert = self.get_arg_bool(invert)
+            reading = value
+            if invert:
+                value = -value
+            # Every consumer would read a negative value differently: the new power flow card
+            # clamps it to idle, the Overview card shows its magnitude and the House figure grows
+            # by it. Clamp each charger at zero here, so all of them agree and a wrongly-signed
+            # charger cannot cancel out another one, and warn so the sensor gets fixed. Discharging
+            # a car into the house (V2H) is not modelled; it would need its own setting.
+            # Warned once per sensor rather than every cycle. A wrongly-signed sensor still reads 0
+            # whenever the car is idle, so only a genuine positive charging reading re-arms it -
+            # proof the sensor has been fixed - and a fixed sensor that later breaks is reported again.
+            if value <= -CAR_CHARGING_POWER_NEGATIVE_W:
+                if sensor not in self.car_charging_power_negative_warned:
+                    # The sensor's own reading, as the user will see it in Home Assistant, and which way the setting is now
+                    negative_sensors.append("{} (reads {} W, car_charging_power_invert is {})".format(sensor, dp0(reading), "true" if invert else "false"))
+                    self.car_charging_power_negative_warned.add(sensor)
+            elif value >= CAR_CHARGING_POWER_NEGATIVE_W:
+                self.car_charging_power_negative_warned.discard(sensor)
+            car_charging_power += max(0.0, value)
+
+        if negative_sensors:
+            self.log(
+                "Warn: car_charging_power reads negative for {}. Predbat expects the charger power to be positive while the car is charging, so the negative reading is treated as zero; set car_charging_power_invert in apps.yaml the other way for that charger".format(
+                    ", ".join(negative_sensors)
+                )
+            )
 
         # Published together, after every sensor has been read, so the web server - which runs in
         # its own thread and reads the pair independently - can never see a car declared but its

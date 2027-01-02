@@ -29,7 +29,7 @@ import sys
 import weakref
 
 from car_cancel import CAR_CANCEL_MAX_SLOTS
-from const import PREDICT_STEP, PREDBAT_MAX_CARS, EXPORT_MODE_TARGET, FULL_EXPORT_POWER
+from const import CURTAIL_MODE_OFF, PREDICT_STEP, PREDBAT_MAX_CARS, EXPORT_MODE_TARGET, FULL_EXPORT_POWER
 from utils import in_car_slot, in_iboost_slot
 
 # Expected ABI/parity revisions of the shared library (see prediction_kernel.cpp)
@@ -39,7 +39,8 @@ from utils import in_car_slot, in_iboost_slot
 # ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
 # ABI 17: calculate_export_on_pv is removed from PkContext (GH#6841).
 # ABI 18: export_charge_slot_minutes follows has_iboost_plan in PkContext (#6553).
-# ABI 20 (after main's 18; 19 is claimed by another open branch): battery_grid_charge_cost follows iboost_rate_threshold_export in PkContext.
+# ABI 19: curtail_mode follows export_charge_slot_minutes in PkContext (#3986).
+# ABI 20: battery_grid_charge_cost follows iboost_rate_threshold_export in PkContext (#6207).
 KERNEL_ABI_VERSION = 20
 # Parity 22 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted -
 # merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
@@ -49,8 +50,11 @@ KERNEL_ABI_VERSION = 20
 # Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
 # Parity 29: the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
 # Parity 30: with export-on-charge off, active exports clip charge windows out to whole plan slots (#6553).
-# Parity 31: metric_battery_grid_charge_cost, a cost per kWh of grid energy into the battery in forced-charge steps.
-KERNEL_PARITY_REVISION = 31
+# Parity 32: curtailment on a negative export price (#3986) - the export limit is 0 in a step with a negative export price, and
+# negative-buy curtailment keeps the PV a hybrid's DC charge headroom takes while charging. Parity 31 is taken on another open branch.
+# Parity 35: metric_battery_grid_charge_cost, a cost per kWh of grid energy into the battery in forced-charge steps (#6207).
+# Parity 33 and 34 are taken on other open branches.
+KERNEL_PARITY_REVISION = 35
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
@@ -169,6 +173,7 @@ class PkContext(ctypes.Structure):
         ("has_rate_gas", ctypes.c_int32),
         ("has_iboost_plan", ctypes.c_int32),
         ("export_charge_slot_minutes", ctypes.c_int32),
+        ("curtail_mode", ctypes.c_int32),
     ]
 
 
@@ -817,6 +822,11 @@ def create_kernel_context(pred, static_cache=None):
     if not lib:
         return 0
 
+    # The kernel curtails by the rates it bills with, so a Prediction built while the saving session display rates are
+    # swapped in (planner_rates()) runs in Python when curtailment is on
+    if pred.curtail_mode != CURTAIL_MODE_OFF and (pred.curtail_rate_import is not pred.rate_import or pred.curtail_rate_export is not pred.rate_export):
+        return 0
+
     try:
         forecast_minutes = pred.forecast_minutes
         minutes_now = pred.minutes_now
@@ -944,6 +954,7 @@ def create_kernel_context(pred, static_cache=None):
         ctx.has_rate_gas = 1 if pred.rate_gas else 0
         ctx.has_iboost_plan = 1 if pred.iboost_plan else 0
         ctx.export_charge_slot_minutes = pred.export_charge_slot_minutes
+        ctx.curtail_mode = pred.curtail_mode
 
         handle = lib.pk_context_create(ctypes.byref(ctx))
         if handle:

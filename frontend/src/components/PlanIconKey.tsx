@@ -1,11 +1,12 @@
 import { FontAwesomeIcon, FontAwesomeLayers } from '@fortawesome/react-fontawesome'
 import {
-  faArrowRight, faArrowDown, faArrowUp, faArrowUpFromBracket, faArrowTrendUp,
-  faBatteryThreeQuarters, faBan, faBolt, faCar, faCircleInfo, faClock,
+  faArrowRight, faArrowDown, faArrowUp, faArrowTrendUp,
+  faBatteryThreeQuarters, faBan, faBolt, faCar, faCircleInfo, faClock, faCoins,
   faCloudBolt, faCrosshairs, faGaugeSimpleHigh, faHouse, faPause, faPlay, faSolarPanel,
   faSnowflake, faWater, faFlag, faChevronDown, faCheck, faRotateLeft
 } from '@fortawesome/free-solid-svg-icons'
 import NordPoolIcon from './NordPoolIcon'
+import SnailIcon from './SnailIcon'
 
 const icon = (value: typeof faBolt, colour?: string) => <FontAwesomeIcon icon={value} style={colour ? { color: `var(--color-${colour})` } : undefined} aria-hidden="true" />
 const groups = [
@@ -23,10 +24,22 @@ const groups = [
     ]
   },
   {
+    title: 'Colours',
+    entries: [
+      [icon(faPlay), 'Action', 'Strong for charging or exporting, pale for a hold or freeze. Demand has no colour.'],
+      [icon(faArrowDown), 'Import price', 'Green is cheap, yellow is average and red is expensive. Blue is free or negative.'],
+      [icon(faArrowUp), 'Export price', 'Red pays the most, then yellow, then blue. Grey pays the least.'],
+      [icon(faSolarPanel), 'Solar', 'Pink is 0.2 kWh or more in the slot, yellow is 0.1 kWh or more.'],
+      [icon(faHouse), 'Load', 'Red is 0.5 kWh or more in the slot, yellow is 0.25 kWh or more and green is less.'],
+      [icon(faBatteryThreeQuarters), 'State of charge', 'The low, medium and high battery colours from Theme & UI.'],
+      [icon(faCoins), 'Cost', 'Green is money back, yellow is a small cost and red is a larger one.'],
+      [icon(faGaugeSimpleHigh), 'Carbon intensity', 'From green for the cleanest electricity, through yellow and orange, to red for the most polluting.']
+    ]
+  },
+  {
     title: 'Controls',
     entries: [
       [icon(faChevronDown), 'Override menu', 'Open the available actions for a future slot.'],
-      [icon(faArrowUpFromBracket), 'Manual export', 'Choose an export override.'],
       [icon(faCheck), 'Selected', 'The currently selected override.'],
       [icon(faRotateLeft), 'Automatic', 'Clear the override and let Predbat choose.']
     ]
@@ -51,10 +64,13 @@ const groups = [
     entries: [
       [icon(faCloudBolt), 'Weather alert', 'This slot is inside an active weather alert. Predbat will try to keep the battery at or above the configured level.'],
       [<span key="warning" className="plan-warning-flag">{icon(faFlag)}</span>, 'Warning / error', 'A problem was recorded during this slot. Hover or focus the action for details.'],
+      [<span key="curtail" className="plan-saving-session-badge is-curtail">{icon(faSolarPanel)}</span>, 'Curtailment', 'At a negative price: solar off or limited, or export curtailed. The PV value is tinted lilac.'],
       [<NordPoolIcon key="nord-pool" />, 'Predicted rate (italic)', 'Nord Pool data is being used until the tariff publishes its rate.'],
       [<span key="estimated" className="plan-key-rate-estimated">?</span>, 'Estimated rate (italic)', 'Not published yet: estimated from earlier rates, normally the same time the day before, plus the future rate offset if one is set.'],
       [<span key="rate-override" className="plan-key-rate-adjusted">=</span>, 'Rate override', 'Replaced by a rate override from the configuration.'],
       [<span key="rate-increment" className="plan-key-rate-adjusted">±</span>, 'Rate increment', 'The tariff rate plus an increment from a rate override in the configuration.'],
+      [<span key="rate-dispatch" className="plan-key-rate-adjusted">D</span>, 'Dispatch rate', 'Cheaper because of a smart-charge dispatch, such as Intelligent Octopus. A planned one can still move or be withdrawn.'],
+      [<SnailIcon key="slow" />, 'Slow', 'Exporting at less than full power.'],
       [<span key="manual" className="plan-key-manual-dot" />, 'Manual override', 'A manually set action, rate or target.'],
       [icon(faCircleInfo), 'Help', 'Hover or focus for an explanation of the column.']
     ]

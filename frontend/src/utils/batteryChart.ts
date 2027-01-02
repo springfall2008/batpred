@@ -1,5 +1,6 @@
 import type { PlanRow } from '../types/plan'
 import type { TimestampSeries } from '../types/charts'
+import { planMidnight } from './planTime'
 
 export type ChartPoint = {
   x: number
@@ -24,19 +25,29 @@ export function toChartPoints(series: TimestampSeries): ChartPoint[] {
     .sort((left, right) => left.x - right.x)
 }
 
-/** Show recent actual history alongside the selected forecast horizon. */
-export function getChartWindow(generatedAt: string, forecastHours: number): ChartWindow {
+/** Show all of today so far, and at least the last 12 hours, alongside the selected forecast horizon. */
+export function getChartWindow(generatedAt: string, forecastHours: number, timezone?: string): ChartWindow {
   const now = Date.parse(generatedAt)
   const hour = 60 * 60 * 1000
 
   return {
-    start: now - 12 * hour,
+    start: Math.min(planMidnight(now, timezone), now - 12 * hour),
     end: now + forecastHours * hour
   }
 }
 
-export function pointsInWindow(points: ChartPoint[], window: ChartWindow): ChartPoint[] {
+export function pointsInWindow<T extends ChartPoint>(points: T[], window: ChartWindow): T[] {
   return points.filter((point) => point.x >= window.start && point.x <= window.end)
+}
+
+/** As pointsInWindow, for rates and forecasts. Predbat sends only the ends of a run of equal values, so a run that crosses an edge is given a point there. */
+export function heldPointsInWindow<T extends ChartPoint>(points: T[], window: ChartWindow): T[] {
+  const held = (edge: number): T[] => {
+    const next = points.findIndex((point) => point.x > edge)
+    return next > 0 && points[next - 1].x < edge ? [{ ...points[next - 1], x: edge }] : []
+  }
+
+  return [...held(window.start), ...pointsInWindow(points, window), ...held(window.end)]
 }
 
 /** Return the first timestamp outside Predbat's recorded prediction window. */

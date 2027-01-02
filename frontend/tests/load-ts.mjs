@@ -36,7 +36,7 @@ export function loadTs(url, { mocks = {}, ...globals } = {}) {
 export const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
 
 /** The text a rendered tree shows. */
-export const text = node => typeof node === 'string' || typeof node === 'number' ? String(node) : [node?.props?.children].flat(Infinity).map(child => child ? text(child) : '').join('')
+export const text = node => typeof node === 'string' || typeof node === 'number' ? String(node) : [node?.props?.children].flat(Infinity).map(child => child || child === 0 ? text(child) : '').join('')
 
 /** Hooks with real state and dependency checks, for calling a component as a function. Call begin() before each render and flush() after it. */
 export function fakeHooks() {

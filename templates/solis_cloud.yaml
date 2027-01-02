@@ -46,7 +46,7 @@ pred_bat:
   # solis_nominal_voltage: 512
 
   #
-  # Inverter and battery sensors will be auto-configured from the Solis Cloud if solis_automatic is set to true, replacing any you set for them in apps.yaml.
+  # Inverter and battery sensors will be auto-configured from the Solis Cloud if solis_automatic is set to true, replacing any you set for them in apps.yaml (except export_limit, where yours is used).
   # Settings Solis Cloud does not configure (such as soc_max below) keep the value you set here.
   #
   # If the Solis cloud does not provide accurate house load and PV data then you can override the Solis Cloud sensors and use custom sensors defined in apps.yaml

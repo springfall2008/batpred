@@ -84,6 +84,12 @@
   gap: 0.65rem;
 }
 
+.metrics-expand {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.75rem;
+}
+
 .metrics-grid-compact {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
@@ -110,6 +116,11 @@
   white-space: nowrap;
 }
 
+/* The longer health labels wrap instead of being cut off. */
+.metrics-grid-health .metrics-card > span {
+  white-space: normal;
+}
+
 .metrics-card strong {
   margin-top: 0.2rem;
   font-size: 0.9rem;
@@ -130,7 +141,7 @@
   font-size: 0.75rem;
 }
 
-.metrics-config-errors > strong { color: var(--color-danger); }
+.metrics-config-errors > strong { color: var(--color-danger-text); }
 .metrics-config-errors ul { margin: 0.45rem 0; padding-left: 1.2rem; }
 .metrics-config-errors li + li { margin-top: 0.25rem; }
 .metrics-config-errors b { color: var(--color-text); }
@@ -146,7 +157,7 @@
 }
 
 .metrics-card .is-bad {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 
 .metrics-table-wrap {
@@ -181,26 +192,17 @@
   border-bottom: 0;
 }
 
+.metrics-section-note {
+  margin: -0.35rem 0 0.7rem;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+}
+
 .metrics-empty {
   padding: 1rem;
   color: var(--color-text-muted);
   font-size: 0.75rem;
   text-align: center;
-}
-
-.metrics-quota-card .metrics-quota {
-  overflow: hidden;
-  height: 0.35rem;
-  margin-top: 0.45rem;
-  border-radius: 1rem;
-  background: var(--color-border);
-}
-
-.metrics-quota span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--color-success);
 }
 
 .metrics-conflict-summary {
@@ -214,6 +216,11 @@
 @media (max-width: 1100px) {
   .metrics-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  /* Compact keeps the first row of cards, plus any other card that has a problem. */
+  .metrics-grid-health.is-compact > :nth-child(n + 4):not(:has(.is-warning, .is-bad)) {
+    display: none;
   }
 
   .metrics-grid-compact,
@@ -243,10 +250,14 @@
   .metrics-conflict-summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  .metrics-grid-health.is-compact > :nth-child(n + 3):not(:has(.is-warning, .is-bad)) {
+    display: none;
+  }
 }
 
 @media (max-width: 460px) {
-  .metrics-grid,
+  .metrics-grid:not(.metrics-grid-health),
   .metrics-grid-compact,
   .metrics-conflict-summary {
     grid-template-columns: 1fr;

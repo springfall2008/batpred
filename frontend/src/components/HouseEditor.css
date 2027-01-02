@@ -2,11 +2,11 @@
 .house-editor-controls small, .house-preview-note { color: var(--color-text-secondary); }
 .house-variant-state { font-size: 0.85rem; color: var(--color-text-secondary); }
 .house-image-actions { display: flex; gap: 0.5rem; margin-left: auto; }
-.house-editor .house-upload { padding: 0.55rem 0.8rem; border: 1px solid var(--color-field-border); border-radius: 0.4rem; cursor: pointer; }
 .house-editor .house-upload:focus-within { outline: 2px solid var(--color-primary); outline-offset: 2px; }
-.house-editor .house-upload.is-disabled { opacity: 0.55; cursor: default; }
+.house-editor .house-upload.is-disabled { opacity: 0.5; cursor: not-allowed; }
 .house-preview-note { text-align: center; font-size: 0.9rem; }
-.theme-page .house-reset-all { display: block; margin: 1.5rem 0 0 auto; color: var(--color-danger); border-color: currentColor; }
+.house-reset-all { display: flex; margin: 1rem 0 0 auto; }
+.house-editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 1rem 0 0; }
 .house-editor label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; max-width: 100%; }
 .house-editor select, .house-editor input { max-width: 100%; }
 .house-editor select { padding: 0.5rem; color: var(--color-text); background: var(--color-surface); border: 1px solid var(--color-field-border); border-radius: 0.4rem; }

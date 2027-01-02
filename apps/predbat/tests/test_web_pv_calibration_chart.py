@@ -9,10 +9,13 @@
 
 """Tests for the PV Calibration page (WebInterface.get_chart("PVCalibration")): the status table and the slot and day evidence charts."""
 
+import asyncio
 import json
 import math
 import re
 from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from pv_calibration import fit_pv_calibration
 from tests.test_pv_calibration import TODAY, day_before, make_day
@@ -65,6 +68,12 @@ def _data(html, name):
     """The JSON the page embeds as var <name> = ...;, as a dict, or None."""
     match = re.search(r"var {} = (.*?);\n".format(name), html)
     return json.loads(match.group(1)) if match else None
+
+
+def _api(web):
+    """The chart data the modern interface fetches."""
+    response = asyncio.run(web.html_api_chart_data(SimpleNamespace(query={"chart": "pv_calibration"})))
+    return json.loads(response.body)
 
 
 def _check(name, condition, detail=""):
@@ -165,6 +174,30 @@ def run_web_pv_calibration_chart_tests(my_predbat):
         print("Test 8: the text wraps and the page is width-capped")
         html = web.get_chart("PVCalibration")
         failed |= _check("t8 wrap", ".pv-calibration-page p { white-space: normal; }" in html and "max-width:960px" in html)
+
+        print("Test 13: the modern interface gets the same status, evidence and bands")
+        data = _api(web)
+        rows = dict(data["rows"])
+        failed |= _check("t13 state", data["ready"] and data["state"] == "On" and rows["Calibration"] == "On" and data["message"] is None, (data["state"], data["message"]))
+        failed |= _check("t13 factor", rows["Day factor applied"] == "{:.2f}".format(model["total"]), rows)
+        failed |= _check("t13 evidence", data["slots"] == _data(html, "pv_calibration_slot_data") and data["days"] == _data(html, "pv_calibration_day_data"))
+        midday = [band for band in data["bands"] if band["time"] == "12:00-14:00"]
+        failed |= _check("t13 bands", len(midday) == 1 and midday[0]["applied"] == round(model["adj"][780], 4) and "<td style='padding:4px 8px;border:1px solid #555;'>12:00-14:00</td>" in html, midday)
+        failed |= _check("t13 band ratio", bool(midday) and abs(midday[0]["actual_kwh"] / midday[0]["forecast_kwh"] - 0.8) < 0.01, midday)
+
+        print("Test 14: the modern interface is told why there is nothing to draw")
+        my_predbat.components = StubComponents(StubSolar(None, {}))
+        data = _api(web)
+        failed |= _check("t14 waiting", data["ready"] and data["state"] == "Waiting" and "Not enough evidence" in data["message"] and data["slots"] is None and data["bands"] is None, data)
+        my_predbat.components = None
+        data = _api(web)
+        failed |= _check("t14 not running", data["ready"] and "not running" in data["message"] and data["rows"] == [], data)
+
+        print("Test 15: switched off, the status says so and the evidence is still drawn")
+        my_predbat.components = StubComponents(StubSolar(model, evidence))
+        with patch.object(my_predbat, "get_arg", side_effect=lambda name, *args, **kwargs: False if name == "metric_pv_calibration_enable" else None):
+            data = _api(web)
+        failed |= _check("t15 off", data["state"] == "Off" and "raw forecast" in dict(data["rows"])["Reason"] and data["slots"] is not None, data["rows"][:2])
     finally:
         my_predbat.components = saved_components
         my_predbat.now_utc = saved_now_utc

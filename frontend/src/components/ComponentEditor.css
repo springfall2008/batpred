@@ -17,7 +17,8 @@
   font-weight: 700;
 }
 
-.config-label span { overflow-wrap: anywhere; }
+.config-label span,
+.config-label em { min-width: 0; overflow-wrap: anywhere; }
 
 .config-label em {
   color: var(--color-text-muted);
@@ -26,7 +27,7 @@
   font-weight: 400;
 }
 
-.config-required { color: var(--color-danger); font-size: 0.65rem; }
+.config-required { color: var(--color-danger-text); font-size: 0.65rem; }
 .config-required-or { color: var(--color-warning); font-size: 0.65rem; }
 
 .config-row {
@@ -39,6 +40,7 @@
 
 .config-row input[type='text'],
 .config-row input[type='password'],
+.config-row select,
 .config-row textarea {
   min-width: 0;
   flex: 1 1 auto;
@@ -59,45 +61,11 @@
 
 .config-row input.is-invalid { border-color: var(--color-danger); }
 
-.config-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  font-size: 0.78rem;
-  cursor: pointer;
-}
+.config-row .switch-label { font-size: 0.78rem; }
+.config-remove { flex: none; }
+.config-add { justify-self: start; }
 
-.config-toggle input { width: 1rem; height: 1rem; accent-color: var(--color-current); }
-
-.config-remove,
-.config-add {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  background: var(--color-surface);
-  color: var(--color-text-muted);
-  font: inherit;
-  cursor: pointer;
-}
-
-.config-remove {
-  justify-content: center;
-  width: 1.9rem;
-  height: 1.9rem;
-  flex: 0 0 auto;
-}
-
-.config-add {
-  justify-self: start;
-  padding: 0.35rem 0.6rem;
-  font-size: 0.72rem;
-  font-weight: 700;
-}
-
-.config-remove:hover { border-color: var(--color-danger); color: var(--color-danger); }
-.config-add:hover { border-color: var(--color-current); color: var(--color-current); }
+.config-remove:hover { border-color: var(--color-danger); color: var(--color-danger-text); }
 
 .config-list {
   display: grid;
@@ -105,7 +73,7 @@
 }
 
 .config-error {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
   font-size: 0.7rem;
 }
 
@@ -130,5 +98,5 @@
 
 .config-message.is-error {
   border-color: var(--color-danger);
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }

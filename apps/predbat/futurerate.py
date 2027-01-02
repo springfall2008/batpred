@@ -13,6 +13,7 @@ import copy
 
 from const import TIME_FORMAT
 from ha import run_async
+from rate_band import RateBand
 from utils import dp1, dp2, minute_data, strptime_aware
 
 TIME_FORMAT_NORD = "%d-%m-%YT%H:%M:%S%z"
@@ -47,6 +48,9 @@ class FutureRate:
         self.forecast_plan_hours = base.forecast_plan_hours
         self.time_abs_str = base.time_abs_str
         self.get_state_wrapper = base.get_state_wrapper
+        # The low/high range of the forecast minutes futurerate_analysis() returns, where the forecast gives one
+        self.band_import = RateBand()
+        self.band_export = RateBand()
 
         self.storage = base.components.get_component("storage") if base.components else None
         self.futurerate_url_cache = {}
@@ -352,12 +356,15 @@ class FutureRate:
         Analyse futurerate energy data
 
         Nord Pool day-ahead prices (futurerate_url) are used where they exist, and the AgilePredict
-        forecast (futurerate_agilepredict) fills the minutes beyond them.
+        forecast (futurerate_agilepredict) fills the minutes beyond them. The AgilePredict range is kept
+        in band_import / band_export for the minutes it fills.
         """
         mdata_import, mdata_export = self.futurerate_analysis_nordpool(rate_import_real, rate_export_real)
 
         if self.get_arg("futurerate_agilepredict", False):
-            ap_import, ap_export = self.agilepredict_analysis()
+            ap_import, ap_export, ap_band_import, ap_band_export = self.agilepredict_analysis()
+            self.band_import = ap_band_import.without(mdata_import)
+            self.band_export = ap_band_export.without(mdata_export)
             for minute, rate in ap_import.items():
                 mdata_import.setdefault(minute, rate)
             for minute, rate in ap_export.items():
@@ -429,36 +436,53 @@ class FutureRate:
         Fetch the AgilePredict forecast and convert it to minute data (p/kWh, minutes from midnight UTC)
 
         The forecast is already in retail Agile prices, so unlike Nord Pool data it is not calibrated.
+        Each forecast price comes with AgilePredict's own low and high (agile_low / agile_high).
+
+        :return: (import minutes, export minutes, import RateBand, export RateBand)
         """
         adjust_import = self.get_arg("futurerate_adjust_import", False)
         adjust_export = self.get_arg("futurerate_adjust_export", False)
         if not adjust_import and not adjust_export:
             self.log("FutureRate: No futurerate adjustment enabled, skipping AgilePredict")
-            return {}, {}
+            return {}, {}, RateBand(), RateBand()
 
         region = self.agilepredict_region()
         if not region:
             self.log("Warn: FutureRate: Unable to work out the Octopus region for AgilePredict, set futurerate_agilepredict_region")
-            return {}, {}
+            return {}, {}, RateBand(), RateBand()
 
         base_url = str(self.get_arg("futurerate_agilepredict_url", AGILEPREDICT_DEFAULT_URL, indirect=False))
         if not base_url.endswith("/"):
             base_url += "/"
-        url = "{}{}/?days={}&high_low=false".format(base_url, region, AGILEPREDICT_DAYS)
+        url = "{}{}/?days={}&high_low=true".format(base_url, region, AGILEPREDICT_DAYS)
 
         mdata_import = {}
         mdata_export = {}
+        band_import = RateBand()
+        band_export = RateBand()
         if adjust_import:
-            mdata_import = self.agilepredict_to_minutes(self.download_agilepredict_data(url))
+            mdata_import, band_import = self.agilepredict_to_band(self.download_agilepredict_data(url))
         if adjust_export:
-            mdata_export = self.agilepredict_to_minutes(self.download_agilepredict_data(url + "&export=true"))
+            mdata_export, band_export = self.agilepredict_to_band(self.download_agilepredict_data(url + "&export=true"))
 
         self.log("FutureRate: AgilePredict region {} gave {} import and {} export minutes".format(region, len(mdata_import), len(mdata_export)))
-        return mdata_import, mdata_export
+        return mdata_import, mdata_export, band_import, band_export
 
-    def agilepredict_to_minutes(self, pdata):
+    def agilepredict_to_band(self, pdata):
+        """
+        Convert an AgilePredict API response to minute data and the forecast's low/high range
+
+        :return: (minute data, RateBand)
+        """
+        mdata = self.agilepredict_to_minutes(pdata)
+        band = RateBand.from_minutes(mdata, self.agilepredict_to_minutes(pdata, "agile_low"), self.agilepredict_to_minutes(pdata, "agile_high"))
+        return mdata, band
+
+    def agilepredict_to_minutes(self, pdata, key="agile_pred"):
         """
         Convert an AgilePredict API response (a list of forecasts, newest first) to minute data
+
+        :param key: the price to read: agile_pred, or agile_low / agile_high for the forecast's range
         """
         mdata = {}
         if not pdata or not isinstance(pdata, list) or not isinstance(pdata[0], dict):
@@ -471,7 +495,7 @@ class FutureRate:
         for item in prices:
             try:
                 stamp = datetime.fromisoformat(str(item["date_time"]).replace("Z", "+00:00"))
-                rate = float(item["agile_pred"])
+                rate = float(item[key])
             except (KeyError, TypeError, ValueError):
                 continue
             if stamp.tzinfo is None:
