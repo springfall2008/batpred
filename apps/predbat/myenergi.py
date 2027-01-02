@@ -1093,15 +1093,13 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
         """Is a car plugged in to this Zappi - an unknown or faulted plug state reads as plugged in."""
         return device.plug_status != ZAPPI_PLUG_STATES["A"]
 
-    def charger_control_connected(self, device):
-        """Can Predbat act on this Zappi this cycle - only when this poll actually read it.
-
-        A Zappi missing from the poll is kept, with its last reading, so it keeps its car (update_device_liveness()).
-        That reading is frozen, so judging drift from it would re-send the same mode every poll to a unit that is not
-        answering. Returning False leaves it alone, and held as it was, until it is read again. Before any poll has
-        been tracked every Zappi counts as read.
-        """
+    def zappi_read_this_poll(self, device):
+        """A Zappi carried through a missed poll has frozen readings, including its boost state."""
         return self.polled_device_ids is None or device.device_id in self.polled_device_ids
+
+    def charger_control_connected(self, device):
+        """Leave a Zappi alone during a boost or a missed poll, including when restoring its saved mode."""
+        return self.zappi_read_this_poll(device) and not device.boost_active
 
     def charger_control_drifted(self, device, charge):
         """Has the Zappi been put in a different mode, e.g. from the myenergi app."""
@@ -1221,6 +1219,10 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
         mode = self.control_saved_modes.get(device.device_id)
         if mode not in ZAPPI_MODE_TO_CLOUD:
             mode = ZAPPI_MODE_RELEASE
+        # A boost takes precedence over a release too. A carried reading cannot tell
+        # us whether a boost is running, so wait for a fresh poll in either case.
+        if not self.charger_control_connected(device):
+            raise ChargerControlDeferred()
         self.log("Info: myenergi: releasing {} back to {}".format(device.name, mode))
         await self.transport.set_mode(device, mode)
         # Only once it has gone through: a Zappi taken back later must snapshot its mode afresh
@@ -1234,6 +1236,8 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
         Fast would start a grid charge outside Octopus's dispatches; Eco+ in its place only
         diverts surplus solar.
         """
+        if not self.charger_control_connected(device):
+            raise ChargerControlDeferred()
         mode = self.control_saved_modes.get(device.device_id)
         if mode not in ZAPPI_MODE_TO_CLOUD or mode == ZAPPI_MODE_CHARGING:
             mode = ZAPPI_MODE_RELEASE
@@ -1243,15 +1247,10 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
             await self.save_control_modes()
 
     async def charger_control_release(self):
-        """Release every held Zappi, then forget every saved mode.
-
-        Cleared only once the whole release has gone through, so a failed command keeps what
-        the retry needs. Cleared entirely rather than per Zappi, so a mode saved ahead of a
-        command that was refused cannot outlive the release and block a fresh snapshot later.
-        """
+        """Keep modes for deferred releases, dropping snapshots from commands that never took ownership."""
         await super().charger_control_release()
-        if self.control_saved_modes:
-            self.control_saved_modes = {}
+        if self.control_saved_modes.keys() - self.charger_control_state.keys():
+            self.control_saved_modes = {key: mode for key, mode in self.control_saved_modes.items() if key in self.charger_control_state}
             await self.save_control_modes()
 
     def charger_control_can_force_hold(self, device):
@@ -1301,17 +1300,20 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
         mode = self.force_hand_back_mode(saved)
         if mode is None:
             return
-        if not self.charger_control_connected(device):
+        if not self.zappi_read_this_poll(device):
             raise ChargerControlDeferred()
+        # A live boost means the owner has taken over. Restoring the mode would cancel it.
+        if device.boost_active:
+            return
         if device.mode != mode:
             self.log("Info: myenergi: handing {} back in {} after its hold for an export".format(device.name, mode))
             await self.transport.set_mode(device, mode)
 
     async def charger_control_force_handed_back(self, device, saved):
-        """Is the hand-back confirmed: nothing of the hold's to undo, or read this poll and no longer Stopped."""
+        """Confirm a hand-back when nothing is owed or a fresh poll shows a boost or a mode other than Stopped."""
         if self.force_hand_back_mode(saved) is None:
             return True
-        return self.charger_control_connected(device) and device.mode != ZAPPI_MODE_STOPPED
+        return self.zappi_read_this_poll(device) and (device.boost_active or device.mode != ZAPPI_MODE_STOPPED)
 
     def boost_amount_for(self, device):
         """Return the currently selected boost amount for a device."""

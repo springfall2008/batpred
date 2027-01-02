@@ -146,7 +146,7 @@ Inside a planned charging window Predbat puts the Zappi in **Fast**, and outside
 
 Each Zappi follows its own car. Your online Zappis are numbered in serial number order, alongside any other chargers Predbat adds (the Ohme first, then the GivEnergy Gateway's, GivEnergy Cloud, Hypervolt, myenergi and Wallbox), and the log says which car each charger is. A Zappi given a new number is not started or stopped until Predbat has made a new plan. An offline Zappi is skipped, as described under "Important notes (myenergi)" above.
 
-Predbat re-checks the Zappi every minute. If the mode is changed in the myenergi app while Predbat is in control, it is put back — otherwise control would drift away silently.
+Predbat checks the Zappi every minute and normally puts it back in the planned mode if you change it in the myenergi app. A manual boost takes priority. Predbat leaves the Zappi alone until a fresh reading shows the boost has ended or been cancelled, then follows the plan again.
 
 #### The control switch
 
@@ -156,11 +156,13 @@ A `switch.predbat_myenergi_zappi_control` entity appears once Zappi control is o
 
 Predbat releases the Zappi when the control switch is turned off, or when Predbat itself is put in read only mode. Releasing restores the mode the Zappi was in before Predbat first changed it, which is remembered across restarts, falling back to **Eco+** when there is nothing saved. It deliberately does not simply stop sending commands, because Predbat may have left the Zappi Stopped and walking away would leave the car unable to charge.
 
+If you switch control off during a boost, Predbat keeps the saved mode and waits for the boost to finish before restoring it. If the Zappi goes offline, Predbat waits for a fresh reading first.
+
 #### Two things to expect
 
 Charge control needs `myenergi_automatic` and `myenergi_automatic_zappi`, because it is that configuration which establishes which Zappi belongs to which car. It also needs `myenergi_enable_controls`. If any of them is off, Predbat logs which one and leaves the Zappi alone.
 
-While Predbat is in control the Zappi is in Fast or Stopped, and myenergi only accepts a boost in Eco or Eco+ — so the manual boost switch will refuse for as long as control is on. Turn the control switch off if you want to boost by hand.
+The **Predbat boost switch** refuses a new boost while control is on because myenergi requires Eco or Eco+. To start one with that switch, turn control off first and check the mode. A boost already running on the Zappi is left alone.
 
 Outside a planned window the Zappi is Stopped, which means it will not divert surplus solar to the car either. If you would rather keep solar diversion, leave `myenergi_zappi_control` off and let the Zappi run its own modes.
 
