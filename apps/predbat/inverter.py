@@ -500,6 +500,9 @@ class Inverter(BatteryCurve):
         self.requested_discharge_w = None
         # Whether execute_plan() held this inverter at its reserve with a zero discharge rate last cycle (reserve_via_discharge_rate)
         self.reserve_hold_active = False
+        # Whether Predbat wrote a pause while not controlling the charge and export windows (Monitor, Control SoC only),
+        # so Execute.apply_inverter_rates() releases it once nothing asks for it. Not kept across a restart
+        self.pause_held_unmanaged = False
         # Directions ("charge", "discharge") mimic_target_soc is holding at 0 A on the timed current, which
         # set_current_from_power() then writes as 0 A for every caller (#5972). See hold_current_at_zero()
         self.current_holds = set()
