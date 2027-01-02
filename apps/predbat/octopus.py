@@ -78,6 +78,7 @@ import json
 import os
 import pytz
 from ha import run_async
+from utils import localise_wall_clock
 
 user_agent_value = "predbat-octopus-energy"
 integration_context_header = "Ha-Integration-Context"
@@ -909,23 +910,8 @@ def _merge_minute_windows(minutes):
 
 
 def _localise_wall_clock(local_tz, wall_clock):
-    """
-    Attach a zone to a naive wall-clock time, taking the offset in force at that time.
-
-    For a pytz zone, a time in the repeated autumn hour takes its first occurrence and one in the
-    skipped spring hour moves to the moment the clocks jump, so later wall-clock times never map
-    to earlier instants and no interval can invert across a change. Any other tzinfo is attached
-    as it stands.
-    """
-    if not hasattr(local_tz, "localize"):
-        return wall_clock.replace(tzinfo=local_tz)
-    while True:
-        try:
-            return local_tz.localize(wall_clock, is_dst=None)
-        except pytz.exceptions.AmbiguousTimeError:
-            return local_tz.localize(wall_clock, is_dst=True)
-        except pytz.exceptions.NonExistentTimeError:
-            wall_clock = wall_clock.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    """Resolve local tariff boundaries with the same clock-change policy as manual slots."""
+    return localise_wall_clock(local_tz, wall_clock)
 
 
 def _tou_samples_from_measurements(response_data):

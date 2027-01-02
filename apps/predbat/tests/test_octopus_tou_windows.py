@@ -17,6 +17,7 @@ import asyncio
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch, PropertyMock
+from zoneinfo import ZoneInfo
 
 import pytz
 import yaml
@@ -555,11 +556,14 @@ async def test_octopus_tou_windows(my_predbat):
         ("skipped spring hour moves to the jump", LONDON, datetime(2026, 3, 29, 1, 0), datetime(2026, 3, 29, 1, 0, tzinfo=timezone.utc)),
         ("late in the skipped spring hour moves to the jump", LONDON, datetime(2026, 3, 29, 1, 59, 30), datetime(2026, 3, 29, 1, 0, tzinfo=timezone.utc)),
         ("after the spring change", LONDON, datetime(2026, 3, 29, 2, 15), datetime(2026, 3, 29, 1, 15, tzinfo=timezone.utc)),
-        ("non-pytz zone is attached as it stands", timezone.utc, datetime(2026, 10, 25, 1, 30), datetime(2026, 10, 25, 1, 30, tzinfo=timezone.utc)),
+        ("zoneinfo repeated hour takes the first occurrence", ZoneInfo("Europe/London"), datetime(2026, 10, 25, 1, 30), datetime(2026, 10, 25, 0, 30, tzinfo=timezone.utc)),
+        ("zoneinfo skipped hour reaches the exact jump", ZoneInfo("Europe/London"), datetime(2026, 3, 29, 1, 30, 45, 123), datetime(2026, 3, 29, 1, 0, tzinfo=timezone.utc)),
+        ("fixed offset remains unchanged", timezone.utc, datetime(2026, 10, 25, 1, 30), datetime(2026, 10, 25, 1, 30, tzinfo=timezone.utc)),
     ]
     for label16, tz16, wall16, want16 in cases16:
         got16 = _localise_wall_clock(tz16, wall16)
-        if got16 != want16:
+        # Compare instants explicitly, since zoneinfo fold times never compare equal across zones.
+        if got16.astimezone(timezone.utc) != want16 or got16.replace(tzinfo=None) != want16.astimezone(tz16).replace(tzinfo=None):
             print("ERROR: {}: {} localised to {}, expected {}".format(label16, wall16, got16, want16))
             failed = True
         else:
