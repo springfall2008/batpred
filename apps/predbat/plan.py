@@ -80,6 +80,12 @@ from clip_exposure import CLIP_SCENARIOS, clip_charge_rate, clip_exposure
 # picks up value further out at a proportional cost in planning time.
 PLAN_PASS_WINDOW_BUDGET = 8
 
+# calculate_charge_late: how many minutes before the end of an equal price period a delayed charge must be complete,
+# as a charge that runs slower than forecast cannot be caught up once the period ends
+CHARGE_LATE_MARGIN_MINUTES = 10
+# How far the SoC at the end of the period may move (kWh) for the later charge to count as reaching the same target
+CHARGE_LATE_SOC_TOLERANCE = 0.05
+
 
 def resolve_batch_threads(threads, cpu_count_value):
     """Map the threads setting onto how many kernel lanes one batch may use.
@@ -2754,6 +2760,158 @@ class Plan:
 
         return preclip_plan
 
+    def restore_late_charges(self):
+        """
+        Put back the charge windows optimise_charge_late() moved, as they were optimised.
+
+        Each piece of a moved window carries the limit and target it had (late_limit and late_target), and late_join when
+        it is not the first piece of its window. Pieces that have since expired are simply gone.
+        """
+        new_window_best = []
+        new_limit_best = []
+        for window, limit in zip(self.charge_window_best, self.charge_limit_best):
+            if "late_limit" not in window:
+                new_window_best.append(window)
+                new_limit_best.append(limit)
+                continue
+            window = window.copy()
+            limit = window.pop("late_limit")
+            window["target"] = window.pop("late_target")
+            if window.pop("late_join", False) and new_window_best and new_window_best[-1]["end"] == window["start"]:
+                new_window_best[-1]["end"] = window["end"]
+            else:
+                new_window_best.append(window)
+                new_limit_best.append(limit)
+        self.charge_window_best = new_window_best
+        self.charge_limit_best = new_limit_best
+
+    def charge_late_runs(self):
+        """
+        Find the runs of back-to-back charge slots, all at one import price, that a charge could be moved later within.
+
+        Returns a list of runs, each a list of (start, end, limit) slots cut on the plan interval, in time order. Slots the
+        user or an alert controls, and Octopus Intelligent dispatches (which can be withdrawn before a later charge gets
+        there), break a run. So does the end of the plan's record, past which the cost of a move is not seen.
+        """
+        interval = self.plan_interval_minutes
+        record_limit = self.end_record + self.minutes_now
+        runs = []
+        last_end = None
+        last_rate = None
+        for window, limit in zip(self.charge_window_best, self.charge_limit_best):
+            start = window["start"]
+            while start < window["end"]:
+                end = min((max(start, self.minutes_now) // interval + 1) * interval, window["end"])
+                minutes = range(max(start, self.minutes_now), end, PREDICT_STEP)
+                rates = {dp2(self.rate_import.get(minute, 0)) for minute in minutes}
+                fixed = window["start"] in self.manual_all_times or any(minute in self.manual_all_times or minute in self.all_active_keep or self.io_adjusted.get(minute, False) for minute in minutes)
+                if len(rates) != 1 or fixed or limit <= 0 or end > record_limit:
+                    last_end = None
+                else:
+                    rate = rates.pop()
+                    if start != last_end or rate != last_rate:
+                        runs.append([])
+                    runs[-1].append((start, end, limit))
+                    last_end = end
+                    last_rate = rate
+                start = end
+        return [run for run in runs if len(run) > 1]
+
+    def late_charge_plan(self, run_start, split, run_end, late_limit):
+        """
+        Return the plan's charge limits and windows with run_start to split on freeze charge and split to run_end charging to late_limit.
+
+        A window that reaches outside the run is cut, and keeps its own limit there. Every piece carries what its window
+        had, for restore_late_charges().
+        """
+        new_window_best = []
+        new_limit_best = []
+        for window, limit in zip(self.charge_window_best, self.charge_limit_best):
+            if window["end"] <= run_start or window["start"] >= run_end:
+                new_window_best.append(window)
+                new_limit_best.append(limit)
+                continue
+            target = window.get("target", limit)
+            cuts = [window["start"]] + [cut for cut in (run_start, split, run_end) if window["start"] < cut < window["end"]] + [window["end"]]
+            for start, end in zip(cuts, cuts[1:]):
+                piece_limit, piece_target = limit, target
+                if run_start <= start < split:
+                    piece_limit = piece_target = self.reserve
+                elif split <= start < run_end:
+                    piece_limit = piece_target = late_limit
+                # A window an earlier run already cut keeps the limit it was optimised with
+                piece = dict(window, start=start, end=end, target=piece_target, late_limit=window.get("late_limit", limit), late_target=window.get("late_target", target))
+                if start > window["start"]:
+                    piece["late_join"] = True
+                new_window_best.append(piece)
+                new_limit_best.append(piece_limit)
+        return new_limit_best, new_window_best
+
+    def optimise_charge_late(self):
+        """
+        Move each charge as late as it can go within a period of one import price (calculate_charge_late, #3566).
+
+        The optimiser is indifferent to when in such a period the battery is charged, and so charges from its start. The
+        two are only equal if the solar forecast is right: a charge already made leaves no room for solar that beats the
+        forecast, which is then exported for less than the charge cost, while one still to come is made smaller by the
+        next plan. So the early slots become a freeze charge, which holds the battery and still stores surplus solar, and
+        the charge is made in the slots left at the end.
+
+        A move is kept only if it is as good as the same plan by the optimiser's own measure: the battery ends the period at
+        the same level in the central forecast, gets there CHARGE_LATE_MARGIN_MINUTES early, and the metric is worse by no more
+        than metric_min_improvement_swap allows for moving an export later. The metric includes the PV10 scenario, so a charge
+        that a dull day needs the whole period for is not put off.
+
+        A charge that is already running is left alone, or it would stop and start as each plan found it could wait again.
+        Low power charging is the opposite choice, spreading a charge over the period, so the two are not combined.
+        """
+        if not self.calculate_charge_late or not self.calculate_best_charge or not self.set_charge_window or not self.set_charge_freeze or self.set_charge_freeze_only or self.set_charge_low_power:
+            return
+        charging_now = self.isCharging and not self.is_freeze_charge(self.isCharging_Target)
+        # The setting is negative for the loss a move may make. Zero or above allows none, but asks for no gain: the charges
+        # cost the same by definition, so a required gain would only turn the switch off
+        metric_tolerance = max(-self.metric_min_improvement_swap, 0)
+
+        for run in self.charge_late_runs():
+            run_start = run[0][0]
+            run_end = run[-1][1]
+            if charging_now and run_start <= self.minutes_now:
+                continue
+            # The slots that charge, as opposed to holding. A split before the first of them would bring the charge forward
+            charging = [index for index, slot in enumerate(run) if not self.is_freeze_charge(slot[2])]
+            splits = [slot[0] for slot in run[charging[0] + 1 :]] if charging else []
+            if not splits:
+                continue
+
+            end_minute = min(run_end - self.minutes_now, self.forecast_minutes - PREDICT_STEP) // PREDICT_STEP * PREDICT_STEP
+            margin_minute = end_minute - CHARGE_LATE_MARGIN_MINUTES
+            metric = self.run_prediction_metric(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, end_record=self.end_record)[0]
+            soc_end = self.predict_soc.get(end_minute, 0)
+            if soc_end <= self.predict_soc.get(max(run_start - self.minutes_now, 0) // PREDICT_STEP * PREDICT_STEP, 0) + CHARGE_LATE_SOC_TOLERANCE:
+                # The run only holds the battery, so there is no charge to move
+                continue
+            # Charge to the run's highest limit, but no higher than the plan gets by its end: clip_charge_slots() raises a
+            # limit the battery never reaches to a full battery, which more time at the end of the run would then reach
+            late_limit = min(max(run[index][2] for index in charging), soc_end)
+            if late_limit <= self.reserve or self.is_freeze_charge(late_limit):
+                continue
+
+            for split in reversed(splits):
+                try_limit, try_window = self.late_charge_plan(run_start, split, run_end, late_limit)
+                try_metric = self.run_prediction_metric(try_limit, try_window, self.export_window_best, self.export_limits_best, end_record=self.end_record)[0]
+                try_soc_end = self.predict_soc.get(end_minute, 0)
+                try_soc_margin = self.predict_soc.get(margin_minute, 0)
+                keep = abs(try_soc_end - soc_end) <= CHARGE_LATE_SOC_TOLERANCE and try_soc_margin >= soc_end - CHARGE_LATE_SOC_TOLERANCE and try_metric <= metric + metric_tolerance
+                if self.debug_enable or keep:
+                    self.log(
+                        "{} charge in {}-{} later to start at {}: metric {} (was {}), SoC at the end {}kWh (was {}kWh)".format(
+                            "Moved" if keep else "Did not move", self.time_abs_str(run_start), self.time_abs_str(run_end), self.time_abs_str(split), dp2(try_metric), dp2(metric), dp2(try_soc_end), dp2(soc_end)
+                        )
+                    )
+                if keep:
+                    self.charge_limit_best, self.charge_window_best = try_limit, try_window
+                    break
+
     def initialise_best_plan_windows(self):
         """Seed a full optimisation from the original candidate windows, before any pruning or merging."""
         if self.low_rates and self.calculate_best_charge and self.set_charge_window:
@@ -2815,6 +2973,9 @@ class Plan:
 
         # Recompute?
         if recompute:
+            # Compare, and maybe keep, the previous plan as it was optimised: how late its charges can go is worked out afresh below
+            self.restore_late_charges()
+
             # Obtain previous plan data for comparison
             if self.plan_valid:
                 charge_limit_best_prev = self.charge_limit_best.copy()
@@ -3068,6 +3229,9 @@ class Plan:
                 self.plan_preclip = self.retain_best_plan(plan_prev, preclip_prev, preclip_new, debug_mode)
             if publish and selected_flexible:
                 selection_committed = not self.update_pending and self.apply_flexible_additional_loads(selected_flexible)
+
+            # Last, on whichever plan was kept: plans are compared as optimised, before any charge is moved later
+            self.optimise_charge_late()
 
             # The plan is valid only after the load-aware pass and selection commit have completed.
             self.log("Plan valid is now true after recompute was {}".format(self.plan_valid))

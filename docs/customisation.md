@@ -489,6 +489,20 @@ e.g. EV tariffs with a long overnight cheap rate.<BR>
 Turn this Off if you want to enable ad-hoc import during long periods of higher rates but you wouldn't charge normally in that period (e.g. pre-charge at the day rate before
 a saving session).
 
+**switch.predbat_calculate_charge_late** (Charge late in equal price periods) When turned On, Predbat charges in the last slots of a period of one import price that still reach the charge target on time,
+rather than from the start of the period. Off by default.<BR>
+This suits tariffs with a cheap period in daylight, such as Octopus Cosy. If the solar turns out better than forecast, it goes into the battery and the grid charge is made smaller to match,
+where a battery that was already charged would have to export it.<BR>
+The earlier slots become a freeze charge: the house runs from the grid, the battery holds its level and still stores surplus solar. A charge is only moved when all of these are true:
+
+- The battery ends the period at the same level in the forecast, and gets there at least 10 minutes early.
+- The plan scores no more than 0.25p worse, or whatever loss **input_number.predbat_metric_min_improvement_swap** allows (0 or above allows none). The PV10 (dull day) scenario counts towards that, so a charge that may need the whole period is not put off.
+- It has not already started. Once the battery is charging it carries on.
+
+Manual slots, alerts and Octopus Intelligent dispatches are never moved. The switch has no effect when **switch.predbat_set_charge_low_power** is On, as that spreads the charge over the period instead,
+or when **switch.predbat_set_charge_freeze** is Off.
+The risk is that a charge left until late has less time to recover if something goes wrong, for example if Home Assistant or the inverter connection is down at the end of the period.
+
 **switch.predbat_combine_export_slots** (_expert mode_) Controls if export slots of > the slot duration (default 30 minute) can be combined. When turned Off (the default) they will be split up, increasing run times but potentially more accurate for planning.
 
 **input_number.predbat_metric_min_improvement** (_expert mode_) sets the minimum cost improvement in pence that it's worth lowering the battery SoC % for.
@@ -517,6 +531,7 @@ The value is in pence per slot of export time.
 
 **input_number.predbat_metric_min_improvement_swap** (_expert mode_) Sets the minimum improvement in cost to swap an export slot to a later time in the day.
 The default for this setting is -0.25p, meaning that export will be moved later even if it costs up to an extra 0.25p on the plan.
+A negative value also sets how much a charge moved later by **switch.predbat_calculate_charge_late** may cost.
 The advantage of having late exports means that you are less likely to run out of battery earlier in the day.
 Values of between -1p and 0p would be recommended.
 
