@@ -607,6 +607,8 @@ These sections have moved to their own page, [EV chargers](ev-chargers.md):
 - [GivEnergy Gateway OCPP EV charger](ev-chargers.md#givenergy-gateway-ocpp-ev-charger)
 - [Predbat starting and stopping your charger](ev-chargers.md#predbat-starting-and-stopping-your-charger)
 
+An automation can request guest charging by turning on `switch.predbat_*_guest_charging`. Wait for the switch's `manual_ready` attribute to become true before controlling the charger directly. Predbat first loads any saved ownership, releases the current chargers it holds, confirms the end of any export hold and saves the result if storage is configured. The `manual_until` attribute gives the automatic switch-off time. Unplugging the guest's car can end guest charging earlier.
+
 ## Car Charging Planning
 
 There are two ways that Predbat can plan the slots for charging your car:

@@ -2097,6 +2097,31 @@ def test_octopus_cannot_tell_drives_charger_with_control_true():
     print("  ✓ Cannot tell, with hypervolt_control true: driven")
 
 
+def test_guest_waits_for_hypervolt_ownership():
+    """Do not acknowledge before a failed load or release save has been retried."""
+    storage = _Storage()
+    storage.data[("hypervolt", "control_state")] = {"released": [V3_ID]}
+    storage.fail_loads = 1
+    component = _control_component({0: PLAN_OUTSIDE}, [_charger(release_state="released", pilot_status="B")], storage=storage)
+    entity = "switch.predbat_hypervolt_guest_charging"
+    component.charger_control_set_guest(True)
+    run_async(component.control_tick(CONTROL_NOW))
+    run_async(component.publish_data())
+    assert component.base.entities[entity]["attributes"]["manual_ready"] is False
+    run_async(component.load_control_state())
+    run_async(component.publish_data())
+    assert component.base.entities[entity]["attributes"]["manual_ready"] is False
+    with patch.object(storage, "save", return_value=False):
+        run_async(component.control_tick(CONTROL_NOW))
+    assert component.control_state_dirty and not component.released_by_predbat
+    run_async(component.publish_data())
+    assert component.base.entities[entity]["attributes"]["manual_ready"] is False
+    run_async(component.control_tick(CONTROL_NOW))
+    run_async(component.publish_data())
+    assert component.base.entities[entity]["attributes"]["manual_ready"] is True
+    assert storage.data[("hypervolt", "control_state")]["released"] == []
+
+
 def test_guest_charging_releases_and_publishes():
     """The guest charging switch is published with control, and turning it on releases a charger Predbat stopped."""
     component = _control_component({0: PLAN_OUTSIDE}, [_charger(release_state="released", pilot_status="B")])
@@ -2730,6 +2755,7 @@ def test_hypervolt(my_predbat=None):
     test_octopus_drives_charger_hands_it_back()
     test_octopus_cannot_tell_drives_charger_with_control_true()
     test_guest_charging_releases_and_publishes()
+    test_guest_waits_for_hypervolt_ownership()
     test_drift_is_reapplied()
     test_release_retried_after_stale_charger()
     test_release_with_unknown_state_is_sent()

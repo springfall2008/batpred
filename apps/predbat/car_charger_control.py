@@ -472,15 +472,38 @@ class CarChargerControl:
             return None
         return "switch.{}_{}_guest_charging".format(self.prefix, self.charger_control_switch_prefix)
 
+    def charger_control_ownership_ready(self, keys):
+        """Has ownership been restored and saved, with no current charger still held?"""
+        # Keep old keys for a possible return, but only current chargers can be released.
+        # A force hold has its own hand-back. It still owns the charger while
+        # waiting for confirmation, even if normal control never held it.
+        force_holds = getattr(self, "charger_control_force_holds", {})
+        return self.charger_control_loaded and not self.charger_control_save_pending and keys.isdisjoint(self.charger_control_state) and keys.isdisjoint(force_holds)
+
     def charger_control_publish_guest(self, app):
         """Publish the guest charging switch - called only while control is active."""
+        from datetime import timedelta
+
         entity = self.charger_control_guest_entity()
         if entity is None:
             return
+        ready = False
+        until = None
+        # The switch can be published before the first guest tick. A client must
+        # wait for the handover, even if the control switch was already off.
+        if self.charger_control_guest and self.charger_control_guest_since is not None:
+            keys = {key for key, _ in self.charger_control_chargers()}
+            ready = bool(keys) and self.charger_control_ownership_ready(keys)
+            until = (self.charger_control_guest_since + timedelta(hours=GUEST_CHARGING_MAX_HOURS)).isoformat()
         self.dashboard_item(
             entity,
             state="on" if self.charger_control_guest else "off",
-            attributes={"friendly_name": "{} Guest Charging".format(self.charger_control_noun), "icon": "mdi:account-arrow-right"},
+            attributes={
+                "friendly_name": "{} Guest Charging".format(self.charger_control_noun),
+                "icon": "mdi:account-arrow-right",
+                "manual_ready": ready,
+                "manual_until": until,
+            },
             app=app,
         )
 
@@ -834,14 +857,14 @@ class CarChargerControl:
             if why:
                 self.charger_control_set_guest(False, why)
         reason = None
-        if self.charger_control_read_only_now():
+        if self.charger_control_guest:
+            reason = "Guest charging"
+        elif self.charger_control_read_only_now():
             reason = "Read only mode"
         elif not self.charger_control_enabled:
             reason = "The {} control switch".format(self.charger_control_noun)
-        elif self.charger_control_guest:
-            reason = "Guest charging"
         if reason:
-            if self.charger_control_released is None:
+            if self.charger_control_released != reason:
                 self.log("Info: {}: releasing the {} because of: {}".format(self.charger_control_log_name, self.charger_control_noun, reason))
                 self.charger_control_released = reason
             # Every cycle while the reason holds, not just the first: a charger that refused, or could not
