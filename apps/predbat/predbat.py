@@ -128,6 +128,7 @@ from energydataservice import Energidataservice
 from stromligning import Stromligning
 from components import Components, COMPONENT_LIST
 from execute import Execute
+from live_display import tick_site_display
 from marginal import Marginal, MARGINAL_TIME_OFFSETS
 from plan import Plan
 from fetch import Fetch, LoadSourceMissing
@@ -2895,6 +2896,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             self.fatal_error = True
             raise Exception("HA interface not active")
 
+        tick_site_display(self)
         self.check_entity_refresh()
         self.validate_config_check_retry()
         if not self.prediction_started:

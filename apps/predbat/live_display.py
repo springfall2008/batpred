@@ -2,8 +2,14 @@
 
 import datetime
 import hashlib
+import http.client
+import json
 import math
+import os
 import re
+import threading
+import time
+from urllib.parse import urlsplit
 
 MAX_AGE = 300
 MAX_POWER = 1000000
@@ -160,3 +166,123 @@ def visibility_payload(preference, device_id, now):
     ):
         return None
     return {"v": 1, "device_id": device_id, "instance_id": instance, "revision": revision, "enabled": preference["enabled"], "issued_at": now, "expires_at": now + 120}
+
+
+def capture_site_readings(base):
+    """Freeze a completed, measured whole-site refresh in the Hub's units and sign convention."""
+    try:
+        if not base.inverters or len(base.inverters) != base.num_inverters or any(getattr(inv, "battery_power_valid", False) is not True for inv in base.inverters):
+            return None
+        sample = {
+            "observed_at": int(base.inverter_data_last_fetch.timestamp()),
+            "soc": round(number(base.soc_percent, 0, 100)),
+            "capacity_wh": round(number(base.soc_max, 0.001, 1000) * 1000),
+            "battery_w": -round(number(base.battery_power, -MAX_POWER, MAX_POWER)),
+            "grid_w": round(number(base.grid_power, -MAX_POWER, MAX_POWER)),
+            "solar_w": max(0, round(number(base.pv_power, -MAX_POWER, MAX_POWER))),
+            "load_w": max(0, round(number(base.load_power, -MAX_POWER, MAX_POWER))),
+        }
+        return sample
+    except (AttributeError, TypeError, OverflowError, ValueError, OSError):
+        return None
+
+
+def site_display_body(base, now):
+    """Build one immutable site sample for the relay. The service alone resolves destinations."""
+    body = {"instance_id": base.args["user_id"], "revision": base.args["gateway_site_display_version"], "available": False}
+    sample = getattr(base, "hub_site_sample", None)
+    if not sample or not 0 <= now - sample["observed_at"] <= MAX_AGE:
+        return body
+    body.update(sample, available=True)
+    try:
+        from gateway import gateway_display_summary, timeline_slot_codes, truncate_utf8
+        from utils import strptime_aware
+
+        rows = base.get_state_wrapper(base.prefix + ".plan_html", attribute="raw")["rows"]
+        slots = []
+        forecast = []
+        previous = None
+        for row in rows:
+            stamp = strptime_aware(row["time"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
+            if stamp <= now - 1800:
+                continue
+            if (not slots and stamp > now) or (slots and stamp != previous + 1800):
+                break
+            previous = stamp
+            slots.append(timeline_slot_codes(row.get("state", ""), row.get("pv_forecast", 0)))
+            if len(slots) == 1:
+                state = row.get("state", "")
+            if len(slots) == 12:
+                body.update(timeline=[s[0] for s in slots], timeline_sub=[s[1] for s in slots])
+                if isinstance(state, str):
+                    body["block_state"] = truncate_utf8(state, 15)
+            if len(forecast) == len(slots) - 1:
+                try:
+                    soc = float(row.get("soc_percent"))
+                    if 0 <= soc <= 100:
+                        forecast.append(int(soc))
+                except (ValueError, TypeError, OverflowError):
+                    pass
+            if len(slots) == 24:
+                break
+        if "timeline" in body:
+            if len(forecast) >= 2:
+                body["block_soc"] = forecast
+            summary = gateway_display_summary(base, require_prices=True)
+            if summary:
+                summary.pop("marginal_time_labels", None)
+                summary["predbat_status"] = truncate_utf8(summary["predbat_status"], 31)
+                summary["predbat_status_detail"] = truncate_utf8(summary["predbat_status_detail"], 63)
+                json.dumps(summary, allow_nan=False)
+                body.update(summary, timestamp=int(now))
+    except (AttributeError, ImportError, KeyError, TypeError, ValueError, OverflowError, OSError):
+        # A plan is optional and a missing forecast is not an idle programme.
+        pass
+    return body
+
+
+def send_site_display(url, key, body, log):
+    """Send only to the operator-configured service, without redirects or request data in logs."""
+    connection = None
+    try:
+        service = urlsplit(url)
+        if service.scheme != "https" or not service.hostname or service.username or service.password or service.query or service.fragment:
+            return
+        headers = {"apikey": key} if key.startswith("sb_secret_") else {"Authorization": "Bearer " + key}
+        headers["Content-Type"] = "application/json"
+        connection = http.client.HTTPSConnection(service.hostname, service.port, timeout=6)
+        connection.request("POST", service.path.rstrip("/") + "/functions/v1/gateway-site-display", json.dumps(body, allow_nan=False), headers)
+        status = connection.getresponse().status
+        if not 200 <= status < 300:
+            log("Warn: Site display relay returned HTTP {}".format(status))
+    except (OSError, ValueError, http.client.HTTPException):
+        log("Warn: Site display relay unavailable")
+    finally:
+        if connection:
+            connection.close()
+
+
+def tick_site_display(base):
+    """Renew the display lease independently of a controlling Gateway component or a plan change."""
+    args = getattr(base, "args", None)
+    if not isinstance(args, dict) or type(args.get("gateway_site_display_version")) is not int or args["gateway_site_display_version"] <= 0 or not args.get("user_id"):
+        return
+    now = time.monotonic()
+    if now < getattr(base, "_site_display_next", 0):
+        return
+    worker = getattr(base, "_site_display_worker", None)
+    if worker and worker.is_alive():
+        return
+    base._site_display_next = now + 60
+    url = os.environ.get("SUPABASE_URL", "")
+    key = os.environ.get("SUPABASE_KEY", "")
+    if not url.startswith("https://") or not key:
+        return
+    try:
+        body = site_display_body(base, int(time.time()))
+        worker = threading.Thread(target=send_site_display, args=(url, key, body, base.log), name="site-display", daemon=True)
+        base._site_display_worker = worker
+        worker.start()
+    except Exception as error:
+        # A presentation failure must never interrupt control or report request details.
+        base.log("Warn: Site display update failed ({})".format(type(error).__name__))

@@ -50,6 +50,7 @@ from battery_rate_grid import COLUMNS, rate_grid_curve
 from utils import services_send_power, dp0, dp2, dp3, calc_percent_limit, find_charge_rate, balance_inverters, learn_rate_ceilings, allocate_export_rates, export_mode_of, export_power_of, export_target_of, get_charge_rate_curve, get_discharge_rate_curve
 from predbat_metrics import metrics
 from inverter import Inverter, calibration_reported
+from live_display import capture_site_readings
 import time
 from control_monitor import GRACE_S, MODE_CHARGING, MODE_EXPORTING, MODE_FREEZE_CHARGING, MODE_FREEZE_EXPORTING, format_failure
 
@@ -1849,6 +1850,9 @@ class Execute:
         self.charge_window = []
         self.export_window = []
         self.export_limits = []
+        # The throttle timestamp is written before the first inverter read.
+        # Do not let a failed refresh re-date the last good display sample.
+        self.hub_site_sample = None
         self.inverter_data_last_fetch = datetime.now()
         found_first = False
 
@@ -2064,6 +2068,8 @@ class Execute:
         self.publish_inverter_config()
         self.observe_control_failures()
         self.power_flow_updated_at = datetime.now().timestamp()
+        if isinstance(getattr(self, "args", None), dict) and self.args.get("gateway_site_display_version"):
+            self.hub_site_sample = capture_site_readings(self)
         return True
 
     def is_template_mode(self):

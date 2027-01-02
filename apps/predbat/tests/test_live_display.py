@@ -374,8 +374,106 @@ def test_provider_composition_and_visibility_gates_fail_closed():
     assert visibility_payload(preference, DEVICE, NOW - 10**12) is None
 
 
+def test_site_display_refresh():
+    """Both batteries must be measured, including on a mixed-provider home."""
+    from live_display import capture_site_readings, site_display_body
+
+    base = SimpleNamespace(
+        args={"user_id": "site", "gateway_site_display_version": 12},
+        inverters=[SimpleNamespace(battery_power_valid=True) for _ in range(2)],
+        num_inverters=2,
+        inverter_data_last_fetch=datetime.datetime.fromtimestamp(NOW),
+        soc_max=13.5,
+        soc_percent=63.7,
+        battery_power=700,
+        pv_power=1200,
+        grid_power=-50,
+        load_power=1950,
+    )
+    base.hub_site_sample = capture_site_readings(base)
+    sample = site_display_body(base, NOW + 300)
+    assert sample == dict(instance_id="site", revision=12, available=True, observed_at=NOW, soc=64, capacity_wh=13500, battery_w=-700, solar_w=1200, grid_w=-50, load_w=1950)
+    for stamp in (NOW - 1, NOW + 301):
+        assert site_display_body(base, stamp) == {"instance_id": "site", "revision": 12, "available": False}
+    base.battery_power = -123
+    base.pv_power = -1
+    base.load_power = -5
+    base.grid_power = 20
+    base.soc_percent = 0
+    reading = capture_site_readings(base)
+    assert (reading["battery_w"], reading["grid_w"], reading["load_w"], reading["solar_w"], reading["soc"]) == (123, 20, 0, 0, 0)
+    for key, invalid in (("soc_max", 0), ("grid_power", float("nan")), ("load_power", None), ("pv_power", True)):
+        previous = getattr(base, key)
+        setattr(base, key, invalid)
+        assert capture_site_readings(base) is None
+        setattr(base, key, previous)
+    base.inverters[1].battery_power_valid = False
+    assert capture_site_readings(base) is None
+    base.inverters.pop()
+    assert capture_site_readings(base) is None
+
+
+def test_site_display_prices():
+    from live_display import site_display_body
+
+    rows = [{"time": datetime.datetime.fromtimestamp(NOW + n * 1800, datetime.timezone.utc).isoformat(), "state": "HoldChrg", "soc_percent": 20 + n} for n in range(24)]
+    values = {"plan_html": {"rows": rows}, "rates": -1.2, "cost_today": 234, "ppkwh_today": 0, "savings_yesterday_predbat": 110}
+
+    def read(entity, attribute=None):
+        return values.get(entity.split(".")[-1])
+
+    base = SimpleNamespace(args={"user_id": "site", "gateway_site_display_version": 1}, prefix="predbat", hub_site_sample={"observed_at": NOW}, get_state_wrapper=read)
+    body = site_display_body(base, NOW)
+    assert (body["current_price"], body["avg_price"], body["total_cost"], body["savings_yesterday"]) == (-1.2, 0, 2.34, 1.1)
+    assert body["block_soc"] == list(range(20, 44)) and body["block_state"] == "HoldChrg"
+    assert body["timestamp"] == NOW
+    for invalid in [None, float("nan"), "unavailable"]:
+        values["rates"] = invalid
+        body = site_display_body(base, NOW)
+        assert "current_price" not in body and len(body["timeline"]) == 12
+    assert "timeline" not in site_display_body(base, NOW + 301)
+
+
+def test_site_display_timer():
+    """Use a fake service and a synchronous worker to verify heartbeats, plan and failure isolation."""
+    from unittest.mock import Mock, patch
+    from live_display import site_display_body, tick_site_display
+
+    rows = [{"time": datetime.datetime.fromtimestamp(NOW + n * 1800, datetime.timezone.utc).isoformat(), "state": "HoldChrg"} for n in range(12)]
+    base = SimpleNamespace(args={"user_id": "site"}, prefix="predbat", log=Mock(), hub_site_sample={"observed_at": NOW}, get_state_wrapper=Mock(return_value={"rows": rows}))
+    with (
+        patch.dict("os.environ", SUPABASE_URL="https://example.invalid", SUPABASE_KEY="test-value"),
+        patch("live_display.http.client.HTTPSConnection") as http,
+        patch("live_display.threading.Thread") as thread,
+        patch("live_display.time.time", return_value=NOW),
+        patch("live_display.time.monotonic", return_value=10) as clock,
+    ):
+        thread.return_value.is_alive.return_value = False
+        thread.return_value.start.side_effect = lambda: thread.call_args.kwargs["target"](*thread.call_args.kwargs["args"])
+        tick_site_display(base)
+        assert not thread.called
+        base.args["gateway_site_display_version"] = 42
+        http.return_value.getresponse.return_value.status = 204
+        tick_site_display(base)
+        tick_site_display(base)
+        assert http.call_count == 1
+        method, path, body, headers = http.return_value.request.call_args.args
+        assert method == "POST" and path == "/functions/v1/gateway-site-display"
+        assert json.loads(body)["timeline_sub"] == [1] * 12
+        assert "device_id" not in body and headers["Authorization"] == "Bearer test-value"
+        rows[0]["time"] = "2027-01-15T08:00:00"
+        assert "timeline" not in site_display_body(base, NOW)
+        clock.return_value += 60
+        http.return_value.request.side_effect = TimeoutError()
+        tick_site_display(base)
+        assert http.call_count == 2 and http.return_value.close.call_count == 2 and base.log.called
+
+
 def run_live_display_tests():
     """Run the same contract assertions through the existing CLI test registry."""
+    test_site_display_refresh()
+    test_site_display_timer()
+    test_site_display_prices()
     test_zero_is_a_complete_actual_reading()
     test_incomplete_or_invalid_raw_sample_is_unavailable()
     test_source_time_is_bounded()
