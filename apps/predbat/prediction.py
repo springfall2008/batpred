@@ -255,6 +255,7 @@ class Prediction(PredictionBatch):
             self.inverter_can_charge_during_export = base.inverter_can_charge_during_export
             self.inverter_support_feedin_first = base.inverter_support_feedin_first
             self.inverter_reserve_full_only_above_80 = base.inverter_reserve_full_only_above_80
+            self.inverter_hold_blocks_solar = base.inverter_hold_blocks_solar
             self.prediction_cache_enable = base.prediction_cache_enable
             self.prediction_cache = {}
             self.plan_interval_minutes = base.plan_interval_minutes
@@ -830,6 +831,9 @@ class Prediction(PredictionBatch):
         set_export_freeze_only = self.set_export_freeze_only
         set_charge_window = self.set_charge_window
         set_export_window = self.set_export_window
+        # SolisCloud holds the battery in a charge slot at 0A, which was measured to stop solar charging it as well as the grid (#6333).
+        # Only when Predbat controls the charge window, as it opens no such slot otherwise
+        hold_blocks_solar = self.inverter_hold_blocks_solar and set_charge_window
         battery_rate_max_charge = self.battery_rate_max_charge
         battery_rate_max_charge_dc = self.battery_rate_max_charge_dc
         battery_rate_max_discharge = self.battery_rate_max_discharge
@@ -883,6 +887,7 @@ class Prediction(PredictionBatch):
             prev_soc = soc
             reserve_expected = reserve
             band_hold = False
+            discharge_held = False  # Predbat holds the battery in this step: at a charge target, a freeze charge, or for a car or iBoost
             force_charging = False
             import_rate = rate_import.get(minute_absolute, 0)
             dispatch_rate = import_rate
@@ -1085,6 +1090,7 @@ class Prediction(PredictionBatch):
                         # car_energy_reported_load, which only controls CT-clamp house-load inclusion
                         if (car_load_scale > 0) and (not self.car_charging_from_battery) and set_charge_window:
                             discharge_rate_now = battery_rate_min  # 0
+                            discharge_held = True
                             if enable_save_stats:
                                 self.predict_car_hold_best[minute] = True
 
@@ -1126,6 +1132,7 @@ class Prediction(PredictionBatch):
                 # Freeze discharge on iboost
                 if iboost_amount > 0 and self.iboost_prevent_discharge and set_charge_window:
                     discharge_rate_now = battery_rate_min  # 0
+                    discharge_held = True
 
                 # Iboost running
                 if iboost_amount > 0 and minute == 0:
@@ -1150,8 +1157,10 @@ class Prediction(PredictionBatch):
             if charge_window_active:
                 if not set_discharge_during_charge:
                     discharge_rate_now = battery_rate_min
+                    discharge_held = True
                 elif set_charge_window and soc >= charge_limit_n and (abs(calc_percent_limit(soc, soc_max) - calc_percent_limit(charge_limit_n, soc_max)) <= 1.0):
                     discharge_rate_now = battery_rate_min
+                    discharge_held = True
 
             # Current real charge rate
             charge_rate_now_curve = charge_rate_lookup(round(soc, 1), charge_rate_now, soc_max, battery_rate_max_charge, battery_rate_min) * battery_rate_max_scaling
@@ -1336,6 +1345,10 @@ class Prediction(PredictionBatch):
                 # branch had drifted and pinned battery_draw at 0, wrongly modelling Freeze Export
                 # as Freeze Charge whenever load exceeded PV - see #4676.
                 freeze_export = set_export_freeze and export_window_active and export_mode_now != EXPORT_MODE_IDLE and (export_mode_now == EXPORT_MODE_FREEZE or set_export_freeze_only)
+                # A hold that stops solar charging too: the surplus is exported, and none of the paths below may store it
+                solar_held = hold_blocks_solar and discharge_held
+                if solar_held:
+                    charge_rate_now_curve_step = 0.0
 
                 pv_ac = pv_now * inverter_loss_ac
                 pv_dc = 0
@@ -1363,7 +1376,7 @@ class Prediction(PredictionBatch):
                     # Freeze Export disables charging, so the battery holds rather than absorbing
                     # the surplus - the #4207 recapture below is the only way it charges, and only
                     # for the part of the surplus the export limit cannot take.
-                    charge_rate_scale = 0 if freeze_export else 1
+                    charge_rate_scale = 0 if (freeze_export or solar_held) else 1
 
                     if inverter_hybrid:
                         charge_rate_now_dc = battery_rate_max_charge_dc
@@ -1397,7 +1410,7 @@ class Prediction(PredictionBatch):
                     # charged (not the full charge rate), so freeze still holds SoC flat whenever the
                     # export limit alone can absorb all the surplus - matching the equivalent
                     # recapture logic in the force export branch above.
-                    if diff < 0 and abs(diff) > export_limit and self.inverter_can_charge_during_export and self.inverter_support_feedin_first:
+                    if diff < 0 and abs(diff) > export_limit and self.inverter_can_charge_during_export and self.inverter_support_feedin_first and not solar_held:
                         over_limit = abs(diff) - export_limit
                         if inverter_hybrid:
                             charge_rate_now_curve_dc = charge_rate_lookup(soc, battery_rate_max_charge_dc, soc_max, battery_rate_max_charge_dc, battery_rate_min) * battery_rate_max_scaling

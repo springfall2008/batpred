@@ -1141,7 +1141,7 @@ or
 #### Inverter Info  
 
 - **inverter_reserve_max** - When set defines the maximum reserve setting in % (default is 100)
-- **inverter_mode** - Givenergy inverter mode control
+- **inverter_mode** - Givenergy inverter mode control, or for SolisCloud the select Predbat gives its own mode to
 - **inverter_time** - Inverter timestamp, used to track the last update of the inverter data
 - **inverter_battery_rate_min** - Defines the minimum discharge/charge rate of the battery in watts (default is 0)
 

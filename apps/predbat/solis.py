@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, UTC
 from predbat_metrics import record_api_call
 from component_base import ComponentBase, writes
 from bindings import INVERT_SETTINGS, SUMMED_SETTINGS, slot_value
+from const import INVERTER_MODES, INVERTER_MODE_CHARGING, INVERTER_MODE_DEMAND, INVERTER_MODE_EXPORTING, INVERTER_MODE_FREEZE_EXPORT, INVERTER_MODE_HOLD
 from coordinator import inverter_record
 from mock_base import MockBase
 from oauth_mixin import OAuthMixin
@@ -58,6 +59,7 @@ SOLIS_RECORD_SETTINGS = frozenset(
         "inverter_limit",
         "inverter_limit_charge",
         "inverter_limit_discharge",
+        "inverter_mode",
         "load_power",
         "load_today",
         "pv_power",
@@ -276,10 +278,6 @@ SOLIS_SOC_LIMITS = [
     (SOLIS_CID_BATTERY_MAX_CHARGE_SOC, "max_charge_soc", "Battery Max Charge SOC", "mdi:battery"),
 ]
 
-# How far below its target a charge slot that is already holding the battery may dip before it charges again.
-# Without it the mode would flip between hold and charge (a CID 636 write each way) across the target boundary.
-SOLIS_HOLD_HYSTERESIS = 1
-
 # How long to wait before re-reading a register whose verify read disagreed with the write. The
 # verify read is taken within about half a second of the write and a disagreement is not proof the
 # write was refused - the same value verifies successfully minutes either side of one that does not
@@ -430,8 +428,10 @@ def slot_direction_to_defer(current_time, slot_data):
     each inverter's charge window before its export, so a charge the plan moves to start now is armed moments
     before the same execute withdraws the export it replaces, and a 60s write tick can land in between. The
     later start is that new window, and handing it the slot cuts off only a window about to be withdrawn. (An
-    export moved to now never meets a running charge: the charge is withdrawn first.) Should both ever be
-    asked for in earnest, the earlier window would be cut off, as before this check existed.
+    export moved to now can meet a running charge or hold the same way round, as execute.py withdraws that just
+    after arming the export: its window is written once the cycle's holds are known, #6333. Once Predbat has said
+    it is exporting, apply_mode_to_slot() has already left that charge out.) Should both ever be asked for in
+    earnest, the earlier window would be cut off, as before this check existed.
 
     Args:
         current_time: Time now, as "HH:MM"
@@ -560,8 +560,9 @@ def compute_solis_mode_value(mode_enum, old_value, drop_tou_bit=False, battery_r
         value &= ~(1 << SOLIS_BIT_TOU_MODE)  # Clear TOU mode bit
 
     elif mode_enum == ENUM_SELF_USE_HOLD:
-        # Self-Use with timed charge/discharge still on but no grid charging: a charge slot that is only
-        # holding the battery. The TOU bit stays for V1 firmware, where it is the slot enable.
+        # Self-Use with timed charge/discharge still on and the grid charging bit off: a charge slot that is only
+        # holding the battery. The slot has to be at 0A, as at any other current it still charges from the grid
+        # (#6333). The TOU bit stays for V1 firmware, where it is the slot enable.
         value |= (1 << SOLIS_BIT_SELF_USE)  # Set self-use bit
         value &= ~(1 << SOLIS_BIT_GRID_CHARGING)  # Clear grid charging bit
         value &= ~(1 << SOLIS_BIT_FEED_IN_PRIORITY)  # Clear feed-in priority bit
@@ -621,6 +622,7 @@ SOLIS_DATALOGGER_COOLDOWN_REASONS = {
 # capabilities. Stated here as literals, never read back from INVERTER_DEF["SolisCloud"]: the record
 # has to rebuild that row on its own, and reading the row would make the completeness test prove
 # nothing (docs/superpowers/specs/2026-09-24-discovery-inverter-record-vocabulary-design.md, 1.1).
+# hold_in_charge_window, hold_blocks_solar and explicit_inverter_mode are optional, stated as the row sets them (#6333).
 SOLIS_CLOUD_CAPABILITIES = {
     "support_charge_freeze": True,
     "support_discharge_freeze": True,
@@ -629,6 +631,9 @@ SOLIS_CLOUD_CAPABILITIES = {
     "charge_discharge_with_rate": False,
     "charge_control_immediate": False,
     "target_soc_used_for_discharge": True,
+    "hold_in_charge_window": True,
+    "hold_blocks_solar": True,
+    "explicit_inverter_mode": True,
 }
 
 # Time options for selectors (HH:MM:SS format)
@@ -670,7 +675,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
         self.automatic = automatic
         self.session = None
         self.queued_events = []
-        self.charge_slot_holding = {}  # {inverter_sn: bool} whether the open charge slot was holding last time
+        self.predbat_mode = {}  # {inverter_sn: INVERTER_MODES entry} the mode Predbat last asked for, Demand until it has
         # Slot events change the schedule from the caller's loop while run() copies and restores it on this one
         self.schedule_lock = threading.Lock()
         self.schedules_loaded = set()  # Inverters whose schedule has been decoded, so slot events can apply to it
@@ -1457,6 +1462,47 @@ class SolisAPI(ComponentBase, OAuthMixin):
             slot_data["charge_enable"] = 0
             slot_data["discharge_enable"] = 0
 
+    def usable_recovery_soc(self, inverter_sn):
+        """The battery recovery SOC (CID 7229) an inverter is taken to hold, or None if it cannot be told.
+
+        A reading at or below the over-discharge SOC, or above 100, cannot be right, yet most inverters report
+        one - 0, 1, the over-discharge SOC itself or 65521 (issue #5187). Such a reading is replaced by
+        over-discharge + 1, where the inverter holds the recovery SOC.
+
+        Cache only - the infrequent poll runs before the first control write, so a missing value means we cannot
+        tell what it is.
+
+        Args:
+            inverter_sn: Inverter serial number
+        """
+        values = self.cached_values.get(inverter_sn, {})
+        recovery_soc = parse_cid_int(values.get(SOLIS_CID_BATTERY_RECOVERY_SOC))
+        # The inverter will not accept a recovery SOC at or below the over-discharge SOC
+        over_discharge_soc = parse_cid_int(values.get(SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC))
+        if recovery_soc is not None and (recovery_soc > 100 or (over_discharge_soc is not None and recovery_soc <= over_discharge_soc)):
+            return (over_discharge_soc + 1) if over_discharge_soc is not None else None
+        return recovery_soc
+
+    def charge_slot_soc(self, inverter_sn, slot, slot_data, mode):
+        """The target SOC to write to a TOU V2 charge slot: the planned one, or for a hold never below the recovery SOC.
+
+        The inverter keeps a charge slot's SOC at or above its recovery SOC, so a hold below that wrote a refused value and
+        logged a warning every cycle (#7061). A hold's slot is at 0A, so its target changes nothing. A slot that really
+        charges keeps its target, and the recovery SOC is never lowered for a hold.
+
+        Args:
+            inverter_sn: Inverter serial number
+            slot: Slot number, 1-6. Predbat only holds in slot 1
+            slot_data: That slot of the schedule being written
+            mode: One of INVERTER_MODES
+        """
+        target_soc = int(slot_data["charge_soc"])
+        if slot == 1 and mode in (INVERTER_MODE_HOLD, INVERTER_MODE_FREEZE_EXPORT):
+            recovery_soc = self.usable_recovery_soc(inverter_sn)
+            if recovery_soc is not None:
+                return max(target_soc, recovery_soc)
+        return target_soc
+
     @writes
     async def resolve_discharge_soc_floor(self, inverter_sn, target_soc):
         """Return the lowest discharge slot cut-off SOC the inverter will actually accept.
@@ -1472,10 +1518,8 @@ class SolisAPI(ComponentBase, OAuthMixin):
         over-discharge SOC is never written here, leaving the battery protection floor
         where the user set it.
 
-        A recovery SOC reading at or below the over-discharge SOC, or above 100, cannot be
-        right, yet most inverters report one - 0, 1, the over-discharge SOC itself or 65521
-        (issue #5187). Such a reading is replaced by over-discharge + 1, where the inverter
-        holds the recovery SOC, and is never written back.
+        A recovery SOC reading that cannot be right is replaced, see usable_recovery_soc(), and
+        is never written back.
 
         Args:
             inverter_sn: Inverter serial number
@@ -1483,19 +1527,13 @@ class SolisAPI(ComponentBase, OAuthMixin):
 
         Returns: The cut-off SOC to write, which is target_soc or the lowest value above it the inverter will take
         """
-        values = self.cached_values.get(inverter_sn, {})
-
-        # Cache only - the infrequent poll runs before the first control write, so a missing
-        # value means we cannot tell where the floor is and the target is left alone
-        recovery_soc = parse_cid_int(values.get(SOLIS_CID_BATTERY_RECOVERY_SOC))
-        # The inverter will not accept a recovery SOC at or below the over-discharge SOC
-        over_discharge_soc = parse_cid_int(values.get(SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC))
-
-        recovery_reading = recovery_soc
-        if recovery_soc is not None and (recovery_soc > 100 or (over_discharge_soc is not None and recovery_soc <= over_discharge_soc)):
-            recovery_soc = (over_discharge_soc + 1) if over_discharge_soc is not None else None
+        recovery_soc = self.usable_recovery_soc(inverter_sn)
         if recovery_soc is None or target_soc >= recovery_soc:
             return target_soc
+
+        values = self.cached_values.get(inverter_sn, {})
+        recovery_reading = parse_cid_int(values.get(SOLIS_CID_BATTERY_RECOVERY_SOC))
+        over_discharge_soc = parse_cid_int(values.get(SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC))
         if recovery_soc != recovery_reading:
             self.log(f"Solis API: Recovery SOC on {inverter_sn} reads {recovery_reading}%, which cannot be right with over-discharge SOC at {over_discharge_soc}%, so taking it as {recovery_soc}%")
 
@@ -1607,44 +1645,122 @@ class SolisAPI(ComponentBase, OAuthMixin):
             self.slot_direction_deferred[key] = held
         return deferred
 
-    def is_holding_in_charge_slot(self, inverter_sn, slot_data):
-        """True when slot_data is a charge slot open now with the battery already at its target SOC.
+    def inverter_mode_entity(self, inverter_sn):
+        """The entity id of the select Predbat gives an inverter's mode to."""
+        return f"select.{self.prefix}_solis_{inverter_sn.lower()}_inverter_mode"
 
-        That is what a freeze charge looks like here - Predbat keeps the charge window with the target at the
-        current SoC - and what the end of a charge looks like once the target is reached. The slot keeps the
-        battery from discharging, so with grid charging off it holds without importing to top up. Once holding,
-        a dip of up to SOLIS_HOLD_HYSTERESIS below the target stays in the hold, so the mode does not flip
-        (and re-import the dip) across the target boundary; the answer is remembered for the next call.
+    def publish_inverter_mode(self, inverter_sn):
+        """Publish the select Predbat gives an inverter's mode to.
 
         Args:
             inverter_sn: Inverter serial number
-            slot_data: The charge slot to check, or None when no charge slot is open
-
-        Returns: True when the slot is only holding the battery
         """
-        holding_before = self.charge_slot_holding.get(inverter_sn, False)
-        holding = False
-        if slot_data and slot_data.get("charge_enable", 0):
+        inverter_name = self.inverter_details.get(inverter_sn, {}).get("inverterName", inverter_sn)
+        self.dashboard_item(
+            self.inverter_mode_entity(inverter_sn),
+            state=self.predbat_mode.get(inverter_sn, INVERTER_MODE_DEMAND),
+            attributes={"friendly_name": f"Solis {inverter_name} Inverter Mode", "options": INVERTER_MODES, "icon": "mdi:state-machine"},
+            app="solis",
+        )
+
+    def restore_inverter_modes(self):
+        """Take each inverter's mode back from its select after a restart, so a hold or a freeze export carries on until Predbat next runs its plan."""
+        for inverter_sn in self.inverter_sn:
+            state = self.get_state_wrapper(self.inverter_mode_entity(inverter_sn), default=None)
+            if inverter_sn not in self.predbat_mode and state in INVERTER_MODES:
+                self.predbat_mode[inverter_sn] = state
+
+    def bind_inverter_mode(self):
+        """Point inverter_mode at this component's select for each inverter whose charge_rate is this component's slot 1 power.
+
+        Discovery binds it with solis_automatic. An apps.yaml configured by hand before the select existed has no
+        entry for it, and without one Predbat could not say when it is holding or freeze exporting.
+        """
+        rates = self.base.get_arg("charge_rate", None, indirect=False)
+        modes = self.base.get_arg("inverter_mode", None, indirect=False)
+        rates = rates if isinstance(rates, list) else [rates]
+        modes = list(modes) if isinstance(modes, list) else [modes]
+        modes += [None] * (len(rates) - len(modes))
+        changed = False
+        for index, rate in enumerate(rates):
+            for inverter_sn in self.inverter_sn:
+                entity_id = self.inverter_mode_entity(inverter_sn)
+                if rate == f"number.{self.prefix}_solis_{inverter_sn.lower()}_charge_slot1_power" and modes[index] != entity_id:
+                    self.log(f"Info: Solis API: Using {entity_id} as inverter_mode for inverter {index}")
+                    modes[index] = entity_id
+                    changed = True
+        if changed:
+            self.set_arg("inverter_mode", modes)
+
+    def group_inverter_mode(self, inverter_sn):
+        """The mode to put an inverter in: the one Predbat asked for, unless it is a parallel master whose slot a slave is charging in.
+
+        On a parallel master the slot and its current are the whole group's, so holding or freeze exporting there would
+        stop a slave that Predbat is charging.
+
+        Args:
+            inverter_sn: Inverter serial number
+
+        Returns: One of INVERTER_MODES
+        """
+        mode = self.predbat_mode.get(inverter_sn, INVERTER_MODE_DEMAND)
+        if mode in (INVERTER_MODE_HOLD, INVERTER_MODE_FREEZE_EXPORT) and any(self.predbat_mode.get(slave_sn) == INVERTER_MODE_CHARGING for slave_sn in self.parallel_group_slaves(inverter_sn)):
+            return INVERTER_MODE_CHARGING
+        return mode
+
+    def apply_mode_to_slot(self, slot_data, mode):
+        """Change the copy of slot 1 about to be written to what the mode needs, whatever is left in it.
+
+        Hold and Freeze Export must not charge from the grid, so a charge slot is written at 0A whatever current is planned,
+        for a freeze charge too: that current is all that stops it, as the storage mode does not (see storage_mode_for()).
+        When exporting, a charge window still open is left out: a TOU V2 slot keeps only one direction enabled, and the
+        export needs it.
+
+        Args:
+            slot_data: Slot 1 of the copy of the schedule, or None
+            mode: One of INVERTER_MODES
+        """
+        if not slot_data:
+            return
+        if mode in (INVERTER_MODE_HOLD, INVERTER_MODE_FREEZE_EXPORT):
+            slot_data["charge_current"] = 0
+        elif mode == INVERTER_MODE_EXPORTING:
             current_time = self.now_utc_exact.strftime("%H:%M")  # Local time, as the slot times are
-            if time_in_window(current_time, slot_data.get("charge_start_time", "00:00"), slot_data.get("charge_end_time", "00:00")):
-                try:
-                    battery_soc = float(self.inverter_details.get(inverter_sn, {}).get("batteryCapacitySoc"))
-                    charge_soc = float(slot_data.get("charge_soc", 100))
-                    holding = battery_soc >= charge_soc - (SOLIS_HOLD_HYSTERESIS if holding_before else 0)
-                except (TypeError, ValueError):
-                    holding = False
-        self.charge_slot_holding[inverter_sn] = holding
-        return holding
+            running = [
+                slot_data.get(f"{direction}_enable", 0) and time_in_window(current_time, slot_data.get(f"{direction}_start_time", "00:00"), slot_data.get(f"{direction}_end_time", "00:00"))
+                for direction in ("charge", "discharge")
+            ]
+            if all(running):
+                slot_data["charge_enable"] = 0
+
+    def storage_mode_for(self, mode, slot_active):
+        """The storage mode that delivers one of Predbat's modes.
+
+        Hold is Self-Use with the grid charging bit off, and an open charge slot at 0A. The slot keeps the battery from
+        supplying the house, and its 0A keeps it from charging. The bit does not: with timed charging on and the bit off, a
+        slot at 10A charged from the grid on a real inverter with V1 firmware (#6333). The slot does not stop everything: on
+        TOU V2 firmware the inverter's own standby draw, about 70-80W, still came from the battery (#7061), so a long hold
+        slowly loses charge and can pass the Battery Reserve SOC. On V1 the battery read 0W. Freeze Export is Feed-in priority whatever
+        slot is open, as that is all that makes solar export rather than charge. The rest are Self-Use, with timed charging
+        and discharging on only when there is a slot.
+
+        Args:
+            mode: One of INVERTER_MODES
+            slot_active: Whether there is a charge or discharge slot for the timed modes to act on
+
+        Returns: A SOLIS_STORAGE_MODES name
+        """
+        if mode == INVERTER_MODE_HOLD:
+            return "Self-Use - No Grid Charging"
+        base = "Feed-in priority" if mode == INVERTER_MODE_FREEZE_EXPORT else "Self-Use"
+        return base if slot_active else base + " - No Timed Charge/Discharge"
 
     @writes
-    async def set_hold_storage_mode(self, inverter_sn):
-        """Set the storage mode for a charge slot that is only holding the battery: Self-Use with no grid charging.
-
-        Args:
-            inverter_sn: Inverter serial number
-        """
-        self.log(f"Solis API: In a charge slot at its target SOC on {inverter_sn}, setting storage mode to 'Self-Use - No Grid Charging' so it holds without importing")
-        await self.set_storage_mode_if_needed(inverter_sn, "Self-Use - No Grid Charging")
+    async def set_storage_mode_for(self, inverter_sn, mode, slot_active):
+        """Set the storage mode that delivers one of Predbat's modes, see storage_mode_for()."""
+        storage_mode = self.storage_mode_for(mode, slot_active)
+        self.log(f"Solis API: Predbat mode is {mode} for {inverter_sn}, setting storage mode to '{storage_mode}'")
+        await self.set_storage_mode_if_needed(inverter_sn, storage_mode)
 
     def slot_current_limits(self, inverter_sn, include_probed=True, group=False):
         """The most a V2 slot current may be set to in each direction, with every input that decided it.
@@ -2074,24 +2190,21 @@ class SolisAPI(ComponentBase, OAuthMixin):
                 # On a parallel master the slot is the whole group's (issue #5556), so its caps are the group's
                 limits = self.slot_current_limits(inverter_sn, group=True)
                 self.log_slot_current_limits(inverter_sn, limits)
-                charge_current = limits["charge_base"]
-                discharge_current = limits["discharge_base"]
                 max_charge_current_amps = limits["charge"]
                 max_discharge_current_amps = limits["discharge"]
                 slot1_active = False  # Whether slot 1 has any charge/discharge window configured
+                mode = self.group_inverter_mode(inverter_sn)
+                self.apply_mode_to_slot(time_windows.get(1), mode)
 
-                # Prep: extract active currents from slot 1 and zero out times for disabled slots
-                # so that the two-pass write below has clean data to compare against.
+                # Prep: zero out times for disabled slots so that the two-pass write below has clean
+                # data to compare against.
                 for slot in slots_to_check:
                     slot_data = time_windows.get(slot)
                     if not slot_data:
                         continue
 
                     if slot == 1:
-                        # Predbat only uses slot 1, so it can indicate current here.
-                        charge_current = slot_data.get("charge_current", charge_current)
                         slot1_active = bool(slot_data.get("charge_enable", 0)) or bool(slot_data.get("discharge_enable", 0))
-                        discharge_current = slot_data.get("discharge_current", discharge_current)
 
                     # When a slot is disabled, zero out its times so the inverter shows a clean 00:00-00:00
                     if not slot_data.get("charge_enable", 0):
@@ -2100,12 +2213,6 @@ class SolisAPI(ComponentBase, OAuthMixin):
                     if not slot_data.get("discharge_enable", 0):
                         slot_data["discharge_start_time"] = "00:00"
                         slot_data["discharge_end_time"] = "00:00"
-
-                # On a parallel master the slot carries the whole group's current, so the 0A rule below goes by that
-                charge_current = self.parallel_slot_current(inverter_sn, 1, "charge", charge_current)
-
-                # Whether slot 1 is a charge slot open now with the battery at its target
-                holding = self.is_holding_in_charge_slot(inverter_sn, time_windows.get(1))
 
                 # Pass 1: Clear all disabled slots first.
                 # This prevents stale times on the inverter from blocking active-slot writes due to overlap conflicts.
@@ -2175,7 +2282,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
                         # Check and write charge SOC if changed
                         if "charge_soc" in slot_data:
                             soc_cid = SOLIS_CID_CHARGE_SOC_BASE + (slot - 1)
-                            new_soc_str = str(int(slot_data['charge_soc']))
+                            new_soc_str = str(self.charge_slot_soc(inverter_sn, slot, slot_data, mode))
                             cached_soc = self.cached_values.get(inverter_sn, {}).get(soc_cid)
                             if cached_soc != new_soc_str:
                                 result = await self.read_and_write_cid(inverter_sn, soc_cid, new_soc_str, field_description=f"charge slot {slot} SOC")
@@ -2232,27 +2339,10 @@ class SolisAPI(ComponentBase, OAuthMixin):
                                 result = await self.read_and_write_cid(inverter_sn, current_cid, new_current, field_description=f"discharge slot {slot} current")
                                 success &= result
 
-                # Decide if Solar charges the batter or exports
-                # Gate the mode choice on whether slot 1 has a window configured, the same way the V1
-                # branch does below (see the in_charge_slot/in_discharge_slot handling), so the
-                # inverter is not left in a timed mode with nothing scheduled. A charge slot that is only
-                # holding the battery comes first: a freeze charge must not export PV via the 0A rule.
-                if holding:
-                    await self.set_hold_storage_mode(inverter_sn)
-                elif charge_current == 0:
-                    if slot1_active:
-                        self.log(f"Solis API: Charge current is 0A for {inverter_sn}, setting storage mode to 'Feed-in priority'")
-                        await self.set_storage_mode_if_needed(inverter_sn, "Feed-in priority")
-                    else:
-                        self.log(f"Solis API: Charge current is 0A and no active slot for {inverter_sn}, setting storage mode to 'Feed-in priority - No Timed Charge/Discharge'")
-                        await self.set_storage_mode_if_needed(inverter_sn, "Feed-in priority - No Timed Charge/Discharge")
-                else:
-                    if slot1_active:
-                        self.log(f"Solis API: Charge current is {charge_current}A for {inverter_sn}, setting storage mode to 'Self-Use'")
-                        await self.set_storage_mode_if_needed(inverter_sn, "Self-Use")
-                    else:
-                        self.log(f"Solis API: Charge current is {charge_current}A and no active slot for {inverter_sn}, setting storage mode to 'Self-Use - No Timed Charge/Discharge'")
-                        await self.set_storage_mode_if_needed(inverter_sn, "Self-Use - No Timed Charge/Discharge")
+                # Decide if Solar charges the battery or exports, from the mode Predbat asked for. Gated on whether
+                # slot 1 has a window configured, as V1 below is on being inside one, so the inverter is not left in
+                # a timed mode with nothing scheduled
+                await self.set_storage_mode_for(inverter_sn, mode, slot1_active)
 
                 return success
             else:
@@ -2264,15 +2354,15 @@ class SolisAPI(ComponentBase, OAuthMixin):
                     self.log(f"Warn: Solis API: {inverter_sn} is a parallel master in solis_parallel_slaves, but is not in TOU V2 mode, so its slots carry only its own current")
                 slots_to_check = range(1, 7)
 
+                mode = self.predbat_mode.get(inverter_sn, INVERTER_MODE_DEMAND)
+                self.apply_mode_to_slot(time_windows.get(1), mode)
+
                 # V1 mode does not have a target SOC, so we need to figure out if we are in any of the slots or not
                 # if we are inside the slot then compare the current SOC to the target SOC and decide if we zero out the Amps or not
 
                 in_charge_slot = None
                 in_discharge_slot = None
                 current_time = self.now_utc_exact.strftime("%H:%M")  # Use local time to match time windows set by Predbat in local timezone
-                max_charge_current_amps = self.cached_values.get(inverter_sn, {}).get(SOLIS_CID_BATTERY_MAX_CHARGE_CURRENT, None)
-                charge_current = max_charge_current_amps
-                discharge_current = max_charge_current_amps
 
                 for slot in slots_to_check:
                     slot_data = time_windows.get(slot)
@@ -2283,11 +2373,6 @@ class SolisAPI(ComponentBase, OAuthMixin):
                         discharge_start_time = slot_data.get("discharge_start_time", "00:00")
                         discharge_end_time = slot_data.get("discharge_end_time", "00:00")
                         discharge_enable = slot_data.get("discharge_enable", 0)
-
-                        # Get the charge/discharge current set by Predbat
-                        if slot == 1:
-                            charge_current = slot_data.get("charge_current", charge_current)
-                            discharge_current = slot_data.get("discharge_current", discharge_current)
 
                         # Check if we're in a charge slot
                         if charge_enable and time_in_window(current_time, charge_start_time, charge_end_time):
@@ -2309,10 +2394,6 @@ class SolisAPI(ComponentBase, OAuthMixin):
                 detail = self.inverter_details.get(inverter_sn, {})
                 battery_soc = detail.get("batteryCapacitySoc", 0)
 
-                # Whether the open charge slot is only holding the battery at its target - the one reading of "at
-                # target" that both the zeroed current and the mode decision below follow
-                holding = self.is_holding_in_charge_slot(inverter_sn, time_windows.get(in_charge_slot) if in_charge_slot and not in_discharge_slot else None)
-
                 # Adjust currents based on SOC and active slots
                 if in_discharge_slot:
                     slot_data = time_windows.get(in_discharge_slot)
@@ -2321,15 +2402,13 @@ class SolisAPI(ComponentBase, OAuthMixin):
                         # Zero out discharge current if below target SOC
                         slot_data["discharge_current"] = 0
                     self.log(f"Solis API: In discharge slot {in_discharge_slot}, target SOC: {discharge_soc_to_write}%")
-                    charge_current = slot_data.get("charge_current", charge_current)
                 elif in_charge_slot:
                     slot_data = time_windows.get(in_charge_slot)
                     charge_soc_to_write = slot_data.get("charge_soc", 100)
-                    if holding:
-                        # Zero out charge current once at the target SOC
+                    if battery_soc is not None and battery_soc >= charge_soc_to_write:
+                        # Zero out charge current once at the target SOC, as V1 firmware does not stop there itself
                         slot_data["charge_current"] = 0
                     self.log(f"Solis API: In charge slot {in_charge_slot}, target SOC: {charge_soc_to_write}%")
-                    discharge_current = slot_data.get("discharge_current", discharge_current)
 
                 # Update enable flags based on time equality for all slots
                 for slot in range(1, 7):
@@ -2366,25 +2445,8 @@ class SolisAPI(ComponentBase, OAuthMixin):
                 else:
                     self.log(f"Solis API: Time windows unchanged for {inverter_sn}, skipping SOLIS_CID_CHARGE_DISCHARGE_SETTINGS write")
 
-                # Decide if Solar charges the battery or exports. A charge slot that is only holding the
-                # battery comes first, as in V2: the zeroed charge current above would otherwise select
-                # Feed-in priority and export PV during a freeze charge.
-                if holding:
-                    await self.set_hold_storage_mode(inverter_sn)
-                elif charge_current == 0:
-                    if in_charge_slot or in_discharge_slot:
-                        self.log(f"Solis API: Charge current is 0A for {inverter_sn}, setting storage mode to 'Feed-in priority'")
-                        await self.set_storage_mode_if_needed(inverter_sn, "Feed-in priority")
-                    else:
-                        self.log(f"Solis API: Outside of charge/discharge slots for {inverter_sn}, setting storage mode to 'Feed-in priority - No Timed Charge/Discharge'")
-                        await self.set_storage_mode_if_needed(inverter_sn, "Feed-in priority - No Timed Charge/Discharge")
-                else:
-                    if in_charge_slot or in_discharge_slot:
-                        self.log(f"Solis API: Charge current is {charge_current}A for {inverter_sn}, setting storage mode to 'Self-Use'")
-                        await self.set_storage_mode_if_needed(inverter_sn, "Self-Use")
-                    else:
-                        self.log(f"Solis API: Outside of charge/discharge slots for {inverter_sn}, setting storage mode to 'Self-Use - No Timed Charge/Discharge'")
-                        await self.set_storage_mode_if_needed(inverter_sn, "Self-Use - No Timed Charge/Discharge")
+                # Decide if Solar charges the battery or exports, from the mode Predbat asked for, as in V2
+                await self.set_storage_mode_for(inverter_sn, mode, bool(in_charge_slot or in_discharge_slot))
 
                 return success
 
@@ -3172,6 +3234,8 @@ class SolisAPI(ComponentBase, OAuthMixin):
         bindings["charge_rate"] = per_device("number.{prefix}_solis_{device}_charge_slot1_power")
         bindings["scheduled_charge_enable"] = per_device("switch.{prefix}_solis_{device}_charge_slot1_enable")
 
+        bindings["inverter_mode"] = per_device("select.{prefix}_solis_{device}_inverter_mode")
+
         bindings["discharge_start_time"] = per_device("select.{prefix}_solis_{device}_discharge_slot1_start_time")
         bindings["discharge_end_time"] = per_device("select.{prefix}_solis_{device}_discharge_slot1_end_time")
         bindings["discharge_target_soc"] = per_device("number.{prefix}_solis_{device}_discharge_slot1_soc")
@@ -3244,6 +3308,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
                 "charge_limit": {"entity_id": f"number.{prefix}_solis_{device}_charge_slot1_soc", "access": "rw", "unit": "%"},
                 "charge_rate": {"entity_id": f"number.{prefix}_solis_{device}_charge_slot1_power", "access": "rw", "unit": "W"},
                 "scheduled_charge_enable": {"entity_id": f"switch.{prefix}_solis_{device}_charge_slot1_enable", "access": "rw", "domain": "switch"},
+                "inverter_mode": {"entity_id": f"select.{prefix}_solis_{device}_inverter_mode", "access": "rw", "domain": "select"},
                 "discharge_start_time": {"entity_id": f"select.{prefix}_solis_{device}_discharge_slot1_start_time", "access": "rw", "domain": "select", "format": "HH:MM:SS"},
                 "discharge_end_time": {"entity_id": f"select.{prefix}_solis_{device}_discharge_slot1_end_time", "access": "rw", "domain": "select", "format": "HH:MM:SS"},
                 "discharge_target_soc": {"entity_id": f"number.{prefix}_solis_{device}_discharge_slot1_soc", "access": "rw", "unit": "%"},
@@ -4304,6 +4369,8 @@ class SolisAPI(ComponentBase, OAuthMixin):
 
             self.publish_slot_entities(inverter_sn)
 
+            self.publish_inverter_mode(inverter_sn)
+
             # Storage mode selector
             entity_id = f"select.{prefix}_solis_{inverter_sn_lower}_storage_mode"
             storage_mode_value = self.get_current_solis_mode_value(inverter_sn)
@@ -4673,9 +4740,13 @@ class SolisAPI(ComponentBase, OAuthMixin):
         slot, _, suffix = rest.partition("_")
         return direction in ("charge", "discharge") and slot.isdigit() and suffix in self.SLOT_SCHEDULE_FIELDS[domain]
 
+    def is_inverter_mode_event(self, entity_id):
+        """True if entity_id is the select Predbat gives a discovered inverter's mode to, which is only kept until run() acts on it."""
+        return any(entity_id == self.inverter_mode_entity(inverter_sn) for inverter_sn in self.inverter_sn)
+
     async def route_event(self, handler, entity_id, value):
-        """Apply a slot schedule event now, queue anything else for the Solis loop."""
-        if self.is_slot_schedule_event(entity_id):
+        """Apply a slot schedule or inverter mode event now, queue anything else for the Solis loop."""
+        if self.is_slot_schedule_event(entity_id) or self.is_inverter_mode_event(entity_id):
             await handler(entity_id, value)
         else:
             self.queued_events.append((handler, entity_id, value))
@@ -4803,6 +4874,15 @@ class SolisAPI(ComponentBase, OAuthMixin):
                 self.log(f"Warn: Solis API: Unknown inverter {parts[0]} in select_event")
                 return
             if self.refuse_pv_only_event(inverter_sn, entity_id):
+                return
+
+            # Handle the mode Predbat asks for, which the next write of the schedule puts into effect
+            if field == "inverter_mode":
+                if value not in INVERTER_MODES:
+                    self.log(f"Warn: Solis API: Unknown inverter mode '{value}' for {inverter_sn}, expected one of {', '.join(INVERTER_MODES)}")
+                    return
+                self.predbat_mode[inverter_sn] = value
+                self.publish_inverter_mode(inverter_sn)
                 return
 
             # Handle storage mode
@@ -5496,6 +5576,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
                     slot = ["0", "0", "00:00-00:00", "00:00-00:00"] if fields == 12 else ["0", "0", "00:00", "00:00", "00:00", "00:00"]
                     await self.write_read_only_reset_cid(sn, SOLIS_CID_CHARGE_DISCHARGE_SETTINGS, ",".join(slot * 3))
                     await self.decode_time_windows(sn)
+                self.predbat_mode[sn] = INVERTER_MODE_DEMAND
                 # Restore autonomous self-use, preserving reserve, grid-charge permission and
                 # every protection bit. Do not carry a feed-in or legacy timed mode into Demo.
                 idle_mode = (int(mode) | (1 << SOLIS_BIT_SELF_USE)) & ~((1 << SOLIS_BIT_TOU_MODE) | (1 << SOLIS_BIT_FEED_IN_PRIORITY))
@@ -5607,6 +5688,8 @@ class SolisAPI(ComponentBase, OAuthMixin):
                 return False  # Stop further processing if no inverters
 
             self.warn_reserve_bound_to_over_discharge_soc()
+            self.bind_inverter_mode()
+            self.restore_inverter_modes()
 
         # Process events queued by the entity callbacks, on this loop. Drained after the
         # startup block: the handlers need the ClientSession and the discovered inverter

@@ -33,6 +33,9 @@ ROW_DEFAULTS = {
     "reserve_above_soc_charges_from_grid": False,
     "reserve_full_only_above_80": False,
     "reserve_via_discharge_rate": False,
+    "hold_in_charge_window": False,
+    "hold_blocks_solar": False,
+    "explicit_inverter_mode": False,
 }
 
 # Row fields the record is not expected to rebuild: the display name, and two fields nothing reads
@@ -73,7 +76,7 @@ def dummied_settings(inverter_type):
     """The settings inverter.py replaces with a dummy entity for this inverter type, so a record leaves them out."""
     row = INVERTER_DEF[inverter_type]
     settings = {setting for flag, names in PRESENCE_FLAGS.items() if not row.get(flag, False) for setting in names}
-    if not row.get("has_ge_inverter_mode", False) and not row.get("has_ge_eco_toggle", False):
+    if not row.get("has_ge_inverter_mode", False) and not row.get("has_ge_eco_toggle", False) and not row.get("explicit_inverter_mode", False):
         settings.add("inverter_mode")
     return settings
 

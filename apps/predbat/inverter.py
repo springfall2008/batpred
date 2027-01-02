@@ -500,6 +500,8 @@ class Inverter(BatteryCurve):
         self.requested_discharge_w = None
         # Whether execute_plan() held this inverter at its reserve with a zero discharge rate last cycle (reserve_via_discharge_rate)
         self.reserve_hold_active = False
+        # Whether execute_plan() left this inverter holding in a live charge window last cycle (hold_in_charge_window)
+        self.charge_window_hold_active = False
         # Directions ("charge", "discharge") mimic_target_soc is holding at 0 A on the timed current, which
         # set_current_from_power() then writes as 0 A for every caller (#5972). See hold_current_at_zero()
         self.current_holds = set()
@@ -619,6 +621,16 @@ class Inverter(BatteryCurve):
         # True when a reserve above the SoC makes the battery charge from the grid to reach it, so a
         # hold on reserve must not lead the SoC. Defaults False so an inverter type has to opt in.
         self.inv_reserve_above_soc_charges_from_grid = INVERTER_DEF[self.inverter_type].get("reserve_above_soc_charges_from_grid", False)
+        # True when a hold keeps the charge window live with the charge rate at 0, and the reserve at its minimum, instead of
+        # clearing the window and holding on the reserve (SolisCloud, #6333). Defaults False so an inverter type has to opt
+        # in, and an inverter with a timed pause holds with that.
+        self.inv_hold_in_charge_window = INVERTER_DEF[self.inverter_type].get("hold_in_charge_window", False) and not self.inv_has_timed_pause
+        # True when the zero charge rate of such a hold stops solar charging the battery too, so the plan must store none in one
+        # (SolisCloud, #6333). Defaults False so an inverter type has to opt in, and means nothing without that hold.
+        self.inv_hold_blocks_solar = self.inv_hold_in_charge_window and INVERTER_DEF[self.inverter_type].get("hold_blocks_solar", False)
+        # True when inverter_mode takes Predbat's own modes (const.py INVERTER_MODES), so the inverter is told what it is doing
+        # rather than left to infer it (SolisCloud, #6333). Defaults False so an inverter type has to opt in.
+        self.inv_explicit_inverter_mode = INVERTER_DEF[self.inverter_type].get("explicit_inverter_mode", False)
         # True when no reserve between 80 and 100 is honoured (a Powerwall, GH#6046), so above 80% a hold that must not
         # discharge at all can only ask for 100. Defaults False so an inverter type has to opt in.
         self.inv_reserve_full_only_above_80 = INVERTER_DEF[self.inverter_type].get("reserve_full_only_above_80", False)
@@ -936,7 +948,9 @@ class Inverter(BatteryCurve):
 
         if not self.inv_has_ge_inverter_mode and not self.inv_has_ge_eco_toggle:
             self.create_missing_arg("inverter_mode", "Eco")
-            self.base.args["inverter_mode"][self.id] = self.create_entity("inverter_mode", "Eco")
+            # The select a component bound to take Predbat's modes is the one to use, not a dummy
+            if not (self.inv_explicit_inverter_mode and str(self.base.args["inverter_mode"][self.id]).startswith("select.")):
+                self.base.args["inverter_mode"][self.id] = self.create_entity("inverter_mode", "Eco")
 
         if self.inv_charge_time_format != "HH:MM:SS":
             # Some formats (H M) decompose the write into separate hour/minute entities and never
@@ -2981,6 +2995,33 @@ class Inverter(BatteryCurve):
 
             self.base.log("Inverter {} set pause mode to {}".format(self.id, new_pause_mode))
 
+    def set_explicit_mode(self, mode):
+        """
+        Tell an inverter that takes Predbat's own modes which one it is in, if that has changed (#6333).
+
+        Does nothing for any other type, whose mode adjust_inverter_mode() sets.
+
+        Args:
+            mode (str): one of INVERTER_MODES
+
+        Output Entities:
+        ================
+
+            Config arg                         Type          Units
+            ----------                         ----          -----
+            inverter_mode                      string
+
+        """
+        if not self.inv_explicit_inverter_mode:
+            return
+        old_mode = self.base.get_arg("inverter_mode", index=self.id)
+        if old_mode == mode:
+            return
+        self.log("Inverter {} current mode is {} and new target is {}".format(self.id, old_mode, mode))
+        self.write_and_poll_option("inverter_mode", self.base.get_arg("inverter_mode", indirect=False, index=self.id), mode)
+        if self.base.set_inverter_notify:
+            self.base.call_notify(f"{self.base.prefix.capitalize()}: Inverter {self.id} mode set to {mode} at time {self.base.time_now_str()}")
+
     def adjust_inverter_mode(self, force_export, changed_start_end=False):
         """
         Adjust inverter mode between force export and Demand mode (ECO)
@@ -2998,6 +3039,10 @@ class Inverter(BatteryCurve):
             inverter_mode                      string
 
         """
+        if self.inv_explicit_inverter_mode:
+            # Told every mode, not just force export, by set_explicit_mode() once the cycle has decided it
+            return
+
         if self.inv_has_ge_eco_toggle:
             entity_id = self.base.get_arg("inverter_mode", indirect=False, index=self.id)
             # The eco toggle can only be turned on and off through a switch (or an input_boolean standing in for

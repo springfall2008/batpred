@@ -916,6 +916,27 @@ These sections have moved to their own page, [SolaX](inverter-solax.md):
 
 See the components documentation for details [Components - Solis cloud](components-inverters.md#solis-cloud-api-solis)
 
+**Solar during a hold:** Solar does not charge the battery during a hold or freeze charge, so Predbat plans for the spare solar to be exported.
+This is because Predbat holds a Solis Cloud battery with a charge slot at 0A, which stops solar charging as well as grid charging. This was measured on a V1 inverter ([#6333](https://github.com/springfall2008/batpred/issues/6333)).
+If you see your battery charging from solar during a hold, tell Predbat to plan for that by adding this to `apps.yaml`:
+
+```yaml
+  inverter:
+    hold_blocks_solar: False
+```
+
+If your `apps.yaml` already has an `inverter:` section, add the line to it. This changes the plan only, not how the battery is held. See [hold_blocks_solar](inverter-custom.md#hold_blocks_solar).
+
+**Battery drain during a hold (V2 firmware):** On V2 firmware a hold stops the battery supplying the house, but the inverter's own standby power still comes from the battery.
+This measured about 70-80W on one V2 inverter ([#7061](https://github.com/springfall2008/batpred/issues/7061)), and 0W on a V1 inverter. A long hold can therefore take the battery below its Battery Reserve SOC.
+To have Predbat plan for the drain, add this to `apps.yaml`, with about what your battery loses during a hold, in watts:
+
+```yaml
+  inverter_battery_rate_min: 80
+```
+
+See [Inverter rate minimum](apps-yaml-advanced.md#inverter-rate-minimum).
+
 ## Solis Inverters before FB00
 
 To run PredBat with Solis hybrid inverters with firmware level prior to FB00 (you can recognise these by having fewer than 6 slots for charging times), follow the following steps:
@@ -1092,6 +1113,7 @@ These sections have moved to their own page, [Victron](inverter-victron.md):
 <a id="reserve_above_soc_charges_from_grid"></a>
 <a id="reserve_full_only_above_80"></a>
 <a id="reserve_via_discharge_rate"></a>
+<a id="hold_blocks_solar"></a>
 <a id="min_export_minutes"></a>
 
 These sections have moved to their own page, [Custom inverter definitions](inverter-custom.md):

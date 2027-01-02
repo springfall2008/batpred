@@ -1096,6 +1096,11 @@ def test_inverter_definition_ge_mode_flags_follow_inverter_mode_domain():
     record["entities"]["inverter_mode"] = {"entity_id": "select.mode", "access": "rw", "domain": "select"}
     definition, _, _ = inverter_definition(record, 2)
     assert definition["has_ge_inverter_mode"] is True and definition["has_ge_eco_toggle"] is False
+    # A select that takes Predbat's own modes is not GivEnergy's (#6333)
+    record["capabilities"]["explicit_inverter_mode"] = True
+    definition, _, _ = inverter_definition(record, 2)
+    assert definition["has_ge_inverter_mode"] is False and definition["explicit_inverter_mode"] is True
+    del record["capabilities"]["explicit_inverter_mode"]
     record["entities"]["inverter_mode"] = {"entity_id": "switch.eco", "access": "rw", "domain": "switch"}
     definition, _, _ = inverter_definition(record, 2)
     assert definition["has_ge_inverter_mode"] is False and definition["has_ge_eco_toggle"] is True

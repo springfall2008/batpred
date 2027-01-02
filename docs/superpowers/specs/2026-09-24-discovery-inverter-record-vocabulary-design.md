@@ -97,7 +97,7 @@ Values are `True` or `False`. An unknown key, or a non-bool value, is dropped by
 
 One further key is optional (D16): `reserve_above_soc_charges_from_grid`. A record may state it; when it
 is left out the definition takes `False` and it is not a gap, so only the types whose rows set it
-(EnphaseCloud, TESLA) need to. While
+(EnphaseCloud, TESLA) need to. `hold_in_charge_window`, `hold_blocks_solar` and `explicit_inverter_mode` (GH#6333) are optional in the same way; SolisCloud alone states them. While
 reporters migrate, a key left out keeps the row's value; a converted reporter states all seven (section 2's
 completeness test enforces it).
 
@@ -164,7 +164,7 @@ published, because its component publishes them itself before `build_discovery()
 A setting that `inverter.py` replaces with a dummy entity for this inverter type is left out of `entities`,
 because Predbat never reads or writes the component's binding for it. Today that means any setting whose
 presence flag is False in the type's row (section 2), and `inverter_mode` when both `has_ge_inverter_mode`
-and `has_ge_eco_toggle` are False. The Solis Modbus (`GS`) type's `reserve` is one such case; SolisCloud's was until D9 was superseded.
+and `has_ge_eco_toggle` are False, unless the type sets `explicit_inverter_mode`. The Solis Modbus (`GS`) type's `reserve` is one such case; SolisCloud's was until D9 was superseded.
 
 A rating with a sensor appears twice: the number in `ratings`, the binding in `entities` with
 `access: r`. The coordinator binds the entity where one exists and the rating's number otherwise.

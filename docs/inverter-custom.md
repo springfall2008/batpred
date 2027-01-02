@@ -406,6 +406,31 @@ Optional, defaults to False, and only has an effect together with **reserve_abov
 Optional, defaults to False. For an inverter with no reserve setting (**has_reserve_soc** False) on which a discharge rate of zero stops the battery discharging but still lets solar charge it (Sigenergy).
 When True, Predbat holds the battery at the reserve by setting the discharge rate to zero as the SoC nears it, instead of letting the inverter discharge down to its own cut-off.
 
+### hold_in_charge_window
+
+Optional, defaults to False, and has no effect on an inverter with a timed pause (**has_timed_pause** True). Set it True when an open charge window with a charge rate of zero holds the battery still, and the inverter cannot hold on its reserve. The built-in `SolisCloud` type sets it, because that inverter charges from the grid when its reserve is at or above the SoC.
+To hold the battery (at the charge target, for a freeze charge, or while a car or iBoost charges), Predbat then keeps a charge window open around the current time with the charge rate at zero and leaves the reserve at its minimum, instead of clearing the window and raising the reserve.
+The inverter must not charge from the grid at a rate of zero, and the battery must not supply the house inside a charge window.
+If the zero rate also stops solar charging the battery, set [hold_blocks_solar](#hold_blocks_solar) as well.
+
+### hold_blocks_solar
+
+Optional, defaults to False, and only has an effect together with **hold_in_charge_window**. Set it True when the zero charge rate of a hold stops solar charging the battery as well as the grid.
+Predbat then plans for no solar to be stored during a hold or freeze charge: solar covers the house, and the rest is exported, or lost if it is above your export limit. It changes the plan only, not what Predbat writes to the inverter. With several inverters, one with this set is enough to plan that way.
+
+The built-in `SolisCloud` type sets it, as a hold was measured to stop solar charging on a V1 Solis inverter. If your battery does charge from solar during a hold, turn it off in the `inverter:` block in `apps.yaml`:
+
+```yaml
+  inverter:
+    hold_blocks_solar: False
+```
+
+### explicit_inverter_mode
+
+Optional, defaults to False. Set it True when **inverter_mode** in `apps.yaml` is a select that takes Predbat's own modes: `Demand`, `Charging`, `Hold`, `Exporting` and `Freeze Export`.
+Predbat then writes the mode it wants after the charge and discharge rates, each time it changes, so whatever drives the inverter does not have to work it out from the charge window and rates. A hold and a freeze export both set the charge rate to zero, for example. When both apply at once the mode is `Freeze Export`.
+The built-in `SolisCloud` type sets it. Leave **has_ge_inverter_mode** and **has_ge_eco_toggle** False with it, as those are for GivEnergy's own modes.
+
 ### min_export_minutes
 
 Optional, defaults to 5. The shortest export window, in minutes, that the inverter can act on. Predbat never plans an export window shorter than this, and with several inverters the largest value applies. The built-in Tesla Powerwall `TESLA` type uses 10, because a Powerwall takes a couple of minutes to start exporting (#6434).

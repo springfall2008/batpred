@@ -28,6 +28,7 @@ from solis import get_solis_mode_enum, compute_solis_mode_value
 from solis import ENUM_OTHER, ENUM_SELF_USE, ENUM_SELF_USE_NO_GRID_CHARGING, ENUM_FEED_IN_PRIORITY, ENUM_FEED_IN_PRIORITY_NO_GRID_CHARGING, ENUM_SELF_USE_HOLD
 from solis import SOLIS_BIT_SELF_USE, SOLIS_BIT_FEED_IN_PRIORITY, SOLIS_BIT_OFF_GRID
 from solis import SOLIS_CID_MAX_EXPORT_POWER, SOLIS_CLOUD_CAPABILITIES
+from const import INVERTER_MODES, INVERTER_MODE_CHARGING, INVERTER_MODE_DEMAND, INVERTER_MODE_EXPORTING, INVERTER_MODE_FREEZE_EXPORT, INVERTER_MODE_HOLD
 from coordinator import inverter_definition, validate_report
 from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 
@@ -70,7 +71,7 @@ class MockSolisAPI(SolisAPI):
         # Entity callbacks queue here for the component loop to drain; the real
         # __init__ (skipped above) sets this.
         self.queued_events = []
-        self.charge_slot_holding = {}
+        self.predbat_mode = {}
         # Guards the slot schedule, which slot events change from the caller's loop; the real __init__ sets both
         self.schedule_lock = threading.Lock()
         self.schedules_loaded = set()
@@ -2484,7 +2485,11 @@ def run_solis_tests(my_predbat):
         failed |= asyncio.run(test_storage_mode_failure_does_not_fail_control_write())
         failed |= asyncio.run(test_recovery_soc_polled_outside_batch())
         failed |= asyncio.run(test_write_time_windows_zero_charge_current())
-        failed |= asyncio.run(test_write_time_windows_hold_in_charge_slot())
+        failed |= asyncio.run(test_write_time_windows_follows_predbat_mode())
+        failed |= asyncio.run(test_hold_slot_soc_not_below_recovery_soc())
+        failed |= asyncio.run(test_write_time_windows_export_over_open_charge())
+        failed |= asyncio.run(test_inverter_mode_select())
+        failed |= asyncio.run(test_bind_inverter_mode())
         failed |= asyncio.run(test_compute_solis_mode_value_hold_and_reserve())
         failed |= asyncio.run(test_storage_mode_always_sets_battery_reserve())
         failed |= asyncio.run(test_number_event_soc_limit_shows_at_once())
@@ -4016,15 +4021,22 @@ async def test_parallel_group_edges():
         print(f"ERROR: a parallel master should come after its slave, got {api.inverters_masters_last()}")
         failed = True
 
-    # With the master's own charge share at 0A but the slave charging, the group is charging: not the 0A Feed-in rule
-    api, master, slave = _parallel_api()
-    api.charge_discharge_time_windows[master][1].update({"charge_enable": 1, "charge_start_time": "02:00", "charge_end_time": "05:00", "charge_current": 0, "discharge_enable": 0})
-    api.charge_discharge_time_windows[slave][1].update({"charge_enable": 1, "charge_start_time": "02:00", "charge_end_time": "05:00", "charge_current": 120, "discharge_enable": 0})
-    assert await api.write_time_windows_if_changed(master) is True
-    modes = [c["mode"] for c in api.set_storage_mode_calls if c["inverter_sn"] == master]
-    if modes != ["Self-Use"]:
-        print(f"ERROR: the master should stay in Self-Use while the group charges, got {modes}")
-        failed = True
+    # The master's slot is the whole group's, so Predbat holding or freeze exporting the master alone must not stop a
+    # slave that is charging. Once the slave is held too, the group holds
+    for master_mode, slave_mode, expected in [
+        (INVERTER_MODE_HOLD, INVERTER_MODE_CHARGING, "Self-Use"),
+        (INVERTER_MODE_FREEZE_EXPORT, INVERTER_MODE_CHARGING, "Self-Use"),
+        (INVERTER_MODE_HOLD, INVERTER_MODE_HOLD, "Self-Use - No Grid Charging"),
+    ]:
+        api, master, slave = _parallel_api()
+        api.charge_discharge_time_windows[master][1].update({"charge_enable": 1, "charge_start_time": "02:00", "charge_end_time": "05:00", "charge_current": 0, "discharge_enable": 0})
+        api.charge_discharge_time_windows[slave][1].update({"charge_enable": 1, "charge_start_time": "02:00", "charge_end_time": "05:00", "charge_current": 120, "discharge_enable": 0})
+        api.predbat_mode = {master: master_mode, slave: slave_mode}
+        assert await api.write_time_windows_if_changed(master) is True
+        modes = [c["mode"] for c in api.set_storage_mode_calls if c["inverter_sn"] == master]
+        if modes != [expected]:
+            print(f"ERROR: master {master_mode} with slave {slave_mode} should be in {expected}, got {modes}")
+            failed = True
 
     # In V1 mode the group is not applied, and that is warned about once
     api, master, slave = _parallel_api()
@@ -5496,47 +5508,44 @@ async def test_write_time_windows_v2_no_changes():
 
 
 async def test_write_time_windows_zero_charge_current():
-    """Test write_time_windows_if_changed with zero charge current sets Feed-in priority"""
+    """A 0A charge current does not choose the storage mode: only the mode Predbat asked for does (#6333)"""
     print("\n=== Test: write_time_windows_if_changed zero charge current ===")
 
-    api = MockSolisAPI()
-    api._test_v2_mode = True  # V2 mode
-    api._mock_storage_mode = True  # Mock storage mode tracking
-    inverter_sn = "TEST123"
-    api.inverter_sn = [inverter_sn]
+    for mode, expected in [
+        (None, "Self-Use"),  # Predbat has not said yet
+        (INVERTER_MODE_DEMAND, "Self-Use"),
+        (INVERTER_MODE_EXPORTING, "Self-Use"),
+        (INVERTER_MODE_FREEZE_EXPORT, "Feed-in priority"),
+    ]:
+        api = MockSolisAPI()
+        api._test_v2_mode = True  # V2 mode
+        api._mock_storage_mode = True  # Mock storage mode tracking
+        inverter_sn = "TEST123"
+        api.inverter_sn = [inverter_sn]
+        if mode:
+            api.predbat_mode[inverter_sn] = mode
 
-    # Setup time windows with ZERO charge current
-    api.charge_discharge_time_windows[inverter_sn] = {
-        1: {
-            "charge_enable": 0,
-            "charge_start_time": "00:00",
-            "charge_end_time": "00:00",
-            "charge_soc": 100,
-            "charge_current": 0,  # Zero charge current
-            "discharge_enable": 1,
-            "discharge_start_time": "16:00",
-            "discharge_end_time": "19:00",
-            "discharge_soc": 10,
-            "discharge_current": 30,
+        # Setup time windows with ZERO charge current
+        api.charge_discharge_time_windows[inverter_sn] = {
+            1: {
+                "charge_enable": 0,
+                "charge_start_time": "00:00",
+                "charge_end_time": "00:00",
+                "charge_soc": 100,
+                "charge_current": 0,  # Zero charge current
+                "discharge_enable": 1,
+                "discharge_start_time": "16:00",
+                "discharge_end_time": "19:00",
+                "discharge_soc": 10,
+                "discharge_current": 30,
+            }
         }
-    }
+        api.cached_values[inverter_sn] = {}
 
-    # Initialize cache
-    api.cached_values[inverter_sn] = {}
+        assert await api.write_time_windows_if_changed(inverter_sn) is True, "write_time_windows_if_changed should return True"
+        assert api.set_storage_mode_calls == [{"inverter_sn": inverter_sn, "mode": expected}], "mode {}: expected {}, got {}".format(mode, expected, api.set_storage_mode_calls)
 
-    # Call the function
-    result = await api.write_time_windows_if_changed(inverter_sn)
-
-    # Verify results
-    assert result is True, "write_time_windows_if_changed should return True"
-
-    # Verify storage mode was set to Feed-in priority (zero charge current)
-    storage_mode_calls = api.set_storage_mode_calls
-    assert len(storage_mode_calls) == 1, f"Expected 1 storage mode call, got {len(storage_mode_calls)}"
-    assert storage_mode_calls[0]["mode"] == "Feed-in priority", "Storage mode should be Feed-in priority for zero charge current"
-    assert storage_mode_calls[0]["inverter_sn"] == inverter_sn, "Storage mode should be set for correct inverter"
-
-    print("PASSED: Zero charge current sets Feed-in priority storage mode")
+    print("PASSED: Zero charge current leaves the storage mode to Predbat's mode")
     return False
 
 
@@ -5583,57 +5592,240 @@ def _hold_slot_api(v2, battery_soc, charge_soc, charge_current=50, now="03:00", 
     return api, inverter_sn
 
 
-async def test_write_time_windows_hold_in_charge_slot():
-    """In an active charge slot with the battery at or above its target, grid charging goes off.
+def _wire_slot1(api, inverter_sn, v2):
+    """What slot 1 holds on the inverter after a write, as {"charge": (enabled, amps), "discharge": enabled}."""
+    cached = api.cached_values[inverter_sn]
+    if v2:
+        return {"charge": (cached.get(SOLIS_CID_CHARGE_ENABLE_BASE) == "1", float(cached.get(SOLIS_CID_CHARGE_CURRENT[0], -1))), "discharge": cached.get(SOLIS_CID_DISCHARGE_ENABLE_BASE) == "1"}
+    fields = cached[SOLIS_CID_CHARGE_DISCHARGE_SETTINGS].split(",")
+    return {"charge": (fields[2] != fields[3], int(fields[0])), "discharge": fields[4] != fields[5]}
 
-    That is what a freeze charge looks like here - Predbat keeps the charge window with the target at the
-    current SoC - and a hold at the end of a charge: the slot keeps the battery from discharging, and
-    without grid charging it cannot import to top up to the target, while PV can still charge it. It
-    takes precedence over the 0A -> Feed-in priority rule, which would export PV during a freeze charge.
-    Below the target it is an ordinary charge and grid charging stays on.
+
+async def test_write_time_windows_follows_predbat_mode():
+    """The storage mode and slot 1 follow the mode Predbat asked for, never the charge current or the target SOC (#6333).
+
+    Hold is the open charge slot at 0A: the slot keeps the battery from supplying the house, and the 0A keeps it from importing to
+    top up. The storage mode does not, as a slot at 10A charged from the grid with grid charging off. Freeze Export is
+    Feed-in priority whatever slot is open, so a car or iBoost hold during a freeze export still exports the solar.
+    Everything else is Self-Use.
     """
-    print("\n=== Test: write_time_windows_if_changed hold in charge slot ===")
+    print("\n=== Test: write_time_windows_if_changed follows Predbat's mode ===")
+    hold = "Self-Use - No Grid Charging"
+    feed_in = "Feed-in priority"
     cases = [
-        # (v2, battery_soc, charge_soc, charge_current, expected mode)
-        (True, 60, 60, 50, "Self-Use - No Grid Charging"),
-        (True, 61, 60, 50, "Self-Use - No Grid Charging"),
-        (True, 60, 60, 0, "Self-Use - No Grid Charging"),
-        (True, 40, 60, 50, "Self-Use"),
-        (False, 60, 60, 50, "Self-Use - No Grid Charging"),
-        (False, 40, 60, 50, "Self-Use"),
+        # (mode, battery_soc, charge_current, storage mode, amps written on V2, amps written on V1), for a 60% target
+        (INVERTER_MODE_CHARGING, 40, 50, "Self-Use", 50, 50),
+        (INVERTER_MODE_CHARGING, 60, 50, "Self-Use", 50, 0),  # V1 has no target SOC of its own, so it is stopped here
+        (INVERTER_MODE_CHARGING, 40, 0, "Self-Use", 0, 0),  # 0A alone is neither a hold nor a freeze export
+        (INVERTER_MODE_HOLD, 60, 0, hold, 0, 0),
+        (INVERTER_MODE_HOLD, 40, 0, hold, 0, 0),  # A SoC that has moved since does not end the hold
+        (INVERTER_MODE_HOLD, 40, 50, hold, 0, 0),
+        (INVERTER_MODE_FREEZE_EXPORT, 60, 0, feed_in, 0, 0),
+        (INVERTER_MODE_FREEZE_EXPORT, 40, 0, feed_in, 0, 0),
+        (INVERTER_MODE_FREEZE_EXPORT, 60, 50, feed_in, 0, 0),
+        (INVERTER_MODE_DEMAND, 40, 50, "Self-Use", 50, 50),
     ]
-    for v2, battery_soc, charge_soc, charge_current, expected in cases:
-        api, inverter_sn = _hold_slot_api(v2, battery_soc, charge_soc, charge_current)
-        result = await api.write_time_windows_if_changed(inverter_sn)
-        assert result is True, "write_time_windows_if_changed should return True"
-        modes = [call["mode"] for call in api.set_storage_mode_calls]
-        assert modes == [expected], "v2={} soc={} target={} current={}A: expected [{}], got {}".format(v2, battery_soc, charge_soc, charge_current, expected, modes)
+    for v2 in (True, False):
+        for mode, battery_soc, charge_current, expected, amps_v2, amps_v1 in cases:
+            what = "v2={} {} soc={} current={}A".format(v2, mode, battery_soc, charge_current)
+            api, inverter_sn = _hold_slot_api(v2, battery_soc, 60, charge_current)
+            api.predbat_mode[inverter_sn] = mode
+            schedule = copy.deepcopy(api.charge_discharge_time_windows[inverter_sn])
+            assert await api.write_time_windows_if_changed(inverter_sn) is True, what
+            modes = [call["mode"] for call in api.set_storage_mode_calls]
+            assert modes == [expected], "{}: expected [{}], got {}".format(what, expected, modes)
+            wire = _wire_slot1(api, inverter_sn, v2)
+            assert wire == {"charge": (True, amps_v2 if v2 else amps_v1), "discharge": False}, "{}: slot written as {}".format(what, wire)
+            assert api.charge_discharge_time_windows[inverter_sn] == schedule, "{}: Predbat's own schedule must not change".format(what)
 
-    # Hysteresis: once holding, a dip of 1% stays in the hold rather than re-importing it; more than that
-    # charges again. Without a hold to stay in, 1% below the target is an ordinary charge that finishes.
-    api, inverter_sn = _hold_slot_api(True, 60, 60)
-    for battery_soc, expected in [(60, "Self-Use - No Grid Charging"), (59, "Self-Use - No Grid Charging"), (58, "Self-Use"), (59, "Self-Use"), (60, "Self-Use - No Grid Charging")]:
-        api.inverter_details[inverter_sn]["batteryCapacitySoc"] = battery_soc
-        api.set_storage_mode_calls = []
-        await api.write_time_windows_if_changed(inverter_sn)
-        modes = [call["mode"] for call in api.set_storage_mode_calls]
-        assert modes == [expected], "hysteresis at soc {}: expected [{}], got {}".format(battery_soc, expected, modes)
-
-    # The hold written for real carries the Battery Reserve bit: 19 on V1 (TOU bit kept), 17 on V2
-    for v2, expected_value in [(False, "19"), (True, "17")]:
-        api, inverter_sn = _hold_slot_api(v2, 60, 60, real_mode=True)
+    # The value written for real carries the Battery Reserve bit, and the TOU bit only on V1
+    for mode, v2, expected_value in [(INVERTER_MODE_HOLD, False, "19"), (INVERTER_MODE_HOLD, True, "17"), (INVERTER_MODE_FREEZE_EXPORT, False, "114"), (INVERTER_MODE_FREEZE_EXPORT, True, "112")]:
+        api, inverter_sn = _hold_slot_api(v2, 60, 60, 0, real_mode=True)
+        api.predbat_mode[inverter_sn] = mode
         await api.write_time_windows_if_changed(inverter_sn)
         values = [call["value"] for call in api.read_and_write_cid_calls if call["cid"] == SOLIS_CID_STORAGE_MODE]
-        assert values == [expected_value], "v2={}: expected CID 636 write [{}], got {}".format(v2, expected_value, values)
+        assert values == [expected_value], "{} v2={}: expected CID 636 write [{}], got {}".format(mode, v2, expected_value, values)
 
-    # Outside the slot's window the hold ends even though the slot is still programmed
-    for v2, expected in [(True, "Self-Use"), (False, "Self-Use - No Timed Charge/Discharge")]:
-        api, inverter_sn = _hold_slot_api(v2, 60, 60, now="06:00")
-        await api.write_time_windows_if_changed(inverter_sn)
-        modes = [call["mode"] for call in api.set_storage_mode_calls]
-        assert modes == [expected], "v2={} after the slot: expected [{}], got {}".format(v2, expected, modes)
+    # A freeze charge (its target is the SoC it is at) and a hold reach the inverter the same way: storage mode 19, or 17 on V2
+    # which has no TOU bit, and never a slot current other than 0A, even with the planned current still in the schedule
+    for v2, expected_value in ((False, "19"), (True, "17")):
+        for what, battery_soc in (("freeze charge", 60), ("hold 1% below the target", 59)):
+            api, inverter_sn = _hold_slot_api(v2, battery_soc, 60, 50, real_mode=True)
+            api.predbat_mode[inverter_sn] = INVERTER_MODE_HOLD
+            await api.write_time_windows_if_changed(inverter_sn)
+            calls = api.read_and_write_cid_calls
+            assert [call["value"] for call in calls if call["cid"] == SOLIS_CID_STORAGE_MODE] == [expected_value], "{} v2={}: {}".format(what, v2, calls)
+            currents = [call["value"].split(",")[0] for call in calls if call["cid"] == (SOLIS_CID_CHARGE_CURRENT[0] if v2 else SOLIS_CID_CHARGE_DISCHARGE_SETTINGS)]
+            assert currents and not any(float(current) for current in currents), "{} v2={}: slot 1 should only be written at 0A, got {}".format(what, v2, currents)
+            assert _wire_slot1(api, inverter_sn, v2) == {"charge": (True, 0), "discharge": False}, "{} v2={}: {}".format(what, v2, _wire_slot1(api, inverter_sn, v2))
 
-    print("PASSED: charge slot at target holds without grid charging")
+    # With no slot at all, as for a freeze export with no car to hold for, the timed modes are off
+    for v2 in (True, False):
+        for mode, expected in [(INVERTER_MODE_DEMAND, "Self-Use - No Timed Charge/Discharge"), (INVERTER_MODE_FREEZE_EXPORT, "Feed-in priority - No Timed Charge/Discharge")]:
+            api, inverter_sn = _hold_slot_api(v2, 60, 60)
+            api.charge_discharge_time_windows[inverter_sn][1]["charge_enable"] = 0
+            api.predbat_mode[inverter_sn] = mode
+            await api.write_time_windows_if_changed(inverter_sn)
+            modes = [call["mode"] for call in api.set_storage_mode_calls]
+            assert modes == [expected], "v2={} {} with no slot: expected [{}], got {}".format(v2, mode, expected, modes)
+
+    print("PASSED: storage mode and slot follow Predbat's mode")
+    return False
+
+
+async def test_hold_slot_soc_not_below_recovery_soc():
+    """A hold's charge slot SOC is written no lower than the recovery SOC, which the inverter refuses, and a real charge's is left alone (#7061).
+
+    On a real TOU V2 inverter with the recovery SOC at 16, a hold at 15% wrote 15, read back 16 and logged a warning every cycle.
+    """
+    print("\n=== Test: hold slot SOC not below the recovery SOC ===")
+    cases = [
+        # (description, mode, target, recovery reading, over-discharge, expected SOC write)
+        ("hold below the recovery SOC", INVERTER_MODE_HOLD, 15, 16, 15, "16"),
+        ("hold at the recovery SOC", INVERTER_MODE_HOLD, 16, 16, 15, "16"),
+        ("hold above the recovery SOC", INVERTER_MODE_HOLD, 60, 16, 15, "60"),
+        ("car hold during a freeze export", INVERTER_MODE_FREEZE_EXPORT, 13, 16, 15, "16"),
+        ("recovery reading that cannot be right", INVERTER_MODE_HOLD, 13, 0, 15, "16"),
+        ("recovery reads 65521 and over-discharge is unknown", INVERTER_MODE_HOLD, 13, 65521, None, "13"),
+        ("recovery unknown", INVERTER_MODE_HOLD, 13, None, 15, "13"),
+        ("real charge", INVERTER_MODE_CHARGING, 15, 16, 15, "15"),
+        ("charge slot set ahead in demand", INVERTER_MODE_DEMAND, 15, 16, 15, "15"),
+    ]
+    for what, mode, target, recovery, over_discharge, expected in cases:
+        api, inverter_sn = _hold_slot_api(True, target, target, 0 if mode in (INVERTER_MODE_HOLD, INVERTER_MODE_FREEZE_EXPORT) else 50)
+        api.predbat_mode[inverter_sn] = mode
+        cached = api.cached_values[inverter_sn]
+        if recovery is not None:
+            cached[SOLIS_CID_BATTERY_RECOVERY_SOC] = str(recovery)
+        if over_discharge is not None:
+            cached[SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC] = str(over_discharge)
+        schedule = copy.deepcopy(api.charge_discharge_time_windows[inverter_sn])
+
+        assert await api.write_time_windows_if_changed(inverter_sn) is True, what
+        written = [call["value"] for call in api.read_and_write_cid_calls if call["cid"] == SOLIS_CID_CHARGE_SOC_BASE]
+        assert written == [expected], "{}: expected charge slot SOC [{}], got {}".format(what, expected, written)
+        assert _written_recovery(api) is None, "{}: the recovery SOC must not be written".format(what)
+        assert api.charge_discharge_time_windows[inverter_sn] == schedule, "{}: Predbat's own schedule must not change".format(what)
+
+        # The register now holds what was wanted, so the next cycle writes nothing
+        api.read_and_write_cid_calls.clear()
+        assert await api.write_time_windows_if_changed(inverter_sn) is True, what
+        assert not api.read_and_write_cid_calls, "{}: the next cycle should write nothing, got {}".format(what, api.read_and_write_cid_calls)
+
+    # Charging on from a hold goes back to the planned target
+    api, inverter_sn = _hold_slot_api(True, 13, 13, 0)
+    api.cached_values[inverter_sn].update({SOLIS_CID_BATTERY_RECOVERY_SOC: "16", SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC: "15"})
+    api.predbat_mode[inverter_sn] = INVERTER_MODE_HOLD
+    await api.write_time_windows_if_changed(inverter_sn)
+    api.predbat_mode[inverter_sn] = INVERTER_MODE_CHARGING
+    api.charge_discharge_time_windows[inverter_sn][1].update({"charge_soc": 40, "charge_current": 50})
+    await api.write_time_windows_if_changed(inverter_sn)
+    assert api.cached_values[inverter_sn][SOLIS_CID_CHARGE_SOC_BASE] == "40", api.cached_values[inverter_sn]
+
+    print("PASSED: a hold's slot SOC stops at the recovery SOC, a real charge's does not")
+    return False
+
+
+async def test_write_time_windows_export_over_open_charge():
+    """A charge window left open when an export starts does not block it: Exporting drops the charge and arms the export (#6333)"""
+    print("\n=== Test: write_time_windows_if_changed export over an open charge window ===")
+    for v2 in (True, False):
+        # The hold's window (02:00) is still open at 0A, whichever of the two started first
+        for export_start in ("02:30", "01:30"):
+            api, inverter_sn = _hold_slot_api(v2, 60, 60, 0)
+            api.charge_discharge_time_windows[inverter_sn][1].update({"discharge_enable": 1, "discharge_start_time": export_start, "discharge_end_time": "04:00"})
+            api.predbat_mode[inverter_sn] = INVERTER_MODE_EXPORTING
+            assert await api.write_time_windows_if_changed(inverter_sn) is True
+            wire = _wire_slot1(api, inverter_sn, v2)
+            assert wire["charge"][0] is False and wire["discharge"] is True, "v2={} export from {}: slot written as {}".format(v2, export_start, wire)
+            assert [call["mode"] for call in api.set_storage_mode_calls] == ["Self-Use"], api.set_storage_mode_calls
+
+        # A charge that has not started yet is not in the way of the export, so it is not dropped for it. A TOU V2
+        # slot can only hold one direction at a time, so there it waits its turn as before
+        api, inverter_sn = _hold_slot_api(v2, 60, 60, 50)
+        api.charge_discharge_time_windows[inverter_sn][1].update({"charge_start_time": "04:30", "discharge_enable": 1, "discharge_start_time": "02:30", "discharge_end_time": "04:00"})
+        api.predbat_mode[inverter_sn] = INVERTER_MODE_EXPORTING
+        assert await api.write_time_windows_if_changed(inverter_sn) is True
+        wire = _wire_slot1(api, inverter_sn, v2)
+        assert wire["charge"][0] is (not v2) and wire["discharge"] is True, "v2={}: slot with an upcoming charge written as {}".format(v2, wire)
+
+    print("PASSED: export runs over a charge window left open")
+    return False
+
+
+async def test_inverter_mode_select():
+    """Predbat's mode select is applied at once, published with its options, refuses anything else and survives a restart (#6333)"""
+    print("\n=== Test: inverter mode select ===")
+    inverter_sn = "ABC123"
+    entity_id = "select.predbat_solis_abc123_inverter_mode"
+
+    # Before discovery the inverter is not known, so the event waits for the loop like any other
+    api = MockSolisAPI()
+    await api.select_event(entity_id, INVERTER_MODE_HOLD)
+    assert len(api.queued_events) == 1 and not api.predbat_mode, (api.queued_events, api.predbat_mode)
+
+    api = MockSolisAPI()
+    api.inverter_sn = [inverter_sn]
+    api.publish_inverter_mode(inverter_sn)
+    assert api.dashboard_items[entity_id]["state"] == INVERTER_MODE_DEMAND, "Demand until Predbat asks for something"
+    assert api.dashboard_items[entity_id]["attributes"]["options"] == INVERTER_MODES
+
+    # Predbat reads the select back to check its write, so it has to show at once
+    for mode in INVERTER_MODES:
+        await api.select_event(entity_id, mode)
+        assert api.predbat_mode == {inverter_sn: mode} and api.dashboard_items[entity_id]["state"] == mode, (mode, api.predbat_mode)
+    assert not api.queued_events, api.queued_events
+
+    # Not one of Predbat's modes for this inverter, such as the GivEnergy names other inverters use
+    before = dict(api.predbat_mode)
+    await api.select_event(entity_id, "Eco")
+    assert api.predbat_mode == before, api.predbat_mode
+    assert any(msg.startswith("Warn:") and "Eco" in msg for msg in api.log_messages), api.log_messages
+
+    # After a restart the select's last state is taken back, but never over a mode Predbat has given since
+    for state, already, expected in [(INVERTER_MODE_HOLD, None, INVERTER_MODE_HOLD), (INVERTER_MODE_HOLD, INVERTER_MODE_EXPORTING, INVERTER_MODE_EXPORTING), ("unavailable", None, None), (None, None, None)]:
+        api = MockSolisAPI()
+        api.inverter_sn = [inverter_sn]
+        if state:
+            api.dashboard_items[entity_id] = {"state": state, "attributes": {}}
+        if already:
+            api.predbat_mode[inverter_sn] = already
+        api.restore_inverter_modes()
+        assert api.predbat_mode.get(inverter_sn) == expected, (state, already, api.predbat_mode)
+
+    print("PASSED: inverter mode select")
+    return False
+
+
+async def test_bind_inverter_mode():
+    """A configuration written by hand before the mode select existed is pointed at it, for this component's inverters only (#6333)"""
+    print("\n=== Test: bind inverter mode ===")
+    rate = "number.predbat_solis_{}_charge_slot1_power"
+    select = "select.predbat_solis_{}_inverter_mode"
+    dummy = "sensor.predbat_SolisCloud_0_inverter_mode"
+    cases = [
+        # (charge_rate, inverter_mode, what inverter_mode is set to, None for left alone)
+        (rate.format("abc123"), None, [select.format("abc123")]),
+        ([rate.format("abc123"), rate.format("def456")], None, [select.format("abc123"), select.format("def456")]),
+        ([rate.format("abc123")], [dummy], [select.format("abc123")]),
+        (["number.other_rate", rate.format("def456")], ["select.other_mode"], ["select.other_mode", select.format("def456")]),
+        ([rate.format("abc123")], [select.format("abc123")], None),
+        (["number.other_rate"], ["select.other_mode"], None),
+        (None, None, None),
+    ]
+    for charge_rate, inverter_mode, expected in cases:
+        api = MockSolisAPI()
+        api.inverter_sn = ["ABC123", "DEF456"]
+        if charge_rate is not None:
+            api.base.args["charge_rate"] = charge_rate
+        if inverter_mode is not None:
+            api.base.args["inverter_mode"] = inverter_mode
+        written = {}
+        api.set_arg = written.__setitem__
+        api.bind_inverter_mode()
+        assert written == ({} if expected is None else {"inverter_mode": expected}), "charge_rate {} inverter_mode {}: set {}".format(charge_rate, inverter_mode, written)
+
+    print("PASSED: bind inverter mode")
     return False
 
 

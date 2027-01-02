@@ -104,6 +104,7 @@ SCENARIO_STATE_ATTRS = [
     "inverter_can_charge_during_export",
     "inverter_support_feedin_first",
     "inverter_reserve_full_only_above_80",
+    "inverter_hold_blocks_solar",
     "set_charge_freeze",
     "set_reserve_enable",
     "set_export_freeze",
@@ -267,6 +268,8 @@ def apply_random_scenario(my_predbat, rng, cancel_rng=None):
     my_predbat.inverter_support_feedin_first = (round(my_predbat.battery_loss * 1000) % 2) == 0
     # The Powerwall band-hold penalty (#6423), derived the same way so the seeded scenario stream is unchanged
     my_predbat.inverter_reserve_full_only_above_80 = (round(my_predbat.battery_loss_discharge * 1000) % 2) == 0
+    # A hold that stores no solar (#6333), derived the same way
+    my_predbat.inverter_hold_blocks_solar = (round(my_predbat.inverter_loss * 1000) % 2) == 0
 
     my_predbat.set_charge_freeze = rng.choice([True, False])
     my_predbat.set_reserve_enable = rng.choice([True, False])
@@ -958,6 +961,26 @@ def run_edge_case_tests(my_predbat):
         ("band_hold_freeze", dict(band_hold, soc_kw=90.0, set_charge_freeze=True, reserve=90.0, reserve_percent=90), [90.0], half_window, [], [], 0, 0.5, forecast_minutes),
         ("band_hold_flag_off", dict(band_hold, inverter_reserve_full_only_above_80=False), [93.0], full_window, [], [], 0, 0.5, forecast_minutes),
     ]
+
+    # A hold in a 0A charge slot stores no solar (#6333): at a target, a freeze charge, and for the car, on its own and in a
+    # freeze export, where the solar beyond the export limit is lost too
+    solar_hold = {"soc_kw": 50.0, "inverter_hold_blocks_solar": True, "inverter_loss": 0.96, "battery_loss": 0.95, "battery_loss_discharge": 0.95}
+    car_hold = {
+        "num_cars": 1,
+        "car_charging_from_battery": False,
+        "car_energy_reported_load": False,
+        "car_charging_slots": [[{"start": minutes_now, "end": minutes_now + 300, "kwh": 15.0, "average": 0, "octopus": False}], [], [], []],
+        "car_charging_soc": [0, 0, 0, 0],
+    }
+    for suffix, hybrid in (("", {}), ("_hybrid", {"inverter_hybrid": True, "inverter_limit": 0.8 / 60.0})):
+        settings = dict(solar_hold, **hybrid)
+        freeze_export = dict(settings, set_export_freeze=True, inverter_support_feedin_first=True, export_limit=0.5 / 60.0, **car_hold)
+        cases += [
+            ("solar_hold_target" + suffix, settings, [50.0], full_window, [], [], 1.5, 0.4, forecast_minutes),
+            ("solar_hold_freeze" + suffix, dict(settings, set_charge_freeze=True, reserve=4.0, reserve_percent=4), [4.0], half_window, [], [], 1.5, 0.4, forecast_minutes),
+            ("solar_hold_car" + suffix, dict(settings, **car_hold), [], [], [], [], 1.5, 0.4, forecast_minutes),
+            ("solar_hold_car_freeze_export" + suffix, freeze_export, [], [], half_window, [99.0], 1.5, 0.4, forecast_minutes),
+        ]
 
     for name, overrides, charge_limit, charge_window, export_window, export_limits, pv_kw, load_kw, end_record in cases:
         reset_inverter(my_predbat)
