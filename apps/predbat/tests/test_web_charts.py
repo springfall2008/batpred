@@ -873,7 +873,8 @@ def run_web_charts_tests(my_predbat):
     if "</script><b>" in html:
         print("  ERROR: render_chart() emitted the raw title markup, which closes the chart's <script> element early")
         failed += 1
-    if "innerHTML" in html:
+    # An assignment, as the script also carries escapeHtml(), whose comment mentions innerHTML
+    if ".innerHTML" in html:
         print("  ERROR: render_chart() sets the heading via innerHTML, which would parse a friendly name as markup")
         failed += 1
 

@@ -507,7 +507,7 @@ Predbat has two web interfaces. The modern interface is the default, and opens a
 
 **The classic interface will be removed in a future release.** Every classic page shows a notice saying so, with a link to the modern interface. If the modern interface is missing something you need, please raise a [Predbat GitHub issue](https://github.com/springfall2008/batpred/issues).
 
-The modern interface includes the Overview, Dashboard, Plan, Charts, Compare, configuration and system pages in one responsive interface. Until the classic interface is removed, **Classic interface** in the menu opens it, and **New interface** in the classic menu takes you back.
+The modern interface includes the Overview, Dashboard, Plan, Charts, Solar Forecast, Compare, configuration and system pages in one responsive interface. Until the classic interface is removed, **Classic interface** in the menu opens it, and **New interface** in the classic menu takes you back.
 
 Your browser remembers the interface you choose for this Predbat installation. Opening the main address uses that preference. If you haven't chosen one, or browser storage is unavailable, it opens the modern interface. No configuration change or restart is needed. Links to individual classic pages, such as `/plan`, still open the classic page for now; change saved ones to the modern address, such as `/ui/plan`.
 
@@ -558,6 +558,25 @@ The status card at the top of the modern Dashboard shows Predbat's current state
 
 The **Compare** page's **Last compared** column shows when each tariff's results were calculated. If an entry in `compare_list` can't be used, for example because it has no `id` or repeats another tariff's, the page lists it under **Skipped tariffs** with the reason.
 Fix the entry in `apps.yaml` and run the comparison again. See [Comparing Energy Tariffs](compare.md) for how to set up your tariffs.
+
+### Read the solar forecast
+
+The **Solar Forecast** card on the Dashboard shows today and the next three days. The figures are the ones Predbat plans with: calibrated while `switch.predbat_metric_pv_calibration_enable` is on, otherwise your provider's own forecast.
+
+- **Generated today** is the energy your panels have produced so far, with today's whole forecast below it. The line under that says how far you are above or below what the forecast expected by now. Without a **pv_today** sensor in `apps.yaml`, the box shows only today's forecast.
+- **Low** and **High** on the following days are the 10% and 90% forecasts. Generation is expected to fall between them on most days.
+
+The card is hidden if Predbat has no solar forecast.
+
+Select **View full solar forecast** on the card, the arrow at the top right of the Overview's solar card, or **Solar Forecast** in the **Predbat** menu, to open the **Solar Forecast** page. It repeats the summary, then has a section for every day in the forecast with:
+
+- the day's total and peak power, each as the forecast Predbat uses, the 10% and 90% forecasts, and the forecast before calibration (or the calibrated one, if calibration is off)
+- for today, what is expected by now, what is still to come and the power forecast for now. If your provider's forecast starts part-way through the day, or covers only today, the first two are left out, because the forecast for the morning may be missing
+- **Power through the day**, the forecast for each slot, with the time of the peak and when the sun starts and ends. Select the heading to open it
+- for today, a graph of the average power forecast and generated in each hour with sun. **Now** marks the present hour, and on a phone the graph opens there: swipe it to see the rest of the day. The row under the times gives the average power in each hour: generated in orange, forecast in blue for the hours to come, and both for the present hour. It has **View solar chart** to open the full [Solar chart](#charts-view)
+- **Forecast history**, which opens the history of the day's [solar forecast sensor](output-data.md#solar-forecast-data).
+
+To see the weather on this page too, turn on **Detailed weather forecast** in the [Overview settings](#overview-settings). Each day then shows its conditions, high and low temperatures and rain, and each slot the weather for its hour, as far ahead as your weather integration forecasts. Below today's graph, each hour has its conditions and temperature, with the cloud cover and chance of rain if your weather integration supplies them. Hours that have passed show the weather Home Assistant recorded, without a chance of rain. They are blank if your recorder leaves out the weather entity.
 
 ### Read the Dashboard Power Flow diagram
 
@@ -686,7 +705,7 @@ The modern `apps.yaml` editor validates these settings and suggests entity IDs f
 Select the settings button at the bottom right of Overview, which opens the **Overview** section of the **Theme & UI** page, to choose what Overview shows. These switches apply straight away and are saved in this browser only, so a wall tablet can show something different from a desktop. You can also open **Theme & UI** from the menu and scroll down to **Overview**. The same section holds the [custom house images](#customise-the-overview-house), which every browser shares.
 
 - **Weather effects** (on by default): rain, snow, fog and storm effects over the house. Clouds drift over the sky to match the weather entity's `cloud_coverage` attribute (few, some or many clouds), or follow the condition (partly cloudy, cloudy, or windy and cloudy) when the entity has no coverage. The sun and moon (with its current phase) sit above the roof, moving left to right through the day from their real positions, worked out from the `zone.home` location. They are hidden in rain, snow, fog and storms. In wind of 15 km/h or more the rain leans the way the wind blows, using the entity's `wind_speed` and `wind_bearing` attributes. The rain falls faster the more rain is forecast for the current hour (from 1 mm/h up to 4 mm/h), or by the condition (pouring is faster) when the forecast has no amount. Snow and rain shows the snow with slow rain over it. When it's dry and the wind is 15 km/h or more, faint horizontal lines sweep across the scene the way the wind blows, more and faster as it strengthens.
-- **Detailed weather forecast** (off by default): turns the solar card into a **Solar & Weather** card. It shows the outdoor temperature beside the solar power, the current conditions with today's high and low, and the weather for the next 12 hours in two-hour steps, with the chance of rain where it is 20% or more.
+- **Detailed weather forecast** (off by default): turns the solar card into a **Solar & Weather** card. It shows the outdoor temperature beside the solar power, the current conditions with today's high and low, and the weather for the next 12 hours in two-hour steps, with the chance of rain where it is 20% or more. It also adds the weather to the [Solar Forecast page](#read-the-solar-forecast).
 - **Daily forecast** (on by default, needs the detailed forecast): adds today and the next three days, with each day's high and low.
 - **Only display car when plugged in** (off by default, listed when Predbat has a car): shows the house without the car while every car is unplugged. The EV card and the charger on the wall stay. Predbat uses each car's `car_charging_plugged` sensor, which most of its charger integrations set for you, and otherwise its `car_charging_status` text, such as `unplugged`, `disconnected` or `available`. A car that is charging always counts as plugged in, and the car stays on show when its state isn't known. `car_charging_planned` is not used, as many chargers turn it off when a charge finishes. If you have uploaded an image with the car but not the matching one without it, your image stays.
 - **Decorations** (on by default): decorates the house for the season. From 27 to 31 October each year it gets pumpkins (lit at night), headstones, a cobweb, bats and a witch at the window. On 5 November, Bonfire Night, a bonfire burns on the lawn after dark. Fireworks go off behind the house on the nights of 31 October, 5 November and 31 December, until 1am. From 1 to 31 December each year it gets fairy lights, a wreath and a lit tree. On 4 May each year a second, solid red moon hangs over the house all day, and after dark the night sky turns dusky pink and purple (the Retro theme shows the moon but keeps its plain background). A custom house image is never decorated, as its roof and windows may be somewhere else.

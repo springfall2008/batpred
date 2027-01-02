@@ -250,7 +250,7 @@
 }
 
 .plan-pv-value.is-generating {
-  color: var(--color-solar-text);
+  color: var(--color-solar-text-tinted);
   font-weight: 700;
 }
 
@@ -286,7 +286,7 @@
   --color-text-muted: var(--plan-cell-text);
   --color-current: var(--plan-cell-text);
   --color-car: var(--plan-cell-text);
-  --color-solar-text: var(--plan-cell-text);
+  --color-solar-text-tinted: var(--plan-cell-text);
   /* The usual blue ring is too faint on the pale colours in dark mode */
   --focus-ring: var(--plan-cell-text);
   background: color-mix(in srgb, var(--plan-cell-colour) var(--plan-cell-strength, 60%), var(--color-surface));
@@ -668,7 +668,7 @@
 }
 
 .plan-row.is-past .plan-pv-value.is-generating {
-  color: var(--color-solar-text);
+  color: var(--color-solar-text-tinted);
 }
 
 /*
@@ -783,6 +783,15 @@
 
 .plan-saving-session-badge.is-axle-event {
   --event-colour: var(--color-warning);
+}
+
+/* Curtailment at a negative price, in the plan's lilac (PV_COLOR_CURTAILED) */
+.plan-saving-session-badge.is-curtail {
+  --event-colour: var(--color-curtail);
+}
+
+.plan-pv-value.is-curtailed {
+  background: color-mix(in srgb, var(--color-curtail) 30%, transparent);
 }
 
 @media (max-width: 720px) {

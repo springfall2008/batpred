@@ -42,9 +42,12 @@ export type PlanRow = {
   load_forecast: number
   load_forecast10?: number
   load_color?: string
-  // White when there is too little solar to mark
+  // White when there is too little solar to mark, lilac when the plan holds solar back
   pv_color?: string
   clipped?: number
+  /** Curtailment calls for the slot (curtail_on_negative_export_price), live plan only */
+  curtail_export?: 'off' | 'filling' | 'block'
+  curtail_solar?: 'off' | 'headroom' | 'off_full'
   // Grid export energy in this slot (kWh)
   export_kwh?: number
   // Average power in this slot (kW): battery is positive when discharging, grid when importing

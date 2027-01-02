@@ -188,3 +188,7 @@ test('multi-car EV card renders one row per car and waits for per-car rows', () 
   assert.match(empty, /Energy today: 4\.2 kWh/)
   assert.doesNotMatch(empty, /Combined today/)
 })
+
+test('the solar card links to the full solar forecast when there is one', () => {
+  assert.match(source, /link=\{powerFlow\.pv_forecast_today !== null && <a href="\.\/solar"[^>]*aria-label="View full solar forecast"/)
+})

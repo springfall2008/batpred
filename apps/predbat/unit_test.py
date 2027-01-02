@@ -237,6 +237,7 @@ from tests.test_web_discovery import run_web_discovery_tests
 from tests.test_web_component_config import run_web_component_config_tests
 from tests.test_web_components_layout import run_web_components_layout_tests
 from tests.test_web_entity_history import run_web_entity_history_tests
+from tests.test_web_classic_escaping import run_web_classic_escaping_tests
 from tests.test_web_history_table import run_web_history_table_tests
 from tests.test_web_charts import run_web_charts_tests
 from tests.test_web_pv_calibration_chart import run_web_pv_calibration_chart_tests
@@ -286,6 +287,8 @@ from tests.test_docs_time_window import test_docs_time_window
 from tests.test_docs_solax_mode8 import test_docs_solax_mode8
 from tests.test_docs_tesla_token_parts import test_docs_tesla_token_parts
 from tests.test_plan_card_soc_symbols import test_plan_card_soc_symbols
+from tests.test_plan_curtail_colour import test_plan_curtail_colour
+from tests.test_plan_curtail_control import test_plan_curtail_control
 from tests.test_minute_data_state import test_minute_data_state
 from tests.test_minute_data_copy import run_minute_data_copy_tests
 from tests.test_format_time_ago import test_format_time_ago
@@ -846,6 +849,8 @@ def main():
         ("docs_solax_mode8", test_docs_solax_mode8, "Solax Mode 8 docs and template name the sensors the Mode 8 trigger needs enabled", False),
         ("docs_tesla_token_parts", test_docs_tesla_token_parts, "Tesla docs store and reassemble the API tokens through one consistent set of input_text helpers", False),
         ("plan_card_soc_symbols", test_plan_card_soc_symbols, "Plan card SoC symbol legend explains every symbol the plan shows on the SoC % cell", False),
+        ("plan_curtail_colour", test_plan_curtail_colour, "Plan PV colour marks only slots where solar is held back under curtail_on_negative_export_price", False),
+        ("plan_curtail_control", test_plan_curtail_control, "Curtail export and solar sensors follow the plan under curtail_on_negative_export_price", False),
         ("minute_data_no_smoothing_backwards", test_minute_data_no_smoothing_backwards, "Minute data no-smoothing backwards tests", False),
         ("minute_data_no_smoothing_forward", test_minute_data_no_smoothing_forward, "Minute data no-smoothing forward tests", False),
         ("get_now_cumulative", test_get_now_from_cumulative, "Get now from cumulative tests", False),
@@ -1005,6 +1010,7 @@ def main():
         ("web_annual_pages", test_web_annual_pages, "Annual web tab config/viewer/compare page split and nav tests", False),
         ("web_annual_compare_page", test_web_annual_compare_page, "Annual web tab compare page handler tests", False),
         ("web_entity_history", run_web_entity_history_tests, "Entity history API tests, for the Modern UI's entity page", False),
+        ("web_classic_escaping", run_web_classic_escaping_tests, "Classic web UI escaping for Home Assistant names and units (#7015)", False),
         ("web_history_table", run_web_history_table_tests, "Web /entity history table bucketing tests", False),
         ("web_pv_calibration_chart", run_web_pv_calibration_chart_tests, "PV Calibration page: status table, slot and day evidence charts", False),
         ("web_charts", run_web_charts_tests, "Web chart rendering tests (percent/special-character units)", False),

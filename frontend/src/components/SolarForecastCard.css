@@ -1,0 +1,47 @@
+.solar-forecast-sun {
+  margin-right: 0.35rem;
+  color: var(--color-flow-solar);
+  font-size: 0.9rem;
+}
+
+.solar-forecast-stale {
+  color: var(--color-warning-text);
+  font-size: 0.75rem;
+}
+
+.solar-forecast-bar {
+  width: 100%;
+  max-width: 140px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--color-battery-track);
+}
+
+.solar-forecast-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--color-flow-solar);
+}
+
+/* Short enough to stay two by two where the plan's summary goes down to one column */
+@media (max-width: 400px) {
+  .solar-forecast-summary .plan-summary-metrics {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .solar-forecast-summary .plan-summary-metric:nth-child(n) {
+    padding: 0;
+    border-top: 0;
+  }
+
+  .solar-forecast-summary .plan-summary-metric:nth-child(odd) {
+    padding-right: 0.75rem;
+  }
+
+  .solar-forecast-summary .plan-summary-metric:nth-child(even) {
+    padding-left: 0.75rem;
+    border-left: 1px solid var(--color-border);
+  }
+}
