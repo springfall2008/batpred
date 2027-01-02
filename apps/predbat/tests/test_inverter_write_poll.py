@@ -223,6 +223,8 @@ def _gateway_stub(base):
     stub.inv_write_max_retry = row["write_max_retry"]
     stub.inv_write_backoff = row["write_backoff"]
     stub.write_backoff = {}
+    stub._export_stop_retry = (None, None)
+    stub._used_export_stop_retry = None
     write_times = []
     service = base.call_service_wrapper
 
