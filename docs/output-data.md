@@ -434,6 +434,12 @@ After midnight when insufficient data is available, this blends yesterday's fina
     - **days_learnt** - how many past days this was learnt from
     - **extra_today** and **extra_tomorrow** - the kWh added to (or, if negative, taken off) each day's forecast
     - **error_without** and **error_with** - how far each day's forecast was out on average, in kWh, over up to the last 14 days, without and with the change
+- predbat.load_cooling_adjustment - the % factor that today's predicted load is moved by for air conditioning in hot weather, see [air conditioning](customisation.md#air-conditioning). 100% is no change.
+  It has the same attributes as predbat.load_heating_adjustment, where **setting** is your **select.predbat_air_conditioning** setting, the detection statuses are `no cooling detected` and `cooling detected`,
+  and a **share** of around 0.8 is a typical air-conditioned home. When both are applied the load is moved by both: the state of each sensor, and its **extra_today** and **extra_tomorrow**, are its own part,
+  so the two states can differ from 100% on a day where they cancel and the load is not moved at all. **error_with** on both is the error with the two together, held within the limits on one day's change. A correction that was only reported, not applied, is left out of the other's errors.
+  The errors are worked out from the days this was learnt from, where a day's miss counts for at most half its forecast, so they are a guide to whether the change helps, not a measured accuracy.
+  While a setting is **auto** its **error_with** is what the change would have done. The cooling sensor's errors cover only the days since cooling was first learnt.
 
 ## Clipping exposure data
 

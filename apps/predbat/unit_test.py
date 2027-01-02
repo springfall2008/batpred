@@ -852,7 +852,7 @@ def main():
         ("previous_days_modal", test_previous_days_modal_filter, "Previous days modal filter tests", False),
         ("load_forecast_history", test_load_forecast_history, "Weighted historical load forecast tests", False),
         ("holiday_mode", test_holiday_mode, "Holiday mode load forecast tests", False),
-        ("heating_load", test_heating_load, "Temperature-aware load forecast: heating need, learnt share, storage and correction", False),
+        ("heating_load", test_heating_load, "Temperature-aware load forecast: heating and cooling need, learnt shares, storage and correction", False),
         ("inday_adjustment_carry", test_inday_adjustment_carry, "In-day adjustment midnight carry-over tests", False),
         ("filtered_load_minute", test_filtered_load_minute, "Filtered load minute / window tests", False),
         ("load_exclude_energy", test_load_exclude_energy, "load_exclude_energy: other loads removed from the load history (#6769)", False),

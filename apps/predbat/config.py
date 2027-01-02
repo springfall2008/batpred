@@ -1984,6 +1984,15 @@ CONFIG_ITEMS = [
         "default": "auto",
     },
     {
+        "name": "air_conditioning",
+        "friendly_name": "Air conditioning",
+        "description": "Whether your home is cooled by air conditioning, so the load forecast follows the outside temperature on warm days. Auto works it out from your past load and, for now, only reports what it finds.",
+        "type": "select",
+        "options": ["auto", "yes", "no"],
+        "icon": "mdi:air-conditioner",
+        "default": "auto",
+    },
+    {
         "name": "forecast_plan_hours",
         "friendly_name": "Plan forecast hours",
         "description": "Sets the minimum number of future hours Predbat considers when constructing and optimising the plan.",
