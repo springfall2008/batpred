@@ -302,7 +302,7 @@ def check_summary():
         "Energy today": ("6.2 kWh", "11.4 kWh expected by midnight"),
         "Cost today": ("£1.52", "£2.83 expected by midnight"),
         "Indoors": ("20.3°C", "19.9°C expected in 8 hours"),
-        "Heating water": ("34.2°C", "Estimated"),
+        "Heating circuit water": ("34.2°C", "Estimated"),
         "Hot water": ("48.5°C", "In the cylinder"),
     }
     states["sensor.cylinder"] = ("unavailable", {})

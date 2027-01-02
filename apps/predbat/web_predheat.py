@@ -257,7 +257,7 @@ class WebPredheat:
             cards.append({"label": "Indoors", "value": f"{dp1(inside)}{predheat.display_unit}", "detail": f"{dp1(later)}{predheat.display_unit} expected in 8 hours" if later is not None else ""})
         water = read("volume_temp")
         if water is not None:
-            cards.append({"label": "Heating water", "value": f"{dp1(water)}{predheat.display_unit}", "detail": "" if self.current().get("volume_temp") else "Estimated"})
+            cards.append({"label": "Heating circuit water", "value": f"{dp1(water)}{predheat.display_unit}", "detail": "" if self.current().get("volume_temp") else "Estimated"})
         cylinder = self.interface.read_temperature(self.current().get("hot_water_temperature"), predheat.display_unit)
         if cylinder is not None:
             cards.append({"label": "Hot water", "value": f"{dp1(cylinder)}{predheat.display_unit}", "detail": "In the cylinder"})
