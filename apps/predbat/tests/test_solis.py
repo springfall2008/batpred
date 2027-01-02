@@ -98,6 +98,8 @@ class MockSolisAPI(SolisAPI):
         self.mode_asserted_for = {}
         self.slot_direction_deferred = {}
         self.control_enable = True
+        # Off in the mock so the storage mode tests below see each mode's own bits; the keep tests turn it on
+        self.keep_grid_charging = False
         self.parallel_slaves = {}
         self.parallel_slot_current_max = None
         self.parallel_slaves_warned = set()
@@ -193,15 +195,18 @@ class MockSolisAPI(SolisAPI):
 
     # Note: read_cid and _with_retry are NOT mocked - use real implementations from SolisAPI
 
-    async def set_storage_mode_if_needed(self, inverter_sn, mode):
+    async def set_storage_mode_if_needed(self, inverter_sn, mode, keep_grid_charging=False):
         """Override to track calls for write_time_windows tests, or use real implementation"""
         if hasattr(self, "_mock_storage_mode") and self._mock_storage_mode:
-            # Mock mode: just track the call
-            self.set_storage_mode_calls.append({"inverter_sn": inverter_sn, "mode": mode})
+            # Mock mode: just track the call, adding keep_grid_charging only when set so existing expectations still match
+            call = {"inverter_sn": inverter_sn, "mode": mode}
+            if keep_grid_charging:
+                call["keep_grid_charging"] = True
+            self.set_storage_mode_calls.append(call)
             return True
         else:
             # Real mode: use parent implementation
-            return await SolisAPI.set_storage_mode_if_needed(self, inverter_sn, mode)
+            return await SolisAPI.set_storage_mode_if_needed(self, inverter_sn, mode, keep_grid_charging=keep_grid_charging)
 
     # Note: encode_time_windows and set_storage_mode are NOT mocked - use real implementation from SolisAPI
 
@@ -2492,6 +2497,9 @@ def run_solis_tests(my_predbat):
         failed |= asyncio.run(test_bind_inverter_mode())
         failed |= asyncio.run(test_compute_solis_mode_value_hold_and_reserve())
         failed |= asyncio.run(test_storage_mode_always_sets_battery_reserve())
+        failed |= test_solis_keep_grid_charging_config()
+        failed |= asyncio.run(test_storage_mode_keep_grid_charging_bits())
+        failed |= asyncio.run(test_storage_mode_for_keeps_grid_charging_when_idle_or_holding())
         failed |= asyncio.run(test_number_event_soc_limit_shows_at_once())
         failed |= asyncio.run(test_reads_recover_after_soc_limit_shown_before_first_poll())
         failed |= asyncio.run(test_warns_when_reserve_is_the_over_discharge_soc())
@@ -5885,6 +5893,96 @@ async def test_storage_mode_always_sets_battery_reserve():
         assert values == [expected], "set_reserve_enable={} {} from {}: expected [{}], got {}".format(reserve_enable, mode, cached, expected, values)
 
     print("PASSED: Battery Reserve bit always set")
+    return False
+
+
+def test_solis_keep_grid_charging_config():
+    """solis_keep_grid_charging is left to the firmware unless apps.yaml sets it (#7061)."""
+    base = {"solis_api_key": "k", "solis_api_secret": "s"}
+    default = _init_solis_component(dict(base))
+    empty = _init_solis_component(dict(base, solis_keep_grid_charging=None))
+    enabled = _init_solis_component(dict(base, solis_keep_grid_charging=True))
+    disabled = _init_solis_component(dict(base, solis_keep_grid_charging=False))
+    if None in (default, empty, enabled, disabled):
+        print("ERROR: Solis should activate with api_key + api_secret")
+        return True
+    got = (default.keep_grid_charging, empty.keep_grid_charging, enabled.keep_grid_charging, disabled.keep_grid_charging)
+    if got != (None, None, True, False):
+        print("ERROR: solis_keep_grid_charging expected (None, None, True, False) for unset, empty, true and false, got {}".format(got))
+        return True
+    # Quoted text arrives unconverted, as the registry default is None rather than a boolean
+    for text, expected in [("false", False), ("off", False), ("no", False), ("False", False), ("true", True), ("on", True), ("", None)]:
+        component = _init_solis_component(dict(base, solis_keep_grid_charging=text))
+        if component is None or component.keep_grid_charging is not expected:
+            print("ERROR: solis_keep_grid_charging {!r} expected {}, got {}".format(text, expected, None if component is None else component.keep_grid_charging))
+            return True
+    print("PASSED: solis_keep_grid_charging is left to the firmware unless set")
+    return False
+
+
+async def test_storage_mode_keep_grid_charging_bits():
+    """keep_grid_charging sets the grid charging bit for the hold and the two no-slot modes, and changes nothing else.
+
+    Those modes otherwise clear it, so the Battery Reserve cannot import when standby drain takes the battery to it (#7061).
+    """
+    print("\n=== Test: keep_grid_charging bits ===")
+    for v2, mode, keep, expected in [
+        (True, "Self-Use - No Timed Charge/Discharge", False, "17"),
+        (True, "Self-Use - No Timed Charge/Discharge", True, "49"),
+        (False, "Self-Use - No Timed Charge/Discharge", True, "49"),
+        (True, "Feed-in priority - No Timed Charge/Discharge", False, "80"),
+        (True, "Feed-in priority - No Timed Charge/Discharge", True, "112"),
+        (True, "Self-Use - No Grid Charging", False, "17"),
+        (True, "Self-Use - No Grid Charging", True, "49"),
+        (False, "Self-Use - No Grid Charging", False, "19"),
+        (False, "Self-Use - No Grid Charging", True, "51"),
+        (True, "Self-Use", True, "49"),
+        (True, "Feed-in priority", True, "112"),
+    ]:
+        api = MockSolisAPI()
+        api._test_v2_mode = v2
+        inverter_sn = "KEEP01"
+        api.inverter_sn = [inverter_sn]
+        api.cached_values[inverter_sn] = {SOLIS_CID_STORAGE_MODE: "3"}
+        await api.set_storage_mode_if_needed(inverter_sn, mode, keep_grid_charging=keep)
+        values = [call["value"] for call in api.read_and_write_cid_calls if call["cid"] == SOLIS_CID_STORAGE_MODE]
+        assert values == [expected], "v2={} {} keep={}: expected [{}], got {}".format(v2, mode, keep, expected, values)
+
+    print("PASSED: keep_grid_charging only sets the bit the hold and no-slot modes clear")
+    return False
+
+
+async def test_storage_mode_for_keeps_grid_charging_when_idle_or_holding():
+    """set_storage_mode_for asks to keep grid charging for a hold or no slot: by default on TOU V2 only, or as apps.yaml says."""
+    print("\n=== Test: set_storage_mode_for keeps grid charging when idle or holding ===")
+    for setting, v2, mode, slot_active, expected in [
+        (None, True, INVERTER_MODE_DEMAND, False, True),
+        (None, True, INVERTER_MODE_FREEZE_EXPORT, False, True),
+        (None, True, INVERTER_MODE_HOLD, True, True),
+        (None, True, INVERTER_MODE_HOLD, False, True),
+        (None, True, INVERTER_MODE_DEMAND, True, False),
+        (None, True, INVERTER_MODE_CHARGING, True, False),
+        (None, True, INVERTER_MODE_EXPORTING, True, False),
+        (None, True, INVERTER_MODE_FREEZE_EXPORT, True, False),
+        (None, False, INVERTER_MODE_DEMAND, False, False),
+        (None, False, INVERTER_MODE_HOLD, True, False),
+        (True, False, INVERTER_MODE_DEMAND, False, True),
+        (True, False, INVERTER_MODE_HOLD, True, True),
+        (False, True, INVERTER_MODE_DEMAND, False, False),
+        (False, True, INVERTER_MODE_HOLD, True, False),
+    ]:
+        api = MockSolisAPI()
+        api._mock_storage_mode = True
+        api.keep_grid_charging = setting
+        inverter_sn = "KEEP02"
+        api.inverter_sn = [inverter_sn]
+        api.cached_values[inverter_sn] = {SOLIS_CID_TOU_V2_MODE: "43605" if v2 else "0"}
+        api.is_tou_v2_mode = SolisAPI.is_tou_v2_mode.__get__(api)
+        await api.set_storage_mode_for(inverter_sn, mode, slot_active)
+        calls = [call.get("keep_grid_charging", False) for call in api.set_storage_mode_calls]
+        assert calls == [expected], "setting={} v2={} {} slot_active={}: expected [{}], got {}".format(setting, v2, mode, slot_active, expected, calls)
+
+    print("PASSED: set_storage_mode_for keeps grid charging when idle or holding")
     return False
 
 

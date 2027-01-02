@@ -927,9 +927,11 @@ If you see your battery charging from solar during a hold, tell Predbat to plan 
 
 If your `apps.yaml` already has an `inverter:` section, add the line to it. This changes the plan only, not how the battery is held. See [hold_blocks_solar](inverter-custom.md#hold_blocks_solar).
 
-**Battery drain during a hold (V2 firmware):** On V2 firmware a hold stops the battery supplying the house, but the inverter's own standby power still comes from the battery.
-This measured about 70-80W on one V2 inverter ([#7061](https://github.com/springfall2008/batpred/issues/7061)), and 0W on a V1 inverter. A long hold can therefore take the battery below its Battery Reserve SOC.
-To have Predbat plan for the drain, add this to `apps.yaml`, with about what your battery loses during a hold, in watts:
+**Battery drain during a hold (V2 firmware):** On V2 firmware with Allow Grid Charging off, a hold stops the battery supplying the house, but the inverter's own standby power still comes from the battery.
+This measured about 70-80W on one V2 inverter ([#7061](https://github.com/springfall2008/batpred/issues/7061)), and 0W on a V1 inverter, so a long hold can take the battery below its Battery Reserve SOC.
+With `solis_keep_grid_charging` on (the default on V2 firmware) Allow Grid Charging stays set, and the same V2 inverter took its standby power from the grid instead: holds of over five hours read 0W and the battery stayed level.
+Idle at its Battery Reserve the battery still supplied about 35W of standby. With the reserve raised to 97% for a test, the inverter imported by itself once the battery was 3% below the reserve, up to 2% above it; at a 15% reserve that point would be under its 13% Force Charge SOC, so it may behave differently there.
+If you turn `solis_keep_grid_charging` off, have Predbat plan for the drain by adding this to `apps.yaml`, with about what your battery loses during a hold, in watts:
 
 ```yaml
   inverter_battery_rate_min: 80

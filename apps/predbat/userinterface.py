@@ -20,7 +20,7 @@ service calls) to the appropriate handlers.
 import asyncio
 import os
 from datetime import timedelta
-from utils import get_override_time_from_string, mask_secret_args, is_debug_excluded_key, export_limits_from_stored, export_limits_to_stored, is_secret_key, SECRET_MASK, RepeatLogGate, MinuteArray, PackedRates
+from utils import arg_to_bool, get_override_time_from_string, mask_secret_args, is_debug_excluded_key, export_limits_from_stored, export_limits_to_stored, is_secret_key, SECRET_MASK, RepeatLogGate, MinuteArray, PackedRates
 import array
 import functools
 import io
@@ -736,9 +736,7 @@ class UserInterface:
     @staticmethod
     def get_arg_bool(value):
         """Convert supported string forms and other values to boolean."""
-        if isinstance(value, str):
-            return value.lower() in ["on", "true", "yes", "enabled", "enable", "connected"]
-        return bool(value)
+        return arg_to_bool(value)
 
     def get_arg(self, arg, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
         """

@@ -305,6 +305,8 @@ With `solis_automatic`, both inverters of a pair report the shared battery, so c
   solis_parallel_slot_current_max: 270
 ```
 
+- `solis_keep_grid_charging` - Optional. Keeps the inverter's **Allow Grid Charging** setting on while Predbat is idle (no charge or export slot) and during a hold or freeze charge, where Predbat's storage modes would otherwise turn it off. The inverter can then import at the **Battery Reserve** to protect the battery if the inverter's own standby draw takes it there and Predbat or Solis Cloud is not around to recharge it. On TOU V2 firmware with Allow Grid Charging off, that draw (around 70-80 W) comes from the battery even during a hold, and the reserve cannot import, so a long hold can drift through the reserve; with this setting on, the inverter takes the draw from the grid instead ([#7061](https://github.com/springfall2008/batpred/issues/7061)). When the battery does reach the reserve, the inverter itself decides when to import and how far: in one test it charged to slightly above the reserve at whatever the import rate was. If you leave it unset it is on for TOU V2 firmware and off for V1, where it has not been tested. `true` or `false` applies it to every inverter. `false` restores the previous storage modes, but it does not guarantee that the inverter never imports outside Predbat's plan: a V1 inverter has been seen importing at the reserve with Allow Grid Charging off.
+
 #### Important notes (Solis)
 
 **IMPORTANT:** The Solis Cloud integration cannot automatically determine your battery size from the inverter. You have two options:
