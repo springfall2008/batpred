@@ -26,6 +26,8 @@
 .predheat-suggestions small { color: var(--color-text-muted); }
 
 .predheat-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 0.75rem; margin: 0 0 1rem; }
+/* All eight in two even rows, rather than one left on its own */
+.predheat-summary:has(> :nth-child(8)) { grid-template-columns: repeat(auto-fit, minmax(max(10rem, 25% - 0.75rem), 1fr)); }
 .predheat-summary > div { padding: 0.8rem 1rem; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface); }
 .predheat-summary dt { color: var(--color-text-muted); font-size: 0.8rem; font-weight: 700; }
 .predheat-summary dd { margin: 0.2rem 0 0; }

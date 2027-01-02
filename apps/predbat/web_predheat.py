@@ -11,6 +11,7 @@ import yaml as pyyaml
 from aiohttp import web
 
 from config import PREDHEAT_SECTIONS, PREDHEAT_SETTINGS
+from const import TIME_FORMAT
 from utils import ROOT_YAML_KEY, YAML_DUMP_WIDTH, dp1, dp2, is_entity_id, write_apps_yaml
 
 ENTITY_PATTERN = re.compile(r"[a-z_][a-z0-9_]*\.[A-Za-z0-9_]+(\$\w+)?")
@@ -255,6 +256,13 @@ class WebPredheat:
         inside, later = read("internal_temp"), read("internal_temp_h8")
         if inside is not None:
             cards.append({"label": "Indoors", "value": f"{dp1(inside)}{predheat.display_unit}", "detail": f"{dp1(later)}{predheat.display_unit} expected in 8 hours" if later is not None else ""})
+        outside = read("external_temp")
+        if outside is not None:
+            forecast = {datetime.strptime(stamp, TIME_FORMAT): value for stamp, value in (read("external_temp", "results") or {}).items()}
+            # To midnight would miss the coldest part of the night
+            until = min(forecast, default=datetime.now(timezone.utc)) + timedelta(days=1)
+            lowest = min((value for stamp, value in forecast.items() if stamp < until), default=None)
+            cards.append({"label": "Outdoors", "value": f"{dp1(outside)}{predheat.display_unit}", "detail": f"{dp1(lowest)}{predheat.display_unit} lowest in the next 24 hours" if lowest is not None else ""})
         water = read("volume_temp")
         if water is not None:
             cards.append({"label": "Heating circuit water", "value": f"{dp1(water)}{predheat.display_unit}", "detail": "" if self.current().get("volume_temp") else "Estimated"})

@@ -266,6 +266,7 @@ def check_summary():
         "predheat.cost": ("400", {"results": {f"{today}T23:50:00+0000": 283}}),
         "predheat.internal_temp": ("20.31", {}),
         "predheat.internal_temp_h8": ("19.9", {}),
+        "predheat.external_temp": ("6.42", {"results": {f"{today}T12:00:00+0000": 6.4, f"{tomorrow}T05:00:00+0000": -1.26, f"{tomorrow}T13:00:00+0000": -4.0}}),
         "predheat.volume_temp": ("34.2", {}),
         "sensor.cylinder": ("48.52", {}),
     }
@@ -302,6 +303,7 @@ def check_summary():
         "Energy today": ("6.2 kWh", "11.4 kWh expected by midnight"),
         "Cost today": ("£1.52", "£2.83 expected by midnight"),
         "Indoors": ("20.3°C", "19.9°C expected in 8 hours"),
+        "Outdoors": ("6.4°C", "-1.3°C lowest in the next 24 hours"),
         "Heating circuit water": ("34.2°C", "Estimated"),
         "Hot water": ("48.5°C", "In the cylinder"),
     }
@@ -339,7 +341,8 @@ def check_summary():
 
     del config["heat_delivered"], config["heating_energy"]
     states["predheat.volume_temp"] = ("unavailable", {})
-    assert set(cards()) == {"Indoors"}
+    states["predheat.external_temp"] = ("6.42", {})
+    assert set(cards()) == {"Indoors", "Outdoors"} and cards()["Outdoors"] == ("6.4°C", "")
     enabled[0] = False
     assert cards() == {}, "old values must not show while it is off"
     enabled[0] = True

@@ -159,7 +159,7 @@ export default function PredheatPage() {
 
   // Until the cards arrive, blank ones for these settings hold their space, so that the page doesn't jump
   const has = (name: string) => String(saved[name] ?? '') !== ''
-  const expected = !data?.enabled || !data.configured ? 0 : 2 + (has('heating_energy') ? 2 : 0) + (has('heat_delivered') && saved.mode !== 'gas' ? 2 : 0) + (has('hot_water_temperature') ? 1 : 0)
+  const expected = !data?.enabled || !data.configured ? 0 : 3 + (has('heating_energy') ? 2 : 0) + (has('heat_delivered') && saved.mode !== 'gas' ? 2 : 0) + (has('hot_water_temperature') ? 1 : 0)
   const shown = !data ? [] : cards ?? Array<PredheatCard>(expected).fill({ label: '\u00a0', value: '\u00a0', detail: '\u00a0' })
 
   useEffect(() => {

@@ -109,7 +109,7 @@ test('blank cards hold the space until the real ones arrive', async () => {
   const summary = () => { hooks.begin(); const tree = PredheatPage(); hooks.flush(); return nodes(tree).find(node => node.type === 'dl') }
   assert.equal(summary(), undefined)
   await settle()
-  same([nodes(summary()).filter(node => node.type === 'dt').length, summary().props['aria-hidden']], [4, true])
+  same([nodes(summary()).filter(node => node.type === 'dt').length, summary().props['aria-hidden']], [5, true])
   arrive()
   await settle()
   same([nodes(summary()).filter(node => node.type === 'dt').map(text), summary().props['aria-hidden']], [['Indoors'], false])

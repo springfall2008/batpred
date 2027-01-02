@@ -95,6 +95,7 @@ While Predheat is on, the top of the **Predheat** page shows what it knows. A ca
 - **Seasonal COP (SCOP)** - the same over up to a year, from the long-term statistics Home Assistant keeps for sensors with a state class. It counts only the days that both **heat_delivered** and **heating_energy** have, needs 30 of them, and becomes a true seasonal figure once it covers a whole heating season.
 - **Energy today** and **Cost today** - so far, and expected by midnight.
 - **Indoors** - the temperature now, and expected in 8 hours.
+- **Outdoors** - the temperature now, and the lowest forecast for the next 24 hours.
 - **Heating circuit water** - the temperature of the water going round the radiators or underfloor heating, estimated when **volume_temp** is not set.
 - **Hot water** - the temperature of your hot water cylinder. It needs **hot_water_temperature**.
 
