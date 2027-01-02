@@ -116,7 +116,9 @@ test('text on the filled plan cells is readable in every built-in theme, on plai
   const retroLightShare = strength(/\[data-preset='retro'\]\[data-theme='light'\] \.plan-table\.is-cell-colours[^}]*--plan-cell-strength: (\d+)%/)
   const darkShare = strength(/^:root\[data-theme='dark'\] \.plan-table\.is-cell-colours[^}]*--plan-cell-strength: (\d+)%/m)
   const [, darkRed, darkRedStrength] = read('../src/components/PlanTable.tsx').match(/colour === '(#\w{6})' && \{ '--plan-cell-strength': '(\d+)%'/)
-  const planColours = [...new Set(read('../../apps/predbat/output.py').match(/"#[0-9A-Fa-f]{6}"/g).map(value => value.slice(1, -1)))].filter(value => value !== '#FFFFFF')
+  // The lilac for curtailed solar is the one plan colour kept in const.py
+  const curtailed = read('../../apps/predbat/const.py').match(/PV_COLOR_CURTAILED = "(#[0-9A-Fa-f]{6})"/)[1]
+  const planColours = [...new Set([...read('../../apps/predbat/output.py').match(/"#[0-9A-Fa-f]{6}"/g).map(value => value.slice(1, -1)), curtailed])].filter(value => value !== '#FFFFFF')
   assert.ok(planColours.includes(darkRed))
 
   const [normalTokens, retroTokens] = theme.split(":root[data-preset='retro'] {")

@@ -66,6 +66,29 @@
   color: var(--color-text-muted);
 }
 
+.timeline-key-curtail {
+  color: var(--color-curtail);
+}
+
+/* Curtailment periods under the action ribbon, on the same X scale */
+.plan-timeline-curtail {
+  position: relative;
+  height: 9px;
+  margin-top: 3px;
+}
+
+.plan-timeline-curtail-period {
+  position: absolute;
+  top: 0;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--color-curtail);
+}
+
+.plan-timeline-detail-value-curtail strong {
+  color: var(--color-curtail);
+}
+
 .timeline-key-soc {
   color: var(--color-flow-battery);
 }

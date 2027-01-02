@@ -96,6 +96,7 @@
   --color-solar-generated-text: #b45309;
   /* Darker for the plan, whose highlighted rows are tinted */
   --color-solar-text-tinted: #6e5200;
+  --color-curtail: #8e5cb5;
   /* Match the battery connection to the charging label; green identifies household load. */
   --color-flow-battery: var(--color-charge);
   --color-flow-grid: var(--user-light-flow-grid, var(--default-light-flow-grid));
@@ -163,6 +164,7 @@
   --color-solar-text: #fbbf24;
   --color-solar-generated-text: #fbbf24;
   --color-solar-text-tinted: #fbbf24;
+  --color-curtail: #c8a2c8;
   --color-flow-battery: var(--color-charge);
   --color-flow-grid: var(--user-dark-flow-grid, var(--default-dark-flow-grid));
   --color-flow-car: var(--color-charge);
