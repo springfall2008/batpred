@@ -323,6 +323,15 @@ class HAHistory(ComponentBase):
         self.untracked_empty = {}
         self.history_lock = threading.Lock()
 
+    def _now(self):
+        """
+        Time used to stamp history_checked, to read and refresh history up to, and to prune from.
+        This is the component clock (wall_time()): the live wall clock normally, or the instant of
+        a clock a host has set on its base. Always timezone-aware in the local timezone, so it can be
+        compared with the aware times history is read with.
+        """
+        return datetime.fromtimestamp(self.wall_time(), self.local_tz)
+
     def allow_empty_cache(self, entity_id, recheck_seconds=HISTORY_EMPTY_RECHECK_SECONDS):
         """
         Let an untracked read of entity_id that finds no history be cached as empty for recheck_seconds.
@@ -357,7 +366,7 @@ class HAHistory(ComponentBase):
         is answered [[]] from then on, for the recheck it was opted in with and for up to as many days as it was read over.
         """
         result = None
-        now = datetime.now(self.local_tz)
+        now = self._now()
 
         with self.history_lock:
             store = self.history_data.get(entity_id, None)
@@ -511,7 +520,7 @@ class HAHistory(ComponentBase):
 
         if first or (seconds % (2 * 60) == 0):
             # Update history data every 2 minutes
-            now = datetime.now(self.local_tz)
+            now = self._now()
             for entity_id in list(self.history_entities.keys()):
                 # self.log("HAHistory: Updating history for {}".format(entity_id))
                 store = self.history_data.get(entity_id, None)
@@ -546,7 +555,7 @@ class HAHistory(ComponentBase):
         if first or (seconds % (60 * 60) == 0):
             # Prune history data every hour
             self.log("Info: HAHistory: Pruning history data started.")
-            self.prune_history(datetime.now(self.local_tz))
+            self.prune_history(self._now())
             self.log("Info: HAHistory: Pruning history data completed.")
         return True
 
