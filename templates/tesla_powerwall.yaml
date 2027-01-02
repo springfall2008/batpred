@@ -24,9 +24,6 @@ pred_bat:
   # Can be auto for automatic, 0 for off or values 1-N for a fixed number
   threads: auto
 
-  # Misc
-  charge_control_immediate: False
-
   inverter_type: TESLA
   inverter:
     name: "Tesla Powerwall via Teslemetry"

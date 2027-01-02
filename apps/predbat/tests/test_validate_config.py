@@ -27,12 +27,21 @@ Types covered (see APPS_SCHEMA in config.py):
   sensor_list (with entries, modify, none|string sensor_type)
 """
 
+import glob
 import os
 import tempfile
 
 import yaml
 
+from config import APPS_SCHEMA, BUILTIN_INVERTER_TYPES, CONFIG_ITEMS, INVERTER_DEF, INVERTER_DEF_KEYS
 from utils import SecretReference, secret_reference_yaml_loader
+
+
+class _TemplateLoader(yaml.SafeLoader):
+    """A safe YAML loader that reads a template's custom tags (such as !secret) as plain values, so any template can be scanned."""
+
+
+_TemplateLoader.add_multi_constructor("!", lambda loader, suffix, node: loader.construct_scalar(node) if isinstance(node, yaml.ScalarNode) else None)
 
 
 def _run(my_predbat, extra_args, extra_states=None, expect_errors=(), expect_clean=()):
@@ -622,6 +631,121 @@ def test_validate_config(my_predbat):
     _run(my_predbat, {"inverter_battery_rate_min": [200], "num_inverters": 2}, expect_errors=["inverter_battery_rate_min"])
 
     print("**** test_validate_config PASSED ****")
+    return False
+
+
+def test_validate_config_inverter_definition(my_predbat):
+    """
+    An apps.yaml 'inverter:' block that cannot be applied is a validation error naming the inverter definition settings
+    stranded beside it at the top level (#6113) - a template merged one indent level too shallow leaves exactly that.
+    Only settings that are really being dropped are an error: an empty block with a built-in type, and a stranded setting
+    next to a usable 'inverter:', change nothing, so they are only logged.
+    """
+    print("**** test_validate_config_inverter_definition ****")
+
+    print("  no inverter definition setting is also a top-level apps.yaml setting, so a stranded one cannot be a legitimate option")
+    config_item_names = {item["name"] for item in CONFIG_ITEMS}
+    assert not INVERTER_DEF_KEYS & config_item_names, "CONFIG_ITEMS names collide with inverter definition settings: {}".format(sorted(INVERTER_DEF_KEYS & config_item_names))
+    assert not INVERTER_DEF_KEYS & set(APPS_SCHEMA), "APPS_SCHEMA keys collide with inverter definition settings: {}".format(sorted(INVERTER_DEF_KEYS & set(APPS_SCHEMA)))
+
+    print("  no shipped template puts an inverter definition setting at the top level, where it is inert and every install warns")
+    templates_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "templates")
+    template_paths = sorted(glob.glob(os.path.join(templates_dir, "*.yaml")))
+    assert template_paths, "no templates found in {}".format(templates_dir)
+    stranded_in_templates = {}
+    for path in template_paths:
+        with open(path) as handle:
+            template = yaml.load(handle, Loader=_TemplateLoader)
+        if not isinstance(template, dict):
+            continue
+        for app in template.values():
+            if isinstance(app, dict):
+                stranded = sorted(key for key in app if key in INVERTER_DEF_KEYS)
+                if stranded:
+                    stranded_in_templates[os.path.basename(path)] = stranded
+    assert not stranded_in_templates, "templates with inverter definition settings at the top level instead of under 'inverter:': {}".format(stranded_in_templates)
+
+    saved_args = my_predbat.args.copy()
+    saved_log = my_predbat.log
+    log_messages = []
+    try:
+        my_predbat.args.pop("inverter", None)
+        my_predbat.log = lambda msg, *args, **kwargs: log_messages.append(str(msg))
+
+        print("  the solis_local template merged one level too shallow: 'inverter:' empty, its settings beside it")
+        _run(my_predbat, {"inverter": None, "name": "SolisRC", "has_rest_api": False, "charge_time_format": "S"}, expect_errors=["inverter"])
+        problem = [msg for msg in log_messages if "Validation of apps.yaml" in msg and "'inverter:'" in msg]
+        assert problem, "no validation log line names 'inverter:': {}".format(log_messages)
+        assert "charge_time_format, has_rest_api, name" in problem[0] and "indented" in problem[0], "the log line does not name the stranded settings and the indent: {}".format(problem[0])
+
+        print("  a correctly indented 'inverter:' block is clean")
+        _run(my_predbat, {"inverter": {"name": "SolisRC", "has_rest_api": False, "charge_time_format": "S"}}, expect_clean=["inverter"])
+
+        print("  a list of definitions is clean, and an entry that is not a dictionary is an error")
+        _run(my_predbat, {"inverter": [{"name": "A"}, {"name": "B"}]}, expect_clean=["inverter"])
+        _run(my_predbat, {"inverter": [{"name": "A"}, None]}, expect_errors=["inverter"])
+
+        print("  a scalar 'inverter:' is an error")
+        _run(my_predbat, {"inverter": "SolisRC"}, expect_errors=["inverter"])
+
+        print("  a credential quoted in the error is masked, as the web pages and metrics show the message")
+        _run(my_predbat, {"inverter": "uses sk-inverter-1234", "octopus_api_key": "sk-inverter-1234"}, expect_errors=["inverter"])
+        message = my_predbat.arg_errors["inverter"]
+        assert "sk-inverter-1234" not in message and "<octopus_api_key>" in message, "the credential was not masked: {}".format(message)
+
+        print("  no 'inverter:' at all is clean, and a stranded inverter setting beside it is logged, not an error")
+        _run(my_predbat, {}, expect_clean=["inverter"])
+        del log_messages[:]
+        _run(my_predbat, {"charge_control_immediate": False}, expect_clean=["inverter", "charge_control_immediate"])
+        assert any("top level" in msg and "charge_control_immediate" in msg for msg in log_messages), "the stranded setting was not logged: {}".format(log_messages)
+
+        print("  a stranded setting beside a usable 'inverter:' is logged, not an error, even for a custom type")
+        del log_messages[:]
+        _run(my_predbat, {"inverter_type": ["CUSTOM6114"], "inverter": {"name": "Custom"}, "charge_control_immediate": False}, expect_clean=["inverter"])
+        assert any("top level" in msg and "charge_control_immediate" in msg for msg in log_messages), "the stranded setting was not logged: {}".format(log_messages)
+
+        print("  an empty 'inverter:' with a built-in type and nothing stranded has no effect: one warning, not an error")
+        for empty, inverter_type in ((None, ["GE"]), ({}, ["GE"]), (None, "GE"), ([None, {}], ["GE", "GS"])):
+            del log_messages[:]
+            _run(my_predbat, {"inverter": empty, "inverter_type": inverter_type}, expect_clean=["inverter"])
+            warnings = [msg for msg in log_messages if "'inverter:'" in msg]
+            assert len(warnings) == 1 and warnings[0].startswith("Warn:") and "can be deleted" in warnings[0], "inverter {} type {} expected one warning: {}".format(empty, inverter_type, warnings)
+
+        print("  an empty 'inverter:' is an error for a custom type, a type that is not set, or with settings stranded beside it")
+        for empty in (None, {}):
+            for inverter_type in (["CUSTOM6114"], "CUSTOM6114", ["GE", "CUSTOM6114"], None, []):
+                _run(my_predbat, {"inverter": empty, "inverter_type": inverter_type}, expect_errors=["inverter"])
+                assert "is empty" in my_predbat.arg_errors["inverter"], "inverter {} type {} does not say it is empty: {}".format(empty, inverter_type, my_predbat.arg_errors["inverter"])
+            _run(my_predbat, {"inverter": empty, "inverter_type": ["GE"], "has_rest_api": False}, expect_errors=["inverter"])
+            assert "has_rest_api" in my_predbat.arg_errors["inverter"], "the stranded setting is not named: {}".format(my_predbat.arg_errors["inverter"])
+
+        print("  a per-inverter list is paired with inverter_type by index: only the custom type's empty entry is an error")
+        for empty in (None, {}):
+            _run(my_predbat, {"inverter": [empty, empty], "inverter_type": ["GE", "CUSTOM6114"]}, expect_errors=["inverter"])
+            assert "at index 1 are" in my_predbat.arg_errors["inverter"], "the wrong entries are named: {}".format(my_predbat.arg_errors["inverter"])
+            del log_messages[:]
+            _run(my_predbat, {"inverter": [empty, {"name": "Custom"}], "inverter_type": ["GE", "CUSTOM6114"]}, expect_clean=["inverter"])
+            assert not [msg for msg in log_messages if "'inverter:'" in msg], "an entry that only holds the built-in inverter's place was reported: {}".format(log_messages)
+
+        print("  a custom type stays custom after refresh_config() has added it to INVERTER_DEF")
+        assert "CUSTOM6114" not in BUILTIN_INVERTER_TYPES and "GE" in BUILTIN_INVERTER_TYPES
+        INVERTER_DEF["CUSTOM6114"] = INVERTER_DEF["GE"].copy()
+        _run(my_predbat, {"inverter": None, "inverter_type": ["CUSTOM6114"]}, expect_errors=["inverter"])
+
+        print("  a lost 'inverter:' line is an error for a custom type, whose settings are all dropped, but not for a built-in or unset one")
+        _run(my_predbat, {"inverter_type": ["CUSTOM6114"], "has_rest_api": False, "charge_time_format": "S"}, expect_errors=["inverter"])
+        message = my_predbat.arg_errors["inverter"]
+        assert "no 'inverter:' block" in message and "CUSTOM6114" in message and "charge_time_format, has_rest_api" in message, "the error does not name the cause: {}".format(message)
+        for inverter_type in (["GE"], None):
+            _run(my_predbat, {"inverter_type": inverter_type, "has_rest_api": False}, expect_clean=["inverter"])
+        _run(my_predbat, {"inverter_type": ["CUSTOM6114"]}, expect_clean=["inverter"])
+    finally:
+        INVERTER_DEF.pop("CUSTOM6114", None)
+        my_predbat.log = saved_log
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+
+    print("**** test_validate_config_inverter_definition PASSED ****")
     return False
 
 

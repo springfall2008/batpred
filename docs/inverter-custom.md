@@ -60,6 +60,18 @@ The following template can be used as a starting point:
     option: "Maximize Self Consumption"
 ```
 
+Every setting of the custom definition must be indented one level deeper than `inverter:` itself. When a pasted template loses an indent level, or
+its `inverter:` line, Predbat ignores those settings. This is reported as an `apps.yaml` configuration error against `inverter`, naming any inverter
+settings found at the top level of `apps.yaml` instead of under `inverter:`. You will see the error when:
+
+- `inverter:` is empty (nothing under it, or `{}`) and **inverter_type** is a custom name, or is not set yet - a custom type then runs on GivEnergy defaults
+- `inverter:` is empty and there are inverter settings at the top level of `apps.yaml`, whatever the **inverter_type**
+- `inverter:` is set to anything other than a dictionary of settings (or a list of them, one per inverter)
+- there is no `inverter:` line, **inverter_type** is a custom name, and there are inverter settings at the top level - Predbat then has no definition for that type and stops with an error
+
+These have no effect on how Predbat runs, so they are only logged as a warning: an empty `inverter:` with one of Predbat's built-in inverter types and no
+inverter settings at the top level (you can delete it), and an inverter setting at the top level next to a valid `inverter:` block or with a built-in type.
+
 ## Inverter control options
 
 The following options are supported per inverter. A custom inverter type starts as a copy of the GivEnergy (`GE`) definition, so an option you do not set takes the GivEnergy value, except **rate_step_percent_of_capacity**, which defaults to 0.

@@ -2929,6 +2929,15 @@ INVERTER_DEF = {
     },
 }
 
+# Every setting a built-in inverter definition holds, captured before an apps.yaml 'inverter:' block is
+# merged into INVERTER_DEF at runtime. None of these is a top-level apps.yaml key, so finding one beside
+# 'inverter:' rather than under it means the block lost an indent level (#6113).
+INVERTER_DEF_KEYS = frozenset(key for definition in INVERTER_DEF.values() for key in definition)
+
+# The inverter types Predbat ships a definition for, captured here for the same reason: a custom inverter_type is
+# added to INVERTER_DEF at runtime, so looking there would call it built-in from the second cycle onwards.
+BUILTIN_INVERTER_TYPES = frozenset(INVERTER_DEF)
+
 # Control modes for Solax inverters
 SOLAX_SOLIS_MODES = {
     "Selfuse - No Grid Charging": 1,

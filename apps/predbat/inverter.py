@@ -23,7 +23,7 @@ import re
 import time
 import pytz
 from datetime import datetime, timedelta
-from config import INVERTER_DEF, SOLAX_SOLIS_MODES_NEW, SOLAX_SOLIS_MODES, SOLAX_SOLIS_MODES_FB00
+from config import BUILTIN_INVERTER_TYPES, INVERTER_DEF, INVERTER_DEF_KEYS, SOLAX_SOLIS_MODES_NEW, SOLAX_SOLIS_MODES, SOLAX_SOLIS_MODES_FB00
 from const import (
     GE_CLOUD_STATUS_POLL_MINUTES,
     MINUTE_WATT,
@@ -84,6 +84,92 @@ def within_fuzzy(value, target, fuzzy, fuzzy_below=None):
     if fuzzy_below is not None and value < target:
         return target - value <= fuzzy_below
     return abs(value - target) <= fuzzy
+
+
+def find_misplaced_inverter_keys(args):
+    """
+    The inverter definition settings (has_rest_api, charge_time_format, ...) that sit at the top level of apps.yaml,
+    beside 'inverter:' rather than under it - the trace a template merge leaves when it loses an indent level (#6113).
+    """
+    return sorted(key for key in args if key in INVERTER_DEF_KEYS)
+
+
+def configured_inverter_type(args, index):
+    """
+    The inverter_type args hold for inverter index, or None when it is not set. A single value covers every inverter, as get_arg() reads it.
+    """
+    inverter_type = args.get("inverter_type")
+    if isinstance(inverter_type, list):
+        inverter_type = inverter_type[index] if index < len(inverter_type) else None
+    return inverter_type if isinstance(inverter_type, str) and inverter_type else None
+
+
+def describe_inverter_definition_problem(args, index=None):
+    """
+    What is wrong with the apps.yaml 'inverter:' block, as (problem, is_error), or (None, False) when nothing is. Looks at
+    one inverter when index is given, otherwise at all of them. Shared by validate_config() and Inverter.refresh_config()
+    so the startup check and the per-cycle log agree.
+
+    It is an error only when inverter settings are really being dropped. An empty block (or list entry) changes nothing for
+    a built-in inverter_type, so it is an error only for a custom type, a type that is not set yet, or when inverter settings
+    are stranded at the top level. A missing block is an error only for a custom type with stranded settings.
+    """
+    present = "inverter" in args
+    inverter_def = args.get("inverter")
+    is_list = isinstance(inverter_def, list)
+    misplaced = find_misplaced_inverter_keys(args)
+    if index is not None:
+        indexes = [index]
+    elif is_list:
+        indexes = range(len(inverter_def))
+    else:
+        inverter_types = args.get("inverter_type")
+        indexes = range(max(len(inverter_types), 1) if isinstance(inverter_types, list) else 1)
+
+    dropped = []
+    empty = []
+    for inverter_index in indexes:
+        inverter_type = configured_inverter_type(args, inverter_index)
+        builtin = inverter_type in BUILTIN_INVERTER_TYPES
+        if not present:
+            if inverter_type and not builtin and misplaced:
+                return (
+                    "no 'inverter:' block for the custom inverter_type {}, so it has no definition and Predbat cannot use it - these inverter settings are at the top level of apps.yaml, add 'inverter:' above them and indent them one level deeper than it: {}".format(
+                        inverter_type, ", ".join(misplaced)
+                    ),
+                    True,
+                )
+            continue
+        if is_list and inverter_index >= len(inverter_def):
+            continue
+        entry = inverter_def[inverter_index] if is_list else inverter_def
+        if entry is None or entry == {}:
+            if misplaced or not builtin:
+                dropped.append(inverter_index)
+            else:
+                empty.append(inverter_index)
+        elif not isinstance(entry, dict):
+            dropped.append(inverter_index)
+
+    if not dropped:
+        # An empty list entry beside a used one holds that inverter's place in the list, so only a wholly empty block is worth reporting
+        if empty and len(empty) == len(indexes):
+            return "'inverter:' is empty, which has no effect with a built-in inverter_type - it can be deleted", False
+        return None, False
+
+    if is_list:
+        problem = "'inverter:' list entries at index {} are empty or not dictionaries of inverter settings, so those inverters ignore them".format(", ".join(str(inverter_index) for inverter_index in dropped))
+    elif inverter_def is None or inverter_def == {}:
+        problem = "'inverter:' is empty, so it is ignored"
+    else:
+        problem = "'inverter:' is {!r}, not a dictionary of inverter settings, so it is ignored".format(inverter_def)
+
+    problem += " and the inverter_type's built-in definition is used instead (GivEnergy defaults for a custom type)"
+    if misplaced:
+        problem += " - these inverter settings are at the top level of apps.yaml instead of under 'inverter:', check they are indented one level deeper than 'inverter:': {}".format(", ".join(misplaced))
+    else:
+        problem += " - check the settings below 'inverter:' are indented one level deeper than 'inverter:' itself"
+    return problem, True
 
 
 def calibration_reported(value):
@@ -575,8 +661,13 @@ class Inverter(BatteryCurve):
             if isinstance(inverter_def, dict):
                 for key in inverter_def:
                     INVERTER_DEF[self.inverter_type][key] = inverter_def[key]
-            else:
-                self.log("Warn: Inverter {}: inverter definition is not a dictionary".format(self.id))
+
+        # Name the cause: left as a bare warning, a mis-indented template silently runs on GivEnergy defaults and fails
+        # later on a symptom that points somewhere else entirely (#6113). An empty block that has no effect is not
+        # repeated here every cycle, validate_config() has already warned about it
+        problem, is_error = describe_inverter_definition_problem(self.base.args, index=self.id)
+        if is_error:
+            self.log("Error: Inverter {}: inverter definition is not a dictionary of inverter settings - apps.yaml {} (inverter_type {})".format(self.id, problem, self.inverter_type))
 
         if self.inverter_type in INVERTER_DEF:
             self.log(f"Inverter {self.id}: Type {self.inverter_type} {INVERTER_DEF[self.inverter_type]['name']}")

@@ -100,6 +100,7 @@ from const import (
     DEBUG_ENABLE_MAX_HOURS,
 )
 from config import APPS_SCHEMA, CONFIG_ITEMS
+from inverter import describe_inverter_definition_problem, find_misplaced_inverter_keys
 import debug_history
 from utils import (
     normalise_currency_code,
@@ -2525,6 +2526,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                     self.log("Warn: Validation of apps.yaml found configuration item '{}' is not of type '{}' value was {}".format(name, expected_type, value))
                     self.arg_errors[name] = "Invalid type, expected {}".format(expected_type)
                     errors += 1
+        errors += self.validate_inverter_definition()
         # A message quotes the value it is about, which can hold a credential another setting is named by.
         # Redacted here as the web pages, metrics, debug file and AI tools all show it
         self.arg_errors = {name: redact_log_line(message, self._log_secret_pattern()) for name, message in self.arg_errors.items()}
@@ -2537,6 +2539,28 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.check_apps_yaml_secrets()
 
         return errors
+
+    def validate_inverter_definition(self):
+        """
+        Flag an apps.yaml 'inverter:' block that cannot be applied in arg_errors, naming any inverter definition
+        settings stranded at the top level beside it. 'inverter:' is not in APPS_SCHEMA, so without this a template
+        merged one indent level too shallow is only a per-cycle log line while the inverter runs on GivEnergy
+        defaults (#6113). Returns the number of errors found.
+
+        Only settings that are really being dropped are an error (see describe_inverter_definition_problem()). An empty
+        'inverter:' with a built-in inverter_type, and a stranded setting next to a usable 'inverter:' or a built-in type,
+        change nothing, so they are only logged: an error would turn the red banner on for installs that run correctly.
+        """
+        problem, is_error = describe_inverter_definition_problem(self.args)
+        if problem:
+            self.log("Warn: Validation of apps.yaml found {}".format(problem))
+        if is_error:
+            self.arg_errors["inverter"] = problem
+            return 1
+        misplaced = find_misplaced_inverter_keys(self.args)
+        if misplaced:
+            self.log("Warn: Validation of apps.yaml found inverter definition settings at the top level, where they are ignored - they belong under 'inverter:': {}".format(", ".join(misplaced)))
+        return 0
 
     def check_apps_yaml_secrets(self, apps_yaml_path=None):
         """
