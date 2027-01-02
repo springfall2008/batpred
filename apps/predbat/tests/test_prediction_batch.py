@@ -482,9 +482,11 @@ def test_batch_results_match_their_own_job(my_predbat):
     """
     print("**** Running batch result routing tests ****")
     failed = False
-    # Seed 5 rather than the shared default: this test needs ten trials with ten different costs, and
-    # the default scenario's battery saturates so that nine of the ten come out identical
-    prediction, charge_window, export_window, charge_limit, export_limits = make_batch_prediction(my_predbat, seed=5)
+    # Seed 6 rather than the shared default: this test needs ten trials with ten different costs, and
+    # the default scenario's battery saturates so that nine of the ten come out identical. The seed
+    # depends on every draw apply_random_scenario() makes, so adding or removing one there can need a
+    # new seed here (seed 5 saturated once the grid charge cost draw replaced calculate_export_on_pv's)
+    prediction, charge_window, export_window, charge_limit, export_limits = make_batch_prediction(my_predbat, seed=6)
     end_record = my_predbat.forecast_minutes
     socs = [round(my_predbat.soc_max * fraction, 2) for fraction in (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)]
     # Every charge window takes the trial SoC, not just one: moving a single window's limit saturates

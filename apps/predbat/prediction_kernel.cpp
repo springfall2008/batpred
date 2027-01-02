@@ -71,7 +71,8 @@
 // ABI 17: calculate_export_on_pv is removed from PkContext, so set_export_low_power is followed by inverter_can_charge_during_export (GH#6841).
 // ABI 18: export_charge_slot_minutes follows has_iboost_plan in PkContext (#6553).
 // ABI 19: curtail_mode (const.py CURTAIL_MODE_*) follows export_charge_slot_minutes in PkContext (#3986).
-#define PK_ABI_VERSION 19
+// ABI 20: battery_grid_charge_cost follows iboost_rate_threshold_export in PkContext, shifting every field after it (#6207).
+#define PK_ABI_VERSION 20
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
 // loop (see the ABI 6 note); the floor a target exports to now reads the target field, matching
@@ -108,7 +109,10 @@
 // (charging or holding) at a negative import rate. A hybrid charging with a DC charge limit above its AC one keeps the PV
 // that fills the DC headroom, when the grid alone would not reach the charge limit before the window ends. Parity 31 is
 // taken on another open branch.
-#define PK_PARITY_REVISION 32
+// Parity 35: metric_battery_grid_charge_cost adds a cost per kWh of grid import that covers the battery's AC
+// charge demand (lost generation subsidy and the like), after a gone car's share of the import, in forced-charge steps
+// only (#6207). Parity 33 and 34 are taken on other open branches.
+#define PK_PARITY_REVISION 35
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -390,6 +394,7 @@ struct PkContext {
     double iboost_min_soc;
     double iboost_rate_threshold;
     double iboost_rate_threshold_export;
+    double battery_grid_charge_cost; // prediction.py metric_battery_grid_charge_cost (ABI 20)
 
     int32_t n_steps;
     int32_t minutes_now;
@@ -1104,6 +1109,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
     const double inverter_loss = c->inverter_loss;
     const double inverter_loss_ac = inverter_hybrid ? inverter_loss : 1.0;
     const double inverter_loss_recp = 1.0 / inverter_loss;
+    const double battery_grid_charge_cost = c->battery_grid_charge_cost;
     const double inverter_limit = c->inverter_limit * step;
     const double export_limit_configured = c->export_limit * step; // per step, before curtailment
     const int32_t curtail_mode = c->curtail_mode;
@@ -1843,6 +1849,14 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             if (car_gone_kwh != 0) {
                 // The car's share of the import is paid at its own rate, not the worst-case rate
                 metric -= std::min(diff, car_gone_kwh) * (import_rate - car_gone_cost / car_gone_kwh);
+            }
+            if (battery_grid_charge_cost != 0.0 && force_charging) {
+                // Extra cost on grid energy that ends up in the battery - prediction.py battery_grid_charge_cost.
+                // Only forced-charge steps count: an ECO import while the battery charges is not grid energy into it (#6761).
+                const double grid_to_battery = std::min(diff - car_gone_kwh, -(battery_draw + pv_dc) * inverter_loss_recp);
+                if (grid_to_battery > 0) {
+                    metric += battery_grid_charge_cost * grid_to_battery;
+                }
             }
         } else {
             // Export
