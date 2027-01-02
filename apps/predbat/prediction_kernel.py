@@ -39,7 +39,8 @@ from utils import in_car_slot, in_iboost_slot
 # ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
 # ABI 17: calculate_export_on_pv is removed from PkContext (GH#6841).
 # ABI 18: export_charge_slot_minutes follows has_iboost_plan in PkContext (#6553).
-KERNEL_ABI_VERSION = 18
+# ABI 19: daily Eddi pause boundaries in PkContext.
+KERNEL_ABI_VERSION = 19
 # Parity 22 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted -
 # merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
 # Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
@@ -48,7 +49,8 @@ KERNEL_ABI_VERSION = 18
 # Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
 # Parity 29: the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
 # Parity 30: with export-on-charge off, active exports clip charge windows out to whole plan slots (#6553).
-KERNEL_PARITY_REVISION = 30
+# Parity 31: Eddi charging follows the battery target and daily pause.
+KERNEL_PARITY_REVISION = 31
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
@@ -161,6 +163,8 @@ class PkContext(ctypes.Structure):
         ("iboost_gas", ctypes.c_int32),
         ("iboost_gas_export", ctypes.c_int32),
         ("iboost_charging", ctypes.c_int32),
+        ("eddi_start", ctypes.c_int32),
+        ("eddi_end", ctypes.c_int32),
         ("iboost_prevent_discharge", ctypes.c_int32),
         ("iboost_on_export", ctypes.c_int32),
         ("has_rate_gas", ctypes.c_int32),
@@ -935,6 +939,7 @@ def create_kernel_context(pred, static_cache=None):
         ctx.iboost_gas = 1 if pred.iboost_gas else 0
         ctx.iboost_gas_export = 1 if pred.iboost_gas_export else 0
         ctx.iboost_charging = 1 if pred.iboost_charging else 0
+        ctx.eddi_start, ctx.eddi_end = pred.eddi_pause or (-1, -1)
         ctx.iboost_prevent_discharge = 1 if pred.iboost_prevent_discharge else 0
         ctx.iboost_on_export = 1 if pred.iboost_on_export else 0
         ctx.has_rate_gas = 1 if pred.rate_gas else 0

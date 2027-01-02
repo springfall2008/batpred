@@ -771,6 +771,9 @@ class Execute:
     def execute_plan(self):
         # Per-inverter detail segments, assembled into the status text after the headline status is
         # resolved - see build_status_extra() for why they can't be concatenated inline.
+        eddi = self.components.get_component("myenergi") if self.eddi_pause is not None else None
+        if eddi:
+            eddi.eddi_request = None
         status_extra_parts = []
         status_hold_car = ""  # car hold status text
         status_hold_iboost = ""  # iBoost hold status text
@@ -1687,6 +1690,14 @@ class Execute:
         # A Control SOC only charge is a charge for everything but the commands sent above
         self.set_charge_export_status(isCharging or soc_only_charging, isExporting, not (isCharging or soc_only_charging or isExporting), export_status=export_status)
         self.isCharging = isCharging or soc_only_charging
+        # Only the current confirmed charging interval may arm an Eddi poll.
+        if eddi and self.charge_window_best and isCharging and not isExporting and not self.set_read_only and self.set_charge_window and self.battery_power < -100:
+            unit = eddi.automatic_eddi_device()
+            if unit and self.plan_valid and not self.update_pending and self.iboost_running_full and self.iboost_max_power > 0:
+                budget = int(max(0, self.iboost_max_energy - self.iboost_today) / self.iboost_max_power + 1e-8)
+                window = self.charge_window_best[0]
+                if window["start"] <= self.minutes_now < window["end"]:
+                    eddi.eddi_request = (self.now_utc, unit.device_id, self.eddi_pause, budget, window["end"] - self.minutes_now)
         self.isExporting = isExporting
 
         # append the status texts together

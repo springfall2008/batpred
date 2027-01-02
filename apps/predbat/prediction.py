@@ -144,6 +144,7 @@ class Prediction(PredictionBatch):
         """
         # Set before the kernel context is built below, which copies the table into it
         self.car_cancel = car_cancel
+        self.eddi_pause = None
         if base:
             self.minutes_now = base.minutes_now
             self.log = base.log
@@ -204,6 +205,7 @@ class Prediction(PredictionBatch):
             self.iboost_solar = base.iboost_solar
             self.iboost_solar_excess = base.iboost_solar_excess
             self.iboost_charging = base.iboost_charging
+            self.eddi_pause = base.eddi_pause
             self.iboost_plan = base.iboost_plan
             self.iboost_gas = base.iboost_gas
             self.iboost_gas_export = base.iboost_gas_export
@@ -1120,7 +1122,12 @@ class Prediction(PredictionBatch):
 
                 # IBoost based on Predbat charging
                 if self.iboost_charging and iboost_rate_okay and iboost_today_kwh < self.iboost_max_energy:
-                    if charge_window_active:
+                    allow_charge = charge_window_active
+                    if self.eddi_pause is not None:
+                        start, end = self.eddi_pause
+                        # A full/held battery and a paused slot cannot trigger a boost.
+                        allow_charge = allow_charge and soc < charge_limit_n and (minute_absolute - start) % 1440 >= (end - start) % 1440
+                    if allow_charge:
                         iboost_amount = min(self.iboost_max_power * step, max(self.iboost_max_energy - iboost_today_kwh, 0))
 
                 # Freeze discharge on iboost

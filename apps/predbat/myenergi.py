@@ -28,6 +28,7 @@ import asyncio
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Optional
 
 import aiohttp
@@ -167,6 +168,8 @@ class MyEnergiDevice:
     boost_remaining_mins: int
     temp_1: Optional[float]
     temp_2: Optional[float]
+    reported_at: Optional[datetime] = None
+    heater_one_idle: bool = False
 
 
 def _to_float(value, default=0.0):
@@ -232,6 +235,18 @@ def _optional_temp(value):
     return temperature
 
 
+def eddi_timestamp(raw):
+    """Direct feed dat/tim are UTC, even when the hub observes daylight saving.
+
+    See the myenergi API team response at https://myenergi.info/viewtopic.php?p=4749
+    Compare instants, since a poll can return a cached reading during an outage.
+    """
+    try:
+        return datetime.strptime(f"{raw['dat']} {raw['tim']}", "%d-%m-%Y %H:%M:%S").replace(tzinfo=timezone.utc)
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
 def normalise_direct_device(raw, kind):
     """Convert one direct API device record into a MyEnergiDevice.
 
@@ -282,6 +297,11 @@ def normalise_direct_device(raw, kind):
         boost_remaining_mins=boost_remaining_mins,
         temp_1=temp_1,
         temp_2=temp_2,
+        reported_at=eddi_timestamp(raw) if kind == DEVICE_KIND_EDDI else None,
+        # Heater number and priority must both be one. Require explicit zeroes
+        # for manual boost, timed boost and diversion. Example direct payload:
+        # https://myenergi.info/viewtopic.php?p=49555
+        heater_one_idle=kind == DEVICE_KIND_EDDI and all(type(raw.get(key)) in (int, float, str) and _to_float(raw[key], None) == expected for key, expected in (("hno", 1), ("hpri", 1), ("bsm", 0), ("bst", 0), ("div", 0))),
     )
 
 
@@ -808,6 +828,12 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
 
         self.devices = {}
         self.boost_amounts = {}
+        self.eddi_request = None
+        self.eddi_attempt = None
+        self.eddi_active_until = self.eddi_hold_until = 0
+        self.eddi_window_end = 0
+        self.eddi_started_at = 0
+        self.eddi_confirmed = False
         # The mode each Zappi was in before Predbat first moved it, restored on release
         self.control_saved_modes = {}
         self.charger_control_setup("myenergi", "Zappi", MYENERGI_STORAGE_MODULE, MYENERGI_CONTROL_STATE, "control_enabled", control=self.zappi_control, switch_prefix="myenergi", control_setting="myenergi_zappi_control")
@@ -1318,6 +1344,82 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
         default = DEFAULT_ZAPPI_BOOST_KWH if device.kind == DEVICE_KIND_ZAPPI else DEFAULT_EDDI_BOOST_MINUTES
         return self.boost_amounts.get(device.device_id, default)
 
+    def eddi_pause_minutes(self):
+        """Read a daily half-open pause, failing closed on malformed settings."""
+        values = []
+        for name in ("eddi_pause_start", "eddi_pause_end"):
+            try:
+                value = datetime.strptime(self.get_arg(name), "%H:%M:%S")
+            except (TypeError, ValueError):
+                return None
+            if value.minute % 5 or value.second:
+                return None
+            values.append(value.hour * 60 + value.minute)
+        return tuple(values)
+
+    def automatic_eddi_device(self):
+        """Only direct single-diverter accounts have an unambiguous timed target."""
+        units = [d for d in self.devices.values() if d.kind == DEVICE_KIND_EDDI]
+        if self.automatic and self.automatic_eddi and self.auth_method_config == "direct" and len(units) == 1:
+            return units[0]
+        return None
+
+    def eddi_ready(self, now):
+        """The plan and the writer require the same live device and permission."""
+        unit = self.automatic_eddi_device()
+        return bool(
+            unit
+            and unit.online
+            and self.enable_controls is True
+            and self.charge_window_controlled
+            and unit.reported_at
+            and -30 <= now.timestamp() - unit.reported_at.timestamp() < 180
+            and now.timestamp() >= self.eddi_hold_until
+            and not self.get_arg("iboost_smart", False)
+        )
+
+    @writes
+    async def eddi_tick(self, devices, now):
+        """Publish one serial-free reading and consume at most one bounded boost per plan slot."""
+        units = [d for d in devices if d.kind == DEVICE_KIND_EDDI]
+        if len(units) != 1:
+            return
+        device = units[0]
+        fresh = device.reported_at is not None and -30 <= now.timestamp() - device.reported_at.timestamp() < 180
+        # A confirmed boost that disappears early may have been stopped by the owner.
+        if fresh and self.eddi_active_until and device.reported_at.timestamp() > self.eddi_started_at:
+            if device.boost_active:
+                self.eddi_confirmed = True
+            elif self.eddi_confirmed and device.reported_at.timestamp() < self.eddi_active_until - 15:
+                self.eddi_hold_until = self.eddi_window_end
+                self.eddi_active_until = 0
+        supported = self.automatic_eddi_device() is device and self.eddi_ready(now)
+        attrs = {"friendly_name": "Eddi hot water", "power_w": device.power_w, "probe_1": device.temp_1, "probe_2": device.temp_2, "boost": device.boost_active, "can_boost": supported}
+        attrs["reported_at"] = device.reported_at.isoformat() if device.reported_at else None
+        self.dashboard_item(self.prefix + ".eddi", state=device.status if fresh else "unavailable", attributes=attrs, app="myenergi")
+        request = self.eddi_request
+        if not (supported and request and self.get_arg("eddi_charge", False) is True):
+            return
+        slot, device_id, pause, budget, remaining = request
+        if device.device_id != device_id or slot == self.eddi_attempt or self.queued_events or pause != self.eddi_pause_minutes():
+            return
+        age = now.timestamp() - slot.timestamp()
+        start, end = pause
+        if slot.minute % 5 or slot.second or slot.microsecond or not 0 <= age < 300 or (now.hour * 60 + now.minute - start) % 1440 < (end - start) % 1440:
+            return
+        # An existing scheduled or manual boost is never cancelled or extended.
+        # Avoid retries on ambiguous transport errors or an owner stopping a boost.
+        self.eddi_attempt = slot
+        if not device.online or device.status != "Paused" or not device.heater_one_idle or device.boost_active or device.boost_remaining_mins:
+            return
+        minutes = min(int((min(5, remaining) * 60 - age) // 60), budget)
+        if minutes > 0 and request is self.eddi_request:
+            self.eddi_confirmed = False
+            self.eddi_started_at = now.timestamp()
+            self.eddi_active_until = self.eddi_started_at + minutes * 60
+            self.eddi_window_end = slot.timestamp() + remaining * 60
+            await self.transport.send_boost(device, minutes)
+
     async def run(self, seconds, first):
         """Process queued control events, then poll and publish."""
         if first:
@@ -1368,6 +1470,11 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
                     self.enable_control()
                     await self.load_control_modes()
                 await self.publish_data()
+                if not refresh:
+                    try:
+                        await self.eddi_tick(devices, self.now_utc_exact)
+                    except MyEnergiError as exc:
+                        self.log("Warn: myenergi: Eddi boost unconfirmed: {}".format(exc))
                 if self.automatic and not self._auto_configured:
                     self.automatic_config()
                     self._auto_configured = True

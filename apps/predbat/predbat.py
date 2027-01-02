@@ -881,6 +881,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.iboost_solar = False
         self.iboost_solar_excess = False
         self.iboost_gas_export = False
+        self.eddi_pause = None
         self.iboost_smart = False
         self.iboost_smart_min_length = 30
         self.iboost_on_export = False

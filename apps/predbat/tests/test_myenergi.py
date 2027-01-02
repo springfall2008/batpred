@@ -3401,6 +3401,74 @@ def test_discovery_refreshed_on_non_poll_cycle():
     print("  ✓ Discovery is refreshed on a non-poll cycle")
 
 
+def test_eddi_charge_tick():
+    """Only a live first heater can consume one charge decision, with no schedule writes."""
+    slot = datetime.datetime(2026, 12, 1, 10, 0, tzinfo=datetime.timezone.utc)
+    raw = dict(MOCK_DIRECT_EDDI, dat="01-12-2026", tim="10:00:00", sta=1, div=0, bsm=0, bst=0, hno=1, hpri=1)
+    # Direct UTC readings must still be fresh on a UK summer clock.
+    summer = CONTROL_TZ.localize(datetime.datetime(2026, 7, 1, 11, 0))
+    component = _make_component()
+    component.local_tz = component.base.local_tz = CONTROL_TZ
+    component.base.set_read_only = False
+    component.base.set_charge_window = True
+    assert component.eddi_confirmed is False and component.eddi_started_at == 0
+    fields = {"hno": "1", "hpri": "1", "bsm": "0", "bst": "0", "div": "0"}
+    sample = dict(raw, dat="01-07-2026", **fields)
+    unit = normalise_direct_device(sample, DEVICE_KIND_EDDI)
+    component.devices = {unit.device_id: unit}
+    assert unit.heater_one_idle
+    assert component.eddi_ready(summer + datetime.timedelta(seconds=179))
+    assert not component.eddi_ready(summer + datetime.timedelta(seconds=180))
+    assert not component.eddi_ready(summer - datetime.timedelta(seconds=31))
+    for key in fields:
+        missing = dict(sample)
+        del missing[key]
+        assert not normalise_direct_device(missing, DEVICE_KIND_EDDI).heater_one_idle
+        for invalid in ("bad", None, False, "2"):
+            assert not normalise_direct_device(dict(sample, **{key: invalid}), DEVICE_KIND_EDDI).heater_one_idle
+
+    for reason in ("active", "disabled", "monitor", "read_only", "pause", "stale", "timer", "manual", "solar", "stopped", "hot", "multiple", "other", "expired", "invalid", "controls_off", "cap", "no_plan", "changed", "short", "unaligned", "smart", "skew", "stop"):
+        component = _make_component(enable_controls=reason != "controls_off")
+        component.transport = AsyncMock()
+        base = component.base
+        base.set_read_only = reason == "read_only"
+        base.set_charge_window = reason != "monitor"
+        base.args.update(iboost_smart=reason == "smart", eddi_charge=reason != "disabled", eddi_pause_start="23:30:00", eddi_pause_end="05:30:00")
+        if reason == "pause":
+            base.args["eddi_pause_start"] = "10:00:00"
+            base.args["eddi_pause_end"] = "11:00:00"
+        changes = {"timer": dict(bst=1), "manual": dict(bsm=1), "solar": dict(sta=3, div=100), "stopped": dict(sta=6), "hot": dict(sta=5), "stale": dict(tim="09:30:00"), "other": dict(hno=2), "skew": dict(tim="10:01:00")}
+        item = normalise_direct_device(dict(raw, **changes.get(reason, {})), DEVICE_KIND_EDDI)
+        devices = [item]
+        if reason == "multiple":
+            devices.append(normalise_direct_device(dict(raw, sno=98765432), DEVICE_KIND_EDDI))
+        component.devices = {d.device_id: d for d in devices}
+        if reason != "no_plan":
+            component.eddi_request = (slot + datetime.timedelta(seconds=5 if reason == "unaligned" else 0), item.device_id, component.eddi_pause_minutes(), 2 if reason == "cap" else 10, 2 if reason == "short" else 60)
+        if reason in ("changed", "invalid"):
+            base.args["eddi_pause_end"] = "06:00:00" if reason == "changed" else "wrong"
+        now = slot + datetime.timedelta(seconds=310 if reason == "expired" else 45)
+        if reason == "expired":
+            item.reported_at = now
+        for _ in range(2):
+            run_async(component.eddi_tick(devices, now))
+        if reason == "stop":
+            for minute in (1, 2, 5):
+                item.reported_at = slot + datetime.timedelta(minutes=minute)
+                item.boost_active = minute == 1
+                if minute == 5:
+                    component.eddi_request = (item.reported_at, item.device_id, component.eddi_pause_minutes(), 10, 55)
+                run_async(component.eddi_tick(devices, item.reported_at))
+            assert not component.eddi_ready(item.reported_at)
+        if reason == "short":
+            component.transport.send_boost.assert_awaited_once_with(item, 1)
+        elif reason in ("active", "cap", "skew", "stop"):
+            component.transport.send_boost.assert_awaited_once_with(item, 2 if reason == "cap" else 4)
+        else:
+            assert component.transport.send_boost.await_count == 0, reason
+        component.transport.cancel_boost.assert_not_called()
+
+
 def test_myenergi(my_predbat=None):
     """
     ======================================================================
@@ -3413,6 +3481,7 @@ def test_myenergi(my_predbat=None):
     print("MYENERGI TEST SUITE")
     print("=" * 70)
 
+    test_eddi_charge_tick()
     test_normalise_direct_zappi()
     test_normalise_direct_eddi()
     test_normalise_direct_eddi_boosting()
