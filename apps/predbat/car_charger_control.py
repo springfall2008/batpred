@@ -190,7 +190,20 @@ class DirectPriceCharge(PriceTariff):
             return True
         return True
 
-    async def release(self, component, api, chargers):
+    def awaiting_start(self, snapshot, now, period):
+        """Do not mistake an unchanged pre-start reading for a stop or a manual override."""
+        # GE Cloud handles pending commands itself and can stop without a new poll.
+        if self.provider == "gecloud" or self.owner.get("confirmed") or not snapshot or not snapshot["start"] or snapshot["active"]:
+            return False
+        prior = self.owner["prior"]
+        if any(snapshot.get(key) != prior.get(key) for key in ("mode", "paused", "target")):
+            return False
+        # Wallbox and Zappi run control after polling. Ohme and Hypervolt can tick
+        # without a new mode reading, even after the usual poll and command delay.
+        started = self.owner["started"]
+        return now < started + period + 30 or snapshot.get("observed", now) <= started
+
+    async def release(self, component, api, chargers, now):
         """Cancel only our supplier request, or restore only the charger we changed."""
         saved = self.owner
         if saved["supplier"]:
@@ -198,7 +211,9 @@ class DirectPriceCharge(PriceTariff):
                 return
         else:
             handle = chargers.get(saved["key"])
-            if handle is None or not await component.price_restore(handle, saved["prior"]):
+            if handle is None or self.awaiting_start(component.price_snapshot(handle), now, component.price_poll_seconds()):
+                return
+            if not await component.price_restore(handle, saved["prior"]):
                 return
         self.owner = None
         self.blocked = True
@@ -253,7 +268,12 @@ class DirectPriceCharge(PriceTariff):
                     self.owner["finished"] = True
                 return self.owner if state in (None, "BOOSTING") else None
             # A missed poll can preserve a charge, but cannot authorise a new one.
-            return self.owner if state in (None, "SMART_CONTROL_NOT_AVAILABLE") and prior["active"] else None
+            if state not in (None, "SMART_CONTROL_NOT_AVAILABLE"):
+                return None
+            if prior["active"]:
+                self.owner["confirmed"] = True
+                return self.owner
+            return self.owner if self.awaiting_start(prior, now, period) else None
         if state not in ("SMART_CONTROL_CAPABLE", "SMART_CONTROL_NOT_AVAILABLE"):
             return None
         if state == "SMART_CONTROL_NOT_AVAILABLE" and not prior["start"]:
@@ -281,7 +301,7 @@ class DirectPriceCharge(PriceTariff):
         if self.owner:
             if not candidate:
                 self.owner["ending"] = True
-                await self.release(component, api, chargers)
+                await self.release(component, api, chargers, now.timestamp())
             return
         if not candidate:
             return

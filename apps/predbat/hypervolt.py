@@ -185,6 +185,8 @@ class HypervoltCharger:
     lock_state: Optional[str] = None
     # Epoch seconds of the last message from either socket
     last_message: float = 0.0
+    # Other socket messages do not confirm a change to the release state.
+    release_state_at: float = 0.0
 
 
 def apply_snapshot(charger, items):
@@ -198,6 +200,7 @@ def apply_snapshot(charger, items):
             continue
         if item.get("release_state") in RELEASE_STATES:
             charger.release_state = item["release_state"]
+            charger.release_state_at = charger.last_message
         if item.get("lock_state") in LOCK_STATES:
             charger.lock_state = item["lock_state"]
         if "max_current" in item:
@@ -1344,7 +1347,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         """Require an explicit pilot reading before releasing a stopped Hypervolt."""
         if plugged_state(charger) != "on" or charger.release_state not in ("released", "default"):
             return None
-        return dict(start=charger.release_state == "released", active=charger.release_state == "default", busy=charger.charging or charger.power_w > 0)
+        return dict(start=charger.release_state == "released", active=charger.release_state == "default", busy=charger.charging or charger.power_w > 0, observed=charger.release_state_at)
 
     @writes
     async def price_start(self, charger):
@@ -1354,7 +1357,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
     @writes
     async def price_restore(self, charger, prior):
         """Reapply the previous stop when the charger next answers."""
-        if is_stale(charger, time.time()):
+        if is_stale(charger, time.time()) or charger.release_state not in RELEASE_STATES:
             return False
         if charger.release_state == "default":
             await self.send_command(charger, release_command(False))

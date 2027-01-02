@@ -208,6 +208,61 @@ class PriceTests(unittest.IsolatedAsyncioTestCase):
         self.direct_ctrl = DirectPriceCharge(provider)
         return component
 
+    async def delayed_feedback(self, component):
+        """The first control tick still has the idle reading from before the command."""
+        now = component.now_utc_exact
+        await self.direct_ctrl.tick(component, now + timedelta(seconds=60), 4)
+        self.assertIsNotNone(self.direct_ctrl.owner)
+        self.assertFalse(self.direct_ctrl.owner["ending"])
+        self.assertFalse(self.direct_ctrl.blocked)
+        component.price_save.assert_awaited_once()
+
+    async def test_zappi_delayed_feedback(self):
+        """Keep the original Eco+ mode until Fast is reported, then restore on a price rise."""
+        from myenergi import MyEnergiAPI
+
+        ev = SimpleNamespace(online=True, mode="Eco+", power_w=0, boost_active=False)
+        component = self.direct("myenergi", MyEnergiAPI, ev)
+        component.enable_controls = component.automatic_zappi = True
+        component.plugged_state = lambda obj: "on"
+        component.transport = SimpleNamespace(set_mode=AsyncMock())
+        now = component.now_utc_exact
+        await self.direct_ctrl.tick(component, now, 4)
+        await self.delayed_feedback(component)
+        component.transport.set_mode.assert_awaited_once_with(ev, "Fast")
+        ev.mode = "Fast"
+        await self.direct_ctrl.tick(component, now + timedelta(seconds=120), 4)
+        self.assertIsNotNone(self.direct_ctrl.owner)
+        self.rate["value_inc_vat"] = 5
+        await self.direct_ctrl.tick(component, now + timedelta(seconds=180), 4)
+        component.transport.set_mode.assert_awaited_with(ev, "Eco+")
+        self.assertEqual(component.transport.set_mode.await_count, 2)
+        self.assertIsNone(self.direct_ctrl.owner)
+
+    async def test_wallbox_early_end(self):
+        """A lost resume response and a restart must not turn an old paused sample into a successful stop."""
+        from wallbox import WallboxAPI
+
+        ev = SimpleNamespace(paused=True, charging=False, power_w=0)
+        component = self.direct("wallbox", WallboxAPI, ev)
+        component.charger_control_unplugged = lambda obj: False
+        component.api_id = lambda obj: "w"
+        component.transport = SimpleNamespace(resume=AsyncMock(side_effect=TimeoutError()), pause=AsyncMock())
+        now = component.now_utc_exact
+        with self.assertRaises(TimeoutError):
+            await self.direct_ctrl.tick(component, now, 4)
+        recovered = DirectPriceCharge("wallbox")
+        recovered.restore({"price_charge": self.direct_ctrl.owner.copy()})
+        await recovered.tick(component, now + timedelta(seconds=60), None)
+        self.assertIsNotNone(recovered.owner)
+        component.transport.pause.assert_not_awaited()
+        ev.paused, ev.charging = False, True
+        await recovered.tick(component, now + timedelta(seconds=120), None)
+        await recovered.tick(component, now + timedelta(seconds=180), None)
+        component.transport.resume.assert_awaited_once_with("w")
+        component.transport.pause.assert_awaited_once_with("w")
+        self.assertIsNone(recovered.owner)
+
     async def test_zappi_budget_and_mode(self):
         """Restore Eco+ before the import budget runs out, including other appliances."""
         from myenergi import MyEnergiAPI
@@ -245,39 +300,123 @@ class PriceTests(unittest.IsolatedAsyncioTestCase):
         component.api_id = lambda obj: "w"
         component.transport = SimpleNamespace(resume=AsyncMock(), pause=AsyncMock())
         await self.direct_ctrl.tick(component, component.now_utc_exact, 4)
+        await self.delayed_feedback(component)
         component.transport.resume.assert_awaited_once_with("w")
         ev.charging = True
-        await self.direct_ctrl.tick(component, component.now_utc_exact, None)
+        await self.direct_ctrl.tick(component, component.now_utc_exact + timedelta(seconds=120), None)
         component.transport.pause.assert_awaited_once_with("w")
 
     async def test_hypervolt_price(self):
         """A stopped Hypervolt is released then stopped again."""
-        from hypervolt import HypervoltAPI, release_command
+        from hypervolt import HypervoltAPI, HypervoltCharger, apply_snapshot, release_command
         import time
 
-        ev = SimpleNamespace(pilot_status="B", release_state="released", charging=False, power_w=0, last_message=time.time())
+        ev = HypervoltCharger("c", pilot_status="B", last_message=self.now - 1)
+        apply_snapshot(ev, {"release_state": "released"})
+        ev.last_message = time.time()
+        apply_snapshot(ev, {"max_current": 32000})
         component = self.direct("hypervolt", HypervoltAPI, ev)
         component.send_command = AsyncMock()
         await self.direct_ctrl.tick(component, component.now_utc_exact, 4)
+        await self.delayed_feedback(component)
+        await self.direct_ctrl.tick(component, component.now_utc_exact + timedelta(seconds=110), None)
+        self.assertIsNotNone(self.direct_ctrl.owner)
         component.send_command.assert_awaited_once_with(ev, release_command(True))
-        ev.release_state = "default"
-        await self.direct_ctrl.tick(component, component.now_utc_exact, None)
+        apply_snapshot(ev, {"release_state": "default"})
+        await self.direct_ctrl.tick(component, component.now_utc_exact + timedelta(seconds=120), None)
         component.send_command.assert_awaited_with(ev, release_command(False))
 
     async def test_ohme_price(self):
         """An Ohme temporarily in Max Charge gets its target restored."""
+        from ohme import OhmeAPI, OhmeApiClient
+
+        ev = OhmeApiClient("test", "test", log=lambda message: None)
+        ev.serial = "ohme"
+        ev._make_request = AsyncMock(side_effect=[[{"mode": "SMART_CHARGE", "appliedRule": {"id": "rule", "targetPercent": 75}}], {}, True, [{"mode": "MAX_CHARGE"}], {}, True, True])
+        component = self.direct("ohme", OhmeAPI, ev)
+        component.client = ev
+        component.charger_mode = OhmeAPI.charger_mode.__get__(component)
+        component.charger_target = OhmeAPI.charger_target.__get__(component)
+        component.price_poll_seconds = OhmeAPI.price_poll_seconds.__get__(component)
+        now = component.now_utc_exact
+        await ev.async_get_charge_session()
+        ev.last_success_timestamp = now - timedelta(seconds=1)
+        await self.direct_ctrl.tick(component, now, 4)
+        await self.delayed_feedback(component)
+        self.assertEqual(ev._make_request.await_count, 3)
+        await ev.async_get_charge_session()
+        await self.direct_ctrl.tick(component, now + timedelta(seconds=120), 4)
+        self.assertIsNotNone(self.direct_ctrl.owner)
+        self.rate["value_inc_vat"] = 5
+        await self.direct_ctrl.tick(component, now + timedelta(seconds=180), 4)
+        self.assertIsNone(self.direct_ctrl.owner)
+        writes = [call for call in ev._make_request.await_args_list if call.args[0] != "GET"]
+        self.assertEqual([call.args[0] for call in writes], ["PUT", "PUT", "PATCH"])
+        self.assertTrue(writes[0].args[1].endswith("max-charge?enabled=true"))
+        self.assertTrue(writes[1].args[1].endswith("max-charge?enabled=false"))
+        self.assertEqual(writes[2].kwargs["data"], {"targetPercent": 75})
+
+    async def test_ohme_pending_release(self):
+        """Unknown mode and an old session cannot settle a release before Max Charge is visible."""
         from ohme import OhmeAPI, ChargerMode, ChargerStatus
 
         ev = SimpleNamespace(serial="ohme", status=ChargerStatus.PLUGGED_IN, power=SimpleNamespace(watts=0), async_max_charge=AsyncMock(), async_set_target=AsyncMock())
         component = self.direct("ohme", OhmeAPI, ev)
+        now = component.now_utc_exact
+        ev.last_success_timestamp = now - timedelta(seconds=1)
         component.charger_mode = lambda: ChargerMode.SMART_CHARGE
         component.charger_target = lambda: 75
-        await self.direct_ctrl.tick(component, component.now_utc_exact, 4)
+        await self.direct_ctrl.tick(component, now, 4)
+        await self.direct_ctrl.tick(component, now + timedelta(seconds=180), None)
+        self.assertIsNotNone(self.direct_ctrl.owner)
+        component.charger_mode = lambda: None
+        await self.direct_ctrl.tick(component, now + timedelta(seconds=240), None)
+        self.assertIsNotNone(self.direct_ctrl.owner)
         ev.async_max_charge.assert_awaited_once_with(True)
         component.charger_mode = lambda: ChargerMode.MAX_CHARGE
-        await self.direct_ctrl.tick(component, component.now_utc_exact, None)
+        ev.last_success_timestamp = now + timedelta(seconds=360)
+        await self.direct_ctrl.tick(component, ev.last_success_timestamp, None)
         ev.async_max_charge.assert_awaited_with(False)
         ev.async_set_target.assert_awaited_once_with(target_percent=75)
+        self.assertIsNone(self.direct_ctrl.owner)
+
+    async def test_wallbox_unconfirmed_start(self):
+        """A still paused car after a full poll plus latency is left alone without repeated resumes."""
+        from wallbox import WallboxAPI
+
+        ev = SimpleNamespace(paused=True, charging=False, power_w=0)
+        component = self.direct("wallbox", WallboxAPI, ev)
+        component.price_poll_seconds = lambda: 120
+        component.charger_control_unplugged = lambda obj: False
+        component.api_id = lambda obj: "w"
+        component.transport = SimpleNamespace(resume=AsyncMock(), pause=AsyncMock())
+        now = component.now_utc_exact
+        await self.direct_ctrl.tick(component, now, 4)
+        await self.direct_ctrl.tick(component, now + timedelta(seconds=120), 4)
+        self.assertIsNotNone(self.direct_ctrl.owner)
+        await self.direct_ctrl.tick(component, now + timedelta(seconds=240), 4)
+        self.assertIsNone(self.direct_ctrl.owner)
+        await self.direct_ctrl.tick(component, now + timedelta(seconds=360), 4)
+        component.transport.resume.assert_awaited_once_with("w")
+        component.transport.pause.assert_not_awaited()
+
+    async def test_zappi_manual_change(self):
+        """Never claim a later manual Fast charge after the driver selects another mode."""
+        from myenergi import MyEnergiAPI
+
+        ev = SimpleNamespace(online=True, mode="Eco+", power_w=0, boost_active=False)
+        component = self.direct("myenergi", MyEnergiAPI, ev)
+        component.enable_controls = component.automatic_zappi = True
+        component.plugged_state = lambda obj: "on"
+        component.transport = SimpleNamespace(set_mode=AsyncMock())
+        now = component.now_utc_exact
+        await self.direct_ctrl.tick(component, now, 4)
+        ev.mode = "Eco"
+        await self.direct_ctrl.tick(component, now + timedelta(seconds=60), 4)
+        self.assertIsNone(self.direct_ctrl.owner)
+        ev.mode = "Fast"
+        await self.direct_ctrl.tick(component, now + timedelta(seconds=120), None)
+        component.transport.set_mode.assert_awaited_once_with(ev, "Fast")
 
     async def test_gecloud_price(self):
         """Start and stop only a freshly polled GE Cloud charger."""

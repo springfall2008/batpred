@@ -420,6 +420,10 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         except (KeyError, TypeError):
             return None
 
+    def price_poll_seconds(self):
+        """Allow for the charge session poll, which runs every other control tick."""
+        return 120
+
     def price_snapshot(self, client):
         """Do not approve pending cars or change the target of an already charging car."""
         if not client.serial or client.status not in (ChargerStatus.PLUGGED_IN, ChargerStatus.PAUSED, ChargerStatus.CHARGING):
@@ -428,7 +432,8 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         if mode is None:
             return None
         active = mode is ChargerMode.MAX_CHARGE
-        return dict(start=not active, active=active, busy=active or client.status is ChargerStatus.CHARGING or client.power.watts > 0, paused=mode is ChargerMode.PAUSED, target=self.charger_target())
+        observed = client.last_success_timestamp.timestamp() if client.last_success_timestamp else 0
+        return dict(start=not active, active=active, busy=active or client.status is ChargerStatus.CHARGING or client.power.watts > 0, paused=mode is ChargerMode.PAUSED, target=self.charger_target(), observed=observed)
 
     @writes
     async def price_start(self, client):
@@ -438,7 +443,11 @@ class OhmeAPI(ComponentBase, CarChargerControl):
     @writes
     async def price_restore(self, client, prior):
         """Restore the pre-charge target and any pause after leaving Max Charge."""
-        if self.charger_mode() is ChargerMode.MAX_CHARGE:
+        mode = self.charger_mode()
+        if mode is None and client.status in CONNECTED_STATUSES:
+            # CALCULATING and DELIVERING are not evidence that Max Charge has stopped.
+            return False
+        if mode is ChargerMode.MAX_CHARGE:
             await client.async_max_charge(False)
             if prior["target"] is not None:
                 await client.async_set_target(target_percent=prior["target"])
