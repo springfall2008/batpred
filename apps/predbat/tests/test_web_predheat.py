@@ -221,6 +221,20 @@ def check_refused():
     for payload in (None, [], {"changes": []}, {"enabled": "yes"}):
         assert save(page, payload)[0] == 400, payload
 
+    # The minimum heat output can't be above the maximum, whichever is left at its default
+    for changes in ({"heat_max_power": "4000"}, {"heat_min_power": "31000"}, {"heat_min_power": "5000", "heat_max_power": "4000"}):
+        status, reply = save(page, {"changes": changes})
+        assert status == 400 and set(reply["errors"]) == {"heat_min_power"}, reply
+    assert "7000 W by default" in save(page, {"changes": {"heat_max_power": "4000"}})[1]["errors"]["heat_min_power"]
+    for changes in ({"heat_min_power": "4000", "heat_max_power": "4000"}, {"heat_min_power": None, "heat_max_power": "sensor.most"}):
+        assert save(page, {"changes": changes})[0] == 200, changes
+
+    # A failed write puts the switch back
+    switches.clear()
+    with patch("web_predheat.write_apps_yaml", side_effect=OSError("No space left on device")):
+        assert save(page, {"changes": {"heat_volume": "90"}, "enabled": True})[0] == 500
+    assert [value for entity, value in switches if entity != "saved"] == [True, False], switches
+
 
 def check_first_setup_and_switch():
     """A missing section is created only when it can run, and the switch alone doesn't touch apps.yaml."""

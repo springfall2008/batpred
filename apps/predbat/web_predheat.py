@@ -12,7 +12,7 @@ from aiohttp import web
 
 from config import PREDHEAT_SECTIONS, PREDHEAT_SETTINGS
 from const import TIME_FORMAT
-from utils import ROOT_YAML_KEY, YAML_DUMP_WIDTH, dp1, dp2, is_entity_id, write_apps_yaml
+from utils import ROOT_YAML_KEY, YAML_DUMP_WIDTH, dp1, dp2, is_entity_id, strptime_aware, write_apps_yaml
 
 ENTITY_PATTERN = re.compile(r"[a-z_][a-z0-9_]*\.[A-Za-z0-9_]+(\$\w+)?")
 NUMBER_PATTERN = re.compile(r"-?(\d+\.?\d*|\.\d+)")
@@ -258,7 +258,7 @@ class WebPredheat:
             cards.append({"label": "Indoors", "value": f"{dp1(inside)}{predheat.display_unit}", "detail": f"{dp1(later)}{predheat.display_unit} expected in 8 hours" if later is not None else ""})
         outside = read("external_temp")
         if outside is not None:
-            forecast = {datetime.strptime(stamp, TIME_FORMAT): value for stamp, value in (read("external_temp", "results") or {}).items()}
+            forecast = {strptime_aware(stamp, TIME_FORMAT): value for stamp, value in (read("external_temp", "results") or {}).items()}
             # To midnight would miss the coldest part of the night
             until = min(forecast, default=datetime.now(timezone.utc)) + timedelta(days=1)
             lowest = min((value for stamp, value in forecast.items() if stamp < until), default=None)
@@ -323,6 +323,11 @@ class WebPredheat:
             return web.json_response({"message": f"Unable to work out the settings: {error}"}, status=500)
         return web.json_response({"suggestions": results}, headers={"Cache-Control": "no-store"})
 
+    async def switch(self, enabled):
+        """Turn Predheat on or off, and save that to disk."""
+        await self.interface.set_state_external(f"switch.{self.interface.prefix}_predheat_enable", enabled)
+        self.interface.base.save_current_config()
+
     async def post(self, request):
         """
         Save every change in one go: {"changes": {name: value, or null to remove it}, "enabled": true or false}.
@@ -371,14 +376,19 @@ class WebPredheat:
             for name, item in PREDHEAT_SETTINGS.items():
                 if item.get("required") and not after.get(name):
                     errors.setdefault(name, "Predheat needs this to run.")
+        if "heat_min_power" in converted or "heat_max_power" in converted:
+            least, most = [PREDHEAT_SETTINGS[name]["default"] if after.get(name) is None else after[name] for name in ("heat_min_power", "heat_max_power")]
+            # Either can be an entity, which has no value to compare here
+            if isinstance(least, (int, float)) and isinstance(most, (int, float)) and least > most:
+                errors.setdefault("heat_min_power", f"This is {least} W{' by default' if after.get('heat_min_power') is None else ''}, which is above the maximum heat output of {most} W.")
         if errors:
             return web.json_response({"success": False, "message": "Nothing was saved. Correct the settings marked below.", "errors": errors}, status=400)
 
+        was_enabled = bool(self.interface.get_arg("predheat_enable", False))
         try:
             if enabled is not None:
                 # Saved to disk before apps.yaml is written, as the restart reads the switch back from there
-                await self.interface.set_state_external(f"switch.{self.interface.prefix}_predheat_enable", enabled)
-                self.interface.base.save_current_config()
+                await self.switch(enabled)
             if converted:
                 if "heating_cop" in converted and "heat_cop" in section:
                     converted["heat_cop"] = None
@@ -405,5 +415,10 @@ class WebPredheat:
                 self.interface.log("Predheat settings saved to apps.yaml: {}".format(", ".join(converted)))
         except Exception as error:
             self.interface.log(f"ERROR: Failed to save the Predheat settings: {error}")
+            if enabled is not None:
+                try:
+                    await self.switch(was_enabled)
+                except Exception as switch_error:
+                    self.interface.log(f"Warn: Unable to put the Predheat switch back: {switch_error}")
             return web.json_response({"success": False, "message": f"Unable to save: {error}"}, status=500)
         return web.json_response({"success": True, "restarting": bool(converted)})

@@ -190,7 +190,7 @@ Set **emitter_rating_delta** to how much warmer the average water is than the ro
 
 Add up all the litres of water, add in some extra for the piping and an expansion vessel if present (e.g. 5-10 litres) and set **heat_volume** accordingly.
 
-Set **heat_min_power** and **heat_max_power** to the minimum and maximum **thermal output** of the boiler or heat pump in watts, not electrical input. For example, a heat pump delivering 7 kW of heat at COP 4 consumes approximately 1.75 kW of electricity.
+Set **heat_min_power** and **heat_max_power** to the minimum and maximum **thermal output** of the boiler or heat pump in watts, not electrical input. Set both for a small heat pump: the minimum is 7000 W by default, and a minimum above the maximum makes Predheat forecast too much energy. For example, a heat pump delivering 7 kW of heat at COP 4 consumes approximately 1.75 kW of electricity.
 
 Set **hysteresis** (default 0.5°C) to the amount below target at which the model turns heating **on**. Set **hysteresis_off** (default 0.1°C) to the amount above target at which heating turns **off**.
 
