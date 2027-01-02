@@ -31,6 +31,9 @@ but for `apps.yaml` configuration items that can be a list such as **car_chargin
 
 **car_charging_soc** is best left out of the watch list too: Predbat reads it to plan the car's charge on every update, and a car SoC from a cloud integration changes while the car is out driving, so watching it re-plans for changes that do not matter.
 
+A sensor in the watch list triggers a re-plan when its state changes, not when only its attributes change. The exception is the **start_time** attribute, which live price sensors
+such as Amber Electric's use for the interval that the price applies to: when it changes, Predbat re-plans even if the new price is the same as the last one.
+
 ## Config validation retries
 
 `apps.yaml` is validated at startup, whenever its configuration changes, and on Predbat's periodic configuration refresh (every 8 hours).
