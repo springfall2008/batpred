@@ -528,6 +528,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.rate_slots = []
         self.low_rates = []
         self.low_rates_tariff = []
+        self.low_rates_tariff_car = []
         self.high_export_rates = []
         self.high_export_rates_tariff = []
         self.export_blocked_minutes = set()
@@ -582,6 +583,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.rate_export_cost_threshold = 99
         self.rate_export_candidate_threshold = 99
         self.rate_import_cost_threshold = 99
+        self.rate_import_cost_threshold_tariff = 99
+        self.car_planning_on_rates = False
         self.rate_import_pre_event_end = None
         self.rate_import_pre_event_threshold = None
         self.rate_best_cost_threshold_charge = None
@@ -850,6 +853,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.rate_slots = []
         self.low_rates = []
         self.low_rates_tariff = []
+        self.low_rates_tariff_car = []
         self.high_export_rates = []
         self.high_export_rates_tariff = []
         self.export_blocked_minutes = set()
@@ -898,6 +902,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.rate_slots = []
         self.low_rates = []
         self.low_rates_tariff = []
+        self.low_rates_tariff_car = []
         self.high_export_rates = []
         self.high_export_rates_tariff = []
         self.export_blocked_minutes = set()
