@@ -22,6 +22,7 @@ allinone
 alphaess
 alphaesscloud
 am2
+andrewmusty
 anker
 ANMF
 annualform
@@ -85,6 +86,7 @@ Bitwarden
 BLAS
 boostable
 Bottlecap
+bpinto
 brickatius
 britkat1980
 bunx
@@ -191,6 +193,7 @@ desync
 desynced
 devcontainer
 devcontainers
+dewet
 dexport
 deye
 deyecloud
@@ -206,6 +209,7 @@ dishcare
 diverter
 dlimit
 dlopen
+dmacwalter
 dnoregion
 docstrings
 DONT
@@ -292,10 +296,12 @@ feedin
 fentry
 figsize
 finaliser
+findall
 Fingerbot
 firstparty
 flextras
 fline
+fllash
 FLOMASTA
 fontsize
 fontweight
@@ -317,6 +323,7 @@ funcfail
 funcs
 futurerate
 gaierror
+Gammaed
 gcoan
 gecloud
 gekey
@@ -345,6 +352,7 @@ gndean
 gnueabihf
 GOELEC
 goldens
+goodwe
 gpgsign
 gridcharge
 gridcode
@@ -392,7 +400,9 @@ htmlcov
 hultenvp
 husforbrukning
 hvac
+HVES
 hypervolt
+IAMMETER
 iboost
 idag
 IDAT
@@ -492,6 +502,7 @@ luxpowertek
 luxpython
 malloc
 mallopt
+markbw
 markdownlint
 markerfail
 matplotlib
@@ -533,8 +544,10 @@ misdetecting
 misdetection
 mispairing
 Mixergy
+mkaiser
 mkdocs
 mktemp
+mletenay
 mlugg
 Modbus
 mogons
@@ -570,6 +583,7 @@ nearr
 nemotron
 NESO
 newtok
+njhcarroll
 njpwerner
 nobat
 nocharge
@@ -656,6 +670,7 @@ popleft
 popv
 postdata
 powercontrolmode
+Powerflex
 powerline
 Powerwall
 ppdetails
@@ -693,6 +708,7 @@ pwindow
 pwr
 pyjwt
 pylint
+Pylontech
 pymyenergi
 pypi
 pyproject
@@ -729,6 +745,7 @@ representer
 resetmidnight
 resultid
 resultmid
+retested
 retryable
 reweight
 reweighted
@@ -763,7 +780,9 @@ setpoints
 setstate
 SFMB
 sg05lp1
+SGSH
 sharex
+shelldor
 shiki
 shikijs
 showlegend
@@ -807,6 +826,7 @@ Southwell
 sparkline
 spki
 springfall
+ssson
 starthour
 startminute
 startswith
@@ -825,6 +845,7 @@ subclassing
 submessage
 substep
 subvalue
+Sungrow
 sunspec
 sunsynk
 supabase
@@ -956,6 +977,7 @@ workstream
 workstreams
 worktree
 worktrees
+woutervg
 writeonly
 wrongsha
 WRONLY
@@ -968,6 +990,7 @@ xlim
 xload
 Xmark
 xrtkq
+Xset
 xtest
 xticks
 xxabcdefyy

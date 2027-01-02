@@ -3079,6 +3079,8 @@ class Inverter(BatteryCurve):
         if self.inverter_type != "GEE" or self.inv_has_idle_time:
             return {}
         entities = {name: self.user_configured_entity(name) for name in EMS_DISCHARGE_SLOT_WHOLE_DAY}
+        # apps.yaml may build the name from its own settings, e.g. time.{area}_givenergy_ems_{ems_serial}_...
+        entities = {name: self.base.resolve_arg(name, entity_id, indirect=False) for name, entity_id in entities.items()}
         return {name: entity_id for name, entity_id in entities.items() if entity_id}
 
     def ems_discharge_slot_reset(self):
