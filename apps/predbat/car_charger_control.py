@@ -350,7 +350,10 @@ class CarChargerControl:
     def charger_control_ownership_ready(self, keys):
         """Has ownership been restored and saved, with no current charger still held?"""
         # Keep old keys for a possible return, but only current chargers can be released.
-        return self.charger_control_loaded and not self.charger_control_save_pending and keys.isdisjoint(self.charger_control_state)
+        # A force hold has its own hand-back. It still owns the charger while
+        # waiting for confirmation, even if normal control never held it.
+        force_holds = getattr(self, "charger_control_force_holds", {})
+        return self.charger_control_loaded and not self.charger_control_save_pending and keys.isdisjoint(self.charger_control_state) and keys.isdisjoint(force_holds)
 
     def charger_control_publish_guest(self, app):
         """Publish the guest charging switch - called only while control is active."""

@@ -913,18 +913,47 @@ def test_guest_manual_ready_waits_for_release():
 
 
 def test_guest_manual_ready_after_an_earlier_release():
-    """A previous read-only or control-switch release cannot leave guest acknowledgement stuck."""
-    for reason in ["Read only mode", "The charger control switch"]:
+    """The release reason follows the guest switch even when another reason still applies."""
+    for read_only in (True, False):
         component = _guest_component()
         published = []
-        component.prefix = "predbat"
         component.dashboard_item = lambda entity, **kwargs: published.append(kwargs)
-        component.charger_control_released = reason
-        component.charger_control_enabled = False
+        component.args["set_read_only"] = read_only
+        component.charger_control_enabled = read_only
+        run_async(component.charger_control_tick(_now()))
+        prior = "Read only mode" if read_only else "The charger control switch"
+        assert component.charger_control_released == prior
         run_async(component.charger_control_guest_event("switch.predbat_fake_guest_charging", "turn_on"))
         run_async(component.charger_control_tick(_now()))
+        assert component.charger_control_released == "Guest charging"
         component.charger_control_publish_guest("fake")
         assert published[-1]["attributes"]["manual_ready"] is True
+        component.charger_control_set_guest(False)
+        run_async(component.charger_control_tick(_now()))
+        assert component.charger_control_released == prior
+        assert component.commands.count(("a", "release", False)) == 1
+
+
+def test_guest_manual_ready_waits_for_force_hand_back():
+    """A force hold alone keeps the guest waiting until its hand-back is confirmed and saved."""
+    component = FakeComponent([FakeCharger("a")])
+    component.charger_control_switch_prefix = "fake"
+    published = []
+    component.dashboard_item = lambda entity, **kwargs: published.append(kwargs)
+    component.charger_control_set_guest(True)
+    run_async(component.charger_control_tick(_now()))
+    assert not component.charger_control_state
+    # The force hold remains on the books during hand-back, even after stopped clears.
+    component.charger_control_force_holds = {"a": {"car": 0, "stopped": False}, "gone": {"car": 1, "stopped": True}}
+    component.charger_control_publish_guest("fake")
+    assert published[-1]["attributes"]["manual_ready"] is False
+    del component.charger_control_force_holds["a"]
+    component.charger_control_save_pending = True
+    component.charger_control_publish_guest("fake")
+    assert published[-1]["attributes"]["manual_ready"] is False
+    component.charger_control_save_pending = False
+    component.charger_control_publish_guest("fake")
+    assert published[-1]["attributes"]["manual_ready"] is True
 
 
 def test_guest_manual_ready_waits_for_storage_restore():
@@ -955,7 +984,6 @@ def test_guest_manual_ready_tracks_current_chargers():
     component.dashboard_item = lambda entity, **kwargs: published.append(kwargs)
     component.charger_control_set_guest(True)
     run_async(component.charger_control_tick(_now()))
-    component.charger_control_released = "Translated reason"
     component.charger_control_publish_guest("fake")
     assert published[-1]["attributes"]["manual_ready"] is True
     assert "gone" in component.charger_control_state
@@ -1276,6 +1304,7 @@ def run_car_charger_control_tests(my_predbat=None):
     test_guest_charging_releases_and_resumes()
     test_guest_manual_ready_waits_for_release()
     test_guest_manual_ready_after_an_earlier_release()
+    test_guest_manual_ready_waits_for_force_hand_back()
     test_guest_manual_ready_waits_for_storage_restore()
     test_guest_manual_ready_tracks_current_chargers()
     test_guest_charging_ends_when_the_car_is_unplugged()

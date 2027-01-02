@@ -735,12 +735,9 @@ Guest charging turns itself off when a car plugged in after you switched it on i
 
 While it is on, the guest's charging is counted as your car's charging - Predbat has no way to tell the two apart.
 
-## Car Charging Planning
+An automation can request guest charging by turning on `switch.predbat_*_guest_charging`. Wait for the switch's `manual_ready` attribute to become true before controlling the charger directly. Predbat first loads any saved ownership, releases the current chargers it holds, confirms the end of any export hold and saves the result if storage is configured. The `manual_until` attribute gives the automatic switch-off time. Unplugging the guest's car can end guest charging earlier.
 
-For [guest charging](#guest-charging), switching on `switch.predbat_*_guest_charging` requests a handover.
-Before an automation controls the charger directly, wait for the switch's `manual_ready` attribute to become true.
-Predbat must first load any saved ownership, release all current chargers it holds and save the result where storage is configured.
-The `manual_until` attribute gives the automatic switch-off time once the guest period starts. Unplugging the guest's car can end it earlier.
+## Car Charging Planning
 
 There are two ways that Predbat can plan the slots for charging your car:
 
