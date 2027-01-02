@@ -127,6 +127,7 @@ class Prediction(PredictionBatch):
         kernel_static_cache=None,
         car_charging_slots=None,
         car_cancel=None,
+        yesterday_car=None,
     ):
         """Build a Prediction, optionally copying simulation state from a base PredBat instance.
 
@@ -141,7 +142,11 @@ class Prediction(PredictionBatch):
 
         car_cancel, when given, is the car_cancel.CarCancelTable for those slots: a target export over a slot in
         it cancels that slot in the prediction. Only the live plan passes one; None leaves the engine unchanged.
+
+        yesterday_car maps historical steps to measured (kWh, cost) outside the inverter clamp. Only the
+        two saved savings comparisons supply it. An empty mapping means the meter saw no charging.
         """
+        self.yesterday_car = yesterday_car
         # Set before the kernel context is built below, which copies the table into it
         self.car_cancel = car_cancel
         if base:
@@ -801,6 +806,8 @@ class Prediction(PredictionBatch):
         enable_save_scenario = save and (save in ["best10", "best90"])
         car_enable = self.num_cars > 0
         car_energy_reported_load = self.car_energy_reported_load
+        # Saved historical runs use the Python path only. Live forecasts and kernel scoring use planned slots.
+        yesterday_car = self.yesterday_car if save == "yesterday" else None
         inverter_limit = self.inverter_limit * step
         export_limit = self.export_limit * step
         pv_ac_limit = self.pv_ac_limit * step
@@ -1035,8 +1042,11 @@ class Prediction(PredictionBatch):
             car_gone_kwh = 0  # Car energy in a dispatch that has gone away, kept off the battery (see below)
             car_gone_cost = 0  # ...and what it costs at the rate the nominal case pays for it
 
-            # Simulate car charging
-            if car_enable:
+            if yesterday_car is not None:
+                # Like a withdrawn dispatch, metered charging uses surplus then grid at its own rate.
+                # Even an idle meter replaces the slots, so neither their bypass energy nor their cost accrues.
+                car_gone_kwh, car_gone_cost = yesterday_car.get(minute, (0.0, 0.0))
+            elif car_enable:
                 car_load, car_rate_slot = in_car_slot(minute_absolute, self.num_cars, self.car_charging_slots)
 
                 # Car charging?
