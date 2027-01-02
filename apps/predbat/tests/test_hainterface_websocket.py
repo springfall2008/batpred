@@ -264,6 +264,44 @@ def test_hainterface_socketloop_state_changed(my_predbat=None):
     return failed
 
 
+def test_hainterface_socketloop_repeated_price(my_predbat=None):
+    """Test socketLoop() passes the same price for a new interval to the watch list, and drops other unchanged updates"""
+    print("\n=== Testing HAInterface socketLoop() repeated price ===")
+
+    def price(attributes):
+        """Price sensor state, always at the same price"""
+        return {"entity_id": "sensor.price", "state": "-0.0062346", "attributes": attributes}
+
+    first, second = {"start_time": "2027-01-01T21:25:01+00:00"}, {"start_time": "2027-01-01T21:30:01+00:00"}
+    cases = [
+        ("next interval", price(first), price(second), True),
+        ("same interval, other attribute changed", price(second), price({**second, "channel": "x"}), False),
+        ("start_time gone", price(first), price({}), False),
+        ("start_time appears on a sensor with no attributes", price(None), price(first), True),
+        ("new sensor", None, price(first), True),
+        ("sensor without start_time, other attribute changed", price({}), price({"unit": "W"}), False),
+    ]
+
+    failed = 0
+    for name, old_state, new_state, expected in cases:
+        mock_base = MockBase()
+        ha_interface = create_ha_interface(mock_base, ha_key="test_key", ha_url="http://localhost:8123")
+        mock_ws = MagicMock()
+        mock_ws.send_json = AsyncMock()
+        event = {"type": "event", "event": {"event_type": "state_changed", "data": {"old_state": old_state, "new_state": new_state}}}
+        run_socketloop_until(ha_interface, mock_ws, [create_mock_websocket_message(WSMsgType.TEXT, message) for message in ({"type": "auth_ok"}, event)], lambda: True)
+
+        seen = ha_interface.get_state("sensor.price")
+        triggered = [call["new_state"] for call in mock_base.watch_list_calls]
+        if seen != new_state["state"] or triggered != ([new_state] if expected else []):
+            print(f"ERROR: {name}: expected trigger {expected}, got {triggered} with state {seen}")
+            failed += 1
+        else:
+            print(f"✓ {name}: {'triggered' if expected else 'dropped'}")
+
+    return failed
+
+
 def test_hainterface_socketloop_call_service(my_predbat=None):
     """Test socketLoop() call_service event handling"""
     print("\n=== Testing HAInterface socketLoop() call_service ===")
@@ -1621,6 +1659,7 @@ def run_hainterface_websocket_tests(my_predbat):
     failed += test_hainterface_socketloop_auth_ok(my_predbat)
     failed += test_hainterface_socketloop_auth_invalid(my_predbat)
     failed += test_hainterface_socketloop_state_changed(my_predbat)
+    failed += test_hainterface_socketloop_repeated_price(my_predbat)
     failed += test_hainterface_socketloop_call_service(my_predbat)
     failed += test_hainterface_socketloop_result_failed(my_predbat)
     failed += test_hainterface_socketloop_message_closed(my_predbat)

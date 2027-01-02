@@ -798,6 +798,28 @@ class HAInterface(ComponentBase):
                 self.log("Error: Web Socket service callback {} failed: {}".format(service_data, e))
                 self.log("Error: " + traceback.format_exc())
 
+    @staticmethod
+    def watched_value_changed(old_state, new_state):
+        """
+        Check if a state_changed event should be passed to the watch list.
+
+        True when the state changed, or when the start_time attribute changed. A price sensor such as Amber Electric's
+        holds the live price of one interval, so the same price for the next interval is new information: the plan was
+        using a forecast for that interval until then.
+
+        Args:
+            old_state (dict): Previous state object, None or empty when the entity is new
+            new_state (dict): New state object
+
+        Returns:
+            bool: True if the watch list should be triggered
+        """
+        if not old_state or new_state.get("state", None) != old_state.get("state", None):
+            return True
+        old_start = (old_state.get("attributes", None) or {}).get("start_time", None)
+        new_start = (new_state.get("attributes", None) or {}).get("start_time", None)
+        return new_start is not None and new_start != old_start
+
     async def socketLoop(self):
         """
         Web socket loop for HA interface
@@ -878,8 +900,8 @@ class HAInterface(ComponentBase):
                                                     entity_id = new_state.get("entity_id", None)
                                                     if entity_id:
                                                         self.update_state_item(new_state, entity_id)
-                                                        # Only trigger on value change or you get too many updates
-                                                        if not old_state or (new_state.get("state", None) != old_state.get("state", None)):
+                                                        # Only trigger on value change or a new price interval, or you get too many updates
+                                                        if self.watched_value_changed(old_state, new_state):
                                                             await self.base.trigger_watch_list(entity_id, event_data.get("attribute", None), event_data.get("old_state", None), new_state)
                                                         error_count = 0  # Reset error count on successful result
                                                         self.update_success_timestamp()
