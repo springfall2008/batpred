@@ -3546,6 +3546,7 @@ APPS_SCHEMA = {
     "dummy_inverter": {"type": "dict|boolean", "description": "Settings of the simulated inverter and battery, used for demos, or true to use the defaults."},
     "dummy_inverter_automatic": {"type": "boolean", "description": "Sets Predbat up to use the simulated inverter (default true)."},
     "rates_import": {"type": "dict_list", "description": "Manual import-tariff periods. Each item defines a rate and its start and end time."},
+    "tariff_directions": {"type": "dict", "description": "Separate buying and selling price sources managed by Predbat.com. Leave unset."},
     "rates_export": {"type": "dict_list", "description": "Manual export-tariff periods. Each item defines a rate and its start and end time."},
     "alerts": {"type": "dict", "description": "Alert-feed configuration used to adjust planning for forecast grid events or other supported warnings."},
     "rates_import_octopus_url": {"type": "string", "empty": False, "description": "Octopus product API URL used to retrieve future electricity import rates."},

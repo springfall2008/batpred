@@ -131,6 +131,7 @@ from execute import Execute
 from marginal import Marginal, MARGINAL_TIME_OFFSETS
 from plan import Plan
 from fetch import Fetch, LoadSourceMissing
+from directional_tariff import PriceUnavailable
 from output import Output
 from additional_load import AdditionalLoad
 from heating_load import HeatingLoad
@@ -1628,6 +1629,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.fetch_config_options()
         try:
             sensor_force_replan = self.fetch_sensor_data()
+        except PriceUnavailable:
+            # Do not execute the earlier agreement's plan. Recompute on recovery.
+            self.plan_valid = False
+            return None
         except LoadSourceMissing:
             # Already logged and recorded; often a component that has not set load_today yet, so try again next cycle (#5092)
             return None

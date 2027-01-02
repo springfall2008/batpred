@@ -325,6 +325,7 @@ from tests.test_basic_rates_utc import test_basic_rates_utc
 from tests.test_fetch_octopus_rates import test_fetch_octopus_rates
 from tests.test_fetch_spot_rates import test_fetch_spot_rates, test_octopus_auto_rates, test_rate_sources, test_fetch_rate_sources, test_auto_config_precedence
 from tests.test_fetch_tariffs import test_fetch_tariffs
+from tests.test_directional_tariff import run_directional_tariff_tests
 from tests.test_fetch_url_cached import test_fetch_url_cached
 from tests.test_load_free_slot import test_load_free_slot
 from tests.test_car_charging_now import test_car_charging_now
@@ -887,6 +888,7 @@ def main():
         ("rate_sources", test_rate_sources, "Rate source precedence list", False),
         ("fetch_rate_sources", test_fetch_rate_sources, "Import and export rate source selection", False),
         ("auto_config_precedence", test_auto_config_precedence, "Octopus auto-config keeps the user's rate source", False),
+        ("directional_tariff", run_directional_tariff_tests, "Independent import and export prices and fallback", False),
         ("fetch_tariffs", test_fetch_tariffs, "Fetch tariffs tests", False),
         ("fetch_url_cached", test_fetch_url_cached, "Fetch URL cached tests", False),
         ("fetch_config_options", test_fetch_config_options, "Fetch config options tests", False),
