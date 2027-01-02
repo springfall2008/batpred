@@ -525,6 +525,8 @@ You need to have a Solar Assistant installation <https://solar-assistant.io>
 
 Growatt has two popular series of inverters, SPA and SPH. Copy the template that matches your model from templates over the top of your `apps.yaml`, and edit inverter and battery settings as required. Yours may have different entity IDs on Home Assistant.
 
+If Home Assistant rejects Predbat's charge or export times with `Validation error: Option 20:55 is not valid for entity select...` because the select only offers 15-minute steps, set [charge_time_snap and discharge_time_snap](inverter-custom.md#charge_time_snap-and-discharge_time_snap) to 15.
+
 ## Hanchu ESS Cloud
 
 **Experimental**
