@@ -438,8 +438,8 @@ def _test_dataset_creation():
     # Output dimension: OUTPUT_STEPS (1 for autoregressive)
     assert y_train.shape[1] == OUTPUT_STEPS, f"Expected {OUTPUT_STEPS} outputs, got {y_train.shape[1]}"
 
-    # Validation should be approximately 24h worth of chunks (48 at 30-min intervals)
-    expected_val_samples = 24 * 60 // CHUNK_MINUTES
+    # Validation should be approximately 48h worth of chunks
+    expected_val_samples = 48 * 60 // CHUNK_MINUTES
     assert abs(X_val.shape[0] - expected_val_samples) < 5, f"Expected ~{expected_val_samples} val samples, got {X_val.shape[0]}"
 
 
@@ -606,8 +606,8 @@ def _test_rate_spike_bounded_inputs():
     now_utc = datetime(2026, 11, 18, 12, 0, tzinfo=timezone.utc)
     midnight_utc = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
     np.random.seed(42)
-    load_data = _create_synthetic_load_data(n_days=3, now_utc=now_utc)
-    history_minutes = range(0, 3 * 24 * 60 + STEP_MINUTES, STEP_MINUTES)
+    load_data = _create_synthetic_load_data(n_days=5, now_utc=now_utc)
+    history_minutes = range(0, 5 * 24 * 60 + STEP_MINUTES, STEP_MINUTES)
     # A flat 6.6p / 12p tariff, with a one-hour 106.6p saving session ten hours ago
     import_rates = {minute: 106.6 if 600 <= minute < 660 else 6.6 for minute in history_minutes}
     export_rates = {minute: 12.0 for minute in history_minutes}
@@ -4084,10 +4084,10 @@ def _test_training_progress_callback():
     np.random.seed(42)
     load_data = _create_synthetic_load_data(n_days=7, now_utc=now_utc)
 
-    # A plain train() pulses once per epoch
+    # A plain train() pulses once per epoch (the all-data pass adds its own, see test_ml_holdout.py)
     calls = []
     predictor = LoadPredictor(learning_rate=0.01)
-    predictor.train(load_data, now_utc, epochs=3, patience=3, progress_callback=lambda: calls.append(1))
+    predictor.train(load_data, now_utc, epochs=3, patience=3, progress_callback=lambda: calls.append(1), all_data_pass=False)
     assert len(calls) == 3, f"expected one callback per epoch (3), got {len(calls)}"
 
     # Omitting it must stay valid - every existing caller relies on that
@@ -4119,7 +4119,7 @@ def _test_training_progress_callback():
         raise RuntimeError("callback blew up")
 
     predictor_bad = LoadPredictor(learning_rate=0.01)
-    val_mae_bad = predictor_bad.train(load_data, now_utc, epochs=3, patience=3, progress_callback=bad_callback)
+    val_mae_bad = predictor_bad.train(load_data, now_utc, epochs=3, patience=3, progress_callback=bad_callback, all_data_pass=False)
     assert len(raised) == 3, f"a raising callback should still be called every epoch, got {len(raised)}"
     assert val_mae_bad is not None, "training must survive a callback that raises"
 
