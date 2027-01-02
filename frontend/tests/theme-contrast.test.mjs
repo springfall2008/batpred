@@ -32,7 +32,7 @@ for (const [name, css] of [['light', light], ['dark', dark]]) {
   })
 
   test(`${name} muted and energy text remain readable on plain and highlighted rows`, () => {
-    for (const token of ['text-muted', 'text-secondary', 'solar-text', 'charge-text', 'export-text']) {
+    for (const token of ['text-muted', 'text-secondary', 'solar-text-tinted', 'charge-text', 'export-text']) {
       for (const surface of ['bg', 'surface']) {
         for (const tint of [0, 0.1, 0.24]) {
           const background = rgb(css, surface).map((value, index) => value * (1 - tint) + rgb(css, 'current')[index] * tint)
@@ -41,6 +41,13 @@ for (const [name, css] of [['light', light], ['dark', dark]]) {
           assert.ok(contrast >= 4.5, `${name} ${token} on ${surface} with ${tint} tint: ${contrast.toFixed(2)}:1`)
         }
       }
+    }
+  })
+
+  test(`${name} solar figures are readable on both surfaces`, () => {
+    for (const surface of ['bg', 'surface']) {
+      const levels = [luminance(rgb(css, 'solar-text')), luminance(rgb(css, surface))].sort((a, b) => b - a)
+      assert.ok((levels[0] + 0.05) / (levels[1] + 0.05) >= 4.5, `${name} solar-text on ${surface}`)
     }
   })
 
@@ -181,6 +188,8 @@ test('the plan\'s event badges, focus ring and light Retro car text keep enough 
   assert.match(css, /\n\.plan-saving-session-badge \{[^}]*\n  color: var\(--color-text\);/)
   // The cell's text colour, which the tests above check against every fill
   assert.match(css, /td\.has-plan-cell-colour \{[^}]*--focus-ring: var\(--plan-cell-text\);/)
+  const solarText = css.match(/\.plan-pv-value\.is-generating \{\s*color: var\((--[\w-]+)\)/)[1]
+  assert.match(css, new RegExp(`td\\.has-plan-cell-colour \\{[^}]*${solarText}: var\\(--plan-cell-text\\);`))
   const retro = theme.match(/\[data-preset='retro'\]\[data-theme='light'\] \{([^}]*)\}/)[1]
   const colour = name => retro.match(new RegExp(`--color-${name}: #([a-f0-9]{6});`))[1].match(/../g).map(pair => parseInt(pair, 16) / 255)
   const text = theme.split(":root[data-preset='retro'] {")[1].match(/--default-light-text: #([a-f0-9]{6})/)[1].match(/../g).map(pair => parseInt(pair, 16) / 255)

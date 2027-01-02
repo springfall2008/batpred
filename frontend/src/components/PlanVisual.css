@@ -192,7 +192,7 @@
 }
 
 .plan-timeline-detail-value-solar strong {
-  color: var(--color-solar-text);
+  color: var(--color-solar-text-tinted);
 }
 
 .plan-timeline-explanation {

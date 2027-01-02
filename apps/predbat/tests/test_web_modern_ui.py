@@ -81,7 +81,7 @@ async def check_modern_ui_assets():
                 assert landing.headers["Cache-Control"] == "no-store"
                 redirect = await client.get("/ui", allow_redirects=False)
                 assert redirect.status == 302 and redirect.headers["Location"] == "./ui/"
-                for page in ("plan", "apps_editor", "chat", "annual", "cards", "theme"):
+                for page in ("plan", "apps_editor", "chat", "annual", "solar", "cards", "theme"):
                     page_response = await client.get("/ui/" + page)
                     assert page_response.status == 200 and await page_response.read() == html
                 assert (await client.get("/ui/unknown")).status == 404

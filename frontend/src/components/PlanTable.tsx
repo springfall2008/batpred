@@ -1041,15 +1041,15 @@ function getPlannedActions(row: PlanRow): ActionType[] {
 
 
 
+// The plan's PV colour when solar is held back (const.py PV_COLOR_CURTAILED), as in the HTML plan
+const PV_COLOR_CURTAILED = '#C8A2C8'
+
 /*
  * CSS class for the action badge.
  *
  * Charge and export actions deliberately use the same semantic
  * colours as the rest of the modern UI.
  */
-// The plan's PV colour when solar is held back (const.py PV_COLOR_CURTAILED), as in the HTML plan
-const PV_COLOR_CURTAILED = '#C8A2C8'
-
 function getActionClass(action: ActionType) {
   switch (action) {
     case 'charge':

@@ -110,6 +110,7 @@ from const import (
     EXPORT_STATUS_NONE,
     EXPORT_STATUS_TARGET,
     EXPORT_STATUS_FREEZE,
+    PREDICT_STEP,
 )
 
 STARTUP_GRACE_MINUTES = 15  # /api/status: how long after a start Predbat may go without finishing a run before it counts as unhealthy
@@ -146,7 +147,7 @@ def YAML(*args, **kwargs):  # noqa: N802 - keeps the ruamel class name so every 
 
 # Overview Solar & Weather card: how long a fetched forecast is reused, and the forecast fields it keeps
 WEATHER_FORECAST_CACHE_SECONDS = 15 * 60
-WEATHER_FORECAST_FIELDS = ("datetime", "condition", "temperature", "templow", "precipitation", "precipitation_probability")
+WEATHER_FORECAST_FIELDS = ("datetime", "condition", "temperature", "templow", "precipitation", "precipitation_probability", "cloud_coverage")
 
 
 class LazyPage:
@@ -940,6 +941,7 @@ class WebInterface(ComponentBase):
         self.web_username = str(web_username) if web_username not in (None, "") else ""
         self.web_password = str(web_password) if web_password not in (None, "") else ""
 
+        self.solar_generation = None
         self.weather_forecast_cache = None
 
         # Plugin registration system
@@ -1330,6 +1332,7 @@ class WebInterface(ComponentBase):
         app.router.add_post("/api/dashboard_control", self.html_api_dashboard_control)
         app.router.add_get("/api/power_flow", self.html_api_power_flow)
         app.router.add_get("/api/weather_forecast", self.html_api_weather_forecast)
+        app.router.add_get("/api/solar_forecast", self.html_api_solar_forecast)
         app.router.add_get("/overview", self.html_dash_legacy)
         app.router.add_get("/metrics", metrics_handler)
         app.router.add_get("/metrics/json", metrics_json_handler)
@@ -2331,12 +2334,12 @@ class WebInterface(ComponentBase):
                 if not numeric_entries and not timeline_entries:
                     continue
 
-                text += "<h2>History Chart - {}</h2>\n".format(unit if unit != "(no unit)" else "(no unit)")
+                text += "<h2>History Chart - {}</h2>\n".format(html_module.escape(str(unit)))
                 base_chart_id = "chart_{}".format(unit.replace("/", "_").replace(" ", "_").replace("(", "").replace(")", ""))
 
                 if numeric_entries:
                     chart_id = base_chart_id
-                    text += '<div id="{}"></div>'.format(chart_id)
+                    text += '<div id="{}"></div>'.format(html_module.escape(chart_id))
                     series_data = [{"name": item["name"], "data": item["data"], "chart_type": "line", "stroke_width": "2", "stroke_curve": "stepline"} for item in numeric_entries]
                     chart_unit = unit if unit != "(no unit)" else ""
                     chart_title = "{} entities".format(len(numeric_entries)) if len(numeric_entries) > 1 else numeric_entries[0]["friendly_name"]
@@ -2344,7 +2347,7 @@ class WebInterface(ComponentBase):
 
                 if timeline_entries:
                     chart_id = base_chart_id + "_timeline" if numeric_entries else base_chart_id
-                    text += '<div id="{}"></div>'.format(chart_id)
+                    text += '<div id="{}"></div>'.format(html_module.escape(chart_id))
                     text += self.render_timeline_chart(timeline_entries, chart_id, days)
 
             # History table showing all selected entities
@@ -2566,8 +2569,8 @@ class WebInterface(ComponentBase):
 
         html += f'<form method="post" action="./entity" style="display: flex; align-items: center; gap: 10px;">'
         # The entity ID can come from the page address: any name in a writable domain gets a control, whether or not it exists
-        html += f'<input type="hidden" name="entity_id" value="{html_module.escape(entity_id)}">'
-        html += f'<input type="hidden" name="days" value="{days}">'
+        html += f'<input type="hidden" name="entity_id" value="{html_module.escape(str(entity_id))}">'
+        html += f'<input type="hidden" name="days" value="{html_module.escape(str(days))}">'
 
         if control_type == "toggle":
             is_active = str(current_value).lower() in ["true", "on", "1"]
@@ -2589,19 +2592,19 @@ class WebInterface(ComponentBase):
 
             unit_display = f" {unit}" if unit else ""
 
-            html += f'<input type="number" name="value" value="{current_value}" '
+            html += f'<input type="number" name="value" value="{html_module.escape(str(current_value))}" '
             if min_val is not None and max_val is not None and step is not None:
-                html += f'min="{min_val}" max="{max_val}" step="{step}" '
-            html += f'style="padding: 8px; border-radius: 4px; border: 1px solid var(--border-color, #ccc); width: 120px; background-color: var(--input-background, #fff); color: var(--text-color, #333);" '
+                html += f'min="{html_module.escape(str(min_val))}" max="{html_module.escape(str(max_val))}" step="{html_module.escape(str(step))}" '
+            html += f'style="padding: 8px; border-radius: 4px; border: 1px solid var(--border-color, #ccc); width: 120px; background-color: var(--input-background, #fff); color: var(--text-color, #333);">'
             if unit_display:
-                html += f'<span style="margin-left: 5px; color: var(--text-secondary, #666);">{unit}</span>'
+                html += f'<span style="margin-left: 5px; color: var(--text-secondary, #666);">{html_module.escape(str(unit))}</span>'
             html += '<button type="submit" style="padding: 8px 16px; background-color: #4CAF50; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold;">Update</button>'
 
         elif control_type == "select" and options:
             html += f'<select name="value" style="padding: 8px; border-radius: 4px; border: 1px solid var(--border-color, #ccc); min-width: 150px; background-color: var(--input-background, #fff); color: var(--text-color, #333);">'
             for option in options:
                 selected = "selected" if str(option) == str(current_value) else ""
-                html += f'<option value="{option}" {selected}>{option}</option>'
+                html += f'<option value="{html_module.escape(str(option))}" {selected}>{html_module.escape(str(option))}</option>'
             html += "</select>"
             html += '<button type="submit" style="padding: 8px 16px; background-color: #4CAF50; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold;">Update</button>'
 
@@ -2643,10 +2646,10 @@ class WebInterface(ComponentBase):
         """
         text = ""
         text += "   {\n"
-        text += "    name: '{}',\n".format(name)
-        text += "    type: '{}',\n".format(chart_type)
+        text += "    name: '{}',\n".format(web_helper.js_str(name))
+        text += "    type: '{}',\n".format(web_helper.js_str(chart_type))
         if color:
-            text += "    color: '{}',\n".format(color)
+            text += "    color: '{}',\n".format(web_helper.js_str(color))
         if hidden:
             text += "    hidden: true,\n"
         text += "    data: [\n"
@@ -2656,7 +2659,7 @@ class WebInterface(ComponentBase):
                 text += ","
             first = False
             text += "{"
-            text += "x: new Date('{}').getTime(),".format(key)
+            text += "x: new Date('{}').getTime(),".format(web_helper.js_str(key))
             text += "y: {}".format(results[key])
             text += "}"
         text += "  ]\n"
@@ -2674,7 +2677,7 @@ class WebInterface(ComponentBase):
         # "value unit / name" entries reach the right-hand edge the toolbar paints over them (#6529). The toolbar is
         # lifted by one row's height and the container is padded by the same amount below, so the toolbar gets a row
         # of its own above the legend at every width, and the zoom controls stay available.
-        text += "\n<script>\nvar chart_toolbar_row_px = {};\n".format(CHART_TOOLBAR_ROW_PX)
+        text += "\n<script>\n" + web_helper.ESCAPE_HTML_JS + "\nvar chart_toolbar_row_px = {};\n".format(CHART_TOOLBAR_ROW_PX)
         if daily_chart:
             text += """window.onresize = function(){ location.reload(); };
 var width = window.innerWidth;
@@ -2764,10 +2767,10 @@ var options = {
                 text += self.get_chart_series(name, results, chart_type, color, hidden=hidden)
                 opacity.append(opacity_value)
                 stroke_width.append(stroke_width_value)
-                stroke_curve.append("'{}'".format(stroke_curve_value))
+                stroke_curve.append("'{}'".format(web_helper.js_str(stroke_curve_value)))
                 series_units.append(unit_name)
 
-        units_array = ",".join("'{}'".format(unit) for unit in series_units)
+        units_array = ",".join("'{}'".format(web_helper.js_str(unit)) for unit in series_units)
 
         text += "  ],\n"
         text += "  fill: {\n"
@@ -2793,11 +2796,11 @@ var options = {
         text += "          return value;\n"
         text += "        }\n"
         text += "        var units = [{}];\n".format(units_array)
-        text += "        var unit = units[seriesIndex] !== undefined ? units[seriesIndex] : '{}';\n".format(yaxis_name)
+        text += "        var unit = units[seriesIndex] !== undefined ? units[seriesIndex] : '{}';\n".format(web_helper.js_str(yaxis_name))
         text += "        var round2 = function(v) { return (Math.round((v + Number.EPSILON) * 100) / 100).toFixed(2); };\n"
         text += "        // A rangeArea point is [low, high]\n"
         text += "        var rounded = Array.isArray(value) ? round2(value[0]) + ' - ' + round2(value[1]) : round2(value);\n"
-        text += "        return unit ? rounded + ' ' + unit : rounded;\n"
+        text += "        return unit ? rounded + ' ' + escapeHtml(unit) : rounded;\n"
         text += "      }\n"
         text += "    }\n"
         text += "  },"
@@ -2806,11 +2809,11 @@ var options = {
             primary_series_names = [series.get("name") for series in series_data if series.get("data") and series.get("unit", yaxis_name) == yaxis_name]
 
             primary_parts = [
-                "      title: {{ text: '{}' }}".format(yaxis_name),
+                "      title: {{ text: '{}' }}".format(web_helper.js_str(yaxis_name)),
                 "      decimalsInFloat: 2",
             ]
             if primary_series_names:
-                names = ",".join("'{}'".format(name) for name in primary_series_names)
+                names = ",".join("'{}'".format(web_helper.js_str(name)) for name in primary_series_names)
                 primary_parts.append("      seriesName: [{}]".format(names))
 
             text += "  yaxis: [\n"
@@ -2826,11 +2829,11 @@ var options = {
 
                 axis_parts = []
                 if series_names:
-                    names = ",".join("'{}'".format(name) for name in series_names)
+                    names = ",".join("'{}'".format(web_helper.js_str(name)) for name in series_names)
                     axis_parts.append("      seriesName: [{}]".format(names))
                 elif series_name:
-                    axis_parts.append("      seriesName: '{}'".format(series_name))
-                axis_parts.append("      title: {{ text: '{}' }}".format(title))
+                    axis_parts.append("      seriesName: '{}'".format(web_helper.js_str(series_name)))
+                axis_parts.append("      title: {{ text: '{}' }}".format(web_helper.js_str(title)))
                 axis_parts.append("      decimalsInFloat: {}".format(decimals))
                 if opposite:
                     axis_parts.append("      opposite: true")
@@ -2846,24 +2849,24 @@ var options = {
             text += "\n  ],\n"
         else:
             text += "  yaxis: {\n"
-            text += "    title: {{ text: '{}' }},\n".format(yaxis_name)
+            text += "    title: {{ text: '{}' }},\n".format(web_helper.js_str(yaxis_name))
             text += "    decimalsInFloat: 2\n"
             text += "  },\n"
         text += "  legend: {\n"
         text += "    position: 'top',\n"
         text += "    formatter: function(seriesName, opts) {\n"
         text += "        var units = [{}];\n".format(units_array)
-        text += "        var unit = units[opts.seriesIndex] !== undefined ? units[opts.seriesIndex] : '{}';\n".format(yaxis_name)
+        text += "        var unit = units[opts.seriesIndex] !== undefined ? units[opts.seriesIndex] : '{}';\n".format(web_helper.js_str(yaxis_name))
         text += "        var last = opts.w.globals.series[opts.seriesIndex].at(-1);\n"
         text += "        if (last === null || typeof last === 'undefined') {\n"
-        text += "            return seriesName;\n"
+        text += "            return escapeHtml(seriesName);\n"
         text += "        }\n"
         text += "        // globals.series holds only the high end of a rangeArea series\n"
         text += "        var low = (opts.w.globals.seriesRangeStart || [])[opts.seriesIndex];\n"
         text += "        if (Array.isArray(low) && low.length) {\n"
         text += "            last = low.at(-1) + ' - ' + last;\n"
         text += "        }\n"
-        text += "        return [last, ' ', unit, ' <br> ', seriesName]\n"
+        text += "        return [last, ' ', escapeHtml(unit), ' <br> ', escapeHtml(seriesName)]\n"
         text += "    }\n"
         text += "  },\n"
         text += "  annotations: {\n"
@@ -2897,7 +2900,7 @@ var options = {
         # The title goes in via a JSON string and textContent, so a friendly name with a quote or markup in it is safe.
         chart_title_js = json.dumps(str(chart_name)).replace("<", "\\u003c")
         text += "(function() {\n"
-        text += "  var container = document.getElementById('{}');\n".format(tagname)
+        text += "  var container = document.getElementById('{}');\n".format(web_helper.js_str(tagname))
         text += "  var heading = document.createElement('h2');\n"
         text += "  heading.textContent = {};\n".format(chart_title_js)
         text += "  var wrapper = document.createElement('div');\n"
@@ -2908,7 +2911,7 @@ var options = {
         text += "})();\n"
         # getElementById (not a '#id' CSS selector) - tagname can be unit-derived (e.g. "chart_%")
         # and '%' is not a valid unescaped CSS identifier character, which would throw in querySelector
-        text += "var chart = new ApexCharts(document.getElementById('{}'), options);\n".format(tagname)
+        text += "var chart = new ApexCharts(document.getElementById('{}'), options);\n".format(web_helper.js_str(tagname))
         text += "chart.render();\n"
         text += "</script>\n"
         return text
@@ -2941,7 +2944,7 @@ var options = {
             name = series.get("name", "")
             data_points = series.get("data", [])
             points_js = ", ".join("{{ x: '{}', y: {} }}".format(p["x"], "null" if p["y"] is None else p["y"]) for p in data_points)
-            series_js += "    {{ name: '{}', data: [{}] }},\n".format(name, points_js)
+            series_js += "    {{ name: '{}', data: [{}] }},\n".format(web_helper.js_str(name), points_js)
 
         # chart_id is only safe to interpolate as a *string* (DOM id, inside quotes) - it may
         # contain characters (e.g. "%") that are invalid in a JS identifier, so a separate
@@ -2978,12 +2981,12 @@ var options = {
         text += series_js
         text += "  ],\n"
         text += "  xaxis: { type: 'category' },\n"
-        text += "  title: {{ text: '{}' }},\n".format(title)
+        text += "  title: {{ text: '{}' }},\n".format(web_helper.js_str(title))
         text += "  tooltip: { y: { formatter: function(val) { return val !== null ? val.toFixed(2) : 'N/A'; } } }\n"
         text += "};\n"
         # getElementById, not a '#id' CSS selector - chart_id may contain characters (e.g. "%") that
         # are invalid in an unescaped CSS identifier and would throw in querySelector
-        text += "var chart_{jid} = new ApexCharts(document.getElementById('{cid}'), options);\n".format(jid=js_id, cid=chart_id)
+        text += "var chart_{jid} = new ApexCharts(document.getElementById('{cid}'), options);\n".format(jid=js_id, cid=web_helper.js_str(chart_id))
         text += "chart_{}.render();\n".format(js_id)
         text += "</script>\n"
         return text
@@ -3002,6 +3005,9 @@ var options = {
         text = (
             """
 <script>
+"""
+            + web_helper.ESCAPE_HTML_JS
+            + """
 window.onresize = function() { location.reload(); };
 var width = window.innerWidth;
 var height = window.innerHeight;
@@ -3095,8 +3101,8 @@ var options = {
       var duration = (data.y[1] - data.y[0]) / (1000 * 60); // minutes
 
       return '<div style="padding: 10px;">' +
-        '<strong>' + data.x + '</strong><br/>' +
-        'State: <strong>' + data.label + '</strong><br/>' +
+        '<strong>' + escapeHtml(data.x) + '</strong><br/>' +
+        'State: <strong>' + escapeHtml(data.label) + '</strong><br/>' +
         'From: ' + start.toLocaleString() + '<br/>' +
         'To: ' + end.toLocaleString() + '<br/>' +
         'Duration: ' + duration.toFixed(0) + ' minutes' +
@@ -3121,7 +3127,7 @@ var options = {
 };
 
 var chart = new ApexCharts(document.getElementById('"""
-            + tagname
+            + js_str(tagname)
             + """'), options);
 chart.render();
 </script>
@@ -3735,18 +3741,44 @@ chart.render();
 
     def fetch_weather_forecast(self, entity_id):
         """
-        Fetch the hourly and daily forecasts for the Overview Solar & Weather card, keeping only the fields it shows.
+        Fetch the hourly and daily forecasts for the Overview Solar & Weather card and the Solar Forecast page, keeping only the fields they show.
         """
         forecast = {}
-        for kind, limit in (("hourly", 24), ("daily", 7)):
+        for kind, limit in (("hourly", 7 * 24), ("daily", 7)):
             result = self.call_service_wrapper("weather/get_forecasts", type=kind, entity_id=entity_id, return_response=True)
             items = result.get(entity_id, {}).get("forecast", []) if isinstance(result, dict) else []
             forecast[kind] = [{field: item.get(field) for field in WEATHER_FORECAST_FIELDS} for item in items[:limit] if isinstance(item, dict)]
+        # Providers start at the present hour, so the Solar Forecast page's earlier hours of today come from the recorder
+        try:
+            first = str2time(forecast["hourly"][0]["datetime"]) if forecast["hourly"] else self.midnight_utc
+            if first > self.midnight_utc:
+                forecast["hourly"] = self.fetch_weather_history(entity_id, first) + forecast["hourly"]
+        except (KeyError, TypeError, ValueError) as exc:
+            # Some integrations give times without a time zone; the forecast itself is still good
+            self.log("Warn: Web: could not add today's earlier hours to the forecast from {}: {}".format(entity_id, exc))
         return forecast
+
+    def fetch_weather_history(self, entity_id, end):
+        """
+        The recorded weather at the end of each hour from midnight today until the given time, as hourly forecast items.
+        """
+        start = self.midnight_utc
+        # Most of a weather entity's changes are to its attributes alone
+        history = self.base.ha_interface.get_history_window(entity_id, start, self.now_utc_exact, significant_changes_only=False)
+        records = history[0] if history else []
+        records = [(str2time(record["last_updated"]), record) for record in records if record.get("state") not in (None, "unknown", "unavailable")]
+        items = []
+        while start < end:
+            hour_end = start + timedelta(hours=1)
+            latest = next((record for updated, record in reversed(records) if updated < hour_end), None)
+            if latest:
+                items.append({**{field: latest.get("attributes", {}).get(field) for field in WEATHER_FORECAST_FIELDS}, "datetime": start.isoformat(), "condition": latest["state"]})
+            start = hour_end
+        return items
 
     async def html_api_weather_forecast(self, request):
         """
-        JSON API - hourly and daily forecast for the Overview Solar & Weather card, cached so wall displays don't poll Home Assistant
+        JSON API - hourly and daily forecast for the Overview Solar & Weather card and the Solar Forecast page, cached so wall displays don't poll Home Assistant
         """
         entity_id = self.overview_weather_entity()
         now = datetime.now(timezone.utc).timestamp()
@@ -3761,6 +3793,101 @@ chart.render();
         precipitation_unit = self.get_state_wrapper(entity_id=entity_id, attribute="precipitation_unit", default="") or ""
         data = {"hourly": cache["hourly"], "daily": cache["daily"], "temperature_unit": temperature_unit, "precipitation_unit": precipitation_unit}
         return web.Response(content_type="application/json", text=json.dumps(data))
+
+    def get_solar_hours(self, slots, starts, estimate, from_dawn):
+        """
+        Today's forecast slots averaged into local hours, in kW, leaving out hours without sun, each with the average generated in it so far.
+        from_dawn says that the slots reach back to first light, so the first hour isn't part-way through the day.
+        """
+        hours = {}
+        for slot, start in zip(slots, starts):
+            hours.setdefault(start.astimezone(self.local_tz).replace(minute=0, second=0, microsecond=0), []).append(slot[estimate])
+        # Cumulative kWh by minutes back from now_utc. Each run empties it while it fetches, so the last reading stands in until then
+        if self.base.pv_today:
+            self.solar_generation = (self.now_utc, self.base.pv_today)
+        now, generated = self.solar_generation or (self.now_utc, {})
+        result = []
+        for start, powers in hours.items():
+            forecast = dp2(sum(powers) / len(powers))
+            if forecast <= 0:
+                continue
+            age = int((now - start).total_seconds() / 60)
+            length = min(age, 60)
+            # An hour that has only just begun has too little in it to average
+            power = None
+            if length >= PREDICT_STEP and age in generated and age - length in generated:
+                power = max(generated[age - length] - generated[age], 0) * 60 / length
+                midnight = int((now - self.midnight_utc).total_seconds() / 60)
+                if from_dawn and not result and midnight in generated:
+                    # A counter's first step of the day is spread back over the night, so the first hour takes in what came before it
+                    power += max(generated[age] - generated[midnight], 0)
+                power = dp2(power)
+            result.append({"start": start.isoformat(), "forecast": forecast, "generated": power})
+        return result
+
+    def split_solar_today(self, today, tomorrow, estimates, estimate, now):
+        """
+        Add to today's forecast what was expected by now, the power now, and the hours with sun. tomorrow is a list with the next day, if there is one.
+        """
+        slots = today["slots"]
+        starts = [str2time(slot["period_start"]) for slot in slots]
+        # Worked out here rather than read from the entity's remaining attributes, which are only refreshed every plan interval
+        period = min([(later - start).total_seconds() for start, later in zip(starts, starts[1:])], default=30 * 60)
+
+        # A forecast first fetched part-way through the day lacks the morning, or has zeros for it, so its sun comes up well after tomorrow's
+        def sunrise(day):
+            """The local minute of the day of its first slot with sun, or midnight at its end without one."""
+            first = next((str2time(slot["period_start"]).astimezone(self.local_tz) for slot in day["slots"] if slot[estimate] > 0), None)
+            return first.hour * 60 + first.minute if first else 24 * 60
+
+        # Without sun in a next day to compare with, the morning can't be vouched for
+        from_dawn = bool(tomorrow) and sunrise(today) <= sunrise(tomorrow[0]) + 60 < 24 * 60
+        if from_dawn:
+            # As a share of the day's total, since the rounded slots don't quite add up to it
+            elapsed = [min(max((now - start).total_seconds(), 0), period) for start in starts]
+            today["so_far"] = {}
+            for total, key in estimates.items():
+                passed = sum(slot[key] * seconds / period for slot, seconds in zip(slots, elapsed))
+                today["so_far"][total] = dp2((today[total] or 0) * passed / (sum(slot[key] for slot in slots) or 1))
+        current = next((slot for slot, start in zip(slots, starts) if 0 <= (now - start).total_seconds() < period), None)
+        today["now"] = {total: current[key] if current else 0 for total, key in estimates.items()}
+        today["hours"] = self.get_solar_hours(slots, starts, estimate, from_dawn)
+
+    def get_solar_forecast_data(self):
+        """
+        The published solar forecast by day for the modern interface, from today onwards, with today's forecast split at the present time.
+        """
+        estimates = {"total": "pv_estimate", "total10": "pv_estimate10", "total90": "pv_estimate90", "totalCL": "pv_estimateCL"}
+        now = self.now_utc_exact
+        calibrated = self.get_arg("metric_pv_calibration_enable", default=True)
+        days = []
+        for name in ("today", "tomorrow", "d2", "d3", "d4", "d5", "d6"):
+            entity_id = "sensor.{}_pv_{}".format(self.prefix, name)
+            attributes = self.base.dashboard_values.get(entity_id, {}).get("attributes", {})
+            slots = attributes.get("detailedForecast")
+            if not slots:
+                continue
+            # Dated by its own slots, as just after midnight the entities still hold the days they were published for
+            date = str2time(slots[0]["period_start"]).astimezone(self.local_tz).date()
+            offset = (date - now.date()).days
+            if offset < 0:
+                continue
+            day = {"entity_id": entity_id, "offset": offset, "date": date.isoformat(), "slots": slots, **{total: attributes.get(total) for total in estimates}}
+            days.append(day)
+        if days and days[0]["offset"] == 0:
+            self.split_solar_today(days[0], days[1:2], estimates, "pv_estimateCL" if calibrated else "pv_estimate", now)
+        return {
+            "calibrated": calibrated,
+            # Without a generation sensor today's total stays at 0, which would read as a failed array
+            "measured": "pv_today" in self.base.args or bool(self.get_arg("ge_cloud_data", default=False)),
+            "days": days,
+        }
+
+    async def html_api_solar_forecast(self, request):
+        """
+        JSON API - the solar forecast for the Dashboard's Solar Forecast card and the Solar Forecast page
+        """
+        return web.json_response(self.get_solar_forecast_data())
 
     async def html_api_post_service(self, request):
         """
@@ -4427,7 +4554,7 @@ chart.render();
         app.router.add_delete("/api/house/image/{variant}", self.house_page.delete_image)
         app.router.add_get("/ui", self.html_modern_ui_redirect)
         app.router.add_get("/ui/", self.html_modern_ui)
-        for page in ("dash", "plan", "overview", "charts", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme", "kraken_key"):
+        for page in ("dash", "plan", "overview", "charts", "solar", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme", "kraken_key"):
             app.router.add_get("/ui/" + page, self.html_modern_ui)
         # Plugin pages: a flat /ui/plugin?id=<page_id> keeps relative asset and API URLs one level under /ui/
         app.router.add_get("/ui/plugin", self.html_modern_ui)
@@ -8142,7 +8269,7 @@ location.replace(MODERN_AVAILABLE && !classic ? './ui/' : DESTINATION);
 
                 # Make entity count clickable only if count > 0
                 if entity_count > 0:
-                    onclick_attr = f"onclick=\"showEntityModal('{event_filter}')\""
+                    onclick_attr = f"onclick=\"showEntityModal('{html_module.escape(web_helper.js_str(event_filter))}')\""
                     style_attr = 'style="cursor: pointer; text-decoration: underline;"'
                     text += f'<p><strong>Entities:</strong> <span class="{count_class}" {style_attr} {onclick_attr}> num_entities: {entity_count}</span></p>\n'
                 else:
