@@ -108,7 +108,8 @@
 // (charging or holding) at a negative import rate. A hybrid charging with a DC charge limit above its AC one keeps the PV
 // that fills the DC headroom, when the grid alone would not reach the charge limit before the window ends. Parity 31 is
 // taken on another open branch.
-#define PK_PARITY_REVISION 32
+// Parity 33: an AC-coupled battery charging from ECO surplus PV receives it after inverter_loss (#6761).
+#define PK_PARITY_REVISION 33
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -1635,7 +1636,8 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
                     const double virtual_inverter_limit = inverter_limit + pv_now;
                     battery_draw = std::max({diff, -charge_rate_now_curve_dc_step, -virtual_inverter_limit, -battery_to_max});
                 } else {
-                    battery_draw = std::max({diff, -charge_rate_now_curve_step * charge_rate_scale, -inverter_limit, -battery_to_max});
+                    // diff is the AC surplus; an AC-coupled battery receives it after the inverter's conversion loss (#6761)
+                    battery_draw = std::max({diff * inverter_loss, -charge_rate_now_curve_step * charge_rate_scale, -inverter_limit, -battery_to_max});
                 }
 
                 if (inverter_hybrid) {

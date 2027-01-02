@@ -51,7 +51,8 @@ KERNEL_ABI_VERSION = 19
 # Parity 30: with export-on-charge off, active exports clip charge windows out to whole plan slots (#6553).
 # Parity 32: curtailment on a negative export price (#3986) - the export limit is 0 in a step with a negative export price, and
 # negative-buy curtailment keeps the PV a hybrid's DC charge headroom takes while charging. Parity 31 is taken on another open branch.
-KERNEL_PARITY_REVISION = 32
+# Parity 33: an AC-coupled battery charging from ECO surplus PV receives it after inverter_loss (#6761).
+KERNEL_PARITY_REVISION = 33
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
