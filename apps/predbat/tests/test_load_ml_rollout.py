@@ -145,6 +145,50 @@ def _test_rate_forecast_running_out_does_not_zero_the_model_inputs():
     assert export_block.min() > 0.0, "Export rate features should never be zero-filled; {} of {} were zero at the end of the rollout".format(int((export_block == 0.0).sum()), len(export_block))
 
 
+def _test_missing_forecast_repeats_the_day_before():
+    """A rate or temperature with no forecast comes from the same time the day before, so a time-of-use tariff keeps its shape.
+
+    After a reboot of Home Assistant nothing has published the rates yet. Holding the current one for 48 hours made the first
+    forecast up to 20 kWh too high in a cheap slot, and up to 7 kWh too low outside one.
+    """
+    now_utc = datetime(2026, 8, 24, 12, 0, tzinfo=timezone.utc)
+    history = _spike_history(now_utc)
+
+    def by_time(cheap, standard, minutes):
+        """A rate that is cheap from midnight to 05:00, for each of these minutes back from now (negative is ahead)."""
+        return {minute: cheap if (now_utc - timedelta(minutes=minute)).hour < 5 else standard for minute in minutes}
+
+    ahead = range(-48 * 60, 0, STEP_MINUTES)
+    import_rates = by_time(7.0, 30.0, history)  # Nothing ahead
+    export_rates = {**by_time(5.0, 15.0, history), **by_time(4.0, 12.0, range(-24 * 60, 0, STEP_MINUTES))}  # New prices for the first day ahead only
+    temperature = {0: 8.0}  # No other day to repeat, so the last value is held
+    predictor = _collapsed_predictor(float(np.mean(list(history.values()))))
+
+    captured = []
+    original_normalize = predictor._normalize_features
+
+    def _capture(features, **kwargs):
+        """Record the raw feature row on its way into the network."""
+        captured.append(np.asarray(features, dtype=np.float64).reshape(-1).copy())
+        return original_normalize(features, **kwargs)
+
+    predictor._normalize_features = _capture
+    predictor.predict(history, now_utc, now_utc.replace(hour=0), temp_minutes=temperature, import_rates=import_rates, export_rates=export_rates)
+
+    # The last step looks back over the second day ahead, newest first, up to the step before it
+    second_day = [minute for minute in ahead if -48 * 60 < minute <= -24 * 60]
+    offset = NUM_LOAD_FEATURES + NUM_PV_FEATURES
+    for name, count, expected in (
+        ("temperature", NUM_TEMP_FEATURES, dict.fromkeys(second_day, 8.0)),
+        ("import rate", NUM_IMPORT_RATE_FEATURES, by_time(7.0, 30.0, second_day)),
+        ("export rate", NUM_EXPORT_RATE_FEATURES, by_time(4.0, 12.0, second_day)),
+    ):
+        used = captured[-1][offset : offset + count]
+        offset += count
+        wrong = [minute for minute, value in zip(second_day, used) if abs(value - expected[minute]) > 1e-3]
+        assert len(used) == len(second_day) and not wrong, "{} of {} steps of the second day have the wrong {}, using {}".format(len(wrong), len(used), name, sorted(set(used)))
+
+
 def _test_holdout_scores_survive_a_save_load_roundtrip():
     """Saved models carry their holdout scores, so they survive a restart."""
     import os
@@ -214,6 +258,7 @@ def run_load_ml_rollout_tests(my_predbat=None):
     for test in (
         _test_rollout_diagnostic_scores_the_daily_pattern_baseline,
         _test_rate_forecast_running_out_does_not_zero_the_model_inputs,
+        _test_missing_forecast_repeats_the_day_before,
         _test_holdout_scores_survive_a_save_load_roundtrip,
         _test_stats_sensor_exposes_the_holdout_scores,
     ):
