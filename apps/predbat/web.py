@@ -110,6 +110,7 @@ from const import (
     EXPORT_STATUS_NONE,
     EXPORT_STATUS_TARGET,
     EXPORT_STATUS_FREEZE,
+    PREDICT_STEP,
 )
 
 STARTUP_GRACE_MINUTES = 15  # /api/status: how long after a start Predbat may go without finishing a run before it counts as unhealthy
@@ -146,7 +147,7 @@ def YAML(*args, **kwargs):  # noqa: N802 - keeps the ruamel class name so every 
 
 # Overview Solar & Weather card: how long a fetched forecast is reused, and the forecast fields it keeps
 WEATHER_FORECAST_CACHE_SECONDS = 15 * 60
-WEATHER_FORECAST_FIELDS = ("datetime", "condition", "temperature", "templow", "precipitation", "precipitation_probability")
+WEATHER_FORECAST_FIELDS = ("datetime", "condition", "temperature", "templow", "precipitation", "precipitation_probability", "cloud_coverage")
 
 
 class LazyPage:
@@ -940,6 +941,7 @@ class WebInterface(ComponentBase):
         self.web_username = str(web_username) if web_username not in (None, "") else ""
         self.web_password = str(web_password) if web_password not in (None, "") else ""
 
+        self.solar_generation = None
         self.weather_forecast_cache = None
 
         # Plugin registration system
@@ -1330,6 +1332,7 @@ class WebInterface(ComponentBase):
         app.router.add_post("/api/dashboard_control", self.html_api_dashboard_control)
         app.router.add_get("/api/power_flow", self.html_api_power_flow)
         app.router.add_get("/api/weather_forecast", self.html_api_weather_forecast)
+        app.router.add_get("/api/solar_forecast", self.html_api_solar_forecast)
         app.router.add_get("/overview", self.html_dash_legacy)
         app.router.add_get("/metrics", metrics_handler)
         app.router.add_get("/metrics/json", metrics_json_handler)
@@ -3738,18 +3741,44 @@ chart.render();
 
     def fetch_weather_forecast(self, entity_id):
         """
-        Fetch the hourly and daily forecasts for the Overview Solar & Weather card, keeping only the fields it shows.
+        Fetch the hourly and daily forecasts for the Overview Solar & Weather card and the Solar Forecast page, keeping only the fields they show.
         """
         forecast = {}
-        for kind, limit in (("hourly", 24), ("daily", 7)):
+        for kind, limit in (("hourly", 7 * 24), ("daily", 7)):
             result = self.call_service_wrapper("weather/get_forecasts", type=kind, entity_id=entity_id, return_response=True)
             items = result.get(entity_id, {}).get("forecast", []) if isinstance(result, dict) else []
             forecast[kind] = [{field: item.get(field) for field in WEATHER_FORECAST_FIELDS} for item in items[:limit] if isinstance(item, dict)]
+        # Providers start at the present hour, so the Solar Forecast page's earlier hours of today come from the recorder
+        try:
+            first = str2time(forecast["hourly"][0]["datetime"]) if forecast["hourly"] else self.midnight_utc
+            if first > self.midnight_utc:
+                forecast["hourly"] = self.fetch_weather_history(entity_id, first) + forecast["hourly"]
+        except (KeyError, TypeError, ValueError) as exc:
+            # Some integrations give times without a time zone; the forecast itself is still good
+            self.log("Warn: Web: could not add today's earlier hours to the forecast from {}: {}".format(entity_id, exc))
         return forecast
+
+    def fetch_weather_history(self, entity_id, end):
+        """
+        The recorded weather at the end of each hour from midnight today until the given time, as hourly forecast items.
+        """
+        start = self.midnight_utc
+        # Most of a weather entity's changes are to its attributes alone
+        history = self.base.ha_interface.get_history_window(entity_id, start, self.now_utc_exact, significant_changes_only=False)
+        records = history[0] if history else []
+        records = [(str2time(record["last_updated"]), record) for record in records if record.get("state") not in (None, "unknown", "unavailable")]
+        items = []
+        while start < end:
+            hour_end = start + timedelta(hours=1)
+            latest = next((record for updated, record in reversed(records) if updated < hour_end), None)
+            if latest:
+                items.append({**{field: latest.get("attributes", {}).get(field) for field in WEATHER_FORECAST_FIELDS}, "datetime": start.isoformat(), "condition": latest["state"]})
+            start = hour_end
+        return items
 
     async def html_api_weather_forecast(self, request):
         """
-        JSON API - hourly and daily forecast for the Overview Solar & Weather card, cached so wall displays don't poll Home Assistant
+        JSON API - hourly and daily forecast for the Overview Solar & Weather card and the Solar Forecast page, cached so wall displays don't poll Home Assistant
         """
         entity_id = self.overview_weather_entity()
         now = datetime.now(timezone.utc).timestamp()
@@ -3764,6 +3793,101 @@ chart.render();
         precipitation_unit = self.get_state_wrapper(entity_id=entity_id, attribute="precipitation_unit", default="") or ""
         data = {"hourly": cache["hourly"], "daily": cache["daily"], "temperature_unit": temperature_unit, "precipitation_unit": precipitation_unit}
         return web.Response(content_type="application/json", text=json.dumps(data))
+
+    def get_solar_hours(self, slots, starts, estimate, from_dawn):
+        """
+        Today's forecast slots averaged into local hours, in kW, leaving out hours without sun, each with the average generated in it so far.
+        from_dawn says that the slots reach back to first light, so the first hour isn't part-way through the day.
+        """
+        hours = {}
+        for slot, start in zip(slots, starts):
+            hours.setdefault(start.astimezone(self.local_tz).replace(minute=0, second=0, microsecond=0), []).append(slot[estimate])
+        # Cumulative kWh by minutes back from now_utc. Each run empties it while it fetches, so the last reading stands in until then
+        if self.base.pv_today:
+            self.solar_generation = (self.now_utc, self.base.pv_today)
+        now, generated = self.solar_generation or (self.now_utc, {})
+        result = []
+        for start, powers in hours.items():
+            forecast = dp2(sum(powers) / len(powers))
+            if forecast <= 0:
+                continue
+            age = int((now - start).total_seconds() / 60)
+            length = min(age, 60)
+            # An hour that has only just begun has too little in it to average
+            power = None
+            if length >= PREDICT_STEP and age in generated and age - length in generated:
+                power = max(generated[age - length] - generated[age], 0) * 60 / length
+                midnight = int((now - self.midnight_utc).total_seconds() / 60)
+                if from_dawn and not result and midnight in generated:
+                    # A counter's first step of the day is spread back over the night, so the first hour takes in what came before it
+                    power += max(generated[age] - generated[midnight], 0)
+                power = dp2(power)
+            result.append({"start": start.isoformat(), "forecast": forecast, "generated": power})
+        return result
+
+    def split_solar_today(self, today, tomorrow, estimates, estimate, now):
+        """
+        Add to today's forecast what was expected by now, the power now, and the hours with sun. tomorrow is a list with the next day, if there is one.
+        """
+        slots = today["slots"]
+        starts = [str2time(slot["period_start"]) for slot in slots]
+        # Worked out here rather than read from the entity's remaining attributes, which are only refreshed every plan interval
+        period = min([(later - start).total_seconds() for start, later in zip(starts, starts[1:])], default=30 * 60)
+
+        # A forecast first fetched part-way through the day lacks the morning, or has zeros for it, so its sun comes up well after tomorrow's
+        def sunrise(day):
+            """The local minute of the day of its first slot with sun, or midnight at its end without one."""
+            first = next((str2time(slot["period_start"]).astimezone(self.local_tz) for slot in day["slots"] if slot[estimate] > 0), None)
+            return first.hour * 60 + first.minute if first else 24 * 60
+
+        # Without sun in a next day to compare with, the morning can't be vouched for
+        from_dawn = bool(tomorrow) and sunrise(today) <= sunrise(tomorrow[0]) + 60 < 24 * 60
+        if from_dawn:
+            # As a share of the day's total, since the rounded slots don't quite add up to it
+            elapsed = [min(max((now - start).total_seconds(), 0), period) for start in starts]
+            today["so_far"] = {}
+            for total, key in estimates.items():
+                passed = sum(slot[key] * seconds / period for slot, seconds in zip(slots, elapsed))
+                today["so_far"][total] = dp2((today[total] or 0) * passed / (sum(slot[key] for slot in slots) or 1))
+        current = next((slot for slot, start in zip(slots, starts) if 0 <= (now - start).total_seconds() < period), None)
+        today["now"] = {total: current[key] if current else 0 for total, key in estimates.items()}
+        today["hours"] = self.get_solar_hours(slots, starts, estimate, from_dawn)
+
+    def get_solar_forecast_data(self):
+        """
+        The published solar forecast by day for the modern interface, from today onwards, with today's forecast split at the present time.
+        """
+        estimates = {"total": "pv_estimate", "total10": "pv_estimate10", "total90": "pv_estimate90", "totalCL": "pv_estimateCL"}
+        now = self.now_utc_exact
+        calibrated = self.get_arg("metric_pv_calibration_enable", default=True)
+        days = []
+        for name in ("today", "tomorrow", "d2", "d3", "d4", "d5", "d6"):
+            entity_id = "sensor.{}_pv_{}".format(self.prefix, name)
+            attributes = self.base.dashboard_values.get(entity_id, {}).get("attributes", {})
+            slots = attributes.get("detailedForecast")
+            if not slots:
+                continue
+            # Dated by its own slots, as just after midnight the entities still hold the days they were published for
+            date = str2time(slots[0]["period_start"]).astimezone(self.local_tz).date()
+            offset = (date - now.date()).days
+            if offset < 0:
+                continue
+            day = {"entity_id": entity_id, "offset": offset, "date": date.isoformat(), "slots": slots, **{total: attributes.get(total) for total in estimates}}
+            days.append(day)
+        if days and days[0]["offset"] == 0:
+            self.split_solar_today(days[0], days[1:2], estimates, "pv_estimateCL" if calibrated else "pv_estimate", now)
+        return {
+            "calibrated": calibrated,
+            # Without a generation sensor today's total stays at 0, which would read as a failed array
+            "measured": "pv_today" in self.base.args or bool(self.get_arg("ge_cloud_data", default=False)),
+            "days": days,
+        }
+
+    async def html_api_solar_forecast(self, request):
+        """
+        JSON API - the solar forecast for the Dashboard's Solar Forecast card and the Solar Forecast page
+        """
+        return web.json_response(self.get_solar_forecast_data())
 
     async def html_api_post_service(self, request):
         """
@@ -4430,7 +4554,7 @@ chart.render();
         app.router.add_delete("/api/house/image/{variant}", self.house_page.delete_image)
         app.router.add_get("/ui", self.html_modern_ui_redirect)
         app.router.add_get("/ui/", self.html_modern_ui)
-        for page in ("dash", "plan", "overview", "charts", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme", "kraken_key"):
+        for page in ("dash", "plan", "overview", "charts", "solar", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme", "kraken_key"):
             app.router.add_get("/ui/" + page, self.html_modern_ui)
         # Plugin pages: a flat /ui/plugin?id=<page_id> keeps relative asset and API URLs one level under /ui/
         app.router.add_get("/ui/plugin", self.html_modern_ui)

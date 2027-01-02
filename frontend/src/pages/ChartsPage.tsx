@@ -18,6 +18,7 @@ import SolarChart from '../components/SolarChart'
 import type { ChartData } from '../types/charts'
 import type { Plan } from '../types/plan'
 import { useStoredState } from '../hooks/useStoredState'
+import { SELECTED_CHART_KEY } from '../utils/uiNavigation'
 
 import './ChartsPage.css'
 
@@ -54,7 +55,7 @@ const chartLabels: Record<ChartName, string> = {
 export default function ChartsPage({ plan, loadMlEnabled, predheatEnabled, onLoadingChange }: ChartsPageProps) {
   const visibleChartNames = chartNames.filter((chart) => (chart !== 'carbon' || plan.carbon_enable) && (chart !== 'loadml' || loadMlEnabled) && (!chart.startsWith('predheat') || predheatEnabled))
   const [storedSelectedChart, setSelectedChart] = useStoredState<ChartName>(
-    'predbat-chart-selected',
+    SELECTED_CHART_KEY,
     'battery',
     visibleChartNames
   )

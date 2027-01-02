@@ -6,6 +6,7 @@ import { useThemePreference } from './hooks/useThemePreference'
 import PlanSummary from './components/PlanSummary'
 import { PlanDescription } from './components/PlanDescription'
 import StatusCard from './components/StatusCard'
+import SolarForecastCard from './components/SolarForecastCard'
 import PowerFlow from './components/PowerFlow'
 import DebugPanel from './components/DebugPanel'
 import MetricsPanel from './components/MetricsPanel'
@@ -35,6 +36,7 @@ const EntityHistoryPage = lazy(reloadOnChunkError(() => import('./pages/EntityHi
 const DiscoveryPage = lazy(reloadOnChunkError(() => import('./pages/DiscoveryPage')))
 const CardsPage = lazy(reloadOnChunkError(() => import('./pages/CardsPage')))
 const OverviewPage = lazy(reloadOnChunkError(() => import('./pages/OverviewPage')))
+const SolarPage = lazy(reloadOnChunkError(() => import('./pages/SolarPage')))
 const PluginPage = lazy(reloadOnChunkError(() => import('./pages/PluginPage')))
 
 import type { PlanData } from './types/plan'
@@ -675,6 +677,7 @@ function App() {
     config: <ConfigPage onUpdatePendingChange={setConfigUpdatePending} />,
     compare: <ComparePage socBoundaries={themeSettings.draft.socBoundaries} />,
     annual: <AnnualPage />,
+    solar: <SolarPage generatedToday={livePowerFlow?.totals.pv_today ?? null} timezone={planData?.plan?.timezone} />,
     chat: <ChatPage />,
     apps: <AppsPage />,
     // The entity list, or one entity's history when the address names it
@@ -779,6 +782,8 @@ function App() {
           <PlanSummary plan={planData.plan} mode={statusData.mode} batterySoc={livePowerFlow?.soc_percent ?? null} batteryStale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />
 
           <PlanDescription description={planData.plan?.description} />
+
+          <SolarForecastCard generatedToday={livePowerFlow?.totals.pv_today ?? null} />
 
           {livePowerFlow ? (
             <PowerFlow data={livePowerFlow} stale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />

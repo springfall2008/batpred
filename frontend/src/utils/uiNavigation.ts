@@ -7,9 +7,12 @@ export function resolvePage(pathname: string, search: string, fallback = 'dash')
   return pathPage === 'plugin' ? 'plugin' : new URLSearchParams(search).get('page') ?? (pathPage === 'ui' || !pathPage ? fallback : pathPage)
 }
 
-const fastPages = new Set(['dash', 'plan', 'charts'])
+/** Where the browser keeps the chart that the Charts page last showed, which a link can set to open another. */
+export const SELECTED_CHART_KEY = 'predbat-chart-selected'
 
-/** Keep navigation between the read-only plan pages in the client, leaving editors to normal navigation. */
+const fastPages = new Set(['dash', 'plan', 'charts', 'solar'])
+
+/** Keep navigation between the read-only plan and solar pages in the client, leaving editors to normal navigation. */
 export function navigatePlanPage(event: MouseEvent<HTMLElement>, shownPage?: string) {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   const link = (event.target as Element).closest('a')
