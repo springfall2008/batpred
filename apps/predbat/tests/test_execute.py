@@ -2582,6 +2582,123 @@ def test_reserve_hold_via_discharge_rate(my_predbat):
     return failed
 
 
+def test_discharge_during_charge_without_reserve(my_predbat):
+    """
+    Turning set_discharge_during_charge off works on an inverter with no reserve that can hold another way (#6362).
+
+    fetch_inverter_data() forced the switch on for every type without a reserve, so a Huawei (HU) above its charge
+    target discharged at full power, although a zero discharge rate holds it. The force stays for a type with no other
+    way to hold, or whose freeze may only be its target SoC. The switch is set before the fetch here, as
+    fetch_config_options() does; run_execute_test() sets it after, so its scenarios never see the override.
+    """
+    failed = False
+    saved_inverters = my_predbat.inverters
+    saved_num_inverters = my_predbat.args.get("num_inverters")
+    saved_flags = {name: getattr(my_predbat, name) for name in ("set_discharge_during_charge", "set_reserve_enable", "set_reserve_hold", "set_charge_freeze")}
+    my_predbat.args["num_inverters"] = 1
+    try:
+        for name, switch, has_reserve, has_pause, charge_freeze, has_target_soc, expected in (
+            ("huawei_template_off", False, False, False, True, False, False),
+            ("huawei_template_on", True, False, False, True, False, True),
+            ("timed_pause_off", False, False, True, False, True, False),
+            ("no_way_to_hold_off", False, False, False, False, False, True),
+            ("freeze_by_target_soc_off", False, False, False, True, True, True),  # SIGCLOUD, Victron
+            ("has_reserve_off", False, True, False, False, True, False),
+        ):
+            inverter = ActiveTestInverter(0, 0, 10.0, my_predbat.now_utc)
+            inverter.inv_has_reserve_soc = has_reserve
+            inverter.inv_has_timed_pause = has_pause
+            inverter.inv_support_charge_freeze = charge_freeze
+            inverter.inv_has_target_soc = has_target_soc
+            my_predbat.inverters = [inverter]
+            my_predbat.set_discharge_during_charge = switch
+            my_predbat.set_reserve_enable = True
+            my_predbat.set_reserve_hold = True
+            my_predbat.fetch_inverter_data()
+            if my_predbat.set_discharge_during_charge != expected:
+                print("ERROR: {}: set_discharge_during_charge should be {} got {}".format(name, expected, my_predbat.set_discharge_during_charge))
+                failed = True
+            if my_predbat.set_reserve_enable != has_reserve or my_predbat.set_reserve_hold != has_reserve:
+                print("ERROR: {}: reserve functions should be {} got enable {} hold {}".format(name, has_reserve, my_predbat.set_reserve_enable, my_predbat.set_reserve_hold))
+                failed = True
+
+        # A mixed fleet: the switch is read for every inverter and the plan models one combined battery, so one inverter
+        # that can not hold forces it on, wherever it is in the list. Flags are (reserve, timed pause, charge freeze, target SoC)
+        # A first inverter with no reserve turns the reserve hold off for the fleet, so a later one can not rely on its reserve.
+        # The user's own set_reserve_enable off does not force the switch on: Off still writes a zero discharge rate there
+        huawei, no_hold, reserve, pause = (False, False, True, False), (False, False, False, False), (True, False, False, True), (True, True, True, True)
+        for name, fleet, reserve_enable, expected in (
+            ("fleet_hold_then_no_hold", (huawei, no_hold), True, True),
+            ("fleet_no_hold_then_hold", (no_hold, huawei), True, True),
+            ("fleet_reserve_then_no_hold", (reserve, no_hold), True, True),
+            ("fleet_all_hold", (huawei, huawei), True, False),
+            ("fleet_reserve_then_hold", (reserve, huawei), True, False),
+            ("fleet_hold_then_reserve", (huawei, reserve), True, True),
+            ("fleet_hold_then_pause", (huawei, pause), True, False),
+            ("fleet_all_reserve", (reserve, reserve), True, False),
+            ("reserve_enable_off", (reserve,), False, False),
+        ):
+            my_predbat.args["num_inverters"] = len(fleet)
+            my_predbat.inverters = []
+            for id, flags in enumerate(fleet):
+                inverter = ActiveTestInverter(id, 0, 10.0, my_predbat.now_utc)
+                inverter.inv_has_reserve_soc, inverter.inv_has_timed_pause, inverter.inv_support_charge_freeze, inverter.inv_has_target_soc = flags
+                my_predbat.inverters.append(inverter)
+            my_predbat.set_discharge_during_charge = False
+            my_predbat.set_reserve_enable = reserve_enable
+            my_predbat.set_reserve_hold = True
+            my_predbat.fetch_inverter_data()
+            if my_predbat.set_discharge_during_charge != expected:
+                print("ERROR: {}: set_discharge_during_charge should be {} got {}".format(name, expected, my_predbat.set_discharge_during_charge))
+                failed = True
+        my_predbat.args["num_inverters"] = 1
+
+        # The report: Huawei flags, SoC 33% above a 27% target. run_execute_test() is given the value the fetch settled
+        # on, so the switch decides between holding at a zero rate and discharging to the target
+        charge_window = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + 60, "average": 1}]
+        for name, switch, expect_rate, expect_window in (("huawei_hold_above_target_off", False, 0, True), ("huawei_hold_above_target_on", True, 1000, False)):
+            inverter = ActiveTestInverter(0, 0, 10.0, my_predbat.now_utc)
+            inverter.inv_has_reserve_soc = False
+            inverter.inv_has_timed_pause = False
+            inverter.inv_support_charge_freeze = True
+            inverter.inv_has_target_soc = False
+            inverter.inv_charge_discharge_with_rate = True
+            my_predbat.inverters = [inverter]
+            my_predbat.set_discharge_during_charge = switch
+            my_predbat.fetch_inverter_data()
+            failed |= run_execute_test(
+                my_predbat,
+                name,
+                charge_window_best=charge_window,
+                charge_limit_best=[2.7],
+                set_charge_window=True,
+                set_export_window=True,
+                soc_kw=3.3,
+                has_timed_pause=False,
+                has_target_soc=False,
+                has_charge_enable_time=False,
+                set_reserve_enable=False,
+                set_discharge_during_charge=my_predbat.set_discharge_during_charge,
+                assert_status="Hold charging",
+                assert_reserve=-1,  # Never written
+                assert_discharge_rate=expect_rate,
+                assert_charge_time_enable=expect_window,
+                assert_charge_start_time_minutes=-1,
+                assert_charge_end_time_minutes=my_predbat.minutes_now + 60 if expect_window else -1,
+                assert_soc_target=27 if expect_window else 0,
+                assert_immediate_soc_target=27 if expect_window else 0,
+            )
+    finally:
+        my_predbat.inverters = saved_inverters
+        for name, value in saved_flags.items():
+            setattr(my_predbat, name, value)
+        if saved_num_inverters is None:
+            my_predbat.args.pop("num_inverters", None)
+        else:
+            my_predbat.args["num_inverters"] = saved_num_inverters
+    return failed
+
+
 def run_execute_tests(my_predbat):
     print("**** Running execute tests ****\n")
 
@@ -2601,6 +2718,10 @@ def run_execute_tests(my_predbat):
 
     reset_inverter(my_predbat)
     failed |= test_reserve_hold_via_discharge_rate(my_predbat)
+    if failed:
+        return failed
+
+    failed |= test_discharge_during_charge_without_reserve(my_predbat)
     if failed:
         return failed
 

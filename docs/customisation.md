@@ -426,6 +426,7 @@ If you want a more cautious plan around solar, use [input_number.predbat_pv_metr
 If the old `switch.predbat_calculate_export_on_pv` entity is still shown in Home Assistant, Predbat no longer reads or updates it, so whatever state it shows has no effect. It disappears the next time Home Assistant restarts.
 
 **switch.predbat_set_discharge_during_charge** - When turned On the battery may discharge to cover the house during a charge slot while it is above the slot's target. When turned Off, discharge is disabled during charge slots, which is useful for multi-inverter setups to avoid cross-charging when batteries are out of balance. Default is On.
+An inverter with no reserve setting needs another way to stop the discharge: either a timed pause ([has_timed_pause](inverter-custom.md#has_timed_pause)), or charge freeze support ([support_charge_freeze](inverter-custom.md#support_charge_freeze)) on an inverter with no target SoC, such as Huawei with its template. Without one, Predbat ignores the Off setting and says so in the log. The setting covers all your inverters, so one that cannot stop its discharge means Off is ignored for all of them. If your first inverter has no reserve setting, Predbat does not use the reserve on the others either, so each of them also needs one of these.
 
 **switch.predbat_inverter_set_charge_before** - (_expert_mode_) When turned On (the default), charge slots will be programmed before their start time, when Off they will only be configured when the charging time starts.
 
