@@ -748,10 +748,10 @@ def test_pre_saving_snapshot_only_with_overrides_and_session_minutes(my_predbat)
     calls = []
     real_basic_rates = my_predbat.basic_rates
 
-    def spy(info, rtype, prev=None, rate_replicate=None, include_manual_api=True):
+    def spy(info, rtype, *args, **kwargs):
         """Count basic_rates() calls, then run it."""
         calls.append(rtype)
-        return real_basic_rates(info, rtype, prev, rate_replicate, include_manual_api)
+        return real_basic_rates(info, rtype, *args, **kwargs)
 
     my_predbat.basic_rates = spy
     try:

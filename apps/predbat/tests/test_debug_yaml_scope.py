@@ -11,7 +11,7 @@ not by the key filter alone.
 
 import io
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import re
 import tracemalloc
 
@@ -334,6 +334,48 @@ def test_debug_yaml_loads_after_an_intelligent_slot_log(my_predbat=None):
 
     if not failed:
         print("PASS: the debug yaml loads and leaves the slot log gate out")
+    return 1 if failed else 0
+
+
+def test_debug_yaml_loads_after_a_long_override_is_logged(my_predbat=None):
+    """
+    A debug yaml taken after a long dated rate override has been logged must load back with the replay loader (#1564).
+
+    load_session_overrides_skipped is a set of (start, end) tuples, whose members a dump writes as YAML
+    sequences that the loader cannot hash. It only notes what has been logged, so it stays out of the dump.
+
+    Mutation check: removing "load_session_overrides_skipped" from DEBUG_EXCLUDE_LIST fails this.
+    """
+    failed = False
+    print("**** Testing the debug yaml loads after a long rate override has been logged ****")
+
+    original_skipped = my_predbat.load_session_overrides_skipped
+    try:
+        my_predbat.load_session_overrides_skipped = set()
+        start = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        my_predbat.log_override_skipped(start, start + timedelta(days=1))
+        if not my_predbat.load_session_overrides_skipped:
+            print("ERROR: the override was not noted, so this test is not exercising a populated set")
+            return 1
+
+        text = my_predbat.create_debug_yaml(write_file=False)
+        try:
+            debug = yaml.load(text, Loader=DEBUG_YAML_LOADER)
+        except yaml.YAMLError as e:
+            print("ERROR: the debug yaml does not load back: {}".format(e))
+            return 1
+
+        if "load_session_overrides_skipped" in debug:
+            print("ERROR: load_session_overrides_skipped was written into the debug yaml")
+            failed = True
+        if "load_session_windows" not in debug:
+            print("ERROR: the debug yaml lost load_session_windows, the record of past sessions")
+            failed = True
+    finally:
+        my_predbat.load_session_overrides_skipped = original_skipped
+
+    if not failed:
+        print("PASS: the debug yaml loads and leaves the logged overrides out")
     return 1 if failed else 0
 
 
@@ -682,6 +724,7 @@ def run_debug_yaml_scope_tests(my_predbat):
     failed += test_per_key_dump_bounds_the_node_tree(my_predbat)
     failed += test_create_debug_yaml_file_matches_the_string(my_predbat)
     failed += test_debug_yaml_loads_after_an_intelligent_slot_log(my_predbat)
+    failed += test_debug_yaml_loads_after_a_long_override_is_logged(my_predbat)
     failed += test_debug_yaml_includes_redacted_discovery_catalogue(my_predbat)
     failed += test_debug_yaml_with_a_populated_log_gate_loads(my_predbat)
     failed += test_old_dump_with_a_log_gate_loads(my_predbat)

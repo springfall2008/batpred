@@ -318,6 +318,8 @@ predbat:
 
 Other loads listed in [**load_exclude_energy**](apps-yaml.md#excluding-other-loads), such as a heat pump, are subtracted from the load history the model learns from too.
 
+With [**switch.predbat_load_exclude_sessions**](customisation.md#historical-load-data) On, the load during free, Power Up, Power Down and Axle sessions and one-off rate overrides is replaced by your average load at the same time on the other days when the model trains and predicts. The database keeps the load as it was.
+
 ## Setup Instructions
 
 ### Step 1: Verify Prerequisites
