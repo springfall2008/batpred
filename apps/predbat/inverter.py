@@ -4156,7 +4156,7 @@ class Inverter(BatteryCurve):
             try:
                 time_pressed = strptime_aware(state, TIME_FORMAT_SECONDS)
             except Exception as e:
-                self.base.log(f"Inverter {self.id} Error parsing timestamp for {entity_id}: {e}")
+                self.base.log(f"Warn: Inverter {self.id} Error parsing timestamp for {entity_id}: {e}")
                 continue
 
             now_local = datetime.now(local_tz)

@@ -49,6 +49,13 @@ export function formatMajorCurrency(value: number, symbol: string, code?: string
   return `${sign}${symbol}${amount}`
 }
 
+/** The same number as formatMajorCurrency(), without its symbol. */
+export function formatMajorNumber(value: number, symbol: string, code?: string | null): string {
+  const formatter = code ? currencyFormatter(code, symbol) : null
+  if (!formatter) return formatMajorCurrency(value, '')
+  return formatter.formatToParts(value).filter((part) => part.type !== 'currency').map((part) => part.value).join('').trim()
+}
+
 /** Format a major-unit amount, in the minor unit below 1 (88.0p rather than £0.88) so small sums keep their precision. */
 export function formatSmallMoney(value: number, symbols: ResolvedCurrencySymbols, code?: string | null): string {
   if (Math.abs(value) >= 1) {

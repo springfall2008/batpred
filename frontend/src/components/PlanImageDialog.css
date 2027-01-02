@@ -1,0 +1,29 @@
+.modal-body > .theme-choice:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.plan-image p {
+  margin: 0 0 0.75rem;
+  color: var(--color-text-secondary);
+  font-size: 0.85rem;
+}
+
+.plan-image-preview {
+  display: block;
+  max-width: 100%;
+  margin: 0 auto;
+}
+
+/* Beside the buttons, as the image can be scrolled */
+.plan-image-error {
+  flex: 1;
+  color: var(--color-danger-text);
+  font-size: 0.85rem;
+}
+
+@media not (pointer: coarse) {
+  .plan-image .plan-image-touch {
+    display: none;
+  }
+}
