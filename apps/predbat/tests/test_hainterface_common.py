@@ -285,7 +285,7 @@ def create_auth_message(message_type):
     return create_websocket_message(WSMsgType.TEXT, message_data)
 
 
-def create_mock_requests_response(status_code=200, json_data=None, json_error=False, timeout=False):
+def create_mock_requests_response(status_code=200, json_data=None, json_error=False, timeout=False, text=""):
     """
     Create a mock requests.Response object for testing api_call().
 
@@ -294,6 +294,7 @@ def create_mock_requests_response(status_code=200, json_data=None, json_error=Fa
         json_data: Data to return from .json() call
         json_error: If True, .json() raises JSONDecodeError
         timeout: If True, raises Timeout exception
+        text: The body as text, which api_call() logs for an error reply it cannot decode
 
     Returns:
         Mock Response object or exception
@@ -305,6 +306,7 @@ def create_mock_requests_response(status_code=200, json_data=None, json_error=Fa
 
     mock_response = Mock()
     mock_response.status_code = status_code
+    mock_response.text = text
 
     if json_error:
         from http_sync import HttpJSONDecodeError, HttpTimeout
