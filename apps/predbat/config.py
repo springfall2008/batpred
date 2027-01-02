@@ -3593,7 +3593,10 @@ APPS_SCHEMA = {
     "open_meteo_forecast_max_age": {"type": "float", "description": "Maximum age in hours of cached Open-Meteo forecast data before Predbat refreshes it."},
     "enable_coarse_fine_levels": {"type": "boolean", "description": "Enables the two-stage coarse and fine optimiser search. This can improve plan quality while controlling calculation time."},
     "load_power_fill_enable": {"type": "boolean", "description": "Uses live load power to fill gaps in recent household-load history before forecasting."},
-    "load_history_fill_enable": {"type": "boolean", "description": "Fills the days before your load_today sensor's history starts from Predbat's own predbat.load_energy_h0 history (default true)."},
+    "load_history_fill_enable": {
+        "type": "boolean",
+        "description": "Fills missing days before load_today starts from predbat.load_energy_h0 and, for a single Sigenergy lifetime meter, cloud history within the load history window (up to 8 days with days_previous [7], 14 with [14]). Enabled by default.",
+    },
     "load_ml_enable": {"type": "boolean", "description": "Enables Predbat's machine-learning load forecast in addition to the normal weighted historical model."},
     "load_ml_source": {"type": "boolean", "description": "Uses the machine-learning load forecast in the plan; false only publishes it for comparison (default false)."},
     # Text is accepted as well as a number, as the Components page used to save this setting quoted

@@ -145,6 +145,7 @@ SIGENERGY_MQTT_STALE_SECONDS = 300    # an MQTT period reading older than this o
 # interval because the broker's ~5 min period cadence jitters to ~410s: a 300s window sent REST polls
 # on healthy feeds, and REST energyFlow is the weaker source (no third-party PV, for one).
 SIGENERGY_MQTT_FRESH_SECONDS = 450
+SIGENERGY_LOAD_DAYS = 14
 SIGENERGY_VPP_RECLAIM_INTERVAL = 60   # re-assert VPP ownership every minute (see _manage_vpp_registration)
 SIGENERGY_DEVICE_POLL_INTERVAL = 1800  # device list refresh every 30 minutes
 SIGENERGY_RATE_LIMIT_BACKOFF = [15, 30, 60, 120, 480]  # seconds to wait after code 1201
@@ -597,6 +598,8 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         self.energy_flow = {}     # systemId → latest energyFlow dict
         self.system_status = {}   # systemId → latest systemStatus dict
         self.daily_summary = {}   # systemId → latest summary dict
+        self._load_request = None
+        self._load_cache_snapshot = {}
         self.history_totals = {}  # systemId → {sankey node id: lifetime kWh total}
         self.ev_chargers_logged = None  # The last line _log_ev_chargers() logged
         self.mqtt_period_raw = {}  # systemId → merged raw 'period' fields (MQTT only sends fields that changed)
@@ -1338,6 +1341,173 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
 
         self.daily_summary[system_id] = data
         return True
+
+    def _local_midnight(self, day):
+        """Get a local day boundary in real seconds with either pytz or zoneinfo."""
+        midnight = datetime.combine(day, datetime.min.time())
+        if hasattr(self.local_tz, "localize"):
+            return self.local_tz.localize(midnight).timestamp()
+        return midnight.replace(tzinfo=self.local_tz).timestamp()
+
+    def _load_day(self, data, day):
+        """Return five-minute house power, oldest first, or a reason safe to log."""
+        if data is None:
+            return None, "no history response"
+        chart = data.get("chartData") if isinstance(data, dict) else None
+        if not isinstance(chart, dict):
+            return None, "missing or invalid chartData"
+        if chart.get("unit") != "kW":
+            return None, "expected kW chart"
+        series = chart.get("dataSeries")
+        if not isinstance(series, list):
+            return None, "missing or invalid dataSeries"
+        loads = [item.get("points") for item in series if isinstance(item, dict) and item.get("id") == "TO_LOAD"]
+        if len(loads) != 1:
+            return None, "expected one TO_LOAD series, found {}".format(len(loads))
+        # The API labels points in local time without an offset. Never guess which
+        # occurrence of a repeated hour it means, or fill a missing hour with zeros.
+        if self._local_midnight(day + timedelta(days=1)) - self._local_midnight(day) != 86400:
+            return None, "local clock change"
+        if not isinstance(loads[0], list):
+            return None, "missing or invalid TO_LOAD points"
+        if len(loads[0]) != 288:
+            return None, "expected 288 points, found {}".format(len(loads[0]))
+        by_time = {}
+        for point in loads[0]:
+            if not isinstance(point, dict) or not isinstance(point.get("time"), str):
+                return None, "missing or invalid sample time"
+            value = point.get("value")
+            if type(value) not in (int, float) or not math.isfinite(value):
+                return None, "invalid power sample"
+            # The directed flow into the house can be negative. Separate charger
+            # flows are deliberately excluded as there is no historic car trace.
+            by_time[point["time"]] = abs(value)
+        prefix = day.strftime("%Y%m%d ")
+        values = [by_time.get(prefix + "{:02d}:{:02d}".format(i // 12, i % 12 * 5)) for i in range(288)]
+        if None in values:
+            return None, "missing or duplicate five-minute interval"
+        if not any(values):
+            return None, "all power samples zero"
+        return values, None
+
+    def _load_source(self, sid):
+        """Only use the authorised single system that supplies the lifetime meter."""
+        return len(self.systems) == 1 and sid in self.systems and "TO_LOAD" in self.history_totals.get(sid, {}) and self.get_state_wrapper("switch.{}_sigenergy_{}_offboard".format(self.prefix, self._system_slug(sid)), default="off") != "on"
+
+    def cancel_load_history(self):
+        """Withdraw a planner request when the meter or history setting changes."""
+        self._load_request = None
+
+    def extend_load_history(self, entity_id, data, now, oldest, age, window, measured):
+        """Queue missing days for the component and fold cached energy into this plan only."""
+        sid = next(iter(self.systems), None)
+        if sid is None or entity_id != "sensor.{}_sigenergy_{}_load_lifetime".format(self.prefix, self._system_slug(sid)) or not self._load_source(sid):
+            return age
+        start = oldest.astimezone(self.local_tz).date()
+        boundary = int((now.timestamp() - self._local_midnight(start)) // 60)
+        if oldest > now or boundary < 0 or boundary >= min(window, SIGENERGY_LOAD_DAYS) * 1440:
+            return age
+
+        # Respect any earlier meter history already recovered from load_energy_h0.
+        # Only the flat padding before measured usage can take a full day.
+        if measured.get(boundary) != measured.get(window * 1440 - 1):
+            return age
+
+        # The planning thread never calls the API or reads storage. The component
+        # publishes snapshots by replacement, so a plan always sees complete days.
+        count = min(SIGENERGY_LOAD_DAYS, window - boundary // 1440)
+        dates = tuple(start - timedelta(days=i) for i in range(1, count + 1))
+        self._load_request = (sid, dates)
+        cache = self._load_cache_snapshot
+        if cache.get("key") != [sid, str(self.local_tz)]:
+            return age
+        days = []
+        for day in dates:
+            profile = cache["days"].get(day.isoformat())
+            if profile is None:
+                break
+            days.append(profile)
+        if not days:
+            return age
+        end = min(window * 1440, boundary + len(days) * 1440)
+        # Work forward in time, accumulating each five-minute average as kWh.
+        # Add the same offset to every newer sample to preserve all live deltas.
+        energy = 0.0
+        for minute in range(end - 1, -1, -1):
+            if minute >= boundary:
+                day_index, offset = divmod(minute - boundary, 1440)
+                energy += days[day_index][287 - offset // 5] / 60
+            data[minute] = data.get(minute, 0) + energy
+        return max(age, end // 1440)
+
+    async def _restore_load_days(self, key):
+        """Check system, zone, samples and retry state before reusing a saved snapshot."""
+        cache = await self.storage.load("sigenergy", "load_days") if self.storage else None
+        if isinstance(cache, dict) and cache.get("key") == key:
+            days = cache.get("days")
+            valid = isinstance(days, dict) and len(days) <= SIGENERGY_LOAD_DAYS and all(isinstance(day, list) and len(day) == 288 and all(type(kw) in (float, int) and math.isfinite(kw) and kw >= 0 for kw in day) for day in days.values())
+            if valid and type(cache.get("failures")) is int and 0 <= cache["failures"] <= 3 and type(cache.get("retry")) in (float, int) and math.isfinite(cache["retry"]):
+                return cache
+        return {"key": key, "days": {}, "failures": 0, "retry": 0}
+
+    async def _fetch_load_day(self, now):
+        """Fetch at most one missing day per poll interval, newest first."""
+        request = self._load_request
+        if not request:
+            return
+        sid, dates = request
+        if not self._load_source(sid) or not 1 <= (now.date() - dates[0]).days <= SIGENERGY_LOAD_DAYS:
+            self._load_request = None
+            return
+        key = [sid, str(self.local_tz)]
+        cache = self._load_cache_snapshot
+        if cache.get("key") != key:
+            cache = await self._restore_load_days(key)
+            self._load_cache_snapshot = cache
+            if cache["days"]:
+                self.request_replan("Restored Sigenergy load history")
+
+        missing = next((day for day in dates if day.isoformat() not in cache["days"]), None)
+        if not missing or self._load_request != (sid, dates):
+            return
+        # Give yesterday's chart time to settle. A clock change cannot be
+        # represented by 288 equally spaced samples with local labels.
+        if now.hour == 0 and missing == now.date() - timedelta(days=1):
+            return
+        date = missing.isoformat()
+        if self._local_midnight(missing + timedelta(days=1)) - self._local_midnight(missing) != 86400:
+            if cache.get("clock_change") != date:
+                self.log("SigenergyAPI: Stopped load history at {} (local clock change)".format(date))
+                self._load_cache_snapshot = dict(cache, clock_change=date)
+            return
+        failures = cache["failures"] if cache.get("gap") == date else 0
+        if failures >= 3 or now.timestamp() < cache["retry"]:
+            return
+        self._last_api_code = None
+        self._last_http_status = None
+        params = {"systemId": sid, "date": date, "level": "Day"}
+        result = await self._request("GET", "/openapi/systems/{}/v1/history".format(sid), params=params, retries=1, log_response=False)
+        profile, reason = self._load_day(result, missing)
+        temporary = self._last_api_code in (None, SIGENERGY_CODE_ACCESS_RESTRICTION, SIGENERGY_CODE_INTERFACE_CURRENT_LIMITED, SIGENERGY_CODE_INTERNAL_ERROR)
+        if result is None and temporary and self._last_http_status not in (400, 403, 404):
+            # Transport, token and rate limit failures say nothing about the day.
+            # Defer the retry instead of making the live poll wait for another GET.
+            cache = dict(cache, retry=now.timestamp() + 3600)
+        elif profile is None:
+            # Stop at the first persistent gap. An invented day of zero usage
+            # would depress the forecast and make the older data misleading.
+            failures += 1
+            cache = dict(cache, gap=date, failures=failures, retry=now.timestamp() + (3600 if failures == 1 else 21600))
+            self.log("SigenergyAPI: No complete load history for {} (attempt {}/3): {}".format(date, failures, reason))
+        else:
+            days = {day.isoformat(): cache["days"][day.isoformat()] for day in dates if day.isoformat() in cache["days"]}
+            days[date] = profile
+            cache = dict(cache, days=days, failures=0, retry=0)
+            if len(days) in (1, 7, len(dates)):
+                self.request_replan("Received {} days of Sigenergy load history".format(len(days)))
+        self._load_cache_snapshot = cache
+        if self.storage:
+            await self.storage.save("sigenergy", "load_days", cache, format="json", expiry=now + timedelta(days=SIGENERGY_LOAD_DAYS + 1))
 
     async def fetch_history_totals(self, system_id):
         """Fetch lifetime cumulative energy totals for a system.
@@ -4347,6 +4517,14 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
                     self.log("SigenergyAPI: Read-only mode active — controls skipped")
                 else:
                     self.log("SigenergyAPI: Controls disabled")
+
+        # Leave the five-minute lifetime totals poll and dispatch cycle clear.
+        if self._load_request and not first and seconds % SIGENERGY_POLL_INTERVAL == 120:
+            try:
+                await self._fetch_load_day(datetime.now(self.local_tz))
+            except Exception as error:
+                # A failure in the optional history path must not fail the live poll.
+                self.log("Warn: SigenergyAPI: Load history unavailable ({})".format(type(error).__name__))
 
         self.update_success_timestamp()
         return True

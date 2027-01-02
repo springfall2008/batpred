@@ -336,6 +336,10 @@ class Fetch:
 
         scale_today_carry is the part of scale_today that came from yesterday, which fades through today
         """
+        # A replay of yesterday or an earlier day needs the recorded meter.
+        # Forecast-only history has no matching historical cost or PV readings.
+        if base_offset is not None:
+            item = getattr(item, "recorded_load", item)
         if load_baseline is None:
             load_baseline = {}
         if load_adjust is None:
@@ -951,6 +955,34 @@ class Fetch:
         # which on a clock-change day is not minutes_now back (GH#5760). The same applies to every "today" read below
         self.load_minutes_now = get_now_from_cumulative(self.load_minutes, self.minutes_since_day_start(), backwards=True)
         self.load_last_period = (self.load_minutes.get(0, 0) - self.load_minutes.get(PREDICT_STEP, 0)) * 60 / PREDICT_STEP
+        return getattr(load_minutes, "sigenergy_meter", None)
+
+    def fetch_meter_load(self):
+        """Fill the measured meter first, then extend the older history at its original resolution."""
+        meter = self.fetch_load_today()
+        measured = self.load_minutes  # Power filling returns a copy and can spread a rise across midnight.
+        if ("load_power" in self.args) and self.get_arg("load_power_fill_enable", True):
+            # Use power data to make load data more accurate.
+            # clean_increment=False: power sensors report instantaneous W, not cumulative kWh.
+            # clean_incrementing_reverse would distort fluctuating power readings into an
+            # ever-growing cumulative series, inflating fill_load_from_power gap-fills.
+            self.log("Using load_power data to fill gaps in load_today data")
+            load_power_data, _ = self.minute_data_load(self.now_utc, "load_power", self.max_days_previous, required_unit="W", load_scaling=1.0, interpolate=True, clean_increment=False)
+            self.load_minutes = self.fill_load_from_power(self.load_minutes, load_power_data)
+
+        # Power integration redistributes energy over half-hour periods. Apply the
+        # five-minute history afterwards so padded live power cannot reshape it.
+        component = self.components.get_component("sigenergy") if self.components else None
+        if component:
+            component.cancel_load_history()
+            if meter and self.get_arg("load_history_fill_enable", True):
+                entity_id, oldest = meter
+                forecast_load = self.load_minutes.copy()
+                age = component.extend_load_history(entity_id, forecast_load, self.now_utc, oldest, self.load_minutes_age, self.max_days_previous, measured)
+                if age > self.load_minutes_age:
+                    forecast_load.recorded_load = self.load_minutes
+                    self.load_minutes = forecast_load
+                    self.load_minutes_age = age
 
     def previous_days_modal_filter(self, data):
         """
@@ -1223,6 +1255,7 @@ class Fetch:
         load_minutes = {}
         age_days = None
         missing_load_sensor = False
+        sigenergy_meter = None
         for entity_id in entity_ids:
             if (not entity_id) or ("." not in entity_id):
                 # Invalid entity ID, might be a fixed value
@@ -1239,6 +1272,9 @@ class Fetch:
                     last_updated_time = str2time(item["last_updated"])
                 except (ValueError, TypeError):
                     last_updated_time = now_utc
+                else:
+                    if entity_name == "load_today" and len(entity_ids) == 1 and "_sigenergy_" in entity_id:
+                        sigenergy_meter = (entity_id, last_updated_time)
                 age = now_utc - last_updated_time
                 if age_days is None:
                     age_days = age.days
@@ -1273,6 +1309,8 @@ class Fetch:
         if load_minutes:
             size = (max_days_previous * 24 * 60 + 2) if pad else (max(load_minutes.keys()) + 2)
             load_minutes = MinuteArray(load_minutes, size)
+            if sigenergy_meter:
+                load_minutes.sigenergy_meter = sigenergy_meter
             if missing_load_sensor and entity_name == "load_today":
                 # Even a partial sum is dense. Keep this warning-only marker on the read, not the instance.
                 load_minutes.missing_load_sensor = True
@@ -1936,16 +1974,7 @@ class Fetch:
         else:
             # Load data
             if "load_today" in self.args:
-                self.fetch_load_today()
-
-                if ("load_power" in self.args) and self.get_arg("load_power_fill_enable", True):
-                    # Use power data to make load data more accurate.
-                    # clean_increment=False: power sensors report instantaneous W, not cumulative kWh.
-                    # clean_incrementing_reverse would distort fluctuating power readings into an
-                    # ever-growing cumulative series, inflating fill_load_from_power gap-fills.
-                    self.log("Using load_power data to fill gaps in load_today data")
-                    load_power_data, _ = self.minute_data_load(self.now_utc, "load_power", self.max_days_previous, required_unit="W", load_scaling=1.0, interpolate=True, clean_increment=False)
-                    self.load_minutes = self.fill_load_from_power(self.load_minutes, load_power_data)
+                self.fetch_meter_load()
             else:
                 if self.load_forecast:
                     self.log("Using load forecast from load_forecast sensor")

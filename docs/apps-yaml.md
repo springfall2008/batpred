@@ -967,7 +967,11 @@ after changing inverter), where the new sensor has no history for the days befor
 Predbat looks at, that stretch is filled with the load predbat.load_energy_h0 recorded at the time, and those days are counted as available history again. Stretches inside
 load_today's own history where it did not move are not filled this way, because predbat.load_energy_h0 was recorded from the same sensor then; they are left for
 load_power_fill_enable and the average gap filling above. How far back this can reach depends on how long Home Assistant keeps history (10 days by default).
-Set to 'false' to turn this feature off.
+
+  With a single Sigenergy Cloud lifetime load meter, Predbat can also request complete days of household load from Sigenergy (`level=Day`) before local readings began.
+  The import is limited to 14 days and the remaining history window (the forecast lookback plus one day). A new meter can import up to eight days with the default
+  `days_previous: [7]` and up to 14 with the [Sigenergy Cloud template](inverter-sigenergy.md), which sets `days_previous: [14]`.
+  Set `load_history_fill_enable: false` to disable both sources of earlier history and stop new requests for daily charts. Live meter readings and lifetime totals continue.
 
 e.g.
 
