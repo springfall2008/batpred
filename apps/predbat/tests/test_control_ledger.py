@@ -491,6 +491,8 @@ class _ScriptedBase:
 
     def __init__(self, state_sequence, ledger=None, generation=1000.0):
         self._state_sequence = list(state_sequence)
+        self.dashboard_index_app = {}
+        self.components = None
         self.control_ledger = ledger
         self.generation = generation
         self.non_raw_reads = 0
