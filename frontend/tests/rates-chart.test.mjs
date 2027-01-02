@@ -34,6 +34,22 @@ test('rates helpers find the active and best upcoming tariffs', () => {
   )
 })
 
+test('a rate that crosses the edge of the chart is drawn up to that edge', () => {
+  const { heldPointsInWindow } = loadTs(new URL('../src/utils/batteryChart.ts', import.meta.url))
+  const window = { start: 10, end: 20 }
+  const drawn = points => Array.from(heldPointsInWindow(points.map(([x, y]) => ({ x, y })), window), ({ x, y }) => [x, y])
+  // Predbat sends the first and last slot of each run: a flat rate has none inside the chart but the live one at now
+  assert.deepEqual(drawn([[0, 15], [14, 15], [30, 15]]), [[10, 15], [14, 15], [20, 15]])
+  assert.deepEqual(drawn([[0, 15], [30, 15]]), [[10, 15], [20, 15]])
+  assert.deepEqual(drawn([[8, 7], [12, 7], [13, 28], [18, 28], [19, 7], [25, 7]]), [[10, 7], [12, 7], [13, 28], [18, 28], [19, 7], [20, 7]])
+  // Points on the edges are not doubled, and nothing is made up before the first reading or after the last
+  assert.deepEqual(drawn([[0, 1], [10, 2], [20, 3], [25, 3]]), [[10, 2], [20, 3]])
+  assert.deepEqual(drawn([[12, 5], [15, 6]]), [[12, 5], [15, 6]])
+  assert.deepEqual(drawn([[0, 5], [5, 6]]), [])
+  // The forecast range is carried with its rate
+  assert.deepEqual({ ...heldPointsInWindow([{ x: 0, y: 20, low: 18, high: 29 }, { x: 15, y: 9, low: 9, high: 9 }], window)[0] }, { x: 10, y: 20, low: 18, high: 29 })
+})
+
 test('the forecast range is shaded behind a rate only when its source gave one', () => {
   const at = time => `2026-09-18T${time}:00Z`
   const rates = { [at('12:00')]: 20, [at('12:30')]: 24, [at('13:00')]: 30 }
