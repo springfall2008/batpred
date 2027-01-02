@@ -3252,6 +3252,9 @@ def _test_component_startup_fetch_days():
                 self.fetch_days.append(days)
             return {minute: (days * 24 * 60 - minute) * 0.02 for minute in range(0, int(days * 24 * 60), 5)}, days
 
+        def dashboard_item(self, entity, state, attributes, app=None):
+            """Published entities are not looked at."""
+
     def fetched_days(saved_age_days, saved_hours_ago):
         """Run the first cycle with a saved history and return the days fetched from the load sensor and the component."""
         mock_base = MockBase()
@@ -3460,7 +3463,7 @@ def _test_component_stale_midnight_baseline():
         assert component.load_minutes_now_time == mock_base.now_utc, "Baseline timestamp should be re-anchored to the post-training time"
         assert abs(component.load_minutes_now - 0.15) < 0.01, f"Expected re-fetched baseline 0.15, got {component.load_minutes_now}"
 
-        attrs = mock_base.dashboard_calls[1]["attributes"]
+        attrs = [call for call in mock_base.dashboard_calls if call["entity_id"] == "sensor.predbat_load_ml_stats"][-1]["attributes"]
         assert abs(attrs["load_today_h8"] - 5.15) < 0.01, f"Expected load_today_h8 5.15 after re-fetch, got {attrs['load_today_h8']}"
 
     run_async(run_stale_refetch())

@@ -532,6 +532,7 @@ Large shifts in `mean` or `std` for a group (e.g. `import_rate` after a tariff c
     - Wait for Load ML's fine-tuning to adapt to new patterns
     - Verify historical data quality, check the load_today sensor
     - If you have an EV, check that **switch.predbat_car_charging_hold** is On, **car_charging_energy** is set correctly in `apps.yaml` and that the sensor it is configured to looks correct
+    - If a sensor or setting was wrong in the past, the stored history may still hold the faulty days: see [Repairing or resetting the history and model](#repairing-or-resetting-the-history-and-model)
     - Consider adding PV data if you have solar panels
 
 **Issue**: Load ML predicts much greater load than expected
@@ -567,7 +568,7 @@ This file contains:
 
 The model is automatically loaded on Predbat restart, allowing predictions to continue immediately without retraining. The EMA-updated normalisation parameters are saved and restored with the model, so drift tracking is preserved across restarts.
 
-**Note**: If you update Predbat and the model architecture or version changes, the old model will be rejected and a new model will be trained from scratch. If the model becomes unstable, you can manually delete `predbat_ml_model.npz` to force retraining.
+**Note**: If you update Predbat and the model architecture or version changes, the old model will be rejected and a new model will be trained from scratch. If the model becomes unstable, choose **Retrain from scratch** on [select.predbat_load_ml_reset](#repairing-or-resetting-the-history-and-model) to force retraining.
 The training history in `predbat_ml_history.npz` is kept, so the new model trains on it straight away, and Predbat plans with its normal historical load forecast until training finishes.
 Model version 11 (the first Predbat release after v9.9.0) is one such change: models saved by earlier versions are retrained once after the update, because a model trained on unbounded rate spikes can be left predicting a flat line, and bounding the inputs does not repair it.
 
@@ -584,12 +585,59 @@ The saved load has any loads you take out of the history with `load_exclude_ener
 The same happens when iBoost energy starts or stops being subtracted (`iboost_energy_today` and **switch.predbat_iboost_energy_subtract**).
 
 A history file saved by a version of Predbat that did not record which loads were taken out is kept, as there is nothing to compare, and the next save records your current settings against it.
-If you changed `load_exclude_energy` before updating, the older days may therefore still not match and Predbat will not notice: delete both `predbat_ml_history.npz` and `predbat_ml_model.npz` to start again.
+If you changed `load_exclude_energy` before updating, the older days may therefore still not match and Predbat will not notice: choose **Reset history and model** on [select.predbat_load_ml_reset](#repairing-or-resetting-the-history-and-model) to start again.
 
 Future PV forecast values (negative keys) are never persisted — they are always re-fetched fresh.
 
-**Resetting the database**: Delete `predbat_ml_history.npz` to discard all accumulated history and start fresh. The model file is independent and does not normally need to be deleted at the same time.
-The exception is when you are deleting the history because the loads taken out of it changed: delete `predbat_ml_model.npz` as well, or the model trained on the old history is kept and only fine-tuned.
+**Resetting the database**: Use **select.predbat_load_ml_reset**, described [below](#repairing-or-resetting-the-history-and-model), which works while Predbat is running.
+To do it by hand instead, stop Predbat before you delete `predbat_ml_history.npz`: Predbat keeps the history in memory and saves all of it again after each fetch, so a file deleted while it is running comes back with the same data.
+The model file is independent and does not need to be deleted at the same time, but if you are clearing out bad data, or the loads taken out of the history have changed, then delete `predbat_ml_model.npz` too.
+Otherwise the model that learnt from the old history is kept and only fine-tuned.
+
+### Repairing or resetting the history and model
+
+The history can hold days that were stored wrongly, for example with car charging left in, or a sensor with the wrong scale.
+Once those days are older than Home Assistant's own history they can't be read again and corrected, so they stay for up to `load_ml_database_days`.
+
+**select.predbat_load_ml_reset** repairs or resets the history and model without you having to delete any files. Choose an option in Home Assistant, on the Predbat web interface, or from an automation with the `select.select_option` action.
+Predbat acts on it once, within about a minute or when any training already in progress ends, then sets the select back to **Off**. What was done is in the Predbat log.
+Listing or removing days also sends a notification to your `notify_devices`. Both say how many days of Home Assistant's history could be read, which decides which days count as older than it.
+
+| Option | What it does |
+| --- | --- |
+| **Off** | Nothing. Choosing it withdraws an option that Predbat has not acted on yet |
+| **Retrain from scratch** | Discards the model and keeps the history |
+| **List unusual days** | Lists the days that **Remove unusual days** would remove. Nothing is removed |
+| **Remove unusual days** | Removes the stored load of the days that look wrong, then retrains from scratch, as the old model has learnt from them |
+| **Remove days older than HA's history** | Keeps only the days that can still be read from Home Assistant, then retrains from scratch |
+| **Reset history and model** | Discards everything, the same as deleting both files, then starts again with the days that can still be read from Home Assistant |
+
+If there are no days to remove, the model is kept and not retrained. Removed days can't be brought back, so take a copy of `predbat_ml_history.npz` first if you may want them.
+Until the new model is trained, your last ML forecast stays in use. If training fails, for example because there are fewer than about 3 days of history left, Predbat plans with its normal historical load forecast.
+
+**Fix the cause first.** Correct the sensor or setting in `apps.yaml` before you remove any days, or new days will be stored wrongly in the same way.
+
+**What counts as unusual**: Each day is compared with the typical (median) level across all the stored days, and is unusual when either:
+
+- the load in any hour is more than 3 kWh above the typical load for that hour of the day, or
+- the day's total is more than 10 kWh above the typical daily total
+
+Where your load normally varies a lot from day to day, the margins are larger: 4 times the usual spread, if that is more than 3 kWh or 10 kWh.
+At least 7 days of data are needed to say what is typical.
+
+Some limits to know about:
+
+- Use **List unusual days** first and check that you recognise the days as faulty. A real one-off, such as a day with many guests or very cold weather, can be listed too
+- Days that are too low are not looked for, only days that are too high
+- If most of your stored days are wrong in the same way, then that looks typical and they are not found. Use **Remove days older than HA's history** or **Reset history and model** instead
+- Slow car charging is not found hour by hour. A granny charger (a 3-pin plug, at about 2.3 kW), or anything else under about 3 kW, looks like normal household use such as a cooker.
+  It is only found when a long session takes the day's total more than 10 kWh above a typical day
+- **List unusual days** shows what **Remove unusual days** would remove. If you know that bad days are stored but they aren't listed, use **Reset history and model** (or **Remove days older than HA's history**) to clear them
+- Days still inside Home Assistant's history are not removed, as Predbat reads them again with every fetch. If any of them are unusual the log lists them separately: they will be corrected by themselves once the sensor or setting is right
+- Training also skips the 24 hours after a removed day, as it needs a full day of load before each point it learns from
+- **Remove days older than HA's history** goes by how far back Home Assistant's history could be read at that moment. If that is more than a day less than Predbat's last normal read, then some of the history was probably missed, for example because Home Assistant had just restarted.
+  Nothing is removed, and the log and notification say to try again later. They say the same if you choose it before Predbat's first full read after starting, which can take about half an hour
+- `load_ml_max_days_history` limits how far back Predbat reads, so days beyond it count as older than Home Assistant's history even if your recorder keeps them
 
 ---
 
