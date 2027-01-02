@@ -197,6 +197,10 @@ def test_marginal_costs(my_predbat):
                 if "cost" not in bs_attrs:
                     print("ERROR: binary sensor '{}' missing 'cost' attribute".format(bs_key))
                     failed = True
+                expected_icon = "mdi:cash-check" if kind == "cheap" else "mdi:cash-clock"
+                if bs_attrs.get("icon") != expected_icon:
+                    print("ERROR: binary sensor '{}' icon '{}' but expected '{}'".format(bs_key, bs_attrs.get("icon"), expected_icon))
+                    failed = True
 
     failed |= marginal_costs_battery_value(my_predbat)
     failed |= marginal_costs_forecast_hours(my_predbat)
