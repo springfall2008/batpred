@@ -1125,6 +1125,36 @@ def test_zappi_force_hold_stops_then_restores_mode():
     print("  ✓ A force hold stops a Zappi, then puts its mode back")
 
 
+def test_zappi_boost_confirms_force_hand_back():
+    """An owner's live boost ends the force hold without changing mode or extending the planner's hold."""
+    component, device = _force_zappi("Eco+")
+    key = device.device_id
+    end = IN_WINDOW
+    storage = _MemoryStorage()
+    if component.base.components is None:
+        component.base.components = storage
+    else:
+        component.base.components.register("storage", storage)
+    logs = []
+    component.log = logs.append
+    component.charger_control_loaded = True
+    component.charger_control_force_holds[key] = {"car": 0, "end": end.isoformat(), "saved": {"mode": "Eco"}, "stopped": True, "warned": False}
+    component.charger_control_set_force_hold_until(0, end)
+    device.boost_active = True
+    component.polled_device_ids = set()
+    run_async(component.charger_control_force_tick(end))
+    assert key in component.charger_control_force_holds
+    assert component.base.car_force_hold_until[0] > end
+    assert storage.saved[("myenergi", "control_state")]["force_holds"][key]["saved"] == {"mode": "Eco"}
+    component.polled_device_ids = {key}
+    run_async(component.charger_control_force_tick(end + datetime.timedelta(minutes=16)))
+    assert _modes_set(component) == []
+    assert component.charger_control_force_holds == {}
+    assert component.base.car_force_hold_until == {}
+    assert not storage.saved[("myenergi", "control_state")].get("force_holds")
+    assert not any("still not confirmed" in line for line in logs), logs
+
+
 def test_zappi_force_hold_never_restores_fast():
     """A Zappi held from Fast goes back to Eco+, as Fast would start a grid charge outside Octopus's dispatches."""
     component, device = _force_zappi("Fast")
@@ -3429,6 +3459,7 @@ def test_myenergi(my_predbat=None):
     test_control_charge_sets_fast_inside_and_stopped_outside()
     test_zappi_force_hold_stops_then_restores_mode()
     test_zappi_force_hold_never_restores_fast()
+    test_zappi_boost_confirms_force_hand_back()
     test_zappi_force_hold_leaves_a_user_stop_alone()
     test_zappi_force_hold_needs_automatic()
     test_zappi_force_saved_is_json()
