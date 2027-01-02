@@ -58,6 +58,7 @@ class MockSunsynk(SunsynkAPI):
         self._parallel_warned = set()
         self._slave_startup_waits = 0
         self.control_active = set()
+        self.write_pending = set()
         self._tier_refreshed = {}
         self._cache_restored = False
         self._soc_floor_warned = set()

@@ -1012,8 +1012,8 @@ def test_run_writes_once_the_write_button_has_been_pressed():
     """The control_active gate must not make the component inert once Predbat is driving it.
 
     The write button is Predbat's normal "apply the schedule" action, so pressing it both
-    writes and marks the inverter as one Predbat now controls; a later tick whose plan has
-    genuinely changed must then write again without another press.
+    asks the next tick for a write and marks the inverter as one Predbat now controls; a later
+    tick whose plan has genuinely changed must then write again without another press.
     """
     failed = False
     s = RunSunsynk(control_enable=True)
@@ -1023,6 +1023,7 @@ def test_run_writes_once_the_write_button_has_been_pressed():
     with patch.object(s, "_get", side_effect=fake_get), patch.object(s, "_post", side_effect=fake_post), patch.object(s, "fetch_token", side_effect=_fake_token):
         run_async_local(s.run(0, True))
         run_async_local(s.switch_event(s._control_name("switch", "INV1", "battery_schedule_charge_write"), "turn_on"))
+        run_async_local(s.run(0, False))
         if len(posts) != 1:
             print(f"ERROR: the write button should have produced exactly one write, got {posts}")
             failed = True
@@ -1036,6 +1037,215 @@ def test_run_writes_once_the_write_button_has_been_pressed():
         print(f"ERROR: the second write did not carry the new 01:00 window: {posts[-1][2]}")
         failed = True
     assert not failed, "test_run_writes_once_the_write_button_has_been_pressed"
+
+
+def _command_export(s, enable, power=2560):
+    """Command a 00:00-01:00 export the way Predbat does: change the control entities, then press the write button."""
+    run_async_local(s.select_event(s._control_name("select", "INV1", "battery_schedule_export_start_time"), "00:00:00"))
+    run_async_local(s.select_event(s._control_name("select", "INV1", "battery_schedule_export_end_time"), "01:00:00"))
+    run_async_local(s.number_event(s._control_name("number", "INV1", "battery_schedule_charge_power"), 3000))
+    run_async_local(s.number_event(s._control_name("number", "INV1", "battery_schedule_export_power"), power))
+    run_async_local(s.switch_event(s._control_name("switch", "INV1", "battery_schedule_export_enable"), "turn_on" if enable else "turn_off"))
+    run_async_local(s.switch_event(s._control_name("switch", "INV1", "battery_schedule_charge_write"), "turn_on"))
+
+
+def _selling_slot_powers(body):
+    """Return the power of every slot a settings body has the sell flag on for."""
+    return [body[f"sellTime{n}Pac"] for n in range(1, 7) if body[f"sellTime{n}En"] == "1"]
+
+
+def test_run_coalesces_a_reset_and_the_plan_into_one_write():
+    """A safe-mode reset and the plan re-applied in the same cycle reach the cloud as their final state only.
+
+    #6607: each press used to write at once, so the cloud got "export off" and "export on"
+    0.5s apart and kept the reset's slots, leaving the export slot disabled for the hour.
+    """
+    failed = False
+    s = RunSunsynk(control_enable=True)
+    posts = []
+    fake_get, fake_post = _transport(s, posts)
+    with patch.object(s, "_get", side_effect=fake_get), patch.object(s, "_post", side_effect=fake_post), patch.object(s, "fetch_token", side_effect=_fake_token):
+        run_async_local(s.run(0, True))
+        _command_export(s, True)
+        run_async_local(s.run(0, False))
+        if len(posts) != 1 or _selling_slot_powers(posts[0][2]) != ["2560"]:
+            print(f"ERROR: setup should have written one 2560W export slot, got {posts}")
+            failed = True
+
+        # Reset then the same plan: the inverter already holds the final state, so nothing is sent.
+        posts.clear()
+        _command_export(s, False)
+        _command_export(s, True)
+        run_async_local(s.run(0, False))
+        if posts:
+            print(f"ERROR: a reset undone in the same cycle should write nothing, got {posts}")
+            failed = True
+
+        # Reset then a changed plan: one write, carrying the plan and never the reset.
+        posts.clear()
+        _command_export(s, False)
+        _command_export(s, True, power=3000)
+        run_async_local(s.run(0, False))
+        run_async_local(s.run(0, False))
+        if len(posts) != 1 or _selling_slot_powers(posts[0][2]) != ["3000"]:
+            print(f"ERROR: a reset and a changed plan should write the final state once, got {posts}")
+            failed = True
+    assert not failed, "test_run_coalesces_a_reset_and_the_plan_into_one_write"
+
+
+def test_run_resends_an_export_slot_the_cloud_left_off():
+    """The second config poll to read the export slot back disabled re-sends it in the same tick (#6607)."""
+    failed = False
+    s = RunSunsynk(control_enable=True)
+    posts = []
+    settings = {"sn": "INV1", "sysWorkMode": "2", "batteryLowCap": "20"}
+    fake_get, fake_post = _transport(s, posts, settings=settings)
+    with patch.object(s, "_get", side_effect=fake_get), patch.object(s, "_post", side_effect=fake_post), patch.object(s, "fetch_token", side_effect=_fake_token):
+        run_async_local(s.run(0, True))
+        _command_export(s, True)
+        run_async_local(s.run(0, False))
+        # The cloud holds everything Predbat wrote except the sell flags.
+        settings.update(posts[0][2])
+        settings.update({f"sellTime{n}En": "0" for n in range(1, 7)})
+        for poll, expected in ((1, 1), (2, 2)):
+            s._tier_refreshed.pop("config")
+            run_async_local(s.run(0, False))
+            if len(posts) != expected:
+                print(f"ERROR: expected {expected} write(s) after diverging poll {poll}, got {len(posts)}")
+                failed = True
+    if _selling_slot_powers(posts[-1][2]) != ["2560"]:
+        print(f"ERROR: the re-send should turn the export slot back on, got {posts[-1][2]}")
+        failed = True
+    assert not failed, "test_run_resends_an_export_slot_the_cloud_left_off"
+
+
+def test_run_writes_a_press_made_in_read_only():
+    """Turning read-only on presses the button for its safe-mode reset, which must still reach the inverter.
+
+    Read-only is already on by the time the next tick runs, so gating the press like an
+    ordinary re-apply would leave the last export running with Predbat no longer in control.
+    """
+    failed = False
+    s = RunSunsynk(control_enable=True)
+    posts = []
+    fake_get, fake_post = _transport(s, posts)
+    with patch.object(s, "_get", side_effect=fake_get), patch.object(s, "_post", side_effect=fake_post), patch.object(s, "fetch_token", side_effect=_fake_token):
+        run_async_local(s.run(0, True))
+        _command_export(s, True)
+        run_async_local(s.run(0, False))
+        posts.clear()
+        s.published["switch.predbat_set_read_only"] = {"state": "on", "attributes": {}}
+        _command_export(s, False)
+        run_async_local(s.run(0, False))
+        if len(posts) != 1 or _selling_slot_powers(posts[0][2]):
+            print(f"ERROR: the read-only reset should write once with no slot selling, got {posts}")
+            failed = True
+        # With no press outstanding, read-only holds back everything else.
+        run_async_local(s.switch_event(s._control_name("switch", "INV1", "battery_schedule_export_enable"), "turn_on"))
+        run_async_local(s.run(0, False))
+        if len(posts) != 1:
+            print(f"ERROR: read-only must hold back a change nobody pressed the button for, got {posts}")
+            failed = True
+    assert not failed, "test_run_writes_a_press_made_in_read_only"
+
+
+def test_run_retries_a_failed_read_only_reset():
+    """A read-only reset whose write fails is retried until it lands, then read-only holds again.
+
+    Nothing else re-sends it: read-only blocks the ordinary re-apply and Predbat presses the
+    button for the reset only once, so losing the press would leave the export running.
+    """
+    failed = False
+    for failure in ("read", "post", "exception"):
+        s = RunSunsynk(control_enable=True)
+        posts = []
+        good_get, good_post = _transport(s, posts)
+        broken = [False]
+        attempts = []
+
+        async def fake_get(endpoint_key, sn=None, params=None):
+            """Fail the settings read while the cloud is broken in that way."""
+            if broken[0] and endpoint_key == "settings_read" and failure in ("read", "exception"):
+                attempts.append(endpoint_key)
+                if failure == "exception":
+                    raise ValueError("bad settings read")
+                return None
+            return await good_get(endpoint_key, sn=sn, params=params)
+
+        async def fake_post(endpoint_key, sn=None, body=None):
+            """Fail the settings write while the cloud is broken in that way."""
+            if broken[0]:
+                attempts.append(endpoint_key)
+                return None
+            return await good_post(endpoint_key, sn=sn, body=body)
+
+        with patch.object(s, "_get", side_effect=fake_get), patch.object(s, "_post", side_effect=fake_post), patch.object(s, "fetch_token", side_effect=_fake_token):
+            run_async_local(s.run(0, True))
+            _command_export(s, True)
+            run_async_local(s.run(0, False))
+            posts.clear()
+            s.published["switch.predbat_set_read_only"] = {"state": "on", "attributes": {}}
+            _command_export(s, False)
+            broken[0] = True
+            run_async_local(s.run(0, False))
+            run_async_local(s.run(0, False))
+            if len(attempts) != 2 or posts:
+                print(f"ERROR: {failure}: a failing reset should be tried on both ticks, got attempts {attempts} posts {posts}")
+                failed = True
+            broken[0] = False
+            run_async_local(s.run(0, False))
+            if len(posts) != 1 or _selling_slot_powers(posts[0][2]):
+                print(f"ERROR: {failure}: the reset should be written once the cloud recovers, got {posts}")
+                failed = True
+            # The press is spent, so read-only holds back a change nobody pressed the button for.
+            run_async_local(s.switch_event(s._control_name("switch", "INV1", "battery_schedule_export_enable"), "turn_on"))
+            run_async_local(s.run(0, False))
+            if len(posts) != 1:
+                print(f"ERROR: {failure}: read-only must hold once the reset has landed, got {posts}")
+                failed = True
+    assert not failed, "test_run_retries_a_failed_read_only_reset"
+
+
+def test_run_read_only_press_with_nothing_to_write_is_spent():
+    """A press that needs no write is spent, so it cannot let later changes through read-only."""
+    failed = False
+    s = RunSunsynk(control_enable=True)
+    posts = []
+    fake_get, fake_post = _transport(s, posts)
+    with patch.object(s, "_get", side_effect=fake_get), patch.object(s, "_post", side_effect=fake_post), patch.object(s, "fetch_token", side_effect=_fake_token):
+        run_async_local(s.run(0, True))
+        _command_export(s, False)
+        run_async_local(s.run(0, False))
+        posts.clear()
+        s.published["switch.predbat_set_read_only"] = {"state": "on", "attributes": {}}
+        _command_export(s, False)
+        run_async_local(s.run(0, False))
+        run_async_local(s.switch_event(s._control_name("switch", "INV1", "battery_schedule_export_enable"), "turn_on"))
+        run_async_local(s.run(0, False))
+        if posts:
+            print(f"ERROR: a press with nothing to write must not hold read-only open, got {posts}")
+            failed = True
+    assert not failed, "test_run_read_only_press_with_nothing_to_write_is_spent"
+
+
+def test_final_sends_a_pending_write():
+    """A press still waiting for a tick when Predbat stops is written, not lost."""
+    failed = False
+    s = RunSunsynk(control_enable=True)
+    posts = []
+    fake_get, fake_post = _transport(s, posts)
+    with patch.object(s, "_get", side_effect=fake_get), patch.object(s, "_post", side_effect=fake_post), patch.object(s, "fetch_token", side_effect=_fake_token):
+        run_async_local(s.run(0, True))
+        _command_export(s, True)
+        run_async_local(s.final())
+        if len(posts) != 1 or _selling_slot_powers(posts[0][2]) != ["2560"]:
+            print(f"ERROR: shutdown should send the pending export slot once, got {posts}")
+            failed = True
+        run_async_local(s.final())
+        if len(posts) != 1:
+            print(f"ERROR: shutdown with nothing pending must not write, got {posts}")
+            failed = True
+    assert not failed, "test_final_sends_a_pending_write"
 
 
 def test_run_defers_startup_when_the_first_telemetry_poll_fails():
@@ -1874,6 +2084,12 @@ def run_sunsynk_config_tests(my_predbat):
         ("run_no_write_before_button", test_run_writes_nothing_before_the_write_button_is_pressed),
         ("run_first_cycle_preserves_plan", test_run_first_cycle_preserves_a_live_plan_in_the_control_entities),
         ("run_writes_after_button", test_run_writes_once_the_write_button_has_been_pressed),
+        ("run_coalesces_reset_and_plan", test_run_coalesces_a_reset_and_the_plan_into_one_write),
+        ("run_resends_export_slot", test_run_resends_an_export_slot_the_cloud_left_off),
+        ("run_writes_press_in_read_only", test_run_writes_a_press_made_in_read_only),
+        ("run_retries_failed_read_only_reset", test_run_retries_a_failed_read_only_reset),
+        ("run_read_only_noop_press_is_spent", test_run_read_only_press_with_nothing_to_write_is_spent),
+        ("final_sends_pending_write", test_final_sends_a_pending_write),
         ("run_defers_without_telemetry", test_run_defers_startup_when_the_first_telemetry_poll_fails),
         ("refresh_static_keeps_devices", test_refresh_static_keeps_known_inverters_on_a_failed_discovery),
         ("run_isolates_inverter_failure", test_run_isolates_one_inverters_failure_from_the_rest),

@@ -777,6 +777,42 @@ def test_note_settle_catches_a_divergent_power_field():
     assert not failed, "test_note_settle_catches_a_divergent_power_field"
 
 
+def test_note_settle_catches_a_divergent_sell_flag():
+    """A read-back that diverges only on sellTime2En must not settle (#6607).
+
+    The sell flag is what makes a slot export, so a slot left off with its power and times
+    intact is the divergence that matters most, and the one _owned_fields() used to miss.
+    """
+    failed = False
+    s, applied = _settled_baseline()
+    divergent = dict(applied)
+    divergent[TOU_FIELD["sell"].format(n=2)] = "0" if applied[TOU_FIELD["sell"].format(n=2)] == "1" else "1"
+    s.note_settle("INV1", divergent)
+    if s.settle_count.get("INV1", 0) != 1 or "INV1" not in s.applied_payload:
+        print(f"ERROR: the first diverging poll should be counted and nothing more, settle_count={s.settle_count.get('INV1')} applied={'INV1' in s.applied_payload}")
+        failed = True
+    s.note_settle("INV1", divergent)
+    if "INV1" in s.applied_payload:
+        print("ERROR: the second diverging poll should clear applied_payload so the next tick re-sends")
+        failed = True
+    if not any("has not applied" in str(m) for m in s.log_messages):
+        print("ERROR: the second diverging poll should warn")
+        failed = True
+    assert not failed, "test_note_settle_catches_a_divergent_sell_flag"
+
+
+def test_owned_fields_match_the_owned_payload():
+    """_owned_fields() names exactly what _owned_payload() writes, so no written field goes unwatched."""
+    failed = False
+    s = MockSunsynk()
+    s.device_rated_power["INV1"] = 8000.0
+    written = set(s._owned_payload("INV1", _schedule(), 40, 0))
+    if s._owned_fields() != written:
+        print(f"ERROR: owned fields differ from the payload: {sorted(s._owned_fields() ^ written)}")
+        failed = True
+    assert not failed, "test_owned_fields_match_the_owned_payload"
+
+
 def test_note_settle_clears_applied_payload_once_it_warns():
     """Sustained divergence must clear applied_payload so the next cycle re-applies (#5138).
 
@@ -927,15 +963,15 @@ def test_external_changes_are_logged():
     failed = False
     s = MockSunsynk()
     s.device_rated_power["INV1"] = 8000.0
-    before = {"sn": "INV1", "batteryLowCap": "10", "zeroExportPower": "20", "cap1": "50"}
-    after = {"sn": "INV1", "batteryLowCap": "10", "zeroExportPower": "80", "cap1": "95"}
+    before = {"sn": "INV1", "batteryLowCap": "10", "zeroExportPower": "20", "cap1": "50", "sellTime2En": "0"}
+    after = {"sn": "INV1", "batteryLowCap": "10", "zeroExportPower": "80", "cap1": "95", "sellTime2En": "1"}
     s.note_external_change("INV1", before, after)
     joined = " ".join(str(m) for m in s.log_messages)
     if "zeroExportPower" not in joined:
         print(f"ERROR: an unowned field change was not reported: {joined}")
         failed = True
-    # cap1 is Predbat's own field, so its change is expected and must not be reported.
-    if "cap1" in joined:
+    # cap1 and sellTime2En are Predbat's own fields, so their changes are expected and must not be reported.
+    if "cap1" in joined or "sellTime2En" in joined:
         print("ERROR: a field Predbat owns was reported as an external change")
         failed = True
     # No change at all must stay quiet.
@@ -1333,6 +1369,8 @@ def run_sunsynk_control_tests(my_predbat):
         ("apply_failed_write", test_apply_settings_reports_a_failed_write),
         ("note_settle_normalises_types", test_note_settle_normalises_wire_types_before_comparing),
         ("note_settle_catches_power_divergence", test_note_settle_catches_a_divergent_power_field),
+        ("note_settle_catches_sell_flag_divergence", test_note_settle_catches_a_divergent_sell_flag),
+        ("owned_fields_match_payload", test_owned_fields_match_the_owned_payload),
         ("note_settle_clears_applied_payload_on_warn", test_note_settle_clears_applied_payload_once_it_warns),
         ("note_settle_keeps_applied_payload_before_warn", test_note_settle_does_not_clear_applied_payload_before_it_warns),
         ("note_settle_catches_solar_sell_divergence", test_note_settle_catches_a_divergent_solar_sell),

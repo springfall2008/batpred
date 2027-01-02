@@ -367,10 +367,12 @@ SUNSYNK_TTL_LIVE = 5  # telemetry; four endpoint calls per inverter, so slower t
 SUNSYNK_RESTORE_MAX_CONTROL = 15
 SUNSYNK_RESTORE_MAX_CONTROL_ACTIVE = 8 * 60
 
-# Cycles a written payload may remain absent from the read-back before warning. Sunsynk
+# Config-tier polls (SUNSYNK_TTL_CONFIG apart) that may disagree with the last write before
+# Predbat warns and re-sends it. At 1 that is the second diverging poll, 15 to 30 minutes
+# after the write, so an hour-long export slot can still be recovered (#6607). Sunsynk
 # acknowledges a write at the cloud, but the dongle only collects it on its next poll —
 # typically one to five minutes — so divergence within this bound is normal latency.
-SUNSYNK_SETTLE_POLLS = 3
+SUNSYNK_SETTLE_POLLS = 1
 
 SUNSYNK_STORAGE_MODULE = "sunsynk"
 SUNSYNK_CACHE_STATIC = "static"  # inverter serials, detail

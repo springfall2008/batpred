@@ -238,12 +238,11 @@ def test_control_events_update_the_local_schedule():
 
 
 def test_write_button_applies_and_is_not_stored_as_schedule():
-    """The write button applies the schedule UNFORCED and stores no state of its own.
+    """The write button leaves an UNFORCED apply for the next tick and is not stored as schedule state.
 
-    Predbat presses this switch on every cycle as its normal "apply the schedule" action
-    (INVERTER_DEF time_button_press), not only when the plan actually changed, so
-    force=True here would bypass apply_settings' applied-payload change-detection gate on
-    every cycle rather than just the cycles that need a write. deye.py hit this exact bug
+    Pressing it writes nothing by itself (#6607); the next tick's _reconcile_control applies
+    the schedule. force=True there would bypass apply_settings' applied-payload
+    change-detection gate on every press, needed or not. deye.py hit this exact bug
     first: PR #4371 (commit 3e1de759) measured 40 button presses producing 36
     byte-identical control orders over two hours on a live site once the button forced the
     write. Unforced, apply_settings' applied-payload cache is the single source of truth
@@ -267,6 +266,10 @@ def test_write_button_applies_and_is_not_stored_as_schedule():
 
     with patch.object(s, "apply_schedule", side_effect=fake_apply):
         run_async_local(s.switch_event(s._control_name("switch", "INV1", "battery_schedule_charge_write"), "turn_on"))
+        if applied:
+            print(f"ERROR: the press itself must not apply anything, got {applied}")
+            failed = True
+        run_async_local(s._reconcile_control("INV1"))
     if applied != [("INV1", False)]:
         print(f"ERROR: expected an unforced apply for INV1, got {applied}")
         failed = True
@@ -279,12 +282,12 @@ def test_write_button_applies_and_is_not_stored_as_schedule():
 def test_write_button_writes_when_changed_and_suppresses_unchanged_repeats():
     """Unforced does not mean inert: the button still reaches the API through the real gate.
 
-    Drives switch_event -> apply_schedule -> apply_settings with nothing mocked below the
-    transport, so this is the actual gate the deye.py regression (PR #4371) was about, not
-    a stand-in. The first press has no applied_payload cached yet, so it must perform a
-    real settings read-modify-write. The second press, with nothing in the plan changed, is
-    exactly Predbat's routine per-cycle button press (INVERTER_DEF time_button_press) and
-    must NOT write again - two writes here would be the same 40-presses/36-orders bug.
+    Drives switch_event -> _reconcile_control -> apply_schedule -> apply_settings with nothing
+    mocked below the transport, so this is the actual gate the deye.py regression (PR #4371)
+    was about, not a stand-in. The first press has no applied_payload cached yet, so its tick
+    must perform a real settings read-modify-write. The second press comes with nothing in the
+    plan changed, so its tick must NOT write again - two writes here would be the same
+    40-presses/36-orders bug.
     """
     failed = False
     s = PublishingSunsynk()
@@ -305,8 +308,9 @@ def test_write_button_writes_when_changed_and_suppresses_unchanged_repeats():
 
     write_button = s._control_name("switch", "INV1", "battery_schedule_charge_write")
     with patch.object(s, "_get", side_effect=fake_get), patch.object(s, "_post", side_effect=fake_post):
-        run_async_local(s.switch_event(write_button, "turn_on"))
-        run_async_local(s.switch_event(write_button, "turn_on"))
+        for _ in range(2):
+            run_async_local(s.switch_event(write_button, "turn_on"))
+            run_async_local(s._reconcile_control("INV1"))
     if posts != [("settings_set", "INV1")]:
         print(f"ERROR: expected exactly one settings_set write for INV1, got {posts}")
         failed = True
