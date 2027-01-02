@@ -299,7 +299,7 @@ def check_summary():
     replies.append(statistics(40))
     assert cards() == {
         "COP": ("3.4", "Over 8 days, 3.1 today"),
-        "Seasonal COP (SCOP)": ("3.0", "Over 40 days"),
+        "SCOP": ("3.0", "Over 40 days"),
         "Energy today": ("6.2 kWh", "11.4 kWh expected by midnight"),
         "Cost today": ("£1.52", "£2.83 expected by midnight"),
         "Indoors": ("20.3°C", "19.9°C expected in 8 hours"),
@@ -313,7 +313,7 @@ def check_summary():
 
     # The page refreshes often, but a year of statistics is only read once an hour, or again after it failed
     looked_up = len(calls)
-    assert cards(keep_season=True)["Seasonal COP (SCOP)"] == ("3.0", "Over 40 days") and len(calls) == looked_up
+    assert cards(keep_season=True)["SCOP"] == ("3.0", "Over 40 days") and len(calls) == looked_up
     replies.append(None)
     cards()
     cards(keep_season=True)
@@ -323,21 +323,21 @@ def check_summary():
     config["heating_energy"] = ["sensor.used", "sensor.used2"]
     config["heating_energy_scaling"] = 0.001
     replies.append({"statistics": {**statistics(40)["statistics"], "sensor.used": [{"start": day, "change": 2000.0} for day in range(300)], "sensor.used2": [{"start": day, "change": 4000.0} for day in range(300)]}})
-    assert cards()["Seasonal COP (SCOP)"] == ("3.0", "Over 40 days")
+    assert cards()["SCOP"] == ("3.0", "Over 40 days")
     del config["heating_energy_scaling"]
     config["heating_energy"] = ["sensor.used"]
     replies.append(statistics(40, heat=9000.0))
-    assert cards()["Seasonal COP (SCOP)"] == ("Not yet", "Not possible. Check both energy sensors are in kWh")
+    assert cards()["SCOP"] == ("Not yet", "Not possible. Check both energy sensors are in kWh")
 
     # Too little to go on, and a Home Assistant without the action
     states["predheat.heating_cop"] = ("unknown", {"problem": "Needs a full day and 10 kWh of heat"})
     replies.append(statistics(12))
-    assert cards()["COP"][0] == "Not yet" and cards()["Seasonal COP (SCOP)"] == ("Not yet", "12 of the 30 days it needs")
+    assert cards()["COP"][0] == "Not yet" and cards()["SCOP"] == ("Not yet", "12 of the 30 days it needs")
     for reply in (None, False, {}, {"statistics": None}):
         replies.append(reply)
-        assert "Seasonal COP (SCOP)" not in cards(), reply
+        assert "SCOP" not in cards(), reply
     replies.append({"statistics": {}})
-    assert "no statistics" in cards()["Seasonal COP (SCOP)"][1]
+    assert "no statistics" in cards()["SCOP"][1]
 
     del config["heat_delivered"], config["heating_energy"]
     states["predheat.volume_temp"] = ("unavailable", {})

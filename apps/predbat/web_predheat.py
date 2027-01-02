@@ -246,9 +246,9 @@ class WebPredheat:
                 self.season_expires = time.monotonic() + SEASON_CACHE_SECONDS if self.season[1] is not None else 0
             season, days, problem = self.season
             if season:
-                cards.append({"label": "Seasonal COP (SCOP)", "value": f"{season:.1f}", "detail": f"Over {days} days"})
+                cards.append({"label": "SCOP", "value": f"{season:.1f}", "detail": f"Over {days} days"})
             elif days is not None:
-                cards.append({"label": "Seasonal COP (SCOP)", "value": "Not yet", "detail": problem})
+                cards.append({"label": "SCOP", "value": "Not yet", "detail": problem})
 
         for label, used, forecast, show in (("Energy today", read("heat_energy"), by_midnight("heat_energy"), lambda value: f"{dp1(value)} kWh"), ("Cost today", read("cost_today"), by_midnight("cost"), money)):
             if used is not None and self.current().get("heating_energy"):

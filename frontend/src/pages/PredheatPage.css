@@ -26,14 +26,20 @@
 .predheat-suggestions small { color: var(--color-text-muted); }
 
 .predheat-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 0.75rem; margin: 0 0 1rem; }
-/* All eight in two even rows, rather than one left on its own */
-.predheat-summary:has(> :nth-child(8)) { grid-template-columns: repeat(auto-fit, minmax(max(10rem, 25% - 0.75rem), 1fr)); }
-.predheat-summary > div { padding: 0.8rem 1rem; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface); }
+/* Room for all of them on one row, with the side menu too */
+@media (min-width: 901px) { .predheat-summary { grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); } }
+/* The names and values line up across a row, even when a long name wraps */
+.predheat-summary > div { display: grid; grid-row: span 2; grid-template-rows: subgrid; row-gap: 0; padding: 0.8rem 1rem; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface); }
 .predheat-summary dt { color: var(--color-text-muted); font-size: 0.8rem; font-weight: 700; }
 .predheat-summary dd { margin: 0.2rem 0 0; }
 .predheat-summary :is(strong, small) { display: block; }
 .predheat-summary strong { color: var(--color-text); font-size: 1.35rem; }
 .predheat-summary small { color: var(--color-text-muted); }
+/* Keeps a value such as 11.4 kWh on one line in the narrower cards */
+@media (min-width: 901px) and (max-width: 1400px) {
+  .predheat-summary > div { padding-inline: 0.6rem; }
+  .predheat-summary strong { font-size: 1.2rem; }
+}
 
 @media (pointer: coarse) {
   .predheat-page .apps-setting :is(input[type='text'], select, .button) { min-width: 44px; min-height: 44px; }

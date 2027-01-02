@@ -92,7 +92,7 @@ If any value is not valid, nothing is saved and the page marks what to correct.
 While Predheat is on, the top of the **Predheat** page shows what it knows. A card is left out when there is no sensor for it.
 
 - **COP** - the heat pump's measured efficiency over recent days and today. It needs **heat_delivered**.
-- **Seasonal COP (SCOP)** - the same over up to a year, from the long-term statistics Home Assistant keeps for sensors with a state class. It counts only the days that both **heat_delivered** and **heating_energy** have, needs 30 of them, and becomes a true seasonal figure once it covers a whole heating season.
+- **SCOP** - the seasonal COP, which is the same over up to a year, from the long-term statistics Home Assistant keeps for sensors with a state class. It counts only the days that both **heat_delivered** and **heating_energy** have, needs 30 of them, and becomes a true seasonal figure once it covers a whole heating season.
 - **Energy today** and **Cost today** - so far, and expected by midnight.
 - **Indoors** - the temperature now, and expected in 8 hours.
 - **Outdoors** - the temperature now, and the lowest forecast for the next 24 hours.
