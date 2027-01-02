@@ -133,6 +133,14 @@ class FakeComponent(CarChargerControl):
             return self.cancelled.get(entity_id, default)
         return self.sensors.get(entity_id, {}).get(attribute or "state", default)
 
+    def car_dispatch_list(self, entity_id, attribute):
+        """A dispatch list under either spelling, as Fetch.car_dispatch_list reads it from the cache."""
+        return Fetch.car_dispatch_list(self, entity_id, attribute)
+
+    def car_planned_slot_entity(self, car_n, slot):
+        """The planned sensor rule, as Fetch.car_planned_slot_entity decides it."""
+        return Fetch.car_planned_slot_entity(self, car_n, slot)
+
     def charger_control_chargers(self):
         """Chargers in car order."""
         return [(charger.key, charger) for charger in self.chargers]
@@ -690,6 +698,575 @@ def test_smart_control_off_ignores_planned_dispatches():
     component.base.smart_control_off = {1: True}
     component.sensors[DISPATCH]["planned_dispatches"] = [smart]
     assert component.charger_control_dispatch_active(0, now) is True
+
+
+PLANNED = "binary_sensor.car_planned_dispatches"
+
+
+def test_smart_control_off_keeps_the_planned_slot_sensor_plan():
+    """While Smart Control is off the dispatches from octopus_intelligent_planned_slot are the charger's own
+    schedule, which still runs, so the charger follows them as the car's plan does (Fetch.smart_control_off_slots())."""
+    component = _octopus_component(control=True)
+    now = _now()  # 01:30 London, 00:30 UTC
+    running = {"start": "2026-06-01T00:15:00+00:00", "end": "2026-06-01T01:00:00+00:00"}
+    component.args["octopus_intelligent_planned_slot"] = [PLANNED]
+    component.sensors[PLANNED] = {"state": "on", "planned_dispatches": [running]}
+    component.base.smart_control_off[0] = True
+    assert component.charger_control_dispatch_active(0, now) is True
+    # Without the planned sensor the slot sensor's plan, which Octopus will not act on, is still dropped
+    del component.args["octopus_intelligent_planned_slot"]
+    component.sensors[DISPATCH]["planned_dispatches"] = [running]
+    assert component.charger_control_dispatch_active(0, now) is False
+
+
+def test_planned_slot_sensor_replaces_the_slot_sensor_plan():
+    """With octopus_intelligent_planned_slot set, its dispatches are the plan the charger follows, as they are
+    for the car's plan, so a dispatch it leaves out does not run the charger from the slot sensor."""
+    # The charger whose Octopus arrangement cannot be told, with control set to true
+    component = _octopus_component(control=True)
+    running = [{"start": "2026-06-01T00:00:00+00:00", "end": "2026-06-01T01:00:00+00:00"}]
+    component.sensors[DISPATCH].update({"state": "on", "planned_dispatches": running})
+    component.args["octopus_intelligent_planned_slot"] = [PLANNED]
+    component.sensors[PLANNED] = {"state": "on", "planned_dispatches": []}
+    run_async(component.charger_control_tick(_now()))
+    assert component.commands == [("a", "off", 0)], component.commands
+
+    # Nothing on either sensor: the slot sensor's state does not stand in for the planned sensor's empty plan
+    component.sensors[DISPATCH]["planned_dispatches"] = []
+    assert component.charger_control_dispatch_active(0, _now()) is False
+
+    # The planned sensor keeps the dispatch, and the charger runs before the plan shows it
+    component.sensors[PLANNED]["planned_dispatches"] = running
+    run_async(component.charger_control_tick(_now()))
+    assert component.commands == [("a", "off", 0), ("a", "on", 0)], component.commands
+
+    # One the planned sensor has seen finish counts too, as it does for the car's plan
+    component.sensors[PLANNED] = {"state": "off", "planned_dispatches": [], "completed_dispatches": running}
+    assert component.charger_control_dispatch_active(0, _now()) is True
+
+    # Naming the slot sensor itself, or a regex that matched nothing, leaves the slot sensor as the plan
+    component.sensors[DISPATCH]["planned_dispatches"] = running
+    component.sensors[PLANNED] = {"state": "off", "planned_dispatches": []}
+    for planned in (DISPATCH, [DISPATCH], ["re:(binary_sensor.nothing)"], [None]):
+        component.args["octopus_intelligent_planned_slot"] = planned
+        assert component.charger_control_dispatch_active(0, _now()) is True, planned
+
+    # The car plan does not read the planned sensor while an action config supplies the slots, so neither does the charger
+    component.args["octopus_intelligent_planned_slot"] = [PLANNED]
+    component.args["octopus_intelligent_slot_action_config"] = {"device_id": "x"}
+    assert component.charger_control_dispatch_active(0, _now()) is True
+
+
+def test_planned_slot_sensor_camel_case_attributes_are_read():
+    """A planned sensor publishing plannedDispatches / completedDispatches is read as the fetcher reads it, so removing the
+    state fallback does not leave its dispatches unseen and the charger held off while Octopus runs a dispatch."""
+    component = _octopus_component(control=True)
+    running = [{"start": "2026-06-01T00:00:00+00:00", "end": "2026-06-01T01:00:00+00:00"}]
+    component.args["octopus_intelligent_planned_slot"] = [PLANNED]
+    component.sensors[DISPATCH].update({"state": "off", "planned_dispatches": []})
+
+    # plannedDispatches alone
+    component.sensors[PLANNED] = {"state": "off", "plannedDispatches": running}
+    assert component.charger_control_dispatch_active(0, _now()) is True
+
+    # completedDispatches alone
+    component.sensors[PLANNED] = {"state": "off", "completedDispatches": running}
+    assert component.charger_control_dispatch_active(0, _now()) is True
+
+    # An explicit empty snake_case list wins over the other spelling, as it does for the car's plan
+    component.sensors[PLANNED] = {"state": "off", "planned_dispatches": [], "plannedDispatches": running}
+    assert component.charger_control_dispatch_active(0, _now()) is False
+
+    # Smart Control off keeps the planned sensor's camelCase dispatches as the charger's own schedule, as it does the snake_case list
+    component.base.smart_control_off[0] = True
+    component.sensors[PLANNED] = {"state": "off", "plannedDispatches": [dict(running[0], source="smart-charge")]}
+    assert component.charger_control_dispatch_active(0, _now()) is True
+
+
+def test_octopus_charger_filtered_through_a_planned_sensor():
+    """Octopus drives the charger, but with control: true and octopus_intelligent_planned_slot set Predbat
+    stops it outside the dispatches the planned sensor keeps."""
+    running = [{"start": "2026-06-01T00:00:00+00:00", "end": "2026-06-01T01:00:00+00:00"}]
+    component = _octopus_component(FakeOctopus(), is_charger=True, control=True)
+    component.sensors[DISPATCH].update({"state": "on", "planned_dispatches": running})
+
+    # No planned sensor: left to Octopus, control: true or not
+    run_async(component.charger_control_tick(_now()))
+    assert component.commands == [], component.commands
+    assert any("leaving it to Octopus" in line for line in component.logs), component.logs
+
+    # The planned sensor has left the running dispatch out, so Predbat stops the charger
+    component.args["octopus_intelligent_planned_slot"] = PLANNED
+    component.sensors[PLANNED] = {"state": "on", "planned_dispatches": []}
+    run_async(component.charger_control_tick(_now()))
+    assert component.commands == [("a", "off", 0)], component.commands
+    assert any("no longer left to Octopus" in line for line in component.logs), component.logs
+    component.sensors[PLANNED]["planned_dispatches"] = running
+    run_async(component.charger_control_tick(_now()))
+    assert component.commands == [("a", "off", 0), ("a", "on", 0)], component.commands
+
+    # Control back to unset: handed back to Octopus as usual
+    component.charger_control_config = None
+    run_async(component.charger_control_tick(_now()))
+    assert component.commands[-1] == ("a", "release", True) and component.charger_control_state == {}, component.commands
+
+    # Car 0's slots claimed by the Ohme stay the Ohme's
+    component = _octopus_component(control=True)
+    component.base.car_slot_owner = "ohme"
+    component.args["octopus_intelligent_planned_slot"] = PLANNED
+    component.sensors[PLANNED] = {"state": "on", "planned_dispatches": []}
+    run_async(component.charger_control_tick(_now()))
+    assert component.commands == [], component.commands
+
+
+def test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat):
+    """A raw dispatch the planned sensor drops is one the filtered charger never runs in, so its minutes go back to
+    the day rate, from the current half hour unless the car, or another filtered car whose dropped dispatch covers it, has drawn in it. The fixed window, a dispatch the
+    planned sensor keeps and a car that is not filtered are unchanged."""
+    saved = {
+        name: getattr(my_predbat, name)
+        for name in (
+            "components",
+            "minutes_now",
+            "num_cars",
+            "octopus_slots",
+            "octopus_slots_raw_planned",
+            "octopus_intelligent_charging",
+            "octopus_slots_held",
+            "octopus_slots_held_charged",
+            "octopus_drawn_seen",
+            "octopus_car_charging_reading",
+            "dynamic_load_car_sensors",
+            "car_charging_now_reading",
+            "now_utc_real",
+            "octopus_slots_planned",
+            "car_charging_now",
+            "octopus_intelligent_consider_full",
+            "car_charging_slots",
+            "dispatch_billing_window",
+            "io_adjusted",
+            "octopus_surplus",
+            "octopus_surplus_period",
+            "octopus_surplus_skipped",
+            "rate_max_base",
+        )
+    }
+
+    def dispatch(start_hour, end_hour):
+        """A raw dispatch from start_hour to end_hour today."""
+        start = my_predbat.midnight_utc + datetime.timedelta(hours=start_hour)
+        end = my_predbat.midnight_utc + datetime.timedelta(hours=end_hour)
+        return {"start": start.strftime("%Y-%m-%dT%H:%M:%S%z"), "end": end.strftime("%Y-%m-%dT%H:%M:%S%z"), "charge_in_kwh": 5.0, "source": "smart-charge", "location": "AT_HOME"}
+
+    def skipped(component, raw, kept, minutes_now=10 * 60, drew=False):
+        """The minutes octopus_surplus_minutes() strips with the charger under component, and the rates it leaves."""
+        my_predbat.components.components = {"fake": component}
+        my_predbat.minutes_now = minutes_now
+        my_predbat.octopus_slots = [kept]
+        my_predbat.octopus_slots_raw_planned = {0: raw}
+        my_predbat.car_charging_now = [drew]
+        return my_predbat.octopus_surplus_minutes()
+
+    try:
+        my_predbat.components = type("Components", (), {})()
+        my_predbat.num_cars = 1
+        my_predbat.octopus_slots_held = {}
+        my_predbat.octopus_intelligent_consider_full = False
+        my_predbat.octopus_intelligent_charging = True
+        my_predbat.dispatch_billing_window = lambda: False
+        component = _octopus_component(FakeOctopus(), is_charger=True, control=True)
+        component.args["octopus_intelligent_planned_slot"] = PLANNED
+        kept = dispatch(12, 13)
+        dropped = dispatch(14, 15)
+        raw = [kept, dropped]
+
+        # In the future: the dropped dispatch is stripped, the kept one is not
+        assert skipped(component, raw, [kept]) == set(range(14 * 60, 15 * 60))
+
+        # With octopus_intelligent_consider_full on, the dropped dispatch still reaches the result, only through the skipped minutes:
+        # the kept dispatch is one the car's own slot uses, so only the dropped one is in it
+        my_predbat.octopus_intelligent_consider_full = True
+        my_predbat.car_charging_slots = [[{"start": 12 * 60, "end": 13 * 60, "kwh": 5.0, "octopus": True}]]
+        surplus = skipped(component, raw, [kept])
+        assert set(range(14 * 60, 15 * 60)) <= surplus, surplus
+        assert surplus.isdisjoint(range(12 * 60, 13 * 60)), surplus
+        my_predbat.octopus_intelligent_consider_full = False
+
+        # The current half hour with no draw is stripped too, and with a draw it keeps the dispatch rate
+        assert skipped(component, raw, [kept], minutes_now=14 * 60 + 10) == set(range(14 * 60, 15 * 60))
+        assert skipped(component, raw, [kept], minutes_now=14 * 60 + 10, drew=True) == set(range(14 * 60 + 30, 15 * 60))
+        my_predbat.octopus_drawn_seen = {}
+        my_predbat.octopus_slots_held = {0: {my_predbat.midnight_utc + datetime.timedelta(hours=14): "smart-charge"}}
+        assert skipped(component, raw, [kept], minutes_now=14 * 60 + 10) == set(range(14 * 60 + 30, 15 * 60))
+        my_predbat.octopus_slots_held = {}
+        my_predbat.octopus_drawn_seen = {}
+
+        # A draw that has stopped keeps the half hour at the dispatch rate for the rest of that half hour, from any of the evidence
+        # the module trusts, and no later: the half hour after it is judged again
+        my_predbat.octopus_drawn_seen = {}
+        stripped_now = set(range(14 * 60, 15 * 60))
+        kept_now = set(range(14 * 60 + 30, 15 * 60))
+        my_predbat.octopus_slots_held_charged = {}
+        my_predbat.octopus_drawn_seen = {}
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
+        assert skipped(component, raw, [kept], minutes_now=14 * 60 + 10) == stripped_now
+        my_predbat.octopus_slots_held_charged = {0: {my_predbat.midnight_utc + datetime.timedelta(hours=14)}}
+        assert skipped(component, raw, [kept], minutes_now=14 * 60 + 10) == kept_now
+        my_predbat.octopus_slots_held_charged = {}
+        assert skipped(component, raw, [kept], minutes_now=14 * 60 + 10) == kept_now, "the sighting stays once the evidence is gone"
+        my_predbat.octopus_drawn_seen = {}
+        assert skipped(component, raw, [kept], minutes_now=14 * 60 + 10) == stripped_now
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: True
+        assert skipped(component, raw, [kept], minutes_now=14 * 60 + 10) == kept_now
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
+        assert skipped(component, raw, [kept], minutes_now=14 * 60 + 20) == kept_now, "seen charging earlier in the half hour"
+        assert skipped(component, [dispatch(15, 16)], [], minutes_now=15 * 60 + 10) == set(range(15 * 60, 16 * 60)), "a sighting in the half hour before does not carry over"
+        my_predbat.octopus_drawn_seen = {}
+
+        # The cycle's held update sees a draw in a dispatch the planned sensor dropped, which no held half hour records
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: True
+        my_predbat.octopus_slots_planned = {}
+        my_predbat.minutes_now = 14 * 60 + 10
+        my_predbat.octopus_held_update()
+        assert my_predbat.octopus_drawn_seen == {0: my_predbat.midnight_utc + datetime.timedelta(hours=14)}, my_predbat.octopus_drawn_seen
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
+        assert skipped(component, raw, [kept], minutes_now=14 * 60 + 25) == kept_now
+        my_predbat.octopus_drawn_seen = {}
+
+        # A car that has only just stopped at the boundary of a held dispatch still reads as charging for a few seconds: not a draw in the new half hour
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: True
+        my_predbat.octopus_slots_held = {0: {my_predbat.midnight_utc + datetime.timedelta(hours=13, minutes=30): "smart-charge"}}
+        my_predbat.now_utc_real = my_predbat.midnight_utc + datetime.timedelta(hours=14, seconds=5)
+        assert skipped(component, raw, [kept], minutes_now=14 * 60) == stripped_now
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
+        my_predbat.octopus_slots_held = {}
+        my_predbat.octopus_drawn_seen = {}
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: True
+        my_predbat.octopus_slots_held = {0: {my_predbat.midnight_utc + datetime.timedelta(hours=13, minutes=30): "smart-charge"}}
+        my_predbat.octopus_slots_planned = {}
+        my_predbat.octopus_held_save = lambda: None
+        my_predbat.octopus_held_update(my_predbat.now_utc_real)
+        del my_predbat.octopus_held_save
+        assert my_predbat.octopus_drawn_seen == {}, my_predbat.octopus_drawn_seen
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
+        my_predbat.octopus_slots_held = {}
+        my_predbat.octopus_drawn_seen = {}
+
+        # Two cars: car 1 charging on its own plan in car 0's dropped dispatch is not car 0 drawing, by either path that records a draw.
+        # The any-car reading still says charging, as the dispatch's car may be on the other charger
+        my_predbat.octopus_car_charging_reading = saved["octopus_car_charging_reading"]
+        my_predbat.dynamic_load_car_sensors = {0: "sensor.car0", 1: "sensor.car1"}
+        my_predbat.car_charging_now_reading = lambda car_n: car_n == 1
+        my_predbat.num_cars = 2
+        my_predbat.car_charging_now = [False, True]
+        my_predbat.octopus_slots = [[kept], []]
+        my_predbat.octopus_slots_raw_planned = {0: raw}
+        my_predbat.octopus_slots_planned = {}
+        my_predbat.minutes_now = 14 * 60 + 10
+        assert my_predbat.octopus_car_charging_reading(0, 14 * 60) is True
+        assert my_predbat.octopus_car_charging_reading(0, 14 * 60, any_car=False) is False
+        assert my_predbat.octopus_surplus_minutes() == stripped_now
+        my_predbat.octopus_held_update()
+        assert my_predbat.octopus_drawn_seen.get(0) is None, my_predbat.octopus_drawn_seen
+        assert my_predbat.octopus_surplus_minutes() == stripped_now
+        my_predbat.car_charging_now_reading = lambda car_n: True
+        assert my_predbat.octopus_surplus_minutes() == kept_now, "car 0 drawing itself keeps the dispatch rate"
+        my_predbat.octopus_drawn_seen = {}
+        my_predbat.car_charging_now = [True, True]
+        assert my_predbat.octopus_surplus_minutes() == kept_now
+        my_predbat.octopus_drawn_seen = {}
+        my_predbat.num_cars = 1
+        my_predbat.dynamic_load_car_sensors = saved["dynamic_load_car_sensors"]
+        my_predbat.car_charging_now_reading = saved["car_charging_now_reading"]
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
+
+        # The fixed 23:30-05:30 window stays cheap by tariff
+        assert skipped(component, [dispatch(23, 24)], []) == set(range(23 * 60, 23 * 60 + 30))
+
+        # The feed's rate is put back on the stripped minutes only
+        my_predbat.octopus_surplus = skipped(component, raw, [kept])
+        my_predbat.rate_max_base = 30.0
+        my_predbat.io_adjusted = {minute: True for minute in range(12 * 60, 15 * 60)}
+        rates = my_predbat.dynamic_load_car_strip_feed_rates({minute: 5.0 for minute in range(12 * 60, 15 * 60)})
+        assert {rates[minute] for minute in range(12 * 60, 13 * 60)} == {5.0} and {rates[minute] for minute in range(14 * 60, 15 * 60)} == {30.0}, rates
+
+        # An entry on the slot sensor's list that cannot be read is passed over, not an error that ends the update cycle
+        for bad in ("junk", {"end": "2026-06-01T01:00:00+00:00"}, dict(dropped, start="not a time")):
+            assert skipped(component, [bad, dropped], [kept]) == set(range(14 * 60, 15 * 60)), bad
+
+        # The previous cycle's surplus differs only in the current half hour: not a change, as nothing there can change
+        # the plan. A change from the next half hour on is one
+        my_predbat.minutes_now = 14 * 60 + 10
+        my_predbat.octopus_surplus = set(range(14 * 60, 15 * 60))
+        assert my_predbat.octopus_surplus_changed(set(range(14 * 60 + 30, 15 * 60))) is False
+        assert my_predbat.octopus_surplus_changed(set(range(14 * 60, 14 * 60 + 30))) is True
+        assert my_predbat.octopus_surplus_changed(set()) is True
+
+        # A draw seen later in the half hour puts the current half hour's dispatch rate back, which is a change to replan on
+        # when the previous cycle was in the same half hour, and not when it was in the one before
+        my_predbat.octopus_surplus = kept_now
+        my_predbat.octopus_surplus_skipped = kept_now
+        assert my_predbat.octopus_surplus_changed(stripped_now, 14 * 60, stripped_now) is True
+        assert my_predbat.octopus_surplus_changed(stripped_now, 13 * 60 + 30, stripped_now) is True, "the half hour before is compared from the current half hour"
+        assert my_predbat.octopus_surplus_changed(stripped_now, 13 * 60, stripped_now) is False, "two half hours back is not"
+        assert my_predbat.octopus_surplus_changed(stripped_now) is False
+        assert my_predbat.octopus_surplus_changed(kept_now, 14 * 60, kept_now) is False
+
+        # Through the cycle's own refresh: a draw seen after the first cycle of the half hour is a change once, then holds
+        my_predbat.octopus_drawn_seen = {}
+        my_predbat.octopus_surplus = set()
+        my_predbat.octopus_surplus_period = None
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
+        my_predbat.components.components = {"fake": component}
+        my_predbat.octopus_slots = [[kept]]
+        my_predbat.octopus_slots_raw_planned = {0: raw}
+        my_predbat.car_charging_now = [False]
+        my_predbat.minutes_now = 14 * 60 + 5
+        my_predbat.octopus_surplus_refresh()
+        assert my_predbat.octopus_surplus == stripped_now
+        my_predbat.minutes_now = 14 * 60 + 10
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: True
+        assert my_predbat.octopus_surplus_refresh() is True
+        assert my_predbat.octopus_surplus == kept_now
+        my_predbat.minutes_now = 14 * 60 + 15
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
+        assert my_predbat.octopus_surplus_refresh() is False
+        assert my_predbat.octopus_surplus == kept_now
+
+        # Stripped at 13:55 from the half hour about to start, then Octopus starts the charger at 14:00 and the draw is seen: the comparison
+        # from 14:30 sees no change, the skipped minutes from 14:00 do
+        my_predbat.octopus_drawn_seen = {}
+        my_predbat.octopus_surplus = set()
+        my_predbat.octopus_surplus_skipped = set()
+        my_predbat.octopus_surplus_period = None
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
+        my_predbat.minutes_now = 13 * 60 + 55
+        my_predbat.octopus_surplus_refresh()
+        assert my_predbat.octopus_surplus == stripped_now
+        my_predbat.minutes_now = 14 * 60 + 1
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: True
+        assert my_predbat.octopus_surplus_refresh() is True
+        assert my_predbat.octopus_surplus == kept_now
+        my_predbat.minutes_now = 14 * 60 + 6
+        assert my_predbat.octopus_surplus_refresh() is False
+        my_predbat.octopus_drawn_seen = {}
+        my_predbat.octopus_car_charging_reading = lambda car_n, period_minute, load=True, any_car=True: None
+
+        # A charger released (read only mode) is not driven, so its dispatches keep the dispatch rate
+        component.charger_control_released = "Read only mode"
+        assert skipped(component, raw, [kept]) == set()
+        component.charger_control_released = None
+        assert skipped(component, raw, [kept]) == set(range(14 * 60, 15 * 60))
+
+        # Only the cars the component drives are filtered, not every car up to its car count: one charger, two cars
+        second_dispatch = "binary_sensor.car_two_dispatch"
+        second_planned = "binary_sensor.car_two_planned"
+        one_charger = _octopus_component(FakeOctopus(), is_charger=True, control=True)
+        one_charger.base.num_cars = 2
+        one_charger.args["octopus_intelligent_slot"] = [DISPATCH, second_dispatch]
+        one_charger.args["octopus_intelligent_planned_slot"] = [PLANNED, second_planned]
+        one_charger.args["num_cars"] = 2
+        my_predbat.num_cars = 2
+        my_predbat.car_charging_now = [False, False]
+        my_predbat.components.components = {"fake": one_charger}
+        my_predbat.octopus_slots = [[kept], []]
+
+        def skipped_two(raw_car_0, raw_car_1):
+            """The skipped minutes with each car's own planned dispatches."""
+            my_predbat.octopus_slots_raw_planned = {0: raw_car_0, 1: raw_car_1}
+            return my_predbat.octopus_skipped_dispatch_minutes()
+
+        # A: the charger is car 0's, car 1 is on a charger Predbat does not drive, so its dispatches keep the dispatch rate
+        assert one_charger.charger_control_filters_dispatches(1) is True
+        assert skipped_two([], raw) == set()
+        assert skipped_two(raw, []) == set(range(14 * 60, 15 * 60))
+
+        # Both cars on a charger Predbat drives, each with the dropped dispatch over 14:00-15:00: Octopus bills the half hour off-peak whole
+        # once either car has drawn in it, so the other car's undrawn dispatch does not keep it at the day rate. Per car, not on the union
+        both = [(0, "a", None), (1, "b", None)]
+        one_charger.charger_control_assignments = lambda: both
+        one_charger.charger_control_filters_dispatches = lambda car_n: True
+        saved_drawn = my_predbat.octopus_period_drawn
+        saved_minutes_now = my_predbat.minutes_now
+        my_predbat.minutes_now = 14 * 60 + 10
+        whole_hour = set(range(14 * 60, 15 * 60))
+        second_half = set(range(14 * 60 + 30, 15 * 60))
+        for drawn_cars, expected in (((), whole_hour), ((0,), second_half), ((1,), second_half), ((0, 1), second_half)):
+            my_predbat.octopus_period_drawn = lambda car_n, drawn_cars=drawn_cars: car_n in drawn_cars
+            assert skipped_two(raw, raw) == expected, drawn_cars
+
+        # The cycle's change detection sees the second car draw later in the half hour: the plan is replanned once, then holds
+        my_predbat.octopus_slots_raw_planned = {0: raw, 1: raw}
+        my_predbat.octopus_surplus = set()
+        my_predbat.octopus_surplus_skipped = set()
+        my_predbat.octopus_surplus_period = None
+        my_predbat.minutes_now = 14 * 60 + 5
+        my_predbat.octopus_period_drawn = lambda car_n: False
+        my_predbat.octopus_surplus_refresh()
+        assert my_predbat.octopus_surplus == whole_hour
+        my_predbat.minutes_now = 14 * 60 + 10
+        my_predbat.octopus_period_drawn = lambda car_n: car_n == 1
+        assert my_predbat.octopus_surplus_refresh() is True
+        assert my_predbat.octopus_surplus == second_half
+        my_predbat.minutes_now = 14 * 60 + 15
+        assert my_predbat.octopus_surplus_refresh() is False
+        my_predbat.octopus_period_drawn = saved_drawn
+        my_predbat.minutes_now = saved_minutes_now
+        del one_charger.charger_control_assignments, one_charger.charger_control_filters_dispatches
+        my_predbat.octopus_surplus = set()
+        my_predbat.octopus_surplus_skipped = set()
+        my_predbat.octopus_surplus_period = None
+
+        # B: the charger has been told it is car 1's, while the component counts one car
+        one_charger.charger_control_discovery = True
+        one_charger.charger_control_car_count = lambda: 1
+        one_charger.cars = {"a": (1, 0)}
+        assert skipped_two([], raw) == set(range(14 * 60, 15 * 60))
+        assert skipped_two(raw, []) == set()
+        my_predbat.num_cars = 1
+        my_predbat.car_charging_now = [False]
+        my_predbat.octopus_slots = [[kept]]
+        my_predbat.components.components = {"fake": component}
+
+        # Not filtered: control off, or no planned sensor
+        component.charger_control_config = False
+        assert skipped(component, raw, [kept]) == set()
+        component.charger_control_config = True
+        del component.args["octopus_intelligent_planned_slot"]
+        assert skipped(component, raw, [kept]) == set()
+        component.args["octopus_intelligent_planned_slot"] = PLANNED
+
+        # With Predbat's Octopus Intelligent charging off its charger may run in the dropped dispatch, so it keeps the dispatch rate
+        my_predbat.octopus_intelligent_charging = False
+        assert skipped(component, raw, [kept]) == set()
+        my_predbat.octopus_intelligent_charging = True
+
+        # Octopus drives the car and the charger follows the car: Predbat drives the charger to the planned sensor, with no control setting
+        follows = _octopus_component(FakeOctopus(), is_charger=False)
+        follows.args["octopus_intelligent_planned_slot"] = PLANNED
+        assert skipped(follows, raw, [kept]) == set()
+        follows.args["octopus_intelligent_charger_follows_car"] = True
+        assert skipped(follows, raw, [kept]) == set(range(14 * 60, 15 * 60))
+
+        # Predbat cannot tell which device Octopus drives and control: true says the charger is not it
+        untold = _octopus_component(FakeOctopus(), control=True)
+        untold.args["octopus_intelligent_planned_slot"] = PLANNED
+        assert skipped(untold, raw, [kept]) == set(range(14 * 60, 15 * 60))
+        untold.charger_control_config = None
+        assert skipped(untold, raw, [kept]) == set()
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+
+
+def test_charger_filters_dispatches_wherever_predbat_drives_it():
+    """Predbat stops a charger outside the planned sensor's dispatches wherever it drives the charger, not only for control: true
+    on a charger Octopus drives: also with Octopus driving the car and the charger following it, and with the arrangement unknown
+    and control: true. Where Octopus drives the car and the charger is left alone, or control is off, it does not."""
+    running = [{"start": "2026-06-01T00:00:00+00:00", "end": "2026-06-01T01:00:00+00:00"}]
+
+    def filters(is_charger, control, follows=None, charging=None, planned=True, slot=True):
+        """What charger_control_filters_dispatches() says for the arrangement."""
+        component = _octopus_component(FakeOctopus(), is_charger=is_charger, control=control, wired=slot)
+        if planned:
+            component.args["octopus_intelligent_planned_slot"] = PLANNED
+        if follows is not None:
+            component.args["octopus_intelligent_charger_follows_car"] = follows
+        if charging is not None:
+            component.args["octopus_intelligent_charging"] = charging
+        return component.charger_control_filters_dispatches(0)
+
+    # Octopus drives the charger: only with control: true
+    assert filters(True, True) is True
+    assert filters(True, None) is False
+    assert filters(True, False) is False
+    # Octopus drives the car: left alone by default, driven when the charger follows the car or Predbat's charging is off, whatever the control setting
+    assert filters(False, None) is False
+    assert filters(False, True) is False
+    assert filters(False, None, follows=True) is True
+    assert filters(False, True, follows=True) is True
+    assert filters(False, None, charging=False) is True
+    # Predbat cannot tell: only with control: true
+    assert filters(None, True) is True
+    assert filters(None, None) is False
+    # Nothing to filter without a planned sensor or a dispatch sensor
+    assert filters(True, True, planned=False) is False
+    assert filters(False, None, follows=True, planned=False) is False
+    assert filters(False, None, follows=True, slot=False) is False
+
+    # The follows_car charger is stopped outside the planned sensor's dispatches and run inside them
+    component = _octopus_component(FakeOctopus(), is_charger=False)
+    component.args["octopus_intelligent_charger_follows_car"] = True
+    component.args["octopus_intelligent_planned_slot"] = PLANNED
+    component.sensors[DISPATCH].update({"state": "on", "planned_dispatches": running})
+    component.sensors[PLANNED] = {"state": "on", "planned_dispatches": []}
+    run_async(component.charger_control_tick(_now()))
+    assert component.commands == [("a", "off", 0)], component.commands
+    component.sensors[PLANNED]["planned_dispatches"] = running
+    run_async(component.charger_control_tick(_now()))
+    assert component.commands == [("a", "off", 0), ("a", "on", 0)], component.commands
+
+    # Car 0's slots claimed by the Ohme stay the Ohme's, follows_car or not
+    component = _octopus_component(FakeOctopus(), is_charger=False)
+    component.base.car_slot_owner = "ohme"
+    component.args["octopus_intelligent_charger_follows_car"] = True
+    component.args["octopus_intelligent_planned_slot"] = PLANNED
+    assert component.charger_control_filters_dispatches(0) is False
+
+
+class _RuleBase(FakeBase):
+    """A base whose planned sensor rule is the fetcher's own, as PredBat's is."""
+
+    car_planned_slot_entity = Fetch.car_planned_slot_entity
+
+    def __init__(self, args):
+        """Share the component's args."""
+        super().__init__()
+        self.args = args
+
+    def get_arg(self, name, default=None, **kwargs):
+        """Config args, as ComponentBase.get_arg."""
+        return self.args.get(name, default)
+
+
+class _SharedRuleComponent(FakeComponent):
+    """A charger component reaching the planned sensor rule through ComponentBase, as the real ones do."""
+
+    car_planned_slot_entity = ComponentBase.car_planned_slot_entity
+
+
+def test_planned_sensor_rule_is_the_car_plans():
+    """The charger and the car's plan pick the planned sensor through one rule, the fetcher's, so a change to it
+    cannot leave the charger on a different dispatch list from the plan's."""
+    component = _SharedRuleComponent([FakeCharger("a")])
+    component.base = _RuleBase(component.args)
+    cases = [
+        ({}, None),
+        ({"octopus_intelligent_planned_slot": PLANNED}, PLANNED),
+        ({"octopus_intelligent_planned_slot": [PLANNED]}, PLANNED),
+        ({"octopus_intelligent_planned_slot": []}, None),
+        ({"octopus_intelligent_planned_slot": [None]}, None),
+        ({"octopus_intelligent_planned_slot": ["re:binary_sensor.nothing_.*"]}, None),
+        ({"octopus_intelligent_planned_slot": [DISPATCH]}, None),
+        ({"octopus_intelligent_planned_slot": [PLANNED], "octopus_intelligent_slot_action_config": {"device_id": "x"}}, None),
+    ]
+    for args, expected in cases:
+        component.args.clear()
+        component.args.update(args)
+        assert component.car_planned_slot_entity(0, DISPATCH) == expected, (args, expected)
+        assert Fetch.car_planned_slot_entity(component, 0, DISPATCH) == expected, (args, expected)
+        # Car 1 has no entry in any of these
+        assert component.car_planned_slot_entity(1, DISPATCH) is None, args
+
+    # The charger asks the base, so a change to the rule there is the charger's change too
+    component.args.clear()
+    component.args["octopus_intelligent_slot"] = [DISPATCH]
+    component.args["octopus_intelligent_planned_slot"] = [PLANNED]
+    component.sensors[DISPATCH] = {"state": "off", "planned_dispatches": []}
+    component.sensors["sensor.from_the_base"] = {"state": "off", "planned_dispatches": [{"start": "2026-06-01T00:00:00+00:00", "end": "2026-06-01T01:00:00+00:00"}]}
+    assert component.charger_control_dispatch_active(0, _now()) is False
+    component.base.car_planned_slot_entity = lambda car_n, slot: "sensor.from_the_base"
+    assert component.charger_control_dispatch_active(0, _now()) is True
 
 
 def test_is_charger_that_has_lost_its_value_is_not_a_no():
@@ -2336,6 +2913,14 @@ def run_car_charger_control_tests(my_predbat=None):
     test_octopus_rule_car_integrated_follows_the_dispatch_sensor()
     test_dispatch_times_judged_against_the_clock()
     test_smart_control_off_ignores_planned_dispatches()
+    test_planned_slot_sensor_replaces_the_slot_sensor_plan()
+    test_smart_control_off_keeps_the_planned_slot_sensor_plan()
+    test_planned_slot_sensor_camel_case_attributes_are_read()
+    test_octopus_charger_filtered_through_a_planned_sensor()
+    if my_predbat:
+        test_dispatches_the_planned_sensor_drops_get_the_day_rate(my_predbat)
+    test_charger_filters_dispatches_wherever_predbat_drives_it()
+    test_planned_sensor_rule_is_the_car_plans()
     test_is_charger_that_has_lost_its_value_is_not_a_no()
     test_guest_switch_toggle()
     test_octopus_rule_explicit_true_never_overrides_a_charge_point()

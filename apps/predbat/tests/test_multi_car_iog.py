@@ -635,6 +635,27 @@ def run_planned_slot_sensor_test(testname, my_predbat):
     if octopus_planned in slots:
         print("ERROR: the slot sensor's own planned dispatches should give way to the planned sensor's, got {}".format(slots))
         failed = True
+    if my_predbat.octopus_slots_raw_planned != {0: [octopus_planned]}:
+        print("ERROR: expected the slot sensor's own planned dispatches kept for octopus_skipped_dispatch_minutes(), got {}".format(my_predbat.octopus_slots_raw_planned))
+        failed = True
+
+    # A planned sensor read that fails leaves the slot sensor's plan whole and keeps nothing aside
+    real_car_dispatch_plan = my_predbat.car_dispatch_plan
+
+    def failing_plan(entity_id):
+        """Fail the planned sensor's read as an unreadable attribute would."""
+        if entity_id == planned_entity:
+            raise ValueError("unreadable")
+        return real_car_dispatch_plan(entity_id)
+
+    my_predbat.car_dispatch_plan = failing_plan
+    try:
+        slots = fetch({"completed_dispatches": [ohme_completed], "planned_dispatches": [ohme_planned]}, plugged=True)
+    finally:
+        del my_predbat.car_dispatch_plan
+    if my_predbat.octopus_slots_raw_planned != {}:
+        print("ERROR: expected no planned dispatches kept aside when the planned sensor read fails, got {}".format(my_predbat.octopus_slots_raw_planned))
+        failed = True
 
     # Unplugged: the charger's session is over and it reports no slots at all. The completed
     # dispatch is still on the slot sensor, so the minutes it covered keep their off-peak rate
