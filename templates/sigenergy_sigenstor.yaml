@@ -58,6 +58,8 @@ pred_bat:
   # change the positive/negative sense of power sensors to match what Predbat expects
   battery_power_invert: true
   grid_power_invert: true
+  # sigen_plant_battery_power is measured at the battery, after inverter conversion
+  battery_size_power_source_is_dc: true
 
   soc_percent:
     - sensor.sigen_plant_battery_state_of_charge

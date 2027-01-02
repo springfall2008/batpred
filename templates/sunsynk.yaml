@@ -110,6 +110,10 @@ pred_bat:
   - "sensor.ss_battery_voltage" #in V
   battery_power:
   - "sensor.ss_battery_power" #in W
+
+  # This sensor is measured on the battery DC side, after inverter conversion
+  battery_size_power_source_is_dc: true
+
   pv_power:
   - "sensor.ss_pv_power" #in W
   load_power:

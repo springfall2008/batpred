@@ -104,6 +104,8 @@ pred_bat:
   # grid_power negative when importing - invert where your sensors do the opposite.
   battery_power:
     - sensor.gx_device_dc_battery_power
+  # This sensor is measured on the battery DC side, after inverter conversion
+  battery_size_power_source_is_dc: true
   battery_power_invert:
     - true
   grid_power:
