@@ -42,6 +42,11 @@ pred_bat:
   pv_today:
     - sensor.sigen_plant_daily_pv_energy
 
+  # Optional: let Predbat know when the grid is down, so it holds the inverter in demand during an outage rather than following the plan.
+  # The Sigenergy Local Modbus integration names this sensor Grid connection status; its states on_grid, off_grid_auto and off_grid_manual are the defaults, so nothing else is needed.
+  # Predbat does not enforce your reserve during an outage, so check the inverter's own discharge cut-off is where you want it.
+  #grid_status: sensor.sigen_plant_grid_connection_status
+
   charge_rate:
     - input_number.charge_rate
   discharge_rate:

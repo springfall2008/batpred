@@ -315,8 +315,21 @@ PREDBAT_MODE_CONTROL_SOC = 1
 PREDBAT_MODE_CONTROL_CHARGE = 2
 PREDBAT_MODE_CONTROL_CHARGEDISCHARGE = 3
 
+# States of the optional grid_status entity that mean the grid is down, unless grid_status_off_grid is set.
+# Compared ignoring case, with spaces and hyphens as underscores (so "Off Grid" and "off-grid" match too).
+GRID_STATUS_OFF_GRID = ["off_grid", "off_grid_auto", "off_grid_manual", "islanded"]
+# States of grid_status that mean the grid is up, unless grid_status_on_grid is set. Only one of these ends an outage.
+# When grid_status_off_grid has on or off in it, as for a binary sensor, the other one is added to these.
+GRID_STATUS_ON_GRID = ["on_grid", "grid_connected", "connected"]
+# Default minutes the grid must have been back before the plan is executed again (grid_restore_delay)
+GRID_RETURN_MINUTES = 5
+# Hours since the grid was last read as down for which a restart still takes up the outage it was saved with
+GRID_DOWN_MAX_AGE_HOURS = 24
+# How often the saved outage is written again while grid_status still reads as down, in minutes
+GRID_DOWN_RECONFIRM_MINUTES = 10
+
 # The states a run can end in, as execute.py writes them to predbat.status. Each can be followed by its
-# qualifiers - ", Hold for car", " (Holiday)", " [Freeze exporting]", " [Alert]". A run that raised a
+# qualifiers - ", Hold for car", " (Holiday)", " [Freeze exporting]", " [Alert]", " [Off-grid]". A run that raised a
 # warning records its state after it in square brackets ("Warn: ... [Exporting]"), and the History view
 # only reads a trailing bracket as the run's state when it starts with one of RUN_STATE_NAMES, as warning
 # text can end in brackets of its own. execute.py uses these names rather than literals so the two can't

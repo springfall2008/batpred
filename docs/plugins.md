@@ -49,7 +49,7 @@ A method with a hook's name that is not registered this way is never called. The
 
 - `on_web_start` - while the web server is starting, before it accepts requests. Register web pages and endpoints here. It is not called when the web interface is turned off (`web_enable: false`).
 - `on_init` - once, early in start-up: after the core components (storage, Home Assistant, history and the web server) have started, but before Predbat reads its configuration and before the inverter, cloud and solar components start.
-- `on_plan_executed` - at the end of each successful update cycle (normally every 5 minutes), whether or not the plan changed, with keyword arguments describing the plan (`charge_windows`, `charge_limits`, `export_windows`, `export_limits`, `charge_rate_w`, `discharge_rate_w`, `soc_max`, `reserve`, `best_soc_min`, `timezone`).
+- `on_plan_executed` - at the end of each successful update cycle (normally every 5 minutes), whether or not the plan changed, with keyword arguments describing the plan (`charge_windows`, `charge_limits`, `export_windows`, `export_limits`, `charge_rate_w`, `discharge_rate_w`, `soc_max`, `reserve`, `best_soc_min`, `timezone`). The four window and limit lists are empty while Predbat is not executing the plan because [the grid is down](apps-yaml-advanced.md#grid-outages).
 - `on_update` - at the end of each update cycle. Like `on_plan_executed`, it is skipped on a cycle that stops early.
 
 `on_shutdown` and a plugin's `shutdown()` method exist in the plugin system, but Predbat does not currently call them when it stops.

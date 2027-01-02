@@ -475,6 +475,105 @@ Predbat records details of any weather alerts in the entity **sensor.predbat_ale
 
 ![image](https://github.com/user-attachments/assets/4d1e0a59-c6f8-4fb1-9c89-51aedfa77755)
 
+## Grid outages
+
+If your inverter can run the house while the grid is down, set **grid_status** so that Predbat knows when that is happening.
+Without it, Predbat carries on with its plan during an outage. A planned Freeze Export, for example, stops the battery from charging,
+and with nowhere to export to your solar is then cut back to the house load.
+
+```yaml
+  grid_status: sensor.my_inverter_grid_status
+  grid_status_off_grid:
+    - off_grid_auto
+    - off_grid_manual
+  grid_status_on_grid:
+    - on_grid
+  grid_restore_delay: 5
+```
+
+- **grid_status** - An entity that reports whether the house is connected to the grid.
+- **grid_status_off_grid** - Optional list of the states that mean the grid is down. Upper and lower case, spaces, hyphens and underscores are treated the same.
+The default is `off_grid`, `off_grid_auto`, `off_grid_manual` and `islanded`. For a binary sensor that is on while the grid is down, use `"on"`. Put the quotes round `on` and `off`, as YAML otherwise reads them as true and false.
+Predbat accepts those too, but it is clearer to quote them.
+- **grid_status_on_grid** - Optional list of the states that mean the grid is up. The default is `on_grid`, `grid_connected` and `connected`, and for a binary sensor the opposite of the `"on"` or `"off"` in **grid_status_off_grid**.
+Only one of these ends an outage. A state in neither list, such as a fault, does not start an outage but does not end one either. Predbat logs a warning the first time it sees one, so check the log after setting this up and add any that are missing.
+- **grid_restore_delay** - Optional number of minutes the grid must have been back before Predbat executes the plan again, default 5. A longer delay rides out a supply that comes and goes while it is being restored. 0 goes back to the plan at the first update that sees the grid back.
+
+While the grid is down Predbat keeps updating the plan but does not execute it. It holds every inverter in Demand at full charge and discharge rates,
+and adds [Off-grid] to the Predbat status. It goes back to the plan at the first update after the grid has been back for **grid_restore_delay** minutes.
+
+If the entity is unknown or unavailable Predbat carries on as it was. With the grid up it keeps to the plan. If the entity drops out during an outage, or reports a state in neither list, Predbat stays in Demand
+and shows a warning in its status until the entity reports that the grid is back. If it never does, take **grid_status** out of `apps.yaml` to go back to the plan.
+
+An outage is remembered if Predbat restarts part way through it, so Predbat stays in Demand until the entity reports that the grid is back.
+It is forgotten if the entity last reported the grid down more than 24 hours before the restart.
+
+Nothing is changed in read-only mode. In Monitor and Control SOC only modes your own settings are left alone, apart from ending a hold that Predbat is making itself when the grid goes down.
+
+Some things to be aware of:
+
+- While an inverter is calibrating Predbat does not hold the inverters in Demand, but it still stops the PredBat Hub carrying on with the plan.
+- A car charger that Predbat controls is kept off while the grid is down. To charge from spare solar, turn off its control switch and start the charge yourself.
+- A charger driven by Octopus or by your own automation is not stopped, and nor is iBoost, so check that they do not drain the battery during an outage.
+- On an inverter without a reserve setting, such as Sigenergy, Predbat normally stops the battery at your reserve. It does not while the grid is down, so the battery can run down to the inverter's own cut-off.
+- Predbat has to complete its update to do this. If it stops with an error, for example because it cannot read the inverter, the inverter is left as it was.
+
+Predbat checks the entity each time it runs, so add it to the [watch list](#watch-list-automatically-start-predbat-execution) to react straight away rather than at the next 5-minute update:
+
+```yaml
+  watch_list:
+    - '{grid_status}'
+```
+
+Check that the entity really does change in an outage, as some integrations keep reporting on-grid.
+This setting only deals with an outage once it has started. To keep charge in the battery beforehand see the [weather alert system](#weather-alert-system).
+
+### Inverters without a grid status sensor
+
+An inverter does not only go off-grid in a power cut. It must also disconnect when the supply is outside the limits in your country's grid code, which can include:
+
+- voltage too low or too high, including a 10-minute average that is too high
+- frequency too low or too high, or changing too quickly
+- a sudden shift in the voltage phase angle
+- the inverter's own anti-islanding check finding that the grid has gone
+
+So the best choice for **grid_status** is something the inverter reports itself, such as its grid status, operating mode or a grid fault code, as that covers every cause.
+If it has none of those but does report the voltage and frequency of the grid, you can make a template sensor from them in Home Assistant's `configuration.yaml`:
+
+```yaml
+template:
+  - binary_sensor:
+      - name: "Grid down"
+        # Example limits only, use the ones for your inverter and grid code
+        availability: "{{ is_number(states('sensor.my_inverter_grid_frequency')) and is_number(states('sensor.my_inverter_grid_voltage')) }}"
+        state: >
+          {{ not (47 <= states('sensor.my_inverter_grid_frequency') | float(0) <= 52
+             and 180 <= states('sensor.my_inverter_grid_voltage') | float(0) <= 265) }}
+        delay_on: "00:00:30"
+```
+
+Then in `apps.yaml`:
+
+```yaml
+  grid_status: binary_sensor.grid_down
+  grid_status_off_grid:
+    - "on"
+```
+
+The limits above are those commonly used in Australia (AS/NZS 4777.2). Yours may differ, so look them up in the grid protection settings in your inverter's app or installer menu, its manual, or your network operator's connection rules.
+If you only have one of the two readings leave the other out, and on a three-phase supply check the voltage of every phase.
+
+**delay_on** ignores a single bad reading. **grid_restore_delay** doesn't do that, as it only applies once the grid is back. Inverters also wait before reconnecting, often a minute or more, so keep **grid_restore_delay** longer than that wait.
+
+A template sensor like this cannot catch everything:
+
+- It misses a disconnection caused by something the readings don't show, such as a phase angle shift, a fast frequency change, a long-term average or a dip too short to be reported.
+- Many inverters only reconnect once the supply is within a narrower range than the one they disconnect at. Until then the readings can look normal while the inverter is still off-grid.
+- The readings must be taken on the grid side of the inverter. On the backup output, or a meter it supplies, they can look normal in an outage because the inverter is making its own supply.
+- If the readings become unavailable instead of dropping to 0, for example because the meter loses power, so does the template sensor, and Predbat carries on with the plan. Don't treat unavailable as grid down, as a communications fault would then look like an outage.
+
+Look at the history of the readings over a past outage before relying on them.
+
 ## Triggers
 
 - **export_triggers** - The export trigger feature is useful to help trigger your own automation based on Predbat predicting in the plan

@@ -1665,6 +1665,8 @@ class MockOhmeBase:
         self.components = MockComponents()
         # As reset() leaves it: no Axle VPP event is forcing read only
         self.set_read_only_axle = False
+        # As reset() leaves it: the grid is up
+        self.grid_down = False
         # As reset() leaves them: no car force-held off by a charger, no guest's car
         self.car_force_hold_until = {}
         self.car_charging_guest = {}

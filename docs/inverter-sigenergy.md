@@ -341,6 +341,62 @@ Note that it will also undo a deliberate switch-off - disable the watchdog first
         entity_id: switch.sigen_plant_remote_ems_controlled_by_home_assistant
 ```
 
+### Grid outages and Axle events
+
+Predbat only sets **input_select.predbat_requested_mode**, **input_number.charge_rate** and **input_number.discharge_rate**. The three automations above pass those on to the plant, and Predbat doesn't check that the plant followed.
+So the automations should only ever pass on what Predbat asked for, and leave deciding what to do in an outage to Predbat:
+
+- **Grid down** - with [**grid_status**](apps-yaml-advanced.md#grid-outages) set, Predbat asks for "Demand" at full rates once, not every 5 minutes. The automations pass that on like any other change and need nothing extra.
+- **Grid status unavailable** - don't make the automations act on it. Predbat keeps to what it was doing, so the helpers are still right. If the plant's own entities are unavailable too, the automations wait up to 5 minutes for them, but only if they were triggered.
+  If the link to the plant drops out for longer than that, the request can be lost, and nothing sends it again until a helper changes.
+- **Axle event** - with **axle_control** on, Predbat leaves the helpers alone during an event, so they show what it last asked for, not what Axle is doing. The automations still run if Home Assistant restarts or Remote EMS is switched back on, and would then put Predbat's old request over Axle's.
+- **After an Axle event** - Predbat sets the helpers again, but if they already have the values it wants, nothing changes and the automations don't run. The plant can then be left as Axle set it.
+
+This automation covers the last point, and a link that has dropped out, by running the other three again. Change the entity names if yours are different:
+
+```yaml
+- id: predbat_sigenergy_reapply
+  alias: "Predbat Sigenergy Re-apply"
+  description: "Send Predbat's current mode and limits to the plant again after an Axle event or a lost link"
+  mode: restart
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.predbat_axle_event
+      from: "on"
+      to: "off"
+    - trigger: state
+      entity_id: select.sigen_plant_remote_ems_control_mode
+      from: "unavailable"
+  conditions: []
+  actions:
+    # After an event, wait until Predbat has run again, or this would send what it wanted before the event.
+    # After a lost link, just give the plant's other entities time to come back
+    - delay:
+        minutes: "{{ 6 if trigger.entity_id == 'binary_sensor.predbat_axle_event' else 1 }}"
+    # Not while an Axle event is on. Without the Axle integration the entity doesn't exist, which also passes
+    - condition: template
+      value_template: "{{ not is_state('binary_sensor.predbat_axle_event', 'on') }}"
+    - action: automation.trigger
+      target:
+        entity_id:
+          - automation.predbat_requested_mode_action
+          - automation.predbat_max_charging_limit_action
+          - automation.predbat_max_discharging_limit_action
+      data:
+        skip_condition: false
+```
+
+To stop the automations writing over Axle when Remote EMS is switched back on during an event, you can also add this condition to each of the three:
+
+```yaml
+    - condition: template
+      value_template: "{{ not is_state('binary_sensor.predbat_axle_event', 'on') }}"
+```
+
+Only add it if **axle_control** is on. With it off Predbat carries on with its plan during an event, and the condition would stop the plant following it.
+Only add it together with the re-apply automation too. The Axle entity can stay on for up to a minute after the event, so the condition can skip Predbat's first request, which then reaches the plant about 6 minutes later through the re-apply automation.
+It does not help if Home Assistant restarts during an event, as the Axle entity is missing until Predbat publishes it again.
+
 ## Sigenergy Cloud
 
 **Experimental**
