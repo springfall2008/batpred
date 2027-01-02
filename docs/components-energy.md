@@ -19,6 +19,7 @@ Connects to your Octopus Energy account to automatically download your tariff ra
 
 ### Important notes (octopus)
 
+- If Octopus rejects the configured API key, Predbat marks the component unhealthy and stops trying that key. Update `octopus_api_key`, then restart Predbat or the Octopus component
 - Works with all Octopus tariffs including Agile and Intelligent Octopus
 - Automatically manages Intelligent Octopus smart charging slots
 - Updates rates automatically, no manual intervention needed
