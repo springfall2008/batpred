@@ -3265,6 +3265,8 @@ APPS_SCHEMA = {
     },
     "car_charging_limit": {"type": "sensor", "sensor_type": "float", "entries": "num_cars", "description": "Desired EV charge limit for each car, normally a percentage reported by the vehicle or charger."},
     "car_charging_exclusive": {"type": "boolean_list", "entries": "num_cars", "description": "For each car, prevents its planned charging slots from overlapping other modelled EV charging."},
+    "car_price_boost_charger": {"type": "string", "description": "One direct charger integration for price charging: myenergi, ohme, wallbox, hypervolt or gecloud."},
+    "car_price_boost_pence": {"type": "float", "description": "Maximum import price in p/kWh for temporary charging on the selected direct charger. Omit to disable."},
     "weather": {
         "type": "sensor",
         "sensor_type": "string",
@@ -3614,6 +3616,7 @@ APPS_SCHEMA = {
     "gateway_evc_control": {"type": "boolean", "description": "Lets Predbat start and stop the EV charger connected to the Gateway. Needs gateway_evc_automatic."},
     "gateway_shared_ct": {"type": "boolean", "description": "Treats inverters controlled through the Predbat Gateway as sharing one CT clamp, so the first inverter's grid power is used instead of adding every inverter's together (default true)."},
     "gateway_integrate_power": {"type": "boolean", "description": "Works out today's import, export and house load from the Predbat Gateway's power readings instead of its energy counters (default false)."},
+    "gateway_price_boost_pence": {"type": "float", "description": "Maximum import price in p/kWh for a temporary Octopus vehicle Boost with a Gateway charger. Omit to disable."},
     # User-maintained log/debug redaction denylist (GH#4770): literal strings to mask wherever a
     # value appears in predbat.log or a debug dump, for anything Predbat cannot recognise as a
     # credential from its own config - an MPAN or account number surfaced by a third-party HA
