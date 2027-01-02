@@ -610,7 +610,25 @@ raw_tomorrow:
 ```
 
 The sensor itself must be available and have a `raw_today` attribute. A sensor with no `raw_today` data is reported in the Predbat log and its rates are not used.
+
 Template sensors that carry up to ~200 slots can [exceed Home Assistant's recorder attribute size limit (16 KB), in which case HA warns that the attributes are not stored](faq.md#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log). Predbat reads the live state, so you can exclude these sensors from the recorder.
+
+#### Forecast range (optional)
+
+A slot can also carry `low` and `high` keys next to its price, in the same unit as the price (so they are multiplied by 100 too when the price is).
+They are the provider's own low and high forecast for that slot, for example the range a supplier publishes around a price that is not yet final.
+Predbat shows this range on the [Rates chart](web-interface.md) and in the `results_range` attribute of `predbat.rates` / `predbat.rates_export`; it is not used for planning.
+Providers do not say how likely a price is to fall within their range, and Predbat cannot check, so treat it as the provider's own forecast rather than a percentile.
+Where Predbat replaces a slot's price (an Intelligent Octopus dispatch, a saving session or a rate override), that slot shows no range.
+
+```yaml
+raw_today:
+  - start: "2025-01-01T17:00:00+01:00"
+    end: "2025-01-01T17:30:00+01:00"
+    value: 0.31
+    low: 0.26
+    high: 0.47
+```
 
 ### Czech Republic example
 
@@ -692,6 +710,24 @@ Then configure Predbat to use the sensor for export rates (the sensor's `from` /
   metric_spot_export: 'sensor.frank_export_price_schedule_eur_kwh'
 ```
 
+## Curtailment on a negative export price
+
+On a dynamic tariff the export price can go negative, where exporting solar to the grid costs you money rather than earning it.
+A common way to avoid this is to curtail the inverter to net-zero export during negative-price slots, for example with an automation that sets the inverter's export limit to zero whenever the export rate is below zero.
+
+Predbat has no way of knowing this curtailment happens. With a static **export_limit** it models the export as proceeding normally during those slots, which has two consequences:
+
+- The plan books an export cost (or credit) and models the PV as exported for negative-price slots that you actually avoid through curtailment, so the projected economics do not match reality.
+- Because the measured generation drops while the inverter is throttled back, PV calibration reads it as panel underperformance and pulls the forecast down (see [PV calibration](customisation.md#solar-pv-adjustment-options)).
+
+Predbat can model this curtailment instead, via **select.predbat_curtail_on_negative_export_price**. Set it to **curtail_excess** to model grid export as blocked whenever the export price is negative (PV still charges the battery and supplies the house), or to **solar_production_off** if your inverter can only disable generation entirely (the PV is then modelled as fully off during those slots). The default **off** disables the feature.
+On tariffs where the import price can also go negative, **curtail_excess_and_negative_buy** behaves like **curtail_excess** and also models the PV as off during a charge window (charging or holding) at a negative import price, so the battery and the house run on paid import rather than on solar.
+The exception is a hybrid inverter whose DC charge limit is above its AC one, when the grid alone cannot reach the charge target before the window ends: the PV is then limited to that DC headroom rather than off.
+For negative-price slots Predbat then models the export as curtailed instead of using the normal **export_limit**, and excludes the slot from PV calibration so the curtailment is not mistaken for panel underperformance.
+
+Predbat does not drive the curtailment, it only models it - the actual curtailment stays with your inverter or automation.
+The control is described in [Solar PV adjustment options](customisation.md#curtailment-on-a-negative-export-price), and slots where solar is expected to be held back are shown in Lilac in the PV column of the [Predbat plan](predbat-plan-card.md#understanding-the-predbat-plan).
+
 ## Rate Bands to manually configure Energy Rates
 
 If you are not an Octopus Energy customer, or you are but your energy rates repeat simply, you can configure your rate bands in `apps.yaml` using rates_import/rates_export/rates_gas.
@@ -713,7 +749,7 @@ Add the following entries to `apps.yaml` to define the pattern of rates over 24 
       rate: pence
 ```
 
-**start** and **end** are in the time format of "HH:MM:SS" e.g. "12:30:00" and should be aligned to 30 minute slots normally, i.e. end with ":30:00" or ":00:00".
+**start** and **end** are in the time format of "HH:MM:SS" e.g. "12:30:00", should be written in quotes, and should be aligned to 30 minute slots normally, i.e. end with ":30:00" or ":00:00".
 If you have set a different [plan interval duration](#plan-interval) for your energy provider, e.g. 15 minute intervals, then make sure the start and end times align with the interval periods.
 
 The start and end times for the different rates **must** cover the whole 24 hour period with no gaps!
@@ -774,7 +810,7 @@ continue to come from the Octopus integration, so you do not have to maintain th
       end: "22:00:00"
 ```
 
-Entries use the same start/end format as the rate bands above, and any number of off-peak blocks a
+Entries use the same start/end format as the rate bands above, including the quotes, and any number of off-peak blocks a
 day can be given - useful for an Economy 10 style meter with several off-peak periods. Every period
 not covered by an entry is charged at the day rate.
 
@@ -934,6 +970,8 @@ hours that neither Octopus nor Nord Pool has published yet - for example the sec
 ```
 
 Predbat fetches the next five days of the forecast and caches it for three hours. AgilePredict is a free community service, so please do not poll it more often.
+AgilePredict also gives a low and high price around each forecast price. Predbat shows that range on the [Rates chart](web-interface.md) for the minutes the forecast fills,
+and in the `results_range` attribute of `predbat.rates` / `predbat.rates_export`; it is not used for planning.
 The forecast is only applied to your Agile import/export rates, not to gas or to tariffs being compared.
 
 ## Axle VPP

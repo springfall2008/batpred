@@ -1,0 +1,54 @@
+/* The zoom library blocks all touch scrolling on a chart. Up and down belong to the page; sideways still pans. */
+canvas.is-zoomable { touch-action: pan-y !important; }
+
+/* Room for the buttons, added below the chart's own height so the chart keeps its size. */
+div:has(> .chart-zoom) { position: relative; box-sizing: content-box; padding-bottom: 2.4rem; }
+
+.chart-zoom {
+  position: absolute;
+  right: 0.65rem;
+  bottom: 0.2rem;
+  display: flex;
+  gap: 0.3rem;
+}
+
+.chart-zoom button {
+  min-width: 2rem;
+  min-height: 2rem;
+  padding: 0 0.55rem;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.chart-zoom button:hover { background: var(--color-bg); color: var(--color-text); }
+
+/* Covers the chart, so nothing below it moves */
+.chart-table {
+  position: absolute;
+  inset: 0 0 2.4rem;
+  overflow: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  background: var(--color-surface);
+}
+
+div:has(> .chart-table) { min-height: 16rem; }
+div:has(> .chart-table) > canvas { visibility: hidden; }
+div:has(> .chart-table) .chart-zoom button:not(.chart-table-toggle) { display: none; }
+
+.chart-table table { width: 100%; border-collapse: collapse; color: var(--color-text); font-size: 0.75rem; }
+.chart-table :is(th, td) { padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--color-border); text-align: left; white-space: normal; }
+.chart-table td { min-width: 6.5rem; }
+.chart-table tbody th { white-space: nowrap; }
+.chart-table thead th { position: sticky; top: 0; background: var(--color-surface); color: var(--color-text-muted); }
+
+@media (pointer: coarse) {
+  .chart-table { inset-block-end: 3.2rem; }
+  div:has(> .chart-zoom) { padding-bottom: 3.2rem; }
+  .chart-zoom button { min-width: 44px; min-height: 44px; }
+}

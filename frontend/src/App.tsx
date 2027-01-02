@@ -6,6 +6,7 @@ import { useThemePreference } from './hooks/useThemePreference'
 import PlanSummary from './components/PlanSummary'
 import { PlanDescription } from './components/PlanDescription'
 import StatusCard from './components/StatusCard'
+import SolarForecastCard from './components/SolarForecastCard'
 import PowerFlow from './components/PowerFlow'
 import DebugPanel from './components/DebugPanel'
 import MetricsPanel from './components/MetricsPanel'
@@ -13,7 +14,7 @@ import PlanPage from './pages/PlanPage'
 import { useStoredState } from './hooks/useStoredState'
 import { useThemeSettings } from './hooks/useThemeSettings'
 import ThemePage from './pages/ThemePage'
-import { defaultPageStorageKey, lastPageStorageKey, LAST_PAGE, readPageSetting, resolveStartPage, shouldRememberPage, writePageSetting } from './utils/defaultPage'
+import { defaultPageStorageKey, lastPageStorageKey, LAST_PAGE, offeredStartPages, readPageSetting, resolveStartPage, shouldRememberPage, writePageSetting } from './utils/defaultPage'
 import { planDataQuery, resolvePlanData, type PlanDataResponse } from './utils/planData'
 import { navigatePlanPage, reloadOnChunkError, resolvePage } from './utils/uiNavigation'
 
@@ -31,9 +32,11 @@ const AnnualPage = lazy(reloadOnChunkError(() => import('./pages/AnnualPage')))
 const ChatPage = lazy(reloadOnChunkError(() => import('./pages/ChatPage')))
 const AppsPage = lazy(reloadOnChunkError(() => import('./pages/AppsPage')))
 const EntitiesPage = lazy(reloadOnChunkError(() => import('./pages/EntitiesPage')))
+const EntityHistoryPage = lazy(reloadOnChunkError(() => import('./pages/EntityHistoryPage')))
 const DiscoveryPage = lazy(reloadOnChunkError(() => import('./pages/DiscoveryPage')))
 const CardsPage = lazy(reloadOnChunkError(() => import('./pages/CardsPage')))
 const OverviewPage = lazy(reloadOnChunkError(() => import('./pages/OverviewPage')))
+const SolarPage = lazy(reloadOnChunkError(() => import('./pages/SolarPage')))
 const PluginPage = lazy(reloadOnChunkError(() => import('./pages/PluginPage')))
 
 import type { PlanData } from './types/plan'
@@ -587,16 +590,26 @@ function App() {
     </div>
   ) : null
 
+  const pageLabel = currentPage === 'plugin'
+    ? pluginPages.find((page) => page.id === new URLSearchParams(window.location.search).get('id'))?.title
+    : currentPage === 'chat' ? 'Chat' : defaultPageOptions.find((option) => option.value === currentPage)?.label
+  useEffect(() => {
+    document.title = pageLabel ? `${pageLabel} | Predbat` : 'Predbat'
+  }, [pageLabel])
+
   const statusCard = statusData && (
     <StatusCard
       status={statusData.status}
+      detail={statusData.detail}
+      debug={statusData.debug}
+      healthy={statusData.healthy}
       mode={statusData.mode}
       version={statusData.version}
       latestVersion={statusData.latest_version}
       updateAvailable={statusData.update_available}
       updating={updating || updateRequested}
       lastUpdated={planFreshness === 'unavailable' ? null : planData?.plan?.timestamp ?? null}
-      configOk={statusData.config_ok}
+      configErrors={statusData.config_errors}
       active={statusData.active}
       readOnly={statusData.read_only}
       statusNotify={statusData.status_notify}
@@ -629,6 +642,7 @@ function App() {
             socBoundaries={themeSettings.draft.socBoundaries}
             chatEnabled={statusData?.chat_enabled ?? false}
             pluginPages={pluginPages}
+            configErrors={statusData?.config_errors ?? 0}
             version={statusData?.version ?? ''}
           />
           <div className="app-content"><PageLoadBoundary page={currentPage}>{content}</PageLoadBoundary></div>
@@ -645,7 +659,7 @@ function App() {
         {...themeSettings}
         defaultPage={defaultPage}
         onDefaultPageChange={changeDefaultPage}
-        defaultPageOptions={startPageOptions}
+        defaultPageOptions={offeredStartPages(startPageOptions, defaultPage)}
         appearance={{ theme: themePreference, setTheme: setThemePreference, layout: navigationLayout, setLayout: setNavigationLayout, textSize, setTextSize }}
         hasCar={planData ? planData.plan.num_cars > 0 : undefined}
         hasHeatPump={powerFlowData ? powerFlowData.ashp !== null : undefined}
@@ -663,9 +677,11 @@ function App() {
     config: <ConfigPage onUpdatePendingChange={setConfigUpdatePending} />,
     compare: <ComparePage socBoundaries={themeSettings.draft.socBoundaries} />,
     annual: <AnnualPage />,
+    solar: <SolarPage generatedToday={livePowerFlow?.totals.pv_today ?? null} timezone={planData?.plan?.timezone} />,
     chat: <ChatPage />,
     apps: <AppsPage />,
-    entity: <EntitiesPage />,
+    // The entity list, or one entity's history when the address names it
+    entity: new URLSearchParams(window.location.search).get('entity_id') ? <EntityHistoryPage /> : <EntitiesPage timezone={planData?.plan?.timezone} />,
     plugin: <PluginPage pages={pluginPages} />
   }
 
@@ -688,14 +704,14 @@ function App() {
           <div className="dashboard-load-error" role="status">
             <h1>{loadFailed ? 'Unable to load Predbat data' : 'No plan available'}</h1>
             <span>{loadFailed ? 'Predbat dashboard data could not be loaded. Predbat may still be starting.' : 'Predbat has not published a plan yet. Check the status and log for more information.'}</span>
-            <button type="button" onClick={retryAll} disabled={retrying}>{retrying ? 'Retrying…' : 'Retry'}</button>
+            <button type="button" className="button" onClick={retryAll} disabled={retrying}>{retrying ? 'Retrying…' : 'Retry'}</button>
           </div>
         )}
         {apiWarning && (
           <div className="api-error-notice" role="alert">
             <span>{apiWarning}</span>
             {/* Reload HA's page, not this frame, so an expired ingress session is replaced (batpred#6713) */}
-            <button type="button" onClick={reloadHomeAssistant}>
+            <button type="button" className="button" onClick={reloadHomeAssistant}>
               Reload
             </button>
           </div>
@@ -755,7 +771,7 @@ function App() {
             <div className="api-error-notice" role="alert">
               <span>{apiWarning}</span>
               {/* Reload HA's page, not this frame, so an expired ingress session is replaced (batpred#6713) */}
-              <button type="button" onClick={reloadHomeAssistant}>
+              <button type="button" className="button" onClick={reloadHomeAssistant}>
                 Reload
               </button>
             </div>
@@ -767,13 +783,15 @@ function App() {
 
           <PlanDescription description={planData.plan?.description} />
 
+          <SolarForecastCard generatedToday={livePowerFlow?.totals.pv_today ?? null} />
+
           {livePowerFlow ? (
             <PowerFlow data={livePowerFlow} stale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />
           ) : (
             <p className="data-freshness">Live power readings are unavailable. Startup defaults are not shown.</p>
           )}
 
-          <MetricsPanel lastStarted={statusData.last_started} now={freshnessNow} socBoundaries={themeSettings.draft.socBoundaries} />
+          <MetricsPanel lastStarted={statusData.last_started} now={freshnessNow} socBoundaries={themeSettings.draft.socBoundaries} timezone={planData.plan?.timezone} />
 
           <DebugPanel
             planData={planData}

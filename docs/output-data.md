@@ -385,6 +385,9 @@ in kW per 5 minute slots to the end of the best plan for charting
 - predbat.load_power_best - Gives the current house load power in kW, attributes contain the predicted house load over time.
 with attributes of the average instantaneous house load power in kW in 5-minute slots to the end of the plan
 - predbat.pv_power_best - Gives the current PV power in kW, attributes contain the predicted PV power in kW per 5-minute slots to the end of the best plan for charting
+- predbat.pv_power_after_clipping_best - As predbat.pv_power_best, but the predicted PV power in the attributes has the solar that the plan expects to lose to the inverter or export limit taken off.
+The predicted PV power is the same as in predbat.pv_power_best whenever nothing is clipped, including when the battery can take the solar above the limit.
+The state is the current measured PV power, the same as predbat.pv_power_best, so use the attributes for the clipped forecast
 - predbat.soc_kw_best - Predicted final state of charge (in kWh) with attributes of the predicted SoC in 5-minute time slots to the end of the best plan, for charting
 - predbat.soc_kw_best_h1 - Single data point for the predicted state of charge in 1 hour (useful for calibration charts, predicted vs actual)
 - predbat.soc_kw_best_h8 - Single data point for the predicted state of charge in 8 hours (useful for calibration charts, predicted vs actual)
@@ -474,6 +477,13 @@ It stays on for the whole slot, whether the battery is being charged (from solar
 To tell whether the battery is actually being charged right now, test the `run_state` attribute of `predbat.status` instead (see above), e.g. `(state_attr('predbat.status', 'run_state') or '').startswith('Charging')`
 - binary_sensor.predbat_exporting - Set to 'on' when Predbat is executing an export, including Freeze Export.
 It is 'off' in read-only mode and during `Hold exporting`.
+  The `export_status` attribute says which sort of export Predbat is executing: 'target' for an active export, where the inverter is told
+  to discharge stored capacity down to a target SoC, 'freeze' for a freeze export, where only solar surplus is exported and the stored
+  capacity is held during an export slot, or 'none' when not exporting. The export icon shown next to the SoC in the Predbat Web Interface
+  is coloured from this - green for an active export, amber for a freeze export. A freeze applied outside an export slot by
+  [set_freeze_export_during_demand](customisation.md#freeze-export-during-demand) shows '[Freeze exporting]' in the status but leaves this sensor 'off' and
+  the attribute 'none', as it is not an export slot. 'Hold exporting' (an export slot already at its target, or a target export slot while
+  **switch.predbat_set_export_freeze_only** is On) is Demand mode with the battery held, so it is also 'off' and 'none'.
 - binary_sensor.predbat_force_export_slot - With export control enabled, this is 'on' for the whole planned export slot, including Freeze Export.
 It follows the plan, so it can stay 'on' in read-only mode or during `Hold exporting`.
 
@@ -656,6 +666,13 @@ If no iBoost is imminent then the sensor is set to 100h, and if currently boosti
 
 Thanks to @mogons57 for the template sensor code.
 
+## Curtailment data
+
+Published only when **curtail_on_negative_export_price** is not **off** (see [Curtailment control sensors](customisation.md#curtailment-control-sensors)).
+
+- sensor.predbat_curtail_export - What the plan wants done with grid export now: `off`, `filling` (AC-coupled battery still charging; export allowed above house load and planned charge) or `block` (export at zero). Attributes include `export_limit_w`, `battery_charge_w`, `soc_full_at`, `next_change` and `planned`.
+- sensor.predbat_curtail_solar - What the plan wants done with solar now: `off`, `headroom` (limit PV to `pv_limit_w`, the DC minus AC charge headroom) or `off_full` (PV to 0). Attributes include `pv_limit_w`, `next_change` and `planned`.
+
 ## Carbon data
 
 The following sensors output by Predbat give historic and predicted carbon data.
@@ -808,7 +825,7 @@ Nothing is checked in read-only mode, while an inverter is calibrating, after th
 - **predbat.control_failures_total** - the lifetime count of failed slots, suitable for Home Assistant long-term statistics.
 
 Common causes are an inverter app or schedule overriding Predbat's mode, a battery management system limiting the charge or discharge rate, a command that never reached the inverter, or a cloud integration that reports battery power several minutes late.
-The same data is shown in the Control Failures section of the [Metrics view](web-interface.md#metrics-view).
+The same data is shown in the Control Failures section of the [Metrics view](web-interface.md#metrics-view), and under **Control failures** on the modern interface's Dashboard. The Dashboard shows that section when there is a failure from the last 24 hours; otherwise select **All metrics** to see it.
 
 ## Inverter balancing data
 

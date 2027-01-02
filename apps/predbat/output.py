@@ -22,6 +22,15 @@ from html import escape as escape_html
 from datetime import datetime, timedelta, timezone
 from predbat import THIS_VERSION_DISPLAY
 from const import (
+    PV_COLOR_CURTAILED,
+    CURTAIL_MODE_OFF,
+    CURTAIL_MODE_SOLAR_OFF,
+    CURTAIL_EXPORT_OFF,
+    CURTAIL_EXPORT_FILLING,
+    CURTAIL_EXPORT_BLOCK,
+    CURTAIL_SOLAR_OFF,
+    CURTAIL_SOLAR_HEADROOM,
+    CURTAIL_SOLAR_OFF_FULL,
     FORCE_HOLD_LEAD_MINUTES,
     TIME_FORMAT,
     PREDICT_STEP,
@@ -38,9 +47,11 @@ from const import (
     COMPONENT_ERROR_STATUS_SUFFIX,
     RUN_STATE_NAMES,
     STATUS_STATE_MAX_LENGTH,
+    EXPORT_STATUS_NONE,
 )
 from battery_rate_grid import rate_grid_curve
 from utils import (
+    curtailed_pv_slot,
     local_day_end_minute,
     start_of_local_day,
     dp0,
@@ -83,6 +94,13 @@ REASON_TEMPLATES = {
     "freeze_charge": "Freeze charging — the battery holds at the current level rather than charging further this slot (import rate {rate}p/kWh vs. the calculated {threshold}p/kWh threshold).",
     "hold_charge_at_target": "Holding — the battery is already predicted to be at or above the {target_percent}% target for this window without charging further.",
     "charge_low_rate": "Charging up to {target_percent}% at {rate_kw}kW at the import rate for this slot of ({rate}p/kWh).",
+    # Curtailment at a negative price (curtail_on_negative_export_price, live plan only), listed before the battery reason
+    "curtail_export_block": "Export curtailed — the export rate is negative ({curtail_rate}p/kWh), so export is held at zero and solar beyond the house and battery is curtailed.",
+    "curtail_export_filling": "Negative export rate ({curtail_rate}p/kWh) — solar still reaches the grid while the battery fills, then export is curtailed.",
+    "curtail_solar_off_full": "Solar off — at a negative price ({curtail_rate}p/kWh) generating costs more than it is worth this slot.",
+    "curtail_solar_headroom": "Solar limited to {pv_limit_kw}kW, the battery's spare DC charge rate, while the grid charges it at a negative import rate ({curtail_rate}p/kWh).",
+    # freeze_export while the plan curtails export: the surplus is not going to the grid, so leave that part out
+    "freeze_export_curtailed": "Freezing export — the battery holds rather than discharging to the grid this slot.",
     "freeze_export": "Freezing export — solar surplus passes straight to the grid, but it's not worth discharging the battery to sell more this slot.",
     "hold_export_unreachable": "Export window active but not triggered — the battery isn't predicted to reach the {target_percent}% level needed to export this slot.",
     "export_high_rate": "Exporting down to {target_percent}% at {rate_kw}kW at the export rate of ({rate}p/kWh) using stored energy back to the grid.",
@@ -292,6 +310,7 @@ HISTORY_DAY_FAKED_STATE = (
     "rate_export",
     "rate_import_replicated",
     "rate_export_replicated",
+    "alert_active_keep",
     "cost_today_sofar",
     "import_today_now",
     "export_today_now",
@@ -309,6 +328,8 @@ HISTORY_DAY_FAKED_STATE = (
     "predict_metric_best",
     "predict_clipped_best",
     "predict_export_best",
+    "predict_battery_power_best",
+    "predict_grid_power_best",
     "predict_iboost_best",
     "predict_carbon_best",
 )
@@ -1299,6 +1320,7 @@ class Output:
 
         charge_export_text = self.get_charge_export_text(self.minutes_now, charge_window_n, export_window_n)
         sentence += "- The battery is currently at {}% and is {}.\n".format(soc_percent, charge_export_text)
+        sentence += self.curtail_text_sentence()
 
         # Solar
         solar_ramp = ""
@@ -1362,6 +1384,58 @@ class Output:
             self.text_plan_raw = sentence
 
         return sentence
+
+    def curtail_solar_rate(self):
+        """
+        The rate that turns the solar off or limits it in the current curtail mode (see curtail_control_slot()): the
+        "export" rate in solar_production_off, and the "import" rate in curtail_excess_and_negative_buy.
+        """
+        return "export" if self.curtail_mode == CURTAIL_MODE_SOLAR_OFF else "import"
+
+    def curtail_text_sentence(self):
+        """
+        One line for the textual plan on curtailment at a negative price (issue #3986): what is curtailed now and for
+        how long, or else when the next curtailment starts. Empty when curtail_on_negative_export_price is off or the
+        next 24 hours have none.
+        """
+        if self.curtail_mode == CURTAIL_MODE_OFF:
+            return ""
+        slots = self.curtail_control_slots()
+        if not slots:
+            return ""
+
+        def call(slot):
+            return ("solar", slot["solar"]) if slot["solar"] != CURTAIL_SOLAR_OFF else ("export", slot["export"])
+
+        def rate_text(rate):
+            return "{}{}".format(dp2(rate), self.currency_symbols[1])
+
+        solar_rate = self.curtail_solar_rate()
+
+        now = slots[0]
+        if call(now)[1] != CURTAIL_EXPORT_OFF:
+            end = next((slot["minute"] for slot in slots[1:] if call(slot) != call(now)), slots[-1]["minute"] + PREDICT_STEP)
+            duration = self.duration_string(end - self.minutes_now)
+            if now["solar"] == CURTAIL_SOLAR_HEADROOM:
+                return "- Solar is limited to {} kW for the next {} while the grid charges the battery at a negative import rate ({}).\n".format(dp1(now["pv_limit_w"] / 1000.0), duration, rate_text(now["rate_import"]))
+            if now["solar"] == CURTAIL_SOLAR_OFF_FULL:
+                return "- Solar is turned off for the next {} because the {} rate is negative ({}).\n".format(duration, solar_rate, rate_text(now["rate_" + solar_rate]))
+            if now["export"] == CURTAIL_EXPORT_FILLING:
+                return "- The export rate is negative ({}): for the next {} solar still goes to the grid while the battery fills, then export is curtailed.\n".format(rate_text(now["rate_export"]), duration)
+            return "- Export is curtailed for the next {} because the export rate is negative ({}).\n".format(duration, rate_text(now["rate_export"]))
+
+        before, upcoming = next(((before, slot) for before, slot in zip(slots, slots[1:]) if call(slot)[1] != CURTAIL_EXPORT_OFF), (None, None))
+        if upcoming is None:
+            return ""
+        duration = self.duration_string(upcoming["minute"] - self.minutes_now)
+        if upcoming["solar"] != CURTAIL_SOLAR_OFF:
+            action = "limited" if upcoming["solar"] == CURTAIL_SOLAR_HEADROOM else "turned off"
+            rate = rate_text(upcoming["rate_" + solar_rate])
+            if before["rate_" + solar_rate] < 0:
+                # The rate is negative already, so what changes is the charge window that curtail_excess_and_negative_buy waits for
+                return "- Solar will be {} in {} when a charge window starts at a negative import rate ({}).\n".format(action, duration, rate)
+            return "- Solar will be {} in {} when the {} rate turns negative ({}).\n".format(action, duration, solar_rate, rate)
+        return "- Export will be curtailed in {} when the export rate turns negative ({}).\n".format(duration, rate_text(upcoming["rate_export"]))
 
     def get_charge_rate_kw(self, charge_window_n, minute_start, minute_relative_start, pv_forecast_minute_step):
         """
@@ -1470,7 +1544,9 @@ class Output:
         # One scenario per line - &#10; is a line break inside a title attribute
         return ' title="' + "&#10;".join("{} {}%".format(label, value) for label, value in socs) + '"'
 
-    def publish_html_plan(self, pv_forecast_minute_step, pv_forecast_minute_step10, load_minutes_step, load_minutes_step10, end_record, publish=True, prediction=None, car_hold_minutes=None, status_warnings=None, show_scenarios=False):
+    def publish_html_plan(
+        self, pv_forecast_minute_step, pv_forecast_minute_step10, load_minutes_step, load_minutes_step10, end_record, publish=True, prediction=None, car_hold_minutes=None, status_warnings=None, show_scenarios=False, curtail_control=False
+    ):
         """
         Publish the current plan in HTML format
 
@@ -1484,6 +1560,10 @@ class Output:
 
         status_warnings maps plan minutes to the warning or error Predbat reported then. Only the
         History view passes it, to flag the slots whose recorded state ran alongside a problem.
+
+        curtail_control adds each JSON row's curtail_export and curtail_solar calls, the same per-slot states
+        the curtail sensors publish (issue #3986), so the web UI can show them beside the battery action. Only
+        the live plan passes it, and only rows of a plan with curtail_on_negative_export_price on carry them.
         """
         html = ""
         plan_debug = self.plan_debug
@@ -1560,6 +1640,11 @@ class Output:
         raw_plan["iboost_enable"] = self.iboost_enable
         raw_plan["carbon_enable"] = self.carbon_enable
         raw_plan["manual_load_value"] = self.get_arg("manual_load_value", 0.5)
+
+        # Per-step curtailment calls from now, indexed by (minute - minutes_now) // PREDICT_STEP
+        curtail_slots = []
+        if curtail_control and self.curtail_mode != CURTAIL_MODE_OFF:
+            curtail_slots = self.curtail_control_slots(hours=self.forecast_minutes // 60 + 1)
 
         rate_start = self.midnight_utc
         for minute in range(minute_now_align, end_plan, self.plan_interval_minutes):
@@ -1791,6 +1876,22 @@ class Output:
                 pv_symbol = "&#9728;"
             elif pv_forecast == 0.0:
                 pv_forecast = "&#9866;"
+
+            # Mark PV the plan expects to be held back under curtail_on_negative_export_price in lilac, so curtailed
+            # solar is set apart from solar that is used or exported (issue #3986): only slots where some is actually
+            # held back (see curtailed_pv_slot). Each step of the row is checked, as for curtail_export/curtail_solar, so
+            # a rate that turns negative part-way through a row tints it with the badge. With the feature off this never
+            # triggers, leaving the plan unchanged.
+            if self.curtail_mode != CURTAIL_MODE_OFF and raw_pv_forecast > 0:
+                planner_import, planner_export = self.planner_rates()
+                for offset in range(minute_relative_start, minute_relative_slot_end, PREDICT_STEP):
+                    step_minute = offset + self.minutes_now
+                    step_window_n = self.in_charge_window(self.charge_window_best, step_minute)
+                    step_in_charge_window = step_window_n >= 0 and self.charge_limit_best[step_window_n] != 0
+                    step_clipped = self.predict_clipped_best.get(offset + PREDICT_STEP, 0) - self.predict_clipped_best.get(offset, 0)
+                    if curtailed_pv_slot(self.curtail_mode, pv_forecast_minute_step.get(offset, 0.0), planner_export.get(step_minute, 0), planner_import.get(step_minute, 0), step_in_charge_window, round(step_clipped, 4)):
+                        pv_color = PV_COLOR_CURTAILED
+                        break
 
             pv_forecast = str(pv_forecast)
             if plan_debug and pv_forecast10 > 0.0:
@@ -2211,6 +2312,9 @@ class Output:
             import_rate_adjust_type = self.rate_import_replicated.get(minute)
             if import_rate_adjust_type is not None:
                 json_row["import_rate_adjust_type"] = import_rate_adjust_type
+            # Live plan only: the other views draw another day or tariff, which io_adjusted doesn't describe (#5567)
+            if publish and self.io_adjusted.get(minute):
+                json_row["import_rate_dispatch"] = True
             export_rate_adjust_type = self.rate_export_replicated.get(minute)
             if export_rate_adjust_type is not None:
                 json_row["export_rate_adjust_type"] = export_rate_adjust_type
@@ -2225,7 +2329,37 @@ class Output:
             json_row["state_mixed"] = raw_state_mixed
             json_row["state_html"] = state
 
-            json_row["reasons"] = (reason_parts if reason_parts else demand_reason) + warning_reasons
+            curtail_reasons = []
+            if curtail_slots:
+                # The row's strongest call: block over filling for export, off_full over headroom for solar
+                row_slots = []
+                for try_minute in range(minute_start, minute_end, PREDICT_STEP):
+                    index = (try_minute - self.minutes_now) // PREDICT_STEP
+                    if 0 <= index < len(curtail_slots):
+                        row_slots.append(curtail_slots[index])
+                export_states = {slot["export"] for slot in row_slots}
+                solar_states = {slot["solar"] for slot in row_slots}
+                pv_limits = [slot["pv_limit_w"] for slot in row_slots if slot["solar"] == CURTAIL_SOLAR_HEADROOM]
+                json_row["curtail_export"] = next((state for state in (CURTAIL_EXPORT_BLOCK, CURTAIL_EXPORT_FILLING) if state in export_states), CURTAIL_EXPORT_OFF)
+                json_row["curtail_solar"] = next((state for state in (CURTAIL_SOLAR_OFF_FULL, CURTAIL_SOLAR_HEADROOM) if state in solar_states), CURTAIL_SOLAR_OFF)
+                # Put first: the battery reason alone can say the surplus goes to the grid when it is curtailed. The rate quoted is the
+                # lowest over the steps that make the call, as a price can turn negative part-way through a row that opens positive
+                if json_row["curtail_solar"] != CURTAIL_SOLAR_OFF:
+                    # Only the rate the mode acts on: with both negative, the other can be the lower of the two
+                    solar_rate = "rate_" + self.curtail_solar_rate()
+                    curtail_rate = min(slot[solar_rate] for slot in row_slots if slot["solar"] == json_row["curtail_solar"])
+                    params = {"curtail_rate": "{:.2f}".format(curtail_rate)}
+                    if pv_limits:
+                        params["pv_limit_kw"] = "{:.1f}".format(min(pv_limits) / 1000.0)
+                    curtail_reasons.append({"code": "curtail_solar_" + json_row["curtail_solar"], "params": params})
+                elif json_row["curtail_export"] != CURTAIL_EXPORT_OFF:
+                    curtail_rate = min(slot["rate_export"] for slot in row_slots if slot["export"] == json_row["curtail_export"])
+                    curtail_reasons.append({"code": "curtail_export_" + json_row["curtail_export"], "params": {"curtail_rate": "{:.2f}".format(curtail_rate)}})
+
+            battery_reasons = reason_parts if reason_parts else demand_reason
+            if curtail_slots and (json_row["curtail_export"] == CURTAIL_EXPORT_BLOCK or json_row["curtail_solar"] != CURTAIL_SOLAR_OFF):
+                battery_reasons = [dict(reason, code="freeze_export_curtailed") if reason.get("code") == "freeze_export" else reason for reason in battery_reasons]
+            json_row["reasons"] = curtail_reasons + battery_reasons + warning_reasons
 
             # Parse state_html to extract structured data for client-side rendering
             if split and "</td><td" in state:
@@ -2267,6 +2401,13 @@ class Output:
             if self.predict_export_best:
                 export_amount = self.predict_export_best.get(minute_relative_start, 0)
                 json_row["export_kwh"] = dp3(max(self.predict_export_best.get(minute_relative_slot_end, export_amount) - export_amount, 0))
+
+            # Average battery and grid power (kW) over the slot, signed as in predbat.battery_power_best and grid_power_best (#6715)
+            stamps = [(self.midnight_utc + timedelta(minutes=self.minutes_now + step)).strftime(TIME_FORMAT) for step in range(minute_relative_start, minute_relative_slot_end, PREDICT_STEP)]
+            for name, series in (("battery_power", self.predict_battery_power_best), ("grid_power", self.predict_grid_power_best)):
+                power = [series[stamp] for stamp in stamps if stamp in series]
+                if power:
+                    json_row[name] = dp2(sum(power) / len(power))
 
             # Add color information for client-side rendering
             json_row["rate_color_import"] = rate_color_import
@@ -2380,12 +2521,22 @@ class Output:
         """
         Publish the rates for charts
         Create rates/time every plan_interval_minutes
+
+        Where a rate source gave a low/high range with its prices (rate_import_band / rate_export_band), the
+        import and export sensors also carry it as results_range: time -> [low, high], on the same times as
+        results. A time with no range has low and high both at its rate, so a chart shading the range shows
+        nothing there rather than bridging the gap between two ranges.
         """
         rates_time = {}
+        range_time = {}
+        band = {} if gas else (self.rate_export_band if export else self.rate_import_band)
         for minute in range(-24 * 60, self.minutes_now + self.forecast_minutes + 24 * 60, self.plan_interval_minutes):
             minute_timestamp = self.midnight_utc + timedelta(minutes=minute)
             stamp = minute_timestamp.strftime(TIME_FORMAT)
             rates_time[stamp] = dp2(rates.get(minute, 0))
+            if band:
+                price_low, price_high = band.get(minute, (rates.get(minute, 0), rates.get(minute, 0)))
+                range_time[stamp] = [dp2(price_low), dp2(price_high)]
 
         if export:
             self.publish_rates_export()
@@ -2395,21 +2546,20 @@ class Output:
             self.publish_rates_import()
 
         if export:
-            self.dashboard_item(
-                self.prefix + ".rates_export",
-                state=dp2(rates.get(self.minutes_now, 0)),
-                attributes={
-                    "min": dp2(self.rate_export_min),
-                    "max": dp2(self.rate_export_max),
-                    "average": dp2(self.rate_export_average),
-                    "threshold": dp2(self.rate_export_cost_threshold),
-                    "results": self.filtered_times(rates_time),
-                    "friendly_name": "Export rates",
-                    "state_class": "measurement",
-                    "unit_of_measurement": self.currency_symbols[1],
-                    "icon": "mdi:currency-usd",
-                },
-            )
+            attributes = {
+                "min": dp2(self.rate_export_min),
+                "max": dp2(self.rate_export_max),
+                "average": dp2(self.rate_export_average),
+                "threshold": dp2(self.rate_export_cost_threshold),
+                "results": self.filtered_times(rates_time),
+                "friendly_name": "Export rates",
+                "state_class": "measurement",
+                "unit_of_measurement": self.currency_symbols[1],
+                "icon": "mdi:currency-usd",
+            }
+            if range_time:
+                attributes["results_range"] = self.filtered_times(range_time)
+            self.dashboard_item(self.prefix + ".rates_export", state=dp2(rates.get(self.minutes_now, 0)), attributes=attributes)
         elif gas:
             self.dashboard_item(
                 self.prefix + ".rates_gas",
@@ -2426,21 +2576,20 @@ class Output:
                 },
             )
         else:
-            self.dashboard_item(
-                self.prefix + ".rates",
-                state=dp2(rates.get(self.minutes_now, 0)),
-                attributes={
-                    "min": dp2(self.rate_min),
-                    "max": dp2(self.rate_max),
-                    "average": dp2(self.rate_average),
-                    "threshold": dp2(self.rate_import_cost_threshold),
-                    "results": self.filtered_times(rates_time),
-                    "friendly_name": "Import rates",
-                    "state_class": "measurement",
-                    "unit_of_measurement": self.currency_symbols[1],
-                    "icon": "mdi:currency-usd",
-                },
-            )
+            attributes = {
+                "min": dp2(self.rate_min),
+                "max": dp2(self.rate_max),
+                "average": dp2(self.rate_average),
+                "threshold": dp2(self.rate_import_cost_threshold),
+                "results": self.filtered_times(rates_time),
+                "friendly_name": "Import rates",
+                "state_class": "measurement",
+                "unit_of_measurement": self.currency_symbols[1],
+                "icon": "mdi:currency-usd",
+            }
+            if range_time:
+                attributes["results_range"] = self.filtered_times(range_time)
+            self.dashboard_item(self.prefix + ".rates", state=dp2(rates.get(self.minutes_now, 0)), attributes=attributes)
         return rates
 
     def over_cap_premium(self, over_cap_minutes, minute, car_energy):
@@ -3693,15 +3842,18 @@ class Output:
         else:
             return None
 
-    def set_charge_export_status(self, isCharging, isExporting, isDemand):
+    def set_charge_export_status(self, isCharging, isExporting, isDemand, export_status=EXPORT_STATUS_NONE):
         """
         Reports status on charging/exporting to binary sensor
+
+        :param export_status: which kind of export is running (EXPORT_STATUS_TARGET/FREEZE/NONE), published
+            as the export_status attribute so the UI can tell active export from freeze export (#5125)
         """
         self.dashboard_item("binary_sensor." + self.prefix + "_charging", state="on" if isCharging else "off", attributes={"friendly_name": "Predbat is charging", "icon": "mdi:battery-arrow-up"})
         self.dashboard_item(
             "binary_sensor." + self.prefix + "_exporting",
             state="on" if isExporting else "off",
-            attributes={"friendly_name": "Predbat is force exporting", "icon": "mdi:battery-arrow-down"},
+            attributes={"friendly_name": "Predbat is force exporting", "icon": "mdi:battery-arrow-down", "export_status": export_status if isExporting else EXPORT_STATUS_NONE},
         )
         self.dashboard_item("binary_sensor." + self.prefix + "_demand", state="on" if isDemand else "off", attributes={"friendly_name": "Predbat is in demand mode", "icon": "mdi:battery-arrow-up"})
 
@@ -4038,6 +4190,7 @@ class Output:
         carbon_enable = self.carbon_enable
         rate_import_replicated = self.rate_import_replicated
         rate_export_replicated = self.rate_export_replicated
+        alert_active_keep = self.alert_active_keep
         car_charging_slots_backup = copy.deepcopy(self.car_charging_slots)
         car_charging_soc = list(self.car_charging_soc)
 
@@ -4061,6 +4214,8 @@ class Output:
         self.carbon_enable = False
         self.rate_import_replicated = {}
         self.rate_export_replicated = {}
+        # The live alerts are on today's minutes; the History view shows the recorded ones
+        self.alert_active_keep = self.history_events_in_view(self.history_recorded_alerts(2), self.midnight_utc, end_record + minutes_now)[0]
         # Reset car SOC to 0 so the prediction can add back the full car energy from IOG slots.
         # The current car_charging_soc reflects today's state; if the car is already at its limit
         # the Prediction would compute car_load_scale=0 and omit all car energy from the metric.
@@ -4111,7 +4266,11 @@ class Output:
         # Now show what really happened yesterday (and today so far). There is no recorded export series, so the
         # baseline run's must not be shown as the day's export; build_history_days() clears it the same way
         saved_export_best = self.predict_export_best
+        saved_battery_power_best = self.predict_battery_power_best
+        saved_grid_power_best = self.predict_grid_power_best
         self.predict_export_best = {}
+        self.predict_battery_power_best = {}
+        self.predict_grid_power_best = {}
         plan_html_yesterday, plan_json_yesterday = self.replay_history_day(
             view_minutes=end_record + minutes_now,
             status_offset=minutes_now + end_record,
@@ -4124,6 +4283,8 @@ class Output:
             refresh_minutes=self.history_refresh_minutes(),
         )
         self.predict_export_best = saved_export_best
+        self.predict_battery_power_best = saved_battery_power_best
+        self.predict_grid_power_best = saved_grid_power_best
         self.forecast_minutes = end_record
 
         # Events recorded on the event entities, which outlast the rates' own tags (a restart clears those)
@@ -4350,6 +4511,7 @@ class Output:
         self.carbon_enable = carbon_enable
         self.rate_import_replicated = rate_import_replicated
         self.rate_export_replicated = rate_export_replicated
+        self.alert_active_keep = alert_active_keep
         self.car_charging_slots = car_charging_slots_backup
         self.car_charging_soc = car_charging_soc
 
@@ -4734,28 +4896,56 @@ class Output:
             history = self.get_history_wrapper(entity_id=entity_id, days=days, required=False, tracked=False)
             if not history or not history[0]:
                 continue
-            on_since = None
-            on_tag = None
-            for point in history[0]:
-                try:
-                    when = datetime.fromisoformat(str(point.get("last_changed") or point.get("last_updated")).replace("Z", "+00:00"))
-                except (TypeError, ValueError):
-                    continue
-                if when.tzinfo is None:
-                    continue
-                active = str(point.get("state")).lower() in ("on", "true")
+
+            def event_tag(point, default_tag=default_tag):
+                """The tag of the event a history point records as on, or None for one that is off."""
+                if str(point.get("state")).lower() not in ("on", "true"):
+                    return None
                 # The rate override sensors say which kind of override in their tag attribute
                 tag = (point.get("attributes") or {}).get("tag")
-                tag = tag if tag in BILLING_EVENT_LABELS else default_tag
-                if on_since is not None and (not active or tag != on_tag):
-                    spans.append((on_since, max(self.history_slot_floor(when), on_since + timedelta(minutes=30)), on_tag))
-                    on_since = None
-                if active and on_since is None:
-                    on_since = self.history_slot_floor(when)
-                    on_tag = tag
-            if on_since is not None:
-                spans.append((on_since, max(self.now_utc.astimezone(timezone.utc), on_since + timedelta(minutes=30)), on_tag))
+                return tag if tag in BILLING_EVENT_LABELS else default_tag
+
+            spans += self.history_tag_spans(history[0], event_tag)
         return spans
+
+    def history_tag_spans(self, points, tag_of):
+        """The [(start_utc, end_utc, tag)] spans of recorded history points for which tag_of(point) gives a tag, in whole half-hours."""
+        spans = []
+        on_since = None
+        on_tag = None
+        for point in points:
+            try:
+                when = datetime.fromisoformat(str(point.get("last_changed") or point.get("last_updated")).replace("Z", "+00:00"))
+            except (TypeError, ValueError):
+                continue
+            if when.tzinfo is None:
+                continue
+            tag = tag_of(point)
+            if on_since is not None and tag != on_tag:
+                spans.append((on_since, max(self.history_slot_floor(when), on_since + timedelta(minutes=30)), on_tag))
+                on_since = None
+            if tag is not None and on_since is None:
+                on_since = self.history_slot_floor(when)
+                on_tag = tag
+        if on_since is not None:
+            spans.append((on_since, max(self.now_utc.astimezone(timezone.utc), on_since + timedelta(minutes=30)), on_tag))
+        return spans
+
+    def history_recorded_alerts(self, days):
+        """The weather alerts recorded over the last days as [(start_utc, end_utc, 1)], from the alert feed's status sensor, whose state is the active alert's text (#3345)."""
+        if not (self.components and self.components.get_component("alert_feed")):
+            return []
+        entity_id = "sensor." + self.prefix + "_alertfeed_status"
+        ha_history = self.components.get_component("ha_history")
+        if ha_history:
+            # As in history_recorded_events: an empty read lasts until the next rebuild rather than being repeated on it
+            ha_history.allow_empty_cache(entity_id, recheck_seconds=(self.history_refresh_minutes() + RUN_EVERY) * 60)
+        history = self.get_history_wrapper(entity_id=entity_id, days=days, required=False, tracked=False)
+        if not history or not history[0]:
+            return []
+        # Home Assistant restarting says nothing about the alert, so what was recorded before it still holds
+        points = [point for point in history[0] if point.get("state") not in (None, "unknown", "unavailable")]
+        return self.history_tag_spans(points, lambda point: 1 if point.get("state") else None)
 
     @staticmethod
     def history_events_in_view(spans, view_midnight, view_minutes):
@@ -4848,6 +5038,7 @@ class Output:
         status_data = self.get_history_wrapper(entity_id=self.prefix + ".status", days=history_days, required=False)
         import_cost_data = self.history_minute_data(".cost_today_import", history_days) if billing and (billing.get("legs") or {}).get("export") is None else None
         event_spans = self.history_recorded_events(history_days)
+        alert_spans = self.history_recorded_alerts(history_days)
 
         saved = {name: getattr(self, name) for name in HISTORY_DAY_FAKED_STATE}
         saved["car_charging_slots"] = copy.deepcopy(self.car_charging_slots)
@@ -4878,6 +5069,7 @@ class Output:
                 self.rate_export = {minute: rates_export_data.get(status_offset - minute, 0.0) for minute in range(0, view_minutes + self.plan_interval_minutes)}
                 self.rate_import_replicated = {}
                 self.rate_export_replicated = {}
+                self.alert_active_keep = self.history_events_in_view(alert_spans, view_midnight, view_minutes)[0]
                 self.cost_today_sofar = 0
                 self.import_today_now = 0
                 self.export_today_now = 0
@@ -4894,6 +5086,8 @@ class Output:
                 # Simulated values with no recorded history behind them: show nothing rather than another day's
                 self.predict_clipped_best = {}
                 self.predict_export_best = {}
+                self.predict_battery_power_best = {}
+                self.predict_grid_power_best = {}
                 self.predict_iboost_best = {}
                 self.predict_carbon_best = {}
 

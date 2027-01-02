@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react'
 
+import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
+import { faChevronDown, faChevronUp } from '@fortawesome/free-solid-svg-icons'
+
 import type { DashboardMetrics } from '../types/metrics'
 import { formatMajorCurrency } from '../utils/currency'
 import MetricsCharts from './MetricsCharts'
 import { costTone, formatMetricAge, metricVersion, savingTone, sumMetricValues } from '../utils/metrics'
+import { formatPlanTime } from '../utils/planTime'
 import { pollWhileVisible } from '../utils/polling'
 
 import './MetricsPanel.css'
@@ -21,6 +25,10 @@ function formatUptime(value: string | null, currentTime: Date | null) {
   return `${mins}m`
 }
 
+function formatWatts(value: number | null | undefined) {
+  return typeof value === 'number' ? `${value.toFixed(0)} W` : '—'
+}
+
 function MetricCard({ label, value, detail, tone }: { label: string; value: string; detail?: string; tone?: 'good' | 'warning' | 'bad' }) {
   return (
     <div className="metrics-card">
@@ -32,9 +40,10 @@ function MetricCard({ label, value, detail, tone }: { label: string; value: stri
 }
 
 /** Display operational metrics that complement the main dashboard cards. */
-export default function MetricsPanel({ lastStarted, now, socBoundaries }: { lastStarted: string | null; now: number; socBoundaries: { low: number; medium: number } }) {
+export default function MetricsPanel({ lastStarted, now, socBoundaries, timezone }: { lastStarted: string | null; now: number; socBoundaries: { low: number; medium: number }; timezone?: string }) {
   const [metrics, setMetrics] = useState<DashboardMetrics | null>(null)
   const [error, setError] = useState(false)
+  const [expanded, setExpanded] = useState(false)
 
   useEffect(() => {
     let active = true
@@ -68,7 +77,8 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries }: { last
   const errors = sumMetricValues(metrics.errors_total)
   const services = Object.entries(metrics.api_services).sort(([first], [second]) => first.localeCompare(second))
   const conflicts = [...metrics.control_conflicts_events].reverse()
-  const quotaPercent = metrics.solcast_api_limit > 0 ? Math.min(100, metrics.solcast_api_used / metrics.solcast_api_limit * 100) : 0
+  const failures = [...metrics.control_failures_events].reverse()
+  const slotTime = (seconds: number) => formatPlanTime(seconds * 1000, timezone, { hour: '2-digit', minute: '2-digit' })
   const metricsReady = metrics.last_update_timestamp > 0
   if (!metricsReady) {
     return <section className="metrics-panel metrics-panel-message"><h2>Performance and health</h2><p>Awaiting the first completed Predbat update. Energy and health readings are not available yet.</p>{error && <p>Metrics refresh failed.</p>}</section>
@@ -86,7 +96,7 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries }: { last
 
       <div className="metrics-section">
         <h3>System health</h3>
-        <div className="metrics-grid">
+        <div className={`metrics-grid metrics-grid-health ${expanded ? '' : 'is-compact'}`}>
           <MetricCard label="Predbat" value={Object.values(metrics.up).some(Boolean) ? 'Running' : 'Stopped'} detail={`Version ${metricVersion(metrics.up)}`} tone={Object.values(metrics.up).some(Boolean) ? 'good' : 'bad'} />
           <MetricCard
             label="Configuration"
@@ -110,72 +120,102 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries }: { last
             <a href="./config">Review configuration</a>
           </div>
         )}
-      </div>
-
-      <MetricsCharts metrics={metrics} socBoundaries={socBoundaries} />
-
-      <div className="metrics-section">
-        <h3>Cost and savings</h3>
-        <div className="metrics-grid metrics-grid-compact">
-          <MetricCard label="Cost today" value={formatMajorCurrency(metrics.cost_today / 100, metrics.currency_symbol, metrics.currency_code)} tone={costTone(metrics.cost_today)} />
-          <MetricCard label="Solar and battery saving yesterday" value={formatMajorCurrency(metrics.savings_today_pvbat / 100, metrics.currency_symbol, metrics.currency_code)} tone={savingTone(metrics.savings_today_pvbat)} />
-          <MetricCard label="Predbat saving yesterday" value={formatMajorCurrency(metrics.savings_today_predbat_adjusted / 100, metrics.currency_symbol, metrics.currency_code)} tone={savingTone(metrics.savings_today_predbat_adjusted)} />
-          <MetricCard label="Actual cost yesterday" value={formatMajorCurrency(metrics.savings_today_actual / 100, metrics.currency_symbol, metrics.currency_code)} tone={costTone(metrics.savings_today_actual)} />
+        <div className="metrics-expand">
+          <button type="button" className="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            <FontAwesomeIcon icon={expanded ? faChevronUp : faChevronDown} />
+            All metrics
+          </button>
         </div>
       </div>
 
-      <div className="metrics-section-row">
+      {expanded && (
+        <>
+          <MetricsCharts metrics={metrics} socBoundaries={socBoundaries} />
+
+          <div className="metrics-section">
+            <h3>Cost and savings</h3>
+            <div className="metrics-grid metrics-grid-compact">
+              <MetricCard label="Cost today" value={formatMajorCurrency(metrics.cost_today / 100, metrics.currency_symbol, metrics.currency_code)} tone={costTone(metrics.cost_today)} />
+              <MetricCard label="Solar and battery saving yesterday" value={formatMajorCurrency(metrics.savings_today_pvbat / 100, metrics.currency_symbol, metrics.currency_code)} tone={savingTone(metrics.savings_today_pvbat)} />
+              <MetricCard label="Predbat saving yesterday" value={formatMajorCurrency(metrics.savings_today_predbat_adjusted / 100, metrics.currency_symbol, metrics.currency_code)} tone={savingTone(metrics.savings_today_predbat_adjusted)} />
+              <MetricCard label="Actual cost yesterday" value={formatMajorCurrency(metrics.savings_today_actual / 100, metrics.currency_symbol, metrics.currency_code)} tone={costTone(metrics.savings_today_actual)} />
+            </div>
+          </div>
+
+          <div className="metrics-section-row">
+            <div className="metrics-section">
+              <h3>API services</h3>
+              <div className="metrics-table-wrap" tabIndex={0} role="region" aria-label="API services">
+                {services.length ? (
+                  <table>
+                    <thead><tr><th>Service</th><th>Requests</th><th>Failures</th><th>Last success</th></tr></thead>
+                    <tbody>
+                      {services.map(([name, service]) => (
+                        <tr key={name}><td>{name}</td><td>{service.requests.toFixed(0)}</td><td className={service.failures ? 'is-warning' : ''}>{service.failures.toFixed(0)}</td><td>{formatMetricAge(service.last_success)}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : <p className="metrics-empty">No API calls recorded yet.</p>}
+              </div>
+            </div>
+
+            <div className="metrics-section">
+              <h3>Solar forecasting</h3>
+              <div className="metrics-grid metrics-grid-compact">
+                <MetricCard label="Worst-day scaling" value={metrics.pv_scaling_worst.toFixed(2)} />
+                <MetricCard label="Best-day scaling" value={metrics.pv_scaling_best.toFixed(2)} />
+                <MetricCard label="Total adjustment" value={metrics.pv_scaling_total.toFixed(2)} />
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* A control problem shows even while the panel is compact */}
+      {(expanded || metrics.control_conflicts_24h > 0) && (
         <div className="metrics-section">
-          <h3>API services</h3>
-          <div className="metrics-table-wrap">
-            {services.length ? (
+          <h3>Control conflicts</h3>
+          <div className="metrics-grid metrics-conflict-summary">
+            <MetricCard label="Changes outside Predbat · 24h" value={metrics.control_conflicts_24h.toFixed(0)} tone={metrics.control_conflicts_24h ? 'warning' : 'good'} />
+            <MetricCard label="Repeatedly changed controls" value={metrics.control_conflicts_sustained_total.toFixed(0)} detail={metrics.control_conflicts_sustained_controls.join(', ')} tone={metrics.control_conflicts_sustained_total ? 'bad' : 'good'} />
+          </div>
+          {conflicts.length > 0 && (
+            <div className="metrics-table-wrap metrics-conflict-table" tabIndex={0} role="region" aria-label="Control conflicts">
               <table>
-                <thead><tr><th>Service</th><th>Requests</th><th>Failures</th><th>Last success</th></tr></thead>
+                <thead><tr><th>When</th><th>Control</th><th>Entity</th><th>Predbat set</th><th>Current value</th></tr></thead>
                 <tbody>
-                  {services.map(([name, service]) => (
-                    <tr key={name}><td>{name}</td><td>{service.requests.toFixed(0)}</td><td className={service.failures ? 'is-warning' : ''}>{service.failures.toFixed(0)}</td><td>{formatMetricAge(service.last_success)}</td></tr>
+                  {conflicts.map((event, index) => (
+                    <tr key={`${event.at}-${event.entity_id}-${index}`}><td>{formatMetricAge(event.at)}</td><td>{event.control ?? '—'}</td><td>{event.entity_id ?? '—'}</td><td>{event.we_set == null ? '—' : String(event.we_set)}</td><td>{event.now_reads == null ? '—' : String(event.now_reads)}</td></tr>
                   ))}
                 </tbody>
               </table>
-            ) : <p className="metrics-empty">No API calls recorded yet.</p>}
-          </div>
-        </div>
-
-        <div className="metrics-section">
-          <h3>Solar forecasting</h3>
-          <div className="metrics-grid metrics-grid-compact">
-            <div className="metrics-card metrics-quota-card">
-              <span>Solcast API quota</span>
-              <strong>{metrics.solcast_api_used.toFixed(0)} / {metrics.solcast_api_limit.toFixed(0)}</strong>
-              <div className="metrics-quota" aria-label={`${quotaPercent.toFixed(0)}% of Solcast quota used`}><span style={{ width: `${quotaPercent}%` }} /></div>
-              <small>{metrics.solcast_api_remaining.toFixed(0)} remaining</small>
             </div>
-            <MetricCard label="Worst-day scaling" value={metrics.pv_scaling_worst.toFixed(2)} />
-            <MetricCard label="Best-day scaling" value={metrics.pv_scaling_best.toFixed(2)} />
-            <MetricCard label="Total adjustment" value={metrics.pv_scaling_total.toFixed(2)} />
-          </div>
+          )}
         </div>
-      </div>
+      )}
 
-      <div className="metrics-section">
-        <h3>Control conflicts</h3>
-        <div className="metrics-grid metrics-conflict-summary">
-          <MetricCard label="Changes outside Predbat · 24h" value={metrics.control_conflicts_24h.toFixed(0)} tone={metrics.control_conflicts_24h ? 'warning' : 'good'} />
-          <MetricCard label="Repeatedly changed controls" value={metrics.control_conflicts_sustained_total.toFixed(0)} detail={metrics.control_conflicts_sustained_controls.join(', ')} tone={metrics.control_conflicts_sustained_total ? 'bad' : 'good'} />
-        </div>
-        {conflicts.length > 0 && (
-          <div className="metrics-table-wrap metrics-conflict-table">
-            <table>
-              <thead><tr><th>When</th><th>Control</th><th>Entity</th><th>Predbat set</th><th>Current value</th></tr></thead>
-              <tbody>
-                {conflicts.map((event, index) => (
-                  <tr key={`${event.at}-${event.entity_id}-${index}`}><td>{formatMetricAge(event.at)}</td><td>{event.control ?? '—'}</td><td>{event.entity_id ?? '—'}</td><td>{event.we_set == null ? '—' : String(event.we_set)}</td><td>{event.now_reads == null ? '—' : String(event.now_reads)}</td></tr>
-                ))}
-              </tbody>
-            </table>
+      {(expanded || metrics.control_failures_24h > 0) && (
+        <div className="metrics-section">
+          <h3>Control failures</h3>
+          <p className="metrics-section-note">Slots where the battery did not follow Predbat's command.</p>
+          <div className="metrics-grid metrics-conflict-summary">
+            <MetricCard label="Failed slots · 24h" value={metrics.control_failures_24h.toFixed(0)} tone={metrics.control_failures_24h ? 'warning' : 'good'} />
+            <MetricCard label="Failed slots · total" value={metrics.control_failures_total.toFixed(0)} />
           </div>
-        )}
-      </div>
+          {failures.length > 0 && (
+            <div className="metrics-table-wrap metrics-conflict-table" tabIndex={0} role="region" aria-label="Control failures">
+              <table>
+                <thead><tr><th>When</th><th>Inverter</th><th>Mode</th><th>Slot</th><th>Requested</th><th>Measured</th><th>Failed minutes</th></tr></thead>
+                <tbody>
+                  {failures.map((event) => (
+                    <tr key={`${event.inverter}-${event.mode}-${event.slot_start}`}><td>{formatMetricAge(event.at)}</td><td>{event.inverter}</td><td>{event.mode}</td><td>{`${slotTime(event.slot_start)}–${slotTime(event.slot_end)}`}</td><td>{formatWatts(event.requested_w)}</td><td>{formatWatts(event.measured_w)}</td><td>{event.failed_minutes.toFixed(1)}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
     </section>
   )
 }

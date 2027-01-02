@@ -18,6 +18,7 @@ function loadPowerFlow() {
     console,
     require(specifier) {
       if (specifier.endsWith('.css')) return {}
+      if (specifier === './InverterRefresh') return () => React.createElement('button', { 'data-refresh': true })
       if (specifier === './SimplePowerFlow') {
         return () => React.createElement('div', { 'data-view': 'simple' })
       }
@@ -31,6 +32,7 @@ test('power flow always renders the basic view without a view selector', () => {
   const html = renderToStaticMarkup(React.createElement(PowerFlow, { data: {} }))
 
   assert.match(html, /data-view="simple"/)
+  assert.match(html, /data-refresh/)
   assert.doesNotMatch(html, /Detailed/)
   assert.doesNotMatch(html, /power-flow-view-toggle/)
 })

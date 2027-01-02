@@ -8,6 +8,7 @@ import Modal from './Modal'
 import {
   buildConfigSave,
   initialFieldState,
+  isListType,
   validateFieldValue,
   type ComponentConfigArg,
   type ConfigFieldState
@@ -73,7 +74,7 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
   const fieldErrors = Object.fromEntries((args ?? []).map((arg) => {
     const state = fields[arg.config_key]
     if (!state?.present) return [arg.config_key, '']
-    if (arg.type === 'string_list') return [arg.config_key, state.items.map((item) => validateFieldValue(arg.type, item)).find(Boolean) ?? '']
+    if (isListType(arg.type)) return [arg.config_key, state.items.map((item) => validateFieldValue(arg.type, item)).find(Boolean) ?? '']
     return [arg.config_key, validateFieldValue(arg.type, state.text)]
   }))
   const invalid = Object.values(fieldErrors).some(Boolean)
@@ -109,16 +110,17 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
   function renderInput(arg: ComponentConfigArg, state: ConfigFieldState) {
     const key = arg.config_key
     const removeButton = (onClick: () => void, label = `Remove ${key}`) => (
-      <button type="button" className="config-remove" onClick={onClick} aria-label={label} title={label}><FontAwesomeIcon icon={faXmark} /></button>
+      <button type="button" className="button config-remove" onClick={onClick} aria-label={label} title={label}><FontAwesomeIcon icon={faXmark} /></button>
     )
 
-    if (arg.type === 'string_list') {
+    if (isListType(arg.type)) {
       return (
         <div className="config-list">
           {state.items.map((item, index) => (
             <div className="config-row" key={index}>
               <input
                 type="text"
+                inputMode={arg.type === 'integer_list' ? 'numeric' : undefined}
                 value={item}
                 placeholder="Enter value…"
                 aria-label={`${key} entry ${index + 1}`}
@@ -127,20 +129,33 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
               {removeButton(() => update(key, { items: state.items.filter((_, position) => position !== index) }), `Remove ${key} entry ${index + 1}`)}
             </div>
           ))}
-          <button type="button" className="config-add" onClick={() => update(key, { items: [...state.items, ''] })}><FontAwesomeIcon icon={faPlus} /> Add entry</button>
+          <button type="button" className="button config-add" onClick={() => update(key, { items: [...state.items, ''] })}><FontAwesomeIcon icon={faPlus} /> Add entry</button>
+        </div>
+      )
+    }
+
+    if (arg.options) {
+      // A value typed into apps.yaml that is not one of the choices stays selectable, so opening the editor never hides it
+      const options = state.text && !arg.options.includes(state.text) ? [state.text, ...arg.options] : arg.options
+      return (
+        <div className="config-row">
+          <select value={state.text} aria-label={key} onChange={(event) => update(key, { present: event.target.value !== '', text: event.target.value })}>
+            <option value="">Not set</option>
+            {options.map((option) => <option key={option} value={option}>{option}</option>)}
+          </select>
         </div>
       )
     }
 
     if (!state.present) {
-      return <button type="button" className="config-add" onClick={() => update(key, { present: true })}><FontAwesomeIcon icon={faPlus} /> Add</button>
+      return <button type="button" className="button config-add" onClick={() => update(key, { present: true })}><FontAwesomeIcon icon={faPlus} /> Add</button>
     }
 
     if (arg.type === 'boolean') {
       return (
         <div className="config-row">
-          <label className="config-toggle">
-            <input type="checkbox" checked={state.checked} aria-label={key} onChange={(event) => update(key, { checked: event.target.checked })} />
+          <label className="switch-label">
+            <input type="checkbox" role="switch" className="switch" checked={state.checked} aria-label={key} onChange={(event) => update(key, { checked: event.target.checked })} />
             <span>{state.checked ? 'On' : 'Off'}</span>
           </label>
           {removeButton(() => update(key, { present: false }))}

@@ -32,6 +32,7 @@ from utils import (
     is_secret_key,
     read_predbat_log,
     classify_log_line,
+    log_entry_start,
     log_line_included,
     parse_log_timestamp,
     is_debug_excluded_key,
@@ -218,7 +219,7 @@ def read_predbat_log_lines(line_number, context):
         raise MCPArgumentError("'line_number' {} is outside the log, which has {} lines".format(line_number, total_lines))
     first = max(0, line_number - context)
     last = min(total_lines - 1, line_number + context)
-    lines = [{"line_number": index, "type": classify_log_line(loglines[index]), "line": loglines[index]} for index in range(first, last + 1)]
+    lines = [{"line_number": index, "type": classify_log_line(log_entry_start(loglines, index)), "line": loglines[index]} for index in range(first, last + 1)]
     return lines, total_lines
 
 
@@ -270,7 +271,7 @@ def scan_predbat_log(filter_type, search_term, pattern, start_time, end_time, ma
         if end_time and effective_time and effective_time > end_time:
             continue
 
-        line_type = classify_log_line(line)
+        line_type = classify_log_line(log_entry_start(loglines, lineno))
         if not log_line_included(line_type, filter_type):
             continue
         if search_term and search_term not in line.lower():
@@ -1330,6 +1331,13 @@ class PredbatTools:
                 # what was asked for without saying so, and the read-back check below would then
                 # report that wrong value as a successful write of what the caller sent.
                 if not number.is_integer():
+                    # For scaled money controls the step is an editing increment, not a precision limit.
+                    if math.isfinite(number) and itemtype == "input_number" and self.base.currency_scale > 1:
+                        # Import at runtime: config imports PredBat, so importing it here at module load would cycle through MCP.
+                        from config import CURRENCY_UNITS
+
+                        if item.get("unit") in CURRENCY_UNITS:
+                            return number, None
                     return None, "'{}' is not a whole number - '{}' only accepts whole numbers (step 1)".format(value, item.get("name"))
                 number = int(number)
             return number, None

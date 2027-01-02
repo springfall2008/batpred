@@ -5,6 +5,7 @@
 import copy
 
 from bindings import BINDING_SETTINGS, MAX_INVERTERS, WRITTEN_TUNING, build_bindings, desired_args, limit_messages, manual_slots, replay_bindings, slot_map, slot_serials
+from gateway import GATEWAY_KEEP_USER_SETTINGS
 
 
 def test_manual_slot_type_and_control():
@@ -845,6 +846,97 @@ def test_replay_written_tuning_user_list_survives_a_late_inverter():
     assert args["inverter_limit_charge"] == [3000, 5000], args["inverter_limit_charge"]
     print("PASS: replay written tuning user list survives a late inverter")
     return 0
+
+def _late_kept(apps, args=None):
+    """Replay one inverter and then two, each binding charge_rate and keeping export_limit, into args: the args left."""
+    records = [_rec(serial, {"charge_rate": _rw("number.{}_rate".format(serial)), "export_limit": _ro("sensor.{}_export".format(serial))}) for serial in ("a11111", "b11111")]
+    keep = {"keep_user_settings": ("export_limit",)}
+    _, args = _phase_passes(apps, [[_src(records[:1], **keep)], [_src(records, **keep)]], args=args)
+    return args
+
+
+def test_replay_kept_list_survives_a_late_inverter():
+    """A kept list's entry for an inverter that joins a pass late is the user's, not nothing, once the first pass has shortened the live list."""
+    own = ["sensor.a11111_export", "sensor.b11111_export"]
+    cases = [
+        ([2000, 1600], [2000, 1600]),
+        ([0, 0], [0, 0]),
+        ([None, 1600], [own[0], 1600]),
+        ([2000], [2000, own[1]]),
+        (["{cap_a}", "{cap_b}"], ["{cap_a}", "{cap_b}"]),
+        # An unresolved pattern is never written into args: the late slot is left unset
+        ([2000, "re:(sensor.b_cap)"], [2000, None]),
+    ]
+    for given, expected in cases:
+        args = _late_kept({"export_limit": given})
+        assert args["export_limit"] == expected, (given, args["export_limit"])
+    print("PASS: replay kept list survives a late inverter")
+    return 0
+
+
+def test_replay_kept_resolved_pattern_stays_resolved():
+    """A kept re: entry Predbat resolved before the first pass stays as resolved while the live list reaches it."""
+    apps = {"export_limit": ["re:(sensor.a_cap)", "re:(sensor.b_cap)"]}
+    record = _rec("a11111", {"charge_rate": _rw("number.a_rate"), "export_limit": _ro("sensor.a11111_export")})
+    b, args = _bind(apps, [record], args={"export_limit": ["sensor.a_cap", "sensor.b_cap"]}, keep_user_settings=("export_limit",))
+    _apply(b, apps, args)
+    assert args["export_limit"] == ["sensor.a_cap"], args
+    print("PASS: replay kept resolved pattern stays resolved")
+    return 0
+
+
+def test_replay_kept_sensor_and_invert_survive_a_late_inverter():
+    """A kept power sensor and the user's flag for it both come back for an inverter that joins late: neither lost nor taken from its record."""
+    records = [_rec(serial, {"charge_rate": _rw("number.{}_rate".format(serial)), "battery_power": dict(_ro("sensor.{}_power".format(serial)), invert=invert)}) for serial, invert in (("a11111", True), ("b11111", False))]
+    keep = {"keep_user_settings": ("battery_power", "battery_power_invert")}
+    for sensors, flags in ((["sensor.mine_a", "sensor.mine_b"], [False, True]), (["sensor.mine_a", "sensor.mine_b"], True)):
+        apps = {"battery_power": sensors, "battery_power_invert": flags}
+        _, args = _phase_passes(apps, [[_src(records[:1], **keep)], [_src(records, **keep)]])
+        assert args["battery_power"] == sensors and args["battery_power_invert"] == flags, (flags, args["battery_power"], args["battery_power_invert"])
+    print("PASS: replay kept sensor and invert survive a late inverter")
+    return 0
+
+
+def _unresolved_passes(apps, live, phases, keep):
+    """Replay the phases' records, then the last again twice, into live with keep_user_settings keep: a copy of args after every pass."""
+    args = copy.deepcopy(live)
+    previous = None
+    seen = []
+    for records in list(phases) + [phases[-1]] * 2:
+        bindings, _ = build_bindings(apps, args, [_src(records, keep_user_settings=keep)], previous, scan_args=copy.deepcopy(live))
+        _apply(bindings, apps, args)
+        seen.append(copy.deepcopy(args))
+        previous = bindings
+    return seen
+
+
+def test_replay_kept_unresolved_pattern_stays_unset():
+    """A kept re: entry that never resolved leaves its slot unset on every pass, and never on the entity of an inverter that left."""
+    a, b, c = [_rec(serial, {"charge_rate": _rw("number.{}_rate".format(serial)), "export_limit": _ro("sensor.{}_export".format(serial))}) for serial in ("a11111", "b11111", "c11111")]
+    apps = {"export_limit": [3000, "re:(sensor.nope)"]}
+    for args in _unresolved_passes(apps, {"export_limit": [3000, None]}, [[a], [a, b]], ("export_limit",)):
+        assert args["export_limit"] in ([3000], [3000, None]), args["export_limit"]
+    seen = _unresolved_passes(apps, {"export_limit": [3000, None]}, [[a, b, c], [a, c]], ("export_limit",))
+    for args in seen:
+        assert args["export_limit"][:2] == [3000, None] and "sensor.b11111_export" not in args["export_limit"], args["export_limit"]
+    assert seen[-1]["export_limit"] == [3000, None], seen[-1]["export_limit"]
+    print("PASS: replay kept unresolved pattern stays unset")
+    return 0
+
+
+def test_replay_kept_unresolved_power_sensor_and_flag():
+    """Under the Hub's options an unresolved power sensor stays unset and the user's flag, scalar or list, is as origin/main left it."""
+    records = [_rec(serial, {"charge_rate": _rw("number.{}_rate".format(serial)), "battery_power": dict(_ro("sensor.{}_power".format(serial)), invert=True)}) for serial in ("a11111", "b11111")]
+    sensors = ["sensor.u0", "re:(sensor.nope)"]
+    for flags, expected in ((False, False), ([False, True], None)):
+        live = {"battery_power": ["sensor.u0", None], "battery_power_invert": flags}
+        args = _unresolved_passes({"battery_power": sensors, "battery_power_invert": flags}, live, [records[:1], records], GATEWAY_KEEP_USER_SETTINGS)[-1]
+        assert args["battery_power"] == ["sensor.u0", None], (flags, args["battery_power"])
+        flag = args["battery_power_invert"]
+        assert (flag if not isinstance(flag, list) else flag[1]) is expected, (flags, flag)
+    print("PASS: replay kept unresolved power sensor and flag")
+    return 0
+
 
 def test_compact_two_first_released():
     """Two discovered, slot 0 released: the device in slot 1 moves to slot 0, its whole configuration is rewritten and every list shortened."""
@@ -2252,6 +2344,11 @@ def test_bindings_all(my_predbat=None):
     failures += test_replay_written_tuning_left_alone_when_no_record_binds_it()
     failures += test_replay_written_tuning_moves_with_its_inverter()
     failures += test_replay_written_tuning_user_list_survives_a_late_inverter()
+    failures += test_replay_kept_list_survives_a_late_inverter()
+    failures += test_replay_kept_resolved_pattern_stays_resolved()
+    failures += test_replay_kept_sensor_and_invert_survive_a_late_inverter()
+    failures += test_replay_kept_unresolved_pattern_stays_unset()
+    failures += test_replay_kept_unresolved_power_sensor_and_flag()
     failures += test_replay_skip_setting()
     failures += test_replay_skip_summed_whole_key()
     failures += test_replay_keep_user_setting()

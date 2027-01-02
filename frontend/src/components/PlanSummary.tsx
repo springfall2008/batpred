@@ -1,6 +1,6 @@
 import type { Plan } from '../types/plan'
 import { formatRate, resolveCurrencySymbols } from '../utils/currency'
-import { getActionLabel, getActionType, getEffectivePlanState, hasCarHoldBeforeExport, type ActionType } from '../utils/plan'
+import { getActionLabel, getActionType, getCurtailLabel, getEffectivePlanState, hasCarHoldBeforeExport, type ActionType } from '../utils/plan'
 import { getActionIcon } from './planActionIcon'
 import './PlanSummary.css'
 import { formatPlanTime } from '../utils/planTime'
@@ -15,7 +15,8 @@ import {
   faArrowTrendDown,
   faArrowRight,
   faCircleInfo,
-  faBolt
+  faBolt,
+  faSolarPanel
 } from '@fortawesome/free-solid-svg-icons'
 
 /**
@@ -195,6 +196,15 @@ function PlanSummary({ plan, mode = plan.mode, batterySoc, batteryStale, socBoun
     currency_unit: currencyMinor
   }
 
+  // Curtailment at a negative price (issue #3986), and when the current call changes
+  const currentCurtail = getCurtailLabel(current)
+  const curtailEndRow = currentCurtail
+    ? rows.slice(currentIndex + 1).find((row) => getCurtailLabel(row) !== currentCurtail)
+    : undefined
+  const curtailUntil = curtailEndRow
+    ? formatPlanTime(curtailEndRow.time, plan.timezone, { hour: '2-digit', minute: '2-digit' })
+    : ''
+
   // Full reason is shown in the information tooltip.
   const currentExplanation =
     currentReason && reasonTemplates[currentReason.code]
@@ -353,9 +363,9 @@ function PlanSummary({ plan, mode = plan.mode, batterySoc, batteryStale, socBoun
           <span className="metric-label">{batteryStale ? 'Battery SOC (cached)' : 'Live battery SOC'}</span>
 
           <strong className={`metric-value battery-value ${getActionClass(currentActionType)}`}>
-            {isCharging && <FontAwesomeIcon icon={faBolt} className="battery-charging-icon" />}
+            {batteryPercent !== null && isCharging && <FontAwesomeIcon icon={faBolt} className="battery-charging-icon" />}
 
-            {isExporting && (
+            {batteryPercent !== null && isExporting && (
               <FontAwesomeLayers>
                 <FontAwesomeIcon icon={faBolt} />
                 <FontAwesomeIcon
@@ -405,6 +415,14 @@ function PlanSummary({ plan, mode = plan.mode, batterySoc, batteryStale, socBoun
               </details>
             )}
           </div>
+
+          {currentCurtail && (
+            <span className="plan-summary-curtail">
+              <FontAwesomeIcon icon={faSolarPanel} aria-hidden="true" />
+
+              <span>{currentCurtail}{curtailUntil ? ` until ${curtailUntil}` : ''}</span>
+            </span>
+          )}
         </div>
 
         {/* --------------------------------------------------------

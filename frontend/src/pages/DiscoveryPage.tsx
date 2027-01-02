@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faRotate } from '@fortawesome/free-solid-svg-icons'
 
-import DiscoveryFields, { type JsonValue } from '../components/DiscoveryFields'
+import DiscoveryFields, { discoveryText, type JsonValue } from '../components/DiscoveryFields'
 
 import './DiscoveryPage.css'
 
@@ -54,13 +54,13 @@ export default function DiscoveryPage() {
     <section className="discovery-page">
       <header className="discovery-header">
         <div><h1>Discovery</h1><p>Hardware and services detected by Predbat.</p></div>
-        <button type="button" onClick={load}><FontAwesomeIcon icon={faRotate} /> Refresh</button>
+        <button type="button" className="button" onClick={load}><FontAwesomeIcon icon={faRotate} /> Refresh</button>
       </header>
 
       <div className="discovery-toolbar">
         <div>
           <strong>Schema {String(catalogue?.schema_version ?? '—')}</strong>
-          <span>Generated {String(catalogue?.generated ?? '—')}</span>
+          <span>Generated {discoveryText(catalogue?.generated as string | undefined)}</span>
         </div>
         <label><input type="checkbox" checked={raw} onChange={(event) => setRaw(event.target.checked)} /> Show raw values</label>
       </div>
@@ -94,7 +94,7 @@ export default function DiscoveryPage() {
             </section>
           ))}
 
-          <details className="discovery-document"><summary>Full document</summary><pre>{JSON.stringify(catalogue, null, 2)}</pre></details>
+          <details className="discovery-document"><summary>Full document</summary><pre tabIndex={0} role="region" aria-label="Full document">{JSON.stringify(catalogue, null, 2)}</pre></details>
         </>
       )}
     </section>

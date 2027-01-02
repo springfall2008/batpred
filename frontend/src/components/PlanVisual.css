@@ -17,7 +17,7 @@
   padding: 0.9rem 1rem 0.75rem;
 }
 
-.plan-timeline-header h3 {
+.plan-timeline-header h2 {
   margin: 0;
   font-size: 0.9rem;
 }
@@ -64,6 +64,29 @@
 
 .timeline-key-demand {
   color: var(--color-text-muted);
+}
+
+.timeline-key-curtail {
+  color: var(--color-curtail);
+}
+
+/* Curtailment periods under the action ribbon, on the same X scale */
+.plan-timeline-curtail {
+  position: relative;
+  height: 9px;
+  margin-top: 3px;
+}
+
+.plan-timeline-curtail-period {
+  position: absolute;
+  top: 0;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--color-curtail);
+}
+
+.plan-timeline-detail-value-curtail strong {
+  color: var(--color-curtail);
 }
 
 .timeline-key-soc {
@@ -169,7 +192,7 @@
 }
 
 .plan-timeline-detail-value-solar strong {
-  color: var(--color-solar-text);
+  color: var(--color-solar-text-tinted);
 }
 
 .plan-timeline-explanation {
@@ -305,6 +328,23 @@
     box-shadow 0.12s ease,
     transform 0.12s ease;
   white-space: nowrap;
+}
+
+/* A short block takes a finger-width press: the extra lies over its longer neighbours. */
+.plan-timeline-event.is-narrow {
+  z-index: 3;
+  overflow: visible;
+}
+
+.plan-timeline-event.is-narrow::after {
+  position: absolute;
+  inset: 0 calc(50% - 12px);
+  content: '';
+}
+
+.is-narrow .plan-timeline-event-main {
+  width: 100%;
+  overflow: hidden;
 }
 
 .plan-timeline-event:hover,
@@ -464,7 +504,7 @@
 }
 
 .plan-timeline-rate-event.is-power-down {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 
 .plan-timeline-rate-event.is-power-up {

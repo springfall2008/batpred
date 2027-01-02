@@ -8,9 +8,11 @@ import { runTs } from './load-ts.mjs'
 const require = createRequire(import.meta.url)
 const source = fs.readFileSync(new URL('../src/pages/ComponentsPage.tsx', import.meta.url), 'utf8')
 
-// Stand-ins for the two dialogs, so the tree shows which one is open and for which component
+// Stand-ins for the dialogs, so the tree shows which one is open and for which component
 function ComponentEditor() { return null }
 function ComponentDiscovery() { return null }
+function ComponentEntities() { return null }
+function Popup() { return null }
 
 function componentsPage() {
   const slots = [], effects = [], requests = []
@@ -36,6 +38,8 @@ function componentsPage() {
       if (specifier.endsWith('/uiNavigation')) return { withSessionStorage: (_access, fallback) => fallback }
       if (specifier.endsWith('/ComponentEditor')) return { __esModule: true, default: ComponentEditor }
       if (specifier.endsWith('/ComponentDiscovery')) return { __esModule: true, default: ComponentDiscovery }
+      if (specifier.endsWith('/ComponentEntities')) return { __esModule: true, default: ComponentEntities }
+      if (specifier.endsWith('/Popup')) return { __esModule: true, default: Popup }
       return require(specifier)
     }
   })
@@ -60,7 +64,7 @@ function componentsPage() {
 }
 
 const component = (id, name, extra = {}) => ({
-  id, name, status: 'active', can_restart: true, last_updated: 'Just now', error: null, error_count: 0, entity_count: 11, event_filter: null, settings: [], discovery: null, ...extra
+  id, name, status: 'active', can_restart: true, last_updated: 'Just now', error: null, error_count: 0, entity_count: 11, event_filter: null, settings: [{ name: 'some_setting', required: false, value: 'Not set' }], discovery: null, ...extra
 })
 
 test('the edit button opens the component editor rather than linking to the apps.yaml editor', async () => {
@@ -100,4 +104,31 @@ test('saving in the editor closes it, shows the message and reloads the componen
   const nodes = page.nodes()
   assert.ok(!nodes.some(node => node.type === ComponentEditor))
   assert.ok(nodes.some(node => node.props?.role === 'status' && [node.props.children].flat().join('').includes('Configuration saved')))
+})
+
+test('the entity count opens the list of entities, unless there is nothing to list', async () => {
+  const page = componentsPage()
+  await page.respond(0, { components: [component('wallbox', 'Wallbox Charger', { event_filter: 'predbat_wallbox' }), component('web', 'Web Interface'), component('ohme', 'Ohme Charger', { event_filter: 'predbat_ohme', entity_count: 0 })] })
+  const labels = page.nodes().map(node => node.props?.['aria-label']).filter(label => label?.includes('entities'))
+  assert.deepEqual(labels, ['11: show the entities of Wallbox Charger'])
+
+  const opened = page.click(labels[0]).find(node => node.type === ComponentEntities)
+  assert.equal(opened?.props.eventFilter, 'predbat_wallbox')
+  assert.equal(opened?.props.componentName, 'Wallbox Charger')
+
+  opened.props.onClose()
+  assert.ok(!page.nodes().some(node => node.type === ComponentEntities))
+})
+
+test('the edit button of a component with no settings is greyed out and says why', async () => {
+  const page = componentsPage()
+  await page.respond(0, { components: [component('storage', 'Storage', { settings: [] }), component('wallbox', 'Wallbox Charger')] })
+  const button = label => page.nodes().find(node => node.props?.['aria-label'] === label)
+  assert.equal(button('Edit Storage').props['aria-disabled'], 'true')
+  assert.equal(button('Edit Storage').props.onClick, undefined)
+  const popups = page.nodes().filter(node => node.type === Popup)
+  assert.equal(popups.length, 1)
+  assert.equal(popups[0].props.id, button('Edit Storage').props['aria-describedby'])
+  assert.match(popups[0].props.children, /nothing to edit/)
+  assert.equal(button('Edit Wallbox Charger').props['aria-disabled'], undefined)
 })

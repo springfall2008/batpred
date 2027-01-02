@@ -29,7 +29,6 @@ import re
 from datetime import datetime, timedelta, timezone
 import json
 import math
-from collections import Counter
 import html as html_module
 import urllib.parse
 import traceback
@@ -39,6 +38,7 @@ import io
 from io import StringIO
 import hashlib
 import copy
+import yaml as pyyaml
 
 
 class LazyWebHelper:
@@ -78,9 +78,13 @@ from utils import (
     minute_data,
     prune_today,
     mask_secret_args,
+    MaskedArgs,
+    redact_log_line,
     mask_secret_yaml_text,
     read_predbat_log,
     classify_log_line,
+    log_entry_start,
+    log_entry_text,
     log_line_included,
     predbat_log_file_prev,
     is_secret_key,
@@ -96,10 +100,6 @@ from const import (
     MANUAL_TIME_MAX_MINUTES,
     BATTERY_RATE_GRID_HALF_LIFE_DAYS,
     BATTERY_RATE_GRID_MAX,
-    PV_CALIBRATION_MIN_DAYS,
-    PV_CALIBRATION_HALF_LIFE_DAYS,
-    PV_CALIBRATION_HISTORY_DAYS,
-    PV_CALIBRATION_MIN_SLOT_POINTS,
     BATTERY_RATE_GRID_MIN_CELLS,
     BATTERY_RATE_GRID_MIN_DAYS,
     BATTERY_RATE_GRID_RUN_MINUTES,
@@ -107,10 +107,17 @@ from const import (
     BATTERY_RATE_GRID_TEMP_MAX,
     BATTERY_RATE_GRID_TEMP_MIN,
     BATTERY_RATE_GRID_UNKNOWN_TEMP,
+    EXPORT_STATUS_NONE,
+    EXPORT_STATUS_TARGET,
+    EXPORT_STATUS_FREEZE,
+    PREDICT_STEP,
 )
 
+STARTUP_GRACE_MINUTES = 15  # /api/status: how long after a start Predbat may go without finishing a run before it counts as unhealthy
 CURVE_EVIDENCE_DAYS = 90  # Curves page: evidence segments up to this old are drawn on the grids
 CURVE_TEMPERATURE_MARGIN = 5  # Curves page: the grids are drawn this many degrees either side of the evidence
+RATES_CHART_IMPORT_COLOR = "#008FFB"  # Rates chart: the Import line and its forecast range (ApexCharts' first default colour)
+RATES_CHART_EXPORT_COLOR = "#00E396"  # Rates chart: the Export line and its forecast range (ApexCharts' second default colour)
 PLOTLY_GL3D_URL = "https://cdn.jsdelivr.net/npm/plotly.js-gl3d-dist-min@2.35.2/plotly-gl3d.min.js"  # loaded on the Curves page only
 PREDHEAT_CHARTS = ("PredHeat", "PredHeatCost", "PredHeatCalibration")  # Charts menu pages drawn from PredHeat's own entities, listed only while PredHeat is on
 from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
@@ -124,6 +131,7 @@ from web_metrics_dashboard import get_metrics_dashboard_css, get_metrics_dashboa
 from predbat_metrics import metrics_handler, metrics_json_handler, metrics, PROMETHEUS_AVAILABLE
 from web_theme import WebTheme
 from web_house import WebHouse
+from web_pv_calibration_data import pv_calibration_chart_data
 from marginal import MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS
 
 
@@ -139,7 +147,7 @@ def YAML(*args, **kwargs):  # noqa: N802 - keeps the ruamel class name so every 
 
 # Overview Solar & Weather card: how long a fetched forecast is reused, and the forecast fields it keeps
 WEATHER_FORECAST_CACHE_SECONDS = 15 * 60
-WEATHER_FORECAST_FIELDS = ("datetime", "condition", "temperature", "templow", "precipitation", "precipitation_probability")
+WEATHER_FORECAST_FIELDS = ("datetime", "condition", "temperature", "templow", "precipitation", "precipitation_probability", "cloud_coverage")
 
 
 class LazyPage:
@@ -308,6 +316,24 @@ def _apps_schema_value(spec):
     return schema
 
 
+def component_field_type(config_key):
+    """Return the input the component editors use for one apps.yaml setting, which is also how a save converts its value.
+
+    A setting that takes several types is edited as a list if it can be one, otherwise as the first type declared.
+    """
+    types = APPS_SCHEMA.get(config_key, {}).get("type", "").split("|")
+    for list_type in ("string_list", "integer_list"):
+        if list_type in types:
+            return list_type
+    if types[0] in ("boolean", "integer", "float"):
+        return types[0]
+    if types[0] in ("dict", "dict_list"):
+        return "dict"
+    # A setting that is also a Home Assistant entity, such as pv_scaling, is declared in CONFIG_ITEMS instead
+    item_type = next((item.get("type") for item in CONFIG_ITEMS if item.get("name") == config_key), None)
+    return {"switch": "boolean", "input_number": "float"}.get(item_type, "text")
+
+
 def build_apps_json_schema():
     """Build the editor JSON Schema for a Predbat apps.yaml file."""
     properties = {
@@ -374,7 +400,7 @@ def build_apps_json_schema():
                 "mode": {
                     "type": "string",
                     "enum": ["gas", "pump"],
-                    "description": "Heating-system type modelled by PredHeat. Pump mode also enables the Overview ASHP card.",
+                    "description": "Heating-system type modelled by PredHeat. Pump mode also enables the Overview heat-pump card.",
                 },
                 "weather": {
                     "type": "string",
@@ -384,7 +410,7 @@ def build_apps_json_schema():
                 "heating_energy": {
                     "type": "string",
                     "x-ha-entity": True,
-                    "description": "Cumulative heating-energy entity used by PredHeat to calculate today's ASHP energy for Overview.",
+                    "description": "Cumulative heating-energy entity used by PredHeat to calculate today's heat-pump energy for Overview.",
                 },
             },
             "additionalProperties": True,
@@ -417,6 +443,15 @@ def build_apps_json_schema():
 # The /entity history table has a row per half hour, each expanding to the 5-minute slots inside it
 HISTORY_TABLE_ROW_MINUTES = 30
 HISTORY_TABLE_SLOT_MINUTES = 5
+
+# /entity and /api/entity_history: the history ranges on offer, in days, and the one used when none is asked for
+ENTITY_HISTORY_DAYS = (1, 2, 3, 4, 5, 7, 10, 14, 21, 30, 60, 90)
+ENTITY_HISTORY_DEFAULT_DAYS = 7
+
+# /api/entity_history: the most points sent for one line, and the most characters for one value. A state is at most
+# 255 characters, so only a list or dictionary attribute is ever cut, which could otherwise repeat in every row.
+ENTITY_CHART_MAX_POINTS = 4000
+ENTITY_VALUE_MAX_LENGTH = 255
 
 # Height in px of the row render_chart() reserves above each chart for the ApexCharts toolbar, so the toolbar
 # no longer sits on top of the legend (#6529). The toolbar's 24px icons plus their padding fit inside it.
@@ -645,7 +680,102 @@ def render_entity_history_rows(rows, num_cols):
     return text
 
 
-def split_entities_for_charting(entities, entity_data_fetch):
+def entity_selections_from_query(query):
+    """
+    Read the entities and attributes chosen in a request's entity_id and entity_attribute parameters.
+
+    The two are paired by position. entity_attribute is a comma separated list, an empty name meaning the state.
+
+    Returns a list of {"entity_id": ..., "attribute": ...}, one per attribute, attribute being None for the state.
+    """
+    entity_attributes = query.getall("entity_attribute", [])
+    entity_selections = []
+    for i, entity_id in enumerate(query.getall("entity_id", [])):
+        if entity_id:
+            attr_string = entity_attributes[i] if i < len(entity_attributes) else ""
+            for attr in attr_string.split(","):
+                entity_selections.append({"entity_id": entity_id, "attribute": attr.strip() or None})
+    return entity_selections
+
+
+def is_on_off_history(history, attribute=None):
+    """Return True when every value an entity or attribute held is on/off or true/false, ignoring the times it was unavailable."""
+    values = set()
+    for item in (history[0] if history else None) or []:
+        value = (item.get("attributes") or {}).get(attribute) if attribute else item.get("state")
+        if value is not None:
+            values.add(str(value).lower())
+    values -= {"unavailable", "unknown"}
+    return bool(values) and values <= {"on", "off", "true", "false"}
+
+
+def entity_state_ranges(history_chart):
+    """
+    Turn a {timestamp: state} series into the runs it held each state for: a list of (start_ms, end_ms, state), oldest first.
+
+    Every sample is folded into a range: unlike a numerical series, thinning a state series does not
+    merely lower the resolution, it rewrites history. Sampling the records by array index used to alias
+    a flapping state away entirely whenever the step kept landing on one phase of the flap, leaving the
+    chart asserting a single multi-day run that the history table flatly contradicted.
+    Only transitions produce a range, so an entity that rarely changes stays cheap.
+    """
+    # Sort by the instant each record represents rather than by its raw timestamp text:
+    # HA/DB history is UTC while get_history_with_now() appends the current state stamped
+    # in local time, so a string sort can order records by their offset instead of by time.
+    samples = []
+    for timestamp_str, state in history_chart.items():
+        try:
+            samples.append((int(str2time(timestamp_str).timestamp() * 1000), str(state)))
+        except (ValueError, TypeError):
+            continue
+    samples.sort(key=lambda sample: sample[0])
+
+    ranges = []
+    for timestamp_ms, state in samples:
+        if ranges:
+            ranges[-1][1] = timestamp_ms
+        if not ranges or ranges[-1][2] != state:
+            ranges.append([timestamp_ms, timestamp_ms, state])
+    return [tuple(state_range) for state_range in ranges]
+
+
+def distinct_entry_names(entries):
+    """
+    Name each split_entities_for_charting() entry, adding the entity ID to any name that more than one of them has.
+
+    Friendly names do collide - every GivEnergy Cloud inverter publishes a "Status" sensor, for
+    instance - and entries sharing a name could not be told apart on a chart.
+    """
+    names = [entry["name"] for entry in entries]
+    return ["{} ({})".format(name, entry["entity_id"]) if names.count(name) > 1 else name for name, entry in zip(names, entries)]
+
+
+def entity_line_points(history_chart):
+    """
+    Turn a {timestamp: number} series into [[ms, value], ...] for a chart, oldest first.
+
+    A long series is thinned to about ENTITY_CHART_MAX_POINTS by keeping only the lowest and highest
+    value of each run of neighbours, so a brief spike still shows.
+    """
+    points = sorted([int(str2time(stamp).timestamp() * 1000), value] for stamp, value in history_chart.items())
+    if len(points) <= ENTITY_CHART_MAX_POINTS:
+        return points
+    size = math.ceil(len(points) * 2 / ENTITY_CHART_MAX_POINTS)
+    thinned = []
+    for start in range(0, len(points), size):
+        run = points[start : start + size]
+        thinned.extend(sorted([min(run, key=lambda point: point[1]), max(run, key=lambda point: point[1])]))
+    # The newest point is the current value
+    return thinned + [points[-1]]
+
+
+def entity_value_text(value):
+    """Return a state or attribute as text, cut to ENTITY_VALUE_MAX_LENGTH characters."""
+    text = str(value)
+    return text if len(text) <= ENTITY_VALUE_MAX_LENGTH else text[: ENTITY_VALUE_MAX_LENGTH - 1] + "…"
+
+
+def split_entities_for_charting(entities, entity_data_fetch, on_off_as_timeline=False):
     """
     Fetch each entity's history and split a unit group into numeric vs non-numeric entries.
 
@@ -656,6 +786,7 @@ def split_entities_for_charting(entities, entity_data_fetch):
 
     entities: list of {"id": entity_id, "friendly_name": ..., "attribute": ...}
     entity_data_fetch: dict of entity_id -> history as returned by get_history_with_now()
+    on_off_as_timeline: treat an on/off entity as states rather than as a line between 0 and 1
 
     Returns (numeric_entries, timeline_entries), each a list of
     {"name": display_name, "friendly_name": ..., "entity_id": ..., "data": history_chart}.
@@ -670,6 +801,8 @@ def split_entities_for_charting(entities, entity_data_fetch):
 
         history = entity_data_fetch.get(entity_id)
         is_numerical = is_data_numerical(history, attribute=attribute)
+        if on_off_as_timeline and is_on_off_history(history, attribute=attribute):
+            is_numerical = False
 
         if attribute:
             history_chart = history_attribute(history, state_key=attribute, attributes=True, is_numerical=is_numerical)
@@ -774,8 +907,8 @@ WEB_AUTH_PROTECTED_PREFIXES = (
     "/discovery",
     "/browse",
     "/internals",
-    "/api/apps_schema",
-    "/api/apps_yaml",
+    "/api/annual",
+    "/api/apps",
     "/api/config",
     "/api/components",
     "/api/discovery",
@@ -808,6 +941,7 @@ class WebInterface(ComponentBase):
         self.web_username = str(web_username) if web_username not in (None, "") else ""
         self.web_password = str(web_password) if web_password not in (None, "") else ""
 
+        self.solar_generation = None
         self.weather_forecast_cache = None
 
         # Plugin registration system
@@ -931,8 +1065,11 @@ class WebInterface(ComponentBase):
         if error is not None:
             return error
 
+        # The shell's links are relative to Predbat's root, which is one or more levels above /plugin/<path>
+        root = "../" * (page["path"].count("/") - 1)
+        header = re.sub(r"""(["'])\./""", r"\1" + root, self.get_header(page["title"]))
         return web.Response(
-            text=self.get_header(page["title"]) + '<main class="plugin-page-content">' + fragment + "</main></body></html>",
+            text=header + '<main class="plugin-page-content">' + fragment + "</main></body></html>",
             content_type="text/html",
         )
 
@@ -1066,6 +1203,10 @@ class WebInterface(ComponentBase):
         app.router.add_get("/annual_plan", self.annual_page.html_annual_plan)
         app.router.add_get("/annual_view", self.annual_page.html_annual_view)
         app.router.add_get("/annual_compare", self.annual_page.html_annual_compare)
+        app.router.add_get("/api/annual", self.annual_page.html_api_annual)
+        app.router.add_post("/api/annual", self.annual_page.html_api_annual_post)
+        app.router.add_get("/api/annual_runs", self.annual_page.html_api_annual_runs)
+        app.router.add_get("/api/annual_results", self.annual_page.html_api_annual_results)
 
     def chat_enabled(self):
         """Return whether the chat component is configured and running."""
@@ -1119,6 +1260,7 @@ class WebInterface(ComponentBase):
         app.router.add_get("/apps", self.html_apps)
         app.router.add_post("/apps", self.html_apps_post)
         app.router.add_get("/apps_value", self.html_apps_value)
+        app.router.add_post("/apps_display", self.html_apps_display)
         app.router.add_get("/charts", self.html_charts_legacy)
         app.router.add_get("/config", self.html_config)
         app.router.add_get("/entity", self.html_entity)
@@ -1162,12 +1304,15 @@ class WebInterface(ComponentBase):
         app.router.add_get("/api/plan_data", self.html_api_plan_data)
         app.router.add_get("/api/chart_data", self.html_api_chart_data)
         app.router.add_get("/api/compare", self.html_api_compare)
+        app.router.add_get("/api/apps", self.html_api_apps)
         app.router.add_get("/api/apps_schema", self.html_api_apps_schema)
         app.router.add_get("/api/apps_yaml", self.html_api_apps_yaml)
         app.router.add_post("/api/apps_yaml", self.html_api_apps_yaml_post)
         app.router.add_get("/api/plan_history", self.html_api_plan_history)
         app.router.add_get("/api/log", self.html_api_get_log)
         app.router.add_get("/api/entities", self.html_api_get_entities)
+        app.router.add_get("/api/entity_history", self.html_api_entity_history)
+        app.router.add_post("/api/entity", self.html_api_entity_post)
         app.router.add_get("/api/config", self.html_api_config)
         app.router.add_post("/api/config", self.html_config_post)
         app.router.add_get("/api/components", self.html_api_components)
@@ -1187,6 +1332,7 @@ class WebInterface(ComponentBase):
         app.router.add_post("/api/dashboard_control", self.html_api_dashboard_control)
         app.router.add_get("/api/power_flow", self.html_api_power_flow)
         app.router.add_get("/api/weather_forecast", self.html_api_weather_forecast)
+        app.router.add_get("/api/solar_forecast", self.html_api_solar_forecast)
         app.router.add_get("/overview", self.html_dash_legacy)
         app.router.add_get("/metrics", metrics_handler)
         app.router.add_get("/metrics/json", metrics_json_handler)
@@ -1263,10 +1409,10 @@ class WebInterface(ComponentBase):
             if len(str(value)) > 128:
                 display_value = str(full_value)[:128] + " ... "
                 # Escape HTML entities for tooltip
-                text += '<tr><td>{}</td><td title="{}">{}</td></tr>'.format(key, full_value, display_value)
+                text += '<tr><td>{}</td><td title="{}">{}</td></tr>'.format(html_module.escape(str(key)), full_value, display_value)
             else:
                 # Also escape HTML entities for short values
-                text += "<tr><td>{}</td><td>{}</td></tr>".format(key, full_value)
+                text += "<tr><td>{}</td><td>{}</td></tr>".format(html_module.escape(str(key)), full_value)
         text += "</table>"
         return text
 
@@ -1409,7 +1555,7 @@ class WebInterface(ComponentBase):
             """.format(source=car_source, source_id=car_source.lower(), path=car_path)
             if car_charging:
                 # Calculate animation speed based on power flow - faster for higher power
-                car_speed = max(0.5, min(3.0, 2.0 - (abs(car_power) / 3000)))
+                car_speed = max(0.5, min(3.0, 2.0 - (max(0, car_power) / 3000)))
 
                 html += """
                 <!-- {source} to Car Arrow -->
@@ -1594,11 +1740,7 @@ class WebInterface(ComponentBase):
         text += "<h2>Status</h2>\n"
         text += "<table>\n"
 
-        try:
-            is_running = self.base.is_running()
-        except Exception as e:
-            self.log("Error checking if Predbat is running: {}".format(e))
-            is_running = False
+        is_running = self.check_is_running()
 
         status_entity = self.prefix + ".status"
         last_updated = self.get_state_wrapper(status_entity, attribute="last_updated", default=None)
@@ -1749,7 +1891,9 @@ class WebInterface(ComponentBase):
         return text
 
     def html_get_entity_text(self, entity):
-        text = ""
+        """
+        Return a table row showing an entity's name, state and attributes, escaped as the entity ID can come from the page address
+        """
         if entity in self.base.dashboard_values:
             state = self.base.dashboard_values.get(entity, {}).get("state", None)
             attributes = self.base.dashboard_values.get(entity, {}).get("attributes", {})
@@ -1760,13 +1904,16 @@ class WebInterface(ComponentBase):
             friendly_name = attributes.get("friendly_name", "")
             if state is None:
                 state = "None"
-            text += '<tr><td> {} </td><td> <a href="./entity?entity_id={}"> {} </a></td><td>{}</td><td>{} {}</td><td>{}</td></tr>\n'.format(icon, entity, friendly_name, entity, state, unit_of_measurement, self.get_attributes_html(entity))
+            attributes_html = self.get_attributes_html(entity)
         else:
             state = self.get_state_wrapper(entity_id=entity)
             unit_of_measurement = self.get_state_wrapper(entity_id=entity, attribute="unit_of_measurement")
             friendly_name = self.get_state_wrapper(entity_id=entity, attribute="friendly_name")
-            text += '<tr><td> {} </td><td> <a href="./entity?entity_id={}"> {} </a></td><td>{}</td><td>{} {}</td><td>{}</td></tr>\n'.format("", entity, friendly_name, entity, state, unit_of_measurement, self.get_attributes_html(entity, from_db=True))
-        return text
+            icon = ""
+            attributes_html = self.get_attributes_html(entity, from_db=True)
+        friendly_name, entity_text, state, unit_of_measurement = [html_module.escape(str(value)) for value in (friendly_name, entity, state, unit_of_measurement)]
+        entity_link = urllib.parse.quote(entity, safe="")
+        return '<tr><td> {} </td><td> <a href="./entity?entity_id={}"> {} </a></td><td>{}</td><td>{} {}</td><td>{}</td></tr>\n'.format(icon, entity_link, friendly_name, entity_text, state, unit_of_measurement, attributes_html)
 
     def get_entity_list_data(self):
         """
@@ -1939,38 +2086,126 @@ class WebInterface(ComponentBase):
             return attr_list
         return []
 
+    async def get_entity_histories(self, entity_selections, days):
+        """
+        Fetch the history of each entity chosen, once each however many of its attributes are, as {entity_id: history}
+        """
+        histories = {}
+        for selection in entity_selections:
+            entity_id = selection["entity_id"]
+            if entity_id not in histories:
+                histories[entity_id] = await self.get_history_with_now(entity_id, days, attribute=None)
+        return histories
+
+    def get_entity_unit_and_name(self, entity_id):
+        """
+        Return the unit an entity is charted under and its friendly name, see resolve_group_unit_and_name()
+        """
+        live_unit = live_friendly_name = None
+        if entity_id not in self.base.dashboard_values:
+            live_unit = self.get_state_wrapper(entity_id=entity_id, attribute="unit_of_measurement")
+            live_friendly_name = self.get_state_wrapper(entity_id=entity_id, attribute="friendly_name")
+        return resolve_group_unit_and_name(entity_id, self.base.dashboard_values, live_unit, live_friendly_name)
+
+    def group_entities_by_unit(self, entity_selections):
+        """
+        Group the chosen entities by unit, each group having its own chart, as {unit: [split_entities_for_charting() entity, ...]}
+        """
+        entity_groups = {}
+        for selection in entity_selections:
+            unit, friendly_name = self.get_entity_unit_and_name(selection["entity_id"])
+            entity_groups.setdefault(unit, []).append({"id": selection["entity_id"], "friendly_name": friendly_name, "attribute": selection["attribute"]})
+        return entity_groups
+
+    async def html_api_entity_history(self, request):
+        """
+        JSON API for the history of one or more entities or attributes: the classic /entity page's charts and table
+
+        Takes that page's parameters: entity_id and entity_attribute (see entity_selections_from_query()) and days.
+        """
+        entity_selections = entity_selections_from_query(request.query)
+        try:
+            days = int(request.query.get("days", ENTITY_HISTORY_DEFAULT_DAYS))
+        except ValueError:
+            days = 0
+        if not entity_selections:
+            return web.json_response({"error": "No entity_id given"}, status=400)
+        if not 1 <= days <= max(ENTITY_HISTORY_DAYS):
+            return web.json_response({"error": f"days must be from 1 to {max(ENTITY_HISTORY_DAYS)}"}, status=400)
+        try:
+            return web.json_response(await self.get_entity_history_data(entity_selections, days))
+        except Exception as e:
+            self.log(f"Error in html_api_entity_history: {e}")
+            return web.json_response({"error": str(e)}, status=500)
+
+    async def get_entity_history_data(self, entity_selections, days):
+        """
+        Return the chosen entities' current states, charts and history table for html_api_entity_history()
+
+        Chart times are in ms. Only the table rows the classic page shows are sent, each with the number of unchanged ones left out above it.
+        """
+        histories = await self.get_entity_histories(entity_selections, days)
+
+        entities = []
+        for entity_id in histories:
+            unit, name = self.get_entity_unit_and_name(entity_id)
+            current = self.get_state_wrapper(entity_id, raw=True)
+            current = current if isinstance(current, dict) else {}
+            entities.append(
+                {
+                    "entity_id": entity_id,
+                    "name": name,
+                    "unit": unit if unit != "(no unit)" else "",
+                    "state": None if current.get("state") is None else entity_value_text(current["state"]),
+                    "last_updated": current.get("last_updated"),
+                    "attributes": {attribute: entity_value_text(current["attributes"][attribute]) for attribute in self.get_entity_attributes(entity_id)},
+                    "control": self.get_entity_control(entity_id) if self.is_entity_handled(entity_id) else None,
+                }
+            )
+
+        charts = []
+        for unit, group in self.group_entities_by_unit(entity_selections).items():
+            numeric_entries, timeline_entries = split_entities_for_charting(group, histories, on_off_as_timeline=True)
+            timelines = []
+            for name, entry in zip(distinct_entry_names(timeline_entries), timeline_entries):
+                ranges = [(start, end, entity_value_text(state)) for start, end, state in entity_state_ranges(entry["data"])]
+                timelines.append({"name": name, "ranges": ranges, "colours": {state: self.get_state_color(state) for _, _, state in ranges}})
+            lines = [{"name": name, "points": entity_line_points(entry["data"])} for name, entry in zip(distinct_entry_names(numeric_entries), numeric_entries)]
+            if lines or timelines:
+                charts.append({"unit": unit if unit != "(no unit)" else "", "lines": lines, "timelines": timelines})
+
+        def slot_json(slot):
+            """A table row or detail slot as JSON."""
+            return {"time": slot["time"].isoformat(), "cells": [[entity_value_text(value), kind] for value, kind in slot["cells"]]}
+
+        rows = []
+        hidden = 0
+        history_rows = build_entity_history_table_data(entity_selections, histories, local_tz=self.local_tz)
+        for index, row in enumerate(history_rows):
+            if history_row_shown(history_rows, index):
+                rows.append({**slot_json(row), "hidden": hidden, "details": [slot_json(detail) for detail in row["details"]]})
+                hidden = 0
+            else:
+                hidden += 1
+
+        now = self.now_utc_exact
+        return {
+            "days": days,
+            "start": int((now - timedelta(days=days)).timestamp() * 1000),
+            "end": int(now.timestamp() * 1000),
+            "timezone": str(self.local_tz),
+            "entities": entities,
+            "columns": entity_selections,
+            "charts": charts,
+            "rows": rows,
+        }
+
     async def html_entity(self, request):
         """
         Return the Predbat entity as an HTML page
         """
-        # Support multiple entity_id parameters
-        entity_ids = request.query.getall("entity_id", [])
-        if not entity_ids:
-            # Fallback to single entity_id for backward compatibility
-            single_entity = request.query.get("entity_id", "")
-            entity_ids = [single_entity] if single_entity else []
-
-        # Get attribute selections (parallel to entity_ids)
-        entity_attributes = request.query.getall("entity_attribute", [])
-
-        # Build entity_selections list pairing entity IDs with attributes
-        # Each entity can have multiple attributes (comma-separated)
-        entity_selections = []
-        for i, entity_id in enumerate(entity_ids):
-            if entity_id:
-                attr_string = entity_attributes[i] if i < len(entity_attributes) else ""
-                # Parse comma-separated attributes
-                if attr_string:
-                    # Keep empty strings (they represent state)
-                    attrs = [a.strip() if a.strip() else None for a in attr_string.split(",")]
-                else:
-                    attrs = [None]  # Default to state
-
-                # Create one selection per attribute
-                for attr in attrs:
-                    entity_selections.append({"entity_id": entity_id, "attribute": attr})
-
-        days = int(request.query.get("days", 7))  # Default to 7 days if not specified
+        entity_selections = entity_selections_from_query(request.query)
+        days = int(request.query.get("days", ENTITY_HISTORY_DEFAULT_DAYS))
 
         text = self.get_header("Predbat Entity", refresh=0)
 
@@ -1986,15 +2221,8 @@ class WebInterface(ComponentBase):
         </div>""".format(self.default_page)
 
         # Collect available attributes for all selected entities
-        entity_attributes_map = {}
-        entity_data_fetch = {}
-        for selection in entity_selections:
-            entity_id = selection["entity_id"]
-            attribute = selection["attribute"]
-            history = await self.get_history_with_now(entity_id, days, attribute=None)
-            entity_data_fetch[entity_id] = history
-            available_attrs = self.get_entity_attributes(entity_id)
-            entity_attributes_map[entity_id] = available_attrs
+        entity_data_fetch = await self.get_entity_histories(entity_selections, days)
+        entity_attributes_map = {entity_id: self.get_entity_attributes(entity_id) for entity_id in entity_data_fetch}
 
         # Build selected entities data structure with attributes grouped by entity
         entity_attr_groups = {}
@@ -2008,8 +2236,8 @@ class WebInterface(ComponentBase):
 
         # Convert to array format for JavaScript
         selected_entities_data = [{"entity": entity_id, "attributes": attrs} for entity_id, attrs in entity_attr_groups.items()]
-        selected_entities_json = json.dumps(selected_entities_data)
-        entity_attributes_json = json.dumps(entity_attributes_map)
+        selected_entities_json = web_helper.json_for_script(selected_entities_data)
+        entity_attributes_json = web_helper.json_for_script(entity_attributes_map)
 
         # Add entity multi-select dropdown with checkboxes
         text += """<div style="margin-bottom: 20px;">
@@ -2042,7 +2270,7 @@ class WebInterface(ComponentBase):
         """
 
         # Add days options
-        for option in [1, 2, 3, 4, 5, 7, 10, 14, 21, 30, 60, 90]:
+        for option in ENTITY_HISTORY_DAYS:
             selected = "selected" if option == days else ""
             text += f'<option value="{option}" {selected}>{option} days</option>'
 
@@ -2052,8 +2280,8 @@ class WebInterface(ComponentBase):
 
         # Add hidden inputs for all selected entities with attributes
         for entity_id, attrs in entity_attr_groups.items():
-            attr_string = ",".join(attrs)
-            text += f'<input type="hidden" name="entity_id" value="{entity_id}" />'
+            attr_string = html_module.escape(",".join(attrs))
+            text += f'<input type="hidden" name="entity_id" value="{html_module.escape(entity_id)}" />'
             text += f'<input type="hidden" name="entity_attribute" value="{attr_string}" />'
 
         text += """
@@ -2066,22 +2294,7 @@ class WebInterface(ComponentBase):
         text += web_helper.get_entity_js(selected_entities_json, entity_attributes_json)
 
         if entity_selections:
-            # Group entities by unit of measurement
-            entity_groups = {}
-            for selection in entity_selections:
-                entity_id = selection["entity_id"]
-                attribute = selection["attribute"]
-
-                live_unit = live_friendly_name = None
-                if entity_id not in self.base.dashboard_values:
-                    live_unit = self.get_state_wrapper(entity_id=entity_id, attribute="unit_of_measurement")
-                    live_friendly_name = self.get_state_wrapper(entity_id=entity_id, attribute="friendly_name")
-                unit, friendly_name = resolve_group_unit_and_name(entity_id, self.base.dashboard_values, live_unit, live_friendly_name)
-
-                if unit not in entity_groups:
-                    entity_groups[unit] = []
-
-                entity_groups[unit].append({"id": entity_id, "friendly_name": friendly_name, "unit": unit, "attribute": attribute, "available_attrs": entity_attributes_map.get(entity_id, [])})
+            entity_groups = self.group_entities_by_unit(entity_selections)
 
             # Display entity details table for first selected entity
             if len(entity_selections) == 1:
@@ -2121,12 +2334,12 @@ class WebInterface(ComponentBase):
                 if not numeric_entries and not timeline_entries:
                     continue
 
-                text += "<h2>History Chart - {}</h2>\n".format(unit if unit != "(no unit)" else "(no unit)")
+                text += "<h2>History Chart - {}</h2>\n".format(html_module.escape(str(unit)))
                 base_chart_id = "chart_{}".format(unit.replace("/", "_").replace(" ", "_").replace("(", "").replace(")", ""))
 
                 if numeric_entries:
                     chart_id = base_chart_id
-                    text += '<div id="{}"></div>'.format(chart_id)
+                    text += '<div id="{}"></div>'.format(html_module.escape(chart_id))
                     series_data = [{"name": item["name"], "data": item["data"], "chart_type": "line", "stroke_width": "2", "stroke_curve": "stepline"} for item in numeric_entries]
                     chart_unit = unit if unit != "(no unit)" else ""
                     chart_title = "{} entities".format(len(numeric_entries)) if len(numeric_entries) > 1 else numeric_entries[0]["friendly_name"]
@@ -2134,7 +2347,7 @@ class WebInterface(ComponentBase):
 
                 if timeline_entries:
                     chart_id = base_chart_id + "_timeline" if numeric_entries else base_chart_id
-                    text += '<div id="{}"></div>'.format(chart_id)
+                    text += '<div id="{}"></div>'.format(html_module.escape(chart_id))
                     text += self.render_timeline_chart(timeline_entries, chart_id, days)
 
             # History table showing all selected entities
@@ -2167,7 +2380,7 @@ class WebInterface(ComponentBase):
                     unit = attributes.get("unit_of_measurement", "")
                     unit_display = f" ({unit})" if unit else ""
                     attr_display = f" - {attribute}" if attribute else ""
-                    text += f"<th>{friendly_name}{attr_display}{unit_display}</th>"
+                    text += "<th>{}</th>".format(html_module.escape(f"{friendly_name}{attr_display}{unit_display}"))
                 text += "</tr>\n"
 
                 # 30-minute rows with their 5-minute detail slots, laid out on the local clock
@@ -2191,7 +2404,7 @@ class WebInterface(ComponentBase):
                 for index, history_row in enumerate(history_rows):
                     if history_row_shown(history_rows, index):
                         csv_all_rows.append([history_row["time"].strftime(TIME_FORMAT)] + [str(value) for value, _ in history_row["cells"]])
-                csv_data_json = json.dumps({"headers": csv_col_headers, "rows": csv_all_rows})
+                csv_data_json = web_helper.json_for_script({"headers": csv_col_headers, "rows": csv_all_rows})
                 text += f"<script>var csvData = {csv_data_json};\n"
                 text += """function downloadEntityCSV() {
     var h = csvData.headers.map(function(v) { return '"' + String(v).replace(/"/g, '""') + '"'; });
@@ -2229,28 +2442,8 @@ class WebInterface(ComponentBase):
             entity_id = postdata.get("entity_id", "")
             new_value = postdata.get("value", "")
             days = postdata.get("days", "7")
-            attributes = self.base.dashboard_values.get(entity_id, {}).get("attributes", {})
-
             if entity_id:
-                # Determine entity type from entity_id domain
-                domain = entity_id.split(".")[0] if "." in entity_id else ""
-
-                # Convert value based on entity type
-                if domain in ["switch", "input_boolean"]:
-                    # For toggle switches, check if value is 'on' or 'off'
-                    new_value = new_value.lower() == "on"
-                elif domain in ["number", "input_number"]:
-                    try:
-                        new_value = float(new_value) if new_value else 0.0
-                    except ValueError:
-                        new_value = 0.0
-                elif domain in ["select", "input_select"]:
-                    # Keep as string for select entities
-                    pass
-
-                # Set the entity state
-                await self.set_state_external(entity_id, new_value, attributes=attributes)
-                self.log(f"Entity {entity_id} updated to {new_value} via web interface")
+                await self.set_entity_value(entity_id, new_value)
 
         except Exception as e:
             self.log(f"Error updating entity value: {e}")
@@ -2258,6 +2451,84 @@ class WebInterface(ComponentBase):
         # Redirect back to entity page with same parameters
         redirect_url = f"./entity?entity_id={entity_id}&days={days}"
         raise web.HTTPFound(redirect_url)
+
+    async def html_api_entity_post(self, request):
+        """
+        JSON API to change a switch, number or select: {"entity_id": ..., "value": ...}
+        """
+        try:
+            data = await request.json()
+            entity_id, value = str(data["entity_id"]), data["value"]
+        except (ValueError, KeyError, TypeError):
+            return web.json_response({"result": "error", "error": "Expected an entity_id and a value"}, status=400)
+        try:
+            if not self.is_entity_handled(entity_id):
+                raise ValueError(f"Predbat does not act on changes to {entity_id}")
+            await self.set_entity_value(entity_id, value)
+        except ValueError as e:
+            return web.json_response({"result": "error", "error": str(e)}, status=400)
+        except Exception as e:
+            self.log(f"Error updating entity value: {e}")
+            return web.json_response({"result": "error", "error": str(e)}, status=500)
+        return web.json_response({"result": "ok"})
+
+    async def set_entity_value(self, entity_id, value):
+        """
+        Change a switch, number or select as a user, or raise ValueError saying why the value was refused
+        """
+        control = self.get_entity_control(entity_id)
+        if control is None:
+            raise ValueError(f"{entity_id} cannot be changed")
+
+        if control["type"] == "toggle":
+            states = {"on": True, "true": True, "off": False, "false": False}
+            if str(value).lower() not in states:
+                raise ValueError("The value must be on or off")
+            value = states[str(value).lower()]
+        elif control["type"] == "number":
+            # Refused rather than read as 0, which would be a real setting
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                value = math.nan
+            if not math.isfinite(value):
+                raise ValueError("The value must be a number")
+            if (control["min"] is not None and value < control["min"]) or (control["max"] is not None and value > control["max"]):
+                limits = [f"{words} {control[name]:.10g}" for name, words in (("min", "at least"), ("max", "at most")) if control[name] is not None]
+                raise ValueError(f"The value must be {' and '.join(limits)}")
+        else:
+            value = str(value)
+            if value not in control["options"]:
+                raise ValueError(f"{value} is not one of the options")
+
+        await self.set_state_external(entity_id, value, attributes=self.base.dashboard_values.get(entity_id, {}).get("attributes", {}))
+        self.log(f"Entity {entity_id} updated to {value} via web interface")
+
+    def get_entity_control(self, entity_id):
+        """
+        Return how an entity can be changed, or None if it can't: {"type": "toggle", "number" or "select", "min", "max", "step", "options"}
+        """
+        is_writable, control_type, options = self.is_entity_writable(entity_id)
+        if not is_writable:
+            return None
+
+        def number(attribute):
+            """A numeric attribute, or None if it is missing or not a number."""
+            try:
+                return float(self.get_state_wrapper(entity_id=entity_id, attribute=attribute, default=None))
+            except (TypeError, ValueError):
+                return None
+
+        limits = {name: number(name) if control_type == "number" else None for name in ("min", "max", "step")}
+        return {"type": control_type, **limits, "options": [str(option) for option in options or []]}
+
+    def is_entity_handled(self, entity_id):
+        """
+        Return True if Predbat acts on a change to this entity: it is one of its settings or belongs to an active component
+
+        A change to any other switch, number or select is ignored, see UserInterface.switch_event().
+        """
+        return any(item.get("entity") == entity_id for item in self.base.CONFIG_ITEMS) or bool(self.base.components and self.base.components.handles_entity(entity_id))
 
     def is_entity_writable(self, entity_id):
         """
@@ -2297,15 +2568,16 @@ class WebInterface(ComponentBase):
         html += web_helper.get_entity_control_css()
 
         html += f'<form method="post" action="./entity" style="display: flex; align-items: center; gap: 10px;">'
-        html += f'<input type="hidden" name="entity_id" value="{entity_id}">'
-        html += f'<input type="hidden" name="days" value="{days}">'
+        # The entity ID can come from the page address: any name in a writable domain gets a control, whether or not it exists
+        html += f'<input type="hidden" name="entity_id" value="{html_module.escape(str(entity_id))}">'
+        html += f'<input type="hidden" name="days" value="{html_module.escape(str(days))}">'
 
         if control_type == "toggle":
             is_active = str(current_value).lower() in ["true", "on", "1"]
             toggle_class = "toggle-switch active" if is_active else "toggle-switch"
 
             html += f'<div style="display: flex; align-items: center; gap: 10px;">'
-            html += f'<button class="{toggle_class}" type="button" onclick="toggleEntitySwitch(this, \'{entity_id}\', {days})"></button>'
+            html += f'<button class="{toggle_class}" type="button" onclick="toggleEntitySwitch(this, \'{html_module.escape(web_helper.js_str(entity_id))}\', {days})"></button>'
             html += f"<span>Enable/Disable</span>"
             html += f"</div>"
 
@@ -2320,19 +2592,19 @@ class WebInterface(ComponentBase):
 
             unit_display = f" {unit}" if unit else ""
 
-            html += f'<input type="number" name="value" value="{current_value}" '
+            html += f'<input type="number" name="value" value="{html_module.escape(str(current_value))}" '
             if min_val is not None and max_val is not None and step is not None:
-                html += f'min="{min_val}" max="{max_val}" step="{step}" '
-            html += f'style="padding: 8px; border-radius: 4px; border: 1px solid var(--border-color, #ccc); width: 120px; background-color: var(--input-background, #fff); color: var(--text-color, #333);" '
+                html += f'min="{html_module.escape(str(min_val))}" max="{html_module.escape(str(max_val))}" step="{html_module.escape(str(step))}" '
+            html += f'style="padding: 8px; border-radius: 4px; border: 1px solid var(--border-color, #ccc); width: 120px; background-color: var(--input-background, #fff); color: var(--text-color, #333);">'
             if unit_display:
-                html += f'<span style="margin-left: 5px; color: var(--text-secondary, #666);">{unit}</span>'
+                html += f'<span style="margin-left: 5px; color: var(--text-secondary, #666);">{html_module.escape(str(unit))}</span>'
             html += '<button type="submit" style="padding: 8px 16px; background-color: #4CAF50; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold;">Update</button>'
 
         elif control_type == "select" and options:
             html += f'<select name="value" style="padding: 8px; border-radius: 4px; border: 1px solid var(--border-color, #ccc); min-width: 150px; background-color: var(--input-background, #fff); color: var(--text-color, #333);">'
             for option in options:
                 selected = "selected" if str(option) == str(current_value) else ""
-                html += f'<option value="{option}" {selected}>{option}</option>'
+                html += f'<option value="{html_module.escape(str(option))}" {selected}>{html_module.escape(str(option))}</option>'
             html += "</select>"
             html += '<button type="submit" style="padding: 8px 16px; background-color: #4CAF50; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold;">Update</button>'
 
@@ -2352,8 +2624,9 @@ class WebInterface(ComponentBase):
                     results[start] = sub
         return results
 
-    def get_entity_results(self, entity):
-        results = self.base.dashboard_values.get(entity, {}).get("attributes", {}).get("results", {})
+    def get_entity_results(self, entity, attribute="results"):
+        """The time series a published entity carries in attribute (results unless given), empty if none."""
+        results = self.base.dashboard_values.get(entity, {}).get("attributes", {}).get(attribute, {})
         return results
 
     def get_header(self, title, refresh=0, codemirror=False):
@@ -2373,10 +2646,10 @@ class WebInterface(ComponentBase):
         """
         text = ""
         text += "   {\n"
-        text += "    name: '{}',\n".format(name)
-        text += "    type: '{}',\n".format(chart_type)
+        text += "    name: '{}',\n".format(web_helper.js_str(name))
+        text += "    type: '{}',\n".format(web_helper.js_str(chart_type))
         if color:
-            text += "    color: '{}',\n".format(color)
+            text += "    color: '{}',\n".format(web_helper.js_str(color))
         if hidden:
             text += "    hidden: true,\n"
         text += "    data: [\n"
@@ -2386,7 +2659,7 @@ class WebInterface(ComponentBase):
                 text += ","
             first = False
             text += "{"
-            text += "x: new Date('{}').getTime(),".format(key)
+            text += "x: new Date('{}').getTime(),".format(web_helper.js_str(key))
             text += "y: {}".format(results[key])
             text += "}"
         text += "  ]\n"
@@ -2404,7 +2677,7 @@ class WebInterface(ComponentBase):
         # "value unit / name" entries reach the right-hand edge the toolbar paints over them (#6529). The toolbar is
         # lifted by one row's height and the container is padded by the same amount below, so the toolbar gets a row
         # of its own above the legend at every width, and the zoom controls stay available.
-        text += "\n<script>\nvar chart_toolbar_row_px = {};\n".format(CHART_TOOLBAR_ROW_PX)
+        text += "\n<script>\n" + web_helper.ESCAPE_HTML_JS + "\nvar chart_toolbar_row_px = {};\n".format(CHART_TOOLBAR_ROW_PX)
         if daily_chart:
             text += """window.onresize = function(){ location.reload(); };
 var width = window.innerWidth;
@@ -2494,10 +2767,10 @@ var options = {
                 text += self.get_chart_series(name, results, chart_type, color, hidden=hidden)
                 opacity.append(opacity_value)
                 stroke_width.append(stroke_width_value)
-                stroke_curve.append("'{}'".format(stroke_curve_value))
+                stroke_curve.append("'{}'".format(web_helper.js_str(stroke_curve_value)))
                 series_units.append(unit_name)
 
-        units_array = ",".join("'{}'".format(unit) for unit in series_units)
+        units_array = ",".join("'{}'".format(web_helper.js_str(unit)) for unit in series_units)
 
         text += "  ],\n"
         text += "  fill: {\n"
@@ -2523,9 +2796,11 @@ var options = {
         text += "          return value;\n"
         text += "        }\n"
         text += "        var units = [{}];\n".format(units_array)
-        text += "        var unit = units[seriesIndex] !== undefined ? units[seriesIndex] : '{}';\n".format(yaxis_name)
-        text += "        var rounded = (Math.round((value + Number.EPSILON) * 100) / 100).toFixed(2);\n"
-        text += "        return unit ? rounded + ' ' + unit : rounded;\n"
+        text += "        var unit = units[seriesIndex] !== undefined ? units[seriesIndex] : '{}';\n".format(web_helper.js_str(yaxis_name))
+        text += "        var round2 = function(v) { return (Math.round((v + Number.EPSILON) * 100) / 100).toFixed(2); };\n"
+        text += "        // A rangeArea point is [low, high]\n"
+        text += "        var rounded = Array.isArray(value) ? round2(value[0]) + ' - ' + round2(value[1]) : round2(value);\n"
+        text += "        return unit ? rounded + ' ' + escapeHtml(unit) : rounded;\n"
         text += "      }\n"
         text += "    }\n"
         text += "  },"
@@ -2534,11 +2809,11 @@ var options = {
             primary_series_names = [series.get("name") for series in series_data if series.get("data") and series.get("unit", yaxis_name) == yaxis_name]
 
             primary_parts = [
-                "      title: {{ text: '{}' }}".format(yaxis_name),
+                "      title: {{ text: '{}' }}".format(web_helper.js_str(yaxis_name)),
                 "      decimalsInFloat: 2",
             ]
             if primary_series_names:
-                names = ",".join("'{}'".format(name) for name in primary_series_names)
+                names = ",".join("'{}'".format(web_helper.js_str(name)) for name in primary_series_names)
                 primary_parts.append("      seriesName: [{}]".format(names))
 
             text += "  yaxis: [\n"
@@ -2554,11 +2829,11 @@ var options = {
 
                 axis_parts = []
                 if series_names:
-                    names = ",".join("'{}'".format(name) for name in series_names)
+                    names = ",".join("'{}'".format(web_helper.js_str(name)) for name in series_names)
                     axis_parts.append("      seriesName: [{}]".format(names))
                 elif series_name:
-                    axis_parts.append("      seriesName: '{}'".format(series_name))
-                axis_parts.append("      title: {{ text: '{}' }}".format(title))
+                    axis_parts.append("      seriesName: '{}'".format(web_helper.js_str(series_name)))
+                axis_parts.append("      title: {{ text: '{}' }}".format(web_helper.js_str(title)))
                 axis_parts.append("      decimalsInFloat: {}".format(decimals))
                 if opposite:
                     axis_parts.append("      opposite: true")
@@ -2574,19 +2849,24 @@ var options = {
             text += "\n  ],\n"
         else:
             text += "  yaxis: {\n"
-            text += "    title: {{ text: '{}' }},\n".format(yaxis_name)
+            text += "    title: {{ text: '{}' }},\n".format(web_helper.js_str(yaxis_name))
             text += "    decimalsInFloat: 2\n"
             text += "  },\n"
         text += "  legend: {\n"
         text += "    position: 'top',\n"
         text += "    formatter: function(seriesName, opts) {\n"
         text += "        var units = [{}];\n".format(units_array)
-        text += "        var unit = units[opts.seriesIndex] !== undefined ? units[opts.seriesIndex] : '{}';\n".format(yaxis_name)
+        text += "        var unit = units[opts.seriesIndex] !== undefined ? units[opts.seriesIndex] : '{}';\n".format(web_helper.js_str(yaxis_name))
         text += "        var last = opts.w.globals.series[opts.seriesIndex].at(-1);\n"
         text += "        if (last === null || typeof last === 'undefined') {\n"
-        text += "            return seriesName;\n"
+        text += "            return escapeHtml(seriesName);\n"
         text += "        }\n"
-        text += "        return [last, ' ', unit, ' <br> ', seriesName]\n"
+        text += "        // globals.series holds only the high end of a rangeArea series\n"
+        text += "        var low = (opts.w.globals.seriesRangeStart || [])[opts.seriesIndex];\n"
+        text += "        if (Array.isArray(low) && low.length) {\n"
+        text += "            last = low.at(-1) + ' - ' + last;\n"
+        text += "        }\n"
+        text += "        return [last, ' ', escapeHtml(unit), ' <br> ', escapeHtml(seriesName)]\n"
         text += "    }\n"
         text += "  },\n"
         text += "  annotations: {\n"
@@ -2620,7 +2900,7 @@ var options = {
         # The title goes in via a JSON string and textContent, so a friendly name with a quote or markup in it is safe.
         chart_title_js = json.dumps(str(chart_name)).replace("<", "\\u003c")
         text += "(function() {\n"
-        text += "  var container = document.getElementById('{}');\n".format(tagname)
+        text += "  var container = document.getElementById('{}');\n".format(web_helper.js_str(tagname))
         text += "  var heading = document.createElement('h2');\n"
         text += "  heading.textContent = {};\n".format(chart_title_js)
         text += "  var wrapper = document.createElement('div');\n"
@@ -2631,7 +2911,7 @@ var options = {
         text += "})();\n"
         # getElementById (not a '#id' CSS selector) - tagname can be unit-derived (e.g. "chart_%")
         # and '%' is not a valid unescaped CSS identifier character, which would throw in querySelector
-        text += "var chart = new ApexCharts(document.getElementById('{}'), options);\n".format(tagname)
+        text += "var chart = new ApexCharts(document.getElementById('{}'), options);\n".format(web_helper.js_str(tagname))
         text += "chart.render();\n"
         text += "</script>\n"
         return text
@@ -2664,7 +2944,7 @@ var options = {
             name = series.get("name", "")
             data_points = series.get("data", [])
             points_js = ", ".join("{{ x: '{}', y: {} }}".format(p["x"], "null" if p["y"] is None else p["y"]) for p in data_points)
-            series_js += "    {{ name: '{}', data: [{}] }},\n".format(name, points_js)
+            series_js += "    {{ name: '{}', data: [{}] }},\n".format(web_helper.js_str(name), points_js)
 
         # chart_id is only safe to interpolate as a *string* (DOM id, inside quotes) - it may
         # contain characters (e.g. "%") that are invalid in a JS identifier, so a separate
@@ -2701,12 +2981,12 @@ var options = {
         text += series_js
         text += "  ],\n"
         text += "  xaxis: { type: 'category' },\n"
-        text += "  title: {{ text: '{}' }},\n".format(title)
+        text += "  title: {{ text: '{}' }},\n".format(web_helper.js_str(title))
         text += "  tooltip: { y: { formatter: function(val) { return val !== null ? val.toFixed(2) : 'N/A'; } } }\n"
         text += "};\n"
         # getElementById, not a '#id' CSS selector - chart_id may contain characters (e.g. "%") that
         # are invalid in an unescaped CSS identifier and would throw in querySelector
-        text += "var chart_{jid} = new ApexCharts(document.getElementById('{cid}'), options);\n".format(jid=js_id, cid=chart_id)
+        text += "var chart_{jid} = new ApexCharts(document.getElementById('{cid}'), options);\n".format(jid=js_id, cid=web_helper.js_str(chart_id))
         text += "chart_{}.render();\n".format(js_id)
         text += "</script>\n"
         return text
@@ -2717,9 +2997,7 @@ var options = {
         Shows horizontal bars with different states as colored segments
         """
 
-        # Escape a value for embedding inside a JS single-quoted string literal
-        def js_str(val):
-            return str(val).replace("\\", "\\\\").replace("'", "\\'")
+        js_str = web_helper.js_str
 
         # Build the initial template - use direct substitution, NOT .format(), to avoid
         # breakage when state values or entity names contain { or } characters
@@ -2727,6 +3005,9 @@ var options = {
         text = (
             """
 <script>
+"""
+            + web_helper.ESCAPE_HTML_JS
+            + """
 window.onresize = function() { location.reload(); };
 var width = window.innerWidth;
 var height = window.innerHeight;
@@ -2766,62 +3047,10 @@ var options = {
 
         # Process each entity's timeline data
         first_series = True
-        all_states = set()
-
-        # A rangeBar data point's "x" is the y-axis category, so entities whose friendly names
-        # collide (every GivEnergy Cloud inverter publishes a "Status" sensor, for instance) would
-        # otherwise share a single unlabelled row with no way to tell which bar is which inverter.
-        name_counts = {}
-        for entity_timeline in timeline_data:
-            name_counts[entity_timeline["name"]] = name_counts.get(entity_timeline["name"], 0) + 1
-
-        for entity_timeline in timeline_data:
-            entity_name = entity_timeline["name"]
-            if name_counts.get(entity_name, 0) > 1:
-                entity_name = "{} ({})".format(entity_name, entity_timeline.get("entity_id", ""))
-            history_chart = entity_timeline["data"]  # Dict with timestamp keys and state values
-
-            # Sort by the instant each record represents rather than by its raw timestamp text:
-            # HA/DB history is UTC while get_history_with_now() appends the current state stamped
-            # in local time, so a string sort can order records by their offset instead of by time.
-            sorted_items = []
-            for timestamp_str, state in history_chart.items():
-                try:
-                    sorted_items.append((int(str2time(timestamp_str).timestamp() * 1000), str(state)))
-                except (ValueError, TypeError):
-                    continue
-            sorted_items.sort(key=lambda item: item[0])
-
-            # Convert history data to timeline ranges. Every sample is folded into a range: unlike a
-            # numerical series, thinning a state series does not merely lower the resolution, it
-            # rewrites history. Sampling the records by array index used to alias a flapping state
-            # away entirely whenever the step kept landing on one phase of the flap, leaving the
-            # chart asserting a single multi-day run that the history table flatly contradicted.
-            # Only transitions produce a range, so an entity that rarely changes stays cheap.
-            ranges = []
-            current_state = None
-            start_time = None
-            last_timestamp_ms = None
-
-            for timestamp_ms, state in sorted_items:
-                all_states.add(state)
-                last_timestamp_ms = timestamp_ms
-
-                if current_state is None:
-                    # First point
-                    current_state = state
-                    start_time = timestamp_ms
-                elif current_state != state:
-                    # State changed, save previous range and start new one
-                    if start_time is not None:
-                        ranges.append({"x": entity_name, "y": [start_time, timestamp_ms], "fillColor": self.get_state_color(current_state), "label": current_state})
-                    current_state = state
-                    start_time = timestamp_ms
-                # else: state is the same, just extend the current range (don't create duplicate)
-
-            # Add final range
-            if start_time is not None and last_timestamp_ms is not None:
-                ranges.append({"x": entity_name, "y": [start_time, last_timestamp_ms], "fillColor": self.get_state_color(current_state), "label": current_state})
+        # A rangeBar data point's "x" is the y-axis category, so entities sharing a name would
+        # otherwise share a single unlabelled row with no way to tell which bar is which.
+        for entity_name, entity_timeline in zip(distinct_entry_names(timeline_data), timeline_data):
+            ranges = [{"x": entity_name, "y": [start, end], "fillColor": self.get_state_color(state), "label": state} for start, end, state in entity_state_ranges(entity_timeline["data"])]
 
             # Add series for this entity
             if not first_series:
@@ -2872,8 +3101,8 @@ var options = {
       var duration = (data.y[1] - data.y[0]) / (1000 * 60); // minutes
 
       return '<div style="padding: 10px;">' +
-        '<strong>' + data.x + '</strong><br/>' +
-        'State: <strong>' + data.label + '</strong><br/>' +
+        '<strong>' + escapeHtml(data.x) + '</strong><br/>' +
+        'State: <strong>' + escapeHtml(data.label) + '</strong><br/>' +
         'From: ' + start.toLocaleString() + '<br/>' +
         'To: ' + end.toLocaleString() + '<br/>' +
         'Duration: ' + duration.toFixed(0) + ' minutes' +
@@ -2898,7 +3127,7 @@ var options = {
 };
 
 var chart = new ApexCharts(document.getElementById('"""
-            + tagname
+            + js_str(tagname)
             + """'), options);
 chart.render();
 </script>
@@ -2978,9 +3207,11 @@ chart.render();
             # Get query parameters
             args = request.query
             filter_type = args.get("filter", "warnings")  # all, info, warnings, errors
+            levels = [level for level in args.get("levels", "").split(",") if level]  # error, warning, info: only these, in place of filter
             since_line = int(args.get("since", 0))  # Line number to start from
             max_lines = int(args.get("max_lines", 1024))  # Maximum lines to return
             search_term = args.get("search", "").lower().strip()  # Search term
+            excludes = [phrase.strip() for phrase in args.get("exclude", "").lower().split("\n") if phrase.strip()]  # Phrases to leave out, one per line
 
             loglines = logdata.split("\n")
             total_lines = len(loglines)
@@ -3001,21 +3232,23 @@ chart.render();
                 line = loglines[lineno]
                 line_lower = line.lower()
 
-                # Skip empty lines
-                if not line.strip():
+                # Skip empty lines, and lines the search leaves out before the slower checks below
+                if not line.strip() or search_term not in line_lower:
                     lineno -= 1
                     continue
 
                 # Apply log level filtering first - shared with the get_log MCP tool so the
                 # two views of the same log can't drift apart (#4768)
-                line_type = classify_log_line(line)
-                include_line = log_line_included(line_type, filter_type)
+                line_type = classify_log_line(log_entry_start(loglines, lineno))
+                include_line = line_type in levels if levels else log_line_included(line_type, filter_type)
 
-                # Apply search filter if search term is provided
+                # A phrase anywhere in an entry, such as the last line of its traceback, leaves out the whole entry
+                if include_line and excludes:
+                    entry_lower = log_entry_text(loglines, lineno).lower()
+                    include_line = not any(phrase in entry_lower for phrase in excludes)
+
                 if include_line and search_term:
-                    include_line = search_term in line_lower
-                    if include_line:
-                        total_search_matches += 1
+                    total_search_matches += 1
 
                 # Check if we've reached the max lines limit
                 if count_lines >= max_lines:
@@ -3082,6 +3315,40 @@ chart.render();
         else:
             return web.Response(content_type="application/json", text='{"result": "error"}')
 
+    def check_is_running(self):
+        """
+        Whether Predbat is running normally; a check that fails is logged and counts as not running.
+        """
+        try:
+            return self.base.is_running()
+        except Exception as e:
+            self.log("Error checking if Predbat is running: {}".format(e))
+            return False
+
+    def get_health(self, last_updated):
+        """
+        True when Predbat is running normally, False when it isn't, None when it is still starting.
+
+        After a restart the status sensor keeps the previous run's state until the first run records a
+        new one, so is_running() is False without anything being wrong. That is only allowed for
+        STARTUP_GRACE_MINUTES, so a start that never completes a run is still reported.
+
+        last_updated is the status sensor's own last_updated attribute.
+        """
+        if self.check_is_running():
+            return True
+
+        started = getattr(self.base, "started_time", None)
+        if started is None:
+            return None
+        if (datetime.now(timezone.utc) - started).total_seconds() > STARTUP_GRACE_MINUTES * 60:
+            return False
+        try:
+            return None if datetime.fromisoformat(last_updated) < started else False
+        except (ValueError, TypeError):
+            # Missing, unreadable or without a time zone (as older versions wrote it), so not from this start
+            return None
+
     async def html_api_get_status(self, request):
         """
         Get current Predbat dashboard status.
@@ -3106,6 +3373,8 @@ chart.render();
             status = self.get_state_wrapper(status_entity, default="Unknown")
 
             detail = self.get_state_wrapper(status_entity, attribute="detail", default="")
+
+            debug = self.get_state_wrapper(status_entity, attribute="debug", default="")
 
             last_updated = self.get_state_wrapper(status_entity, attribute="last_updated", default=None)
 
@@ -3140,6 +3409,8 @@ chart.render();
                 # Dashboard status
                 "status": status,
                 "detail": detail,
+                "debug": str(debug or ""),
+                "healthy": self.get_health(last_updated),
                 "last_updated": last_updated,
                 "last_started": last_started,
                 "version": THIS_VERSION_DISPLAY,
@@ -3384,6 +3655,11 @@ chart.render();
             battery_charging = battery_power <= -10
             pv_generating = pv_power > 0
 
+            # These sensors are optional and read 0 when not set up, or when their re: pattern matched nothing ([None]),
+            # which would show the missing power as losses
+            sensors = [self.base.args.get(name) for name in ("load_power", "grid_power", "battery_power")]
+            losses_available = all(any(sensor) if isinstance(sensor, list) else sensor for sensor in sensors)
+
             return web.json_response(
                 {
                     "grid_power": grid_power,
@@ -3392,6 +3668,7 @@ chart.render();
                     "pv_power": pv_power,
                     "load_power": load_power,
                     "house_power": house_power,
+                    "losses_available": bool(losses_available),
                     "soc_percent": self.base.soc_percent,
                     "grid_importing": grid_importing,
                     "battery_charging": battery_charging,
@@ -3435,13 +3712,7 @@ chart.render();
         Check if Predbat is running
         return error 500 if not running
         """
-        try:
-            is_running = self.base.is_running()
-        except Exception as e:
-            self.log("Error checking if Predbat is running: {}".format(e))
-            is_running = False
-
-        if is_running:
+        if self.check_is_running():
             return web.Response(content_type="application/json", text='{"result": "ok"}')
         else:
             return web.Response(status=500, content_type="application/json", text='{"result": "error"}')
@@ -3470,18 +3741,44 @@ chart.render();
 
     def fetch_weather_forecast(self, entity_id):
         """
-        Fetch the hourly and daily forecasts for the Overview Solar & Weather card, keeping only the fields it shows.
+        Fetch the hourly and daily forecasts for the Overview Solar & Weather card and the Solar Forecast page, keeping only the fields they show.
         """
         forecast = {}
-        for kind, limit in (("hourly", 24), ("daily", 7)):
+        for kind, limit in (("hourly", 7 * 24), ("daily", 7)):
             result = self.call_service_wrapper("weather/get_forecasts", type=kind, entity_id=entity_id, return_response=True)
             items = result.get(entity_id, {}).get("forecast", []) if isinstance(result, dict) else []
             forecast[kind] = [{field: item.get(field) for field in WEATHER_FORECAST_FIELDS} for item in items[:limit] if isinstance(item, dict)]
+        # Providers start at the present hour, so the Solar Forecast page's earlier hours of today come from the recorder
+        try:
+            first = str2time(forecast["hourly"][0]["datetime"]) if forecast["hourly"] else self.midnight_utc
+            if first > self.midnight_utc:
+                forecast["hourly"] = self.fetch_weather_history(entity_id, first) + forecast["hourly"]
+        except (KeyError, TypeError, ValueError) as exc:
+            # Some integrations give times without a time zone; the forecast itself is still good
+            self.log("Warn: Web: could not add today's earlier hours to the forecast from {}: {}".format(entity_id, exc))
         return forecast
+
+    def fetch_weather_history(self, entity_id, end):
+        """
+        The recorded weather at the end of each hour from midnight today until the given time, as hourly forecast items.
+        """
+        start = self.midnight_utc
+        # Most of a weather entity's changes are to its attributes alone
+        history = self.base.ha_interface.get_history_window(entity_id, start, self.now_utc_exact, significant_changes_only=False)
+        records = history[0] if history else []
+        records = [(str2time(record["last_updated"]), record) for record in records if record.get("state") not in (None, "unknown", "unavailable")]
+        items = []
+        while start < end:
+            hour_end = start + timedelta(hours=1)
+            latest = next((record for updated, record in reversed(records) if updated < hour_end), None)
+            if latest:
+                items.append({**{field: latest.get("attributes", {}).get(field) for field in WEATHER_FORECAST_FIELDS}, "datetime": start.isoformat(), "condition": latest["state"]})
+            start = hour_end
+        return items
 
     async def html_api_weather_forecast(self, request):
         """
-        JSON API - hourly and daily forecast for the Overview Solar & Weather card, cached so wall displays don't poll Home Assistant
+        JSON API - hourly and daily forecast for the Overview Solar & Weather card and the Solar Forecast page, cached so wall displays don't poll Home Assistant
         """
         entity_id = self.overview_weather_entity()
         now = datetime.now(timezone.utc).timestamp()
@@ -3496,6 +3793,101 @@ chart.render();
         precipitation_unit = self.get_state_wrapper(entity_id=entity_id, attribute="precipitation_unit", default="") or ""
         data = {"hourly": cache["hourly"], "daily": cache["daily"], "temperature_unit": temperature_unit, "precipitation_unit": precipitation_unit}
         return web.Response(content_type="application/json", text=json.dumps(data))
+
+    def get_solar_hours(self, slots, starts, estimate, from_dawn):
+        """
+        Today's forecast slots averaged into local hours, in kW, leaving out hours without sun, each with the average generated in it so far.
+        from_dawn says that the slots reach back to first light, so the first hour isn't part-way through the day.
+        """
+        hours = {}
+        for slot, start in zip(slots, starts):
+            hours.setdefault(start.astimezone(self.local_tz).replace(minute=0, second=0, microsecond=0), []).append(slot[estimate])
+        # Cumulative kWh by minutes back from now_utc. Each run empties it while it fetches, so the last reading stands in until then
+        if self.base.pv_today:
+            self.solar_generation = (self.now_utc, self.base.pv_today)
+        now, generated = self.solar_generation or (self.now_utc, {})
+        result = []
+        for start, powers in hours.items():
+            forecast = dp2(sum(powers) / len(powers))
+            if forecast <= 0:
+                continue
+            age = int((now - start).total_seconds() / 60)
+            length = min(age, 60)
+            # An hour that has only just begun has too little in it to average
+            power = None
+            if length >= PREDICT_STEP and age in generated and age - length in generated:
+                power = max(generated[age - length] - generated[age], 0) * 60 / length
+                midnight = int((now - self.midnight_utc).total_seconds() / 60)
+                if from_dawn and not result and midnight in generated:
+                    # A counter's first step of the day is spread back over the night, so the first hour takes in what came before it
+                    power += max(generated[age] - generated[midnight], 0)
+                power = dp2(power)
+            result.append({"start": start.isoformat(), "forecast": forecast, "generated": power})
+        return result
+
+    def split_solar_today(self, today, tomorrow, estimates, estimate, now):
+        """
+        Add to today's forecast what was expected by now, the power now, and the hours with sun. tomorrow is a list with the next day, if there is one.
+        """
+        slots = today["slots"]
+        starts = [str2time(slot["period_start"]) for slot in slots]
+        # Worked out here rather than read from the entity's remaining attributes, which are only refreshed every plan interval
+        period = min([(later - start).total_seconds() for start, later in zip(starts, starts[1:])], default=30 * 60)
+
+        # A forecast first fetched part-way through the day lacks the morning, or has zeros for it, so its sun comes up well after tomorrow's
+        def sunrise(day):
+            """The local minute of the day of its first slot with sun, or midnight at its end without one."""
+            first = next((str2time(slot["period_start"]).astimezone(self.local_tz) for slot in day["slots"] if slot[estimate] > 0), None)
+            return first.hour * 60 + first.minute if first else 24 * 60
+
+        # Without sun in a next day to compare with, the morning can't be vouched for
+        from_dawn = bool(tomorrow) and sunrise(today) <= sunrise(tomorrow[0]) + 60 < 24 * 60
+        if from_dawn:
+            # As a share of the day's total, since the rounded slots don't quite add up to it
+            elapsed = [min(max((now - start).total_seconds(), 0), period) for start in starts]
+            today["so_far"] = {}
+            for total, key in estimates.items():
+                passed = sum(slot[key] * seconds / period for slot, seconds in zip(slots, elapsed))
+                today["so_far"][total] = dp2((today[total] or 0) * passed / (sum(slot[key] for slot in slots) or 1))
+        current = next((slot for slot, start in zip(slots, starts) if 0 <= (now - start).total_seconds() < period), None)
+        today["now"] = {total: current[key] if current else 0 for total, key in estimates.items()}
+        today["hours"] = self.get_solar_hours(slots, starts, estimate, from_dawn)
+
+    def get_solar_forecast_data(self):
+        """
+        The published solar forecast by day for the modern interface, from today onwards, with today's forecast split at the present time.
+        """
+        estimates = {"total": "pv_estimate", "total10": "pv_estimate10", "total90": "pv_estimate90", "totalCL": "pv_estimateCL"}
+        now = self.now_utc_exact
+        calibrated = self.get_arg("metric_pv_calibration_enable", default=True)
+        days = []
+        for name in ("today", "tomorrow", "d2", "d3", "d4", "d5", "d6"):
+            entity_id = "sensor.{}_pv_{}".format(self.prefix, name)
+            attributes = self.base.dashboard_values.get(entity_id, {}).get("attributes", {})
+            slots = attributes.get("detailedForecast")
+            if not slots:
+                continue
+            # Dated by its own slots, as just after midnight the entities still hold the days they were published for
+            date = str2time(slots[0]["period_start"]).astimezone(self.local_tz).date()
+            offset = (date - now.date()).days
+            if offset < 0:
+                continue
+            day = {"entity_id": entity_id, "offset": offset, "date": date.isoformat(), "slots": slots, **{total: attributes.get(total) for total in estimates}}
+            days.append(day)
+        if days and days[0]["offset"] == 0:
+            self.split_solar_today(days[0], days[1:2], estimates, "pv_estimateCL" if calibrated else "pv_estimate", now)
+        return {
+            "calibrated": calibrated,
+            # Without a generation sensor today's total stays at 0, which would read as a failed array
+            "measured": "pv_today" in self.base.args or bool(self.get_arg("ge_cloud_data", default=False)),
+            "days": days,
+        }
+
+    async def html_api_solar_forecast(self, request):
+        """
+        JSON API - the solar forecast for the Dashboard's Solar Forecast card and the Solar Forecast page
+        """
+        return web.json_response(self.get_solar_forecast_data())
 
     async def html_api_post_service(self, request):
         """
@@ -3705,13 +4097,13 @@ chart.render();
 
         # Embed initial data in script tags
         text += "<script>"
-        text += f"window.planData = {json.dumps(plan_json)};"
-        text += f"window.yesterdayData = {json.dumps(yesterday_json)};"
-        text += f"window.baselineData = {json.dumps(baseline_json)};"
-        text += f"window.overridesData = {json.dumps(overrides)};"
-        text += f"window.overridesHash = {json.dumps(overrides_hash)};"
-        text += f"window.historyDays = {json.dumps(self.history_day_names())};"
-        text += f"window.historyDayEvents = {json.dumps(self.history_day_events())};"
+        text += f"window.planData = {web_helper.json_for_script(plan_json)};"
+        text += f"window.yesterdayData = {web_helper.json_for_script(yesterday_json)};"
+        text += f"window.baselineData = {web_helper.json_for_script(baseline_json)};"
+        text += f"window.overridesData = {web_helper.json_for_script(overrides)};"
+        text += f"window.overridesHash = {web_helper.json_for_script(overrides_hash)};"
+        text += f"window.historyDays = {web_helper.json_for_script(self.history_day_names())};"
+        text += f"window.historyDayEvents = {web_helper.json_for_script(self.history_day_events())};"
         text += "</script>"
 
         # Include renderer JavaScript (which declares newestDataTimestamp variable)
@@ -3975,34 +4367,17 @@ chart.render();
             text += self.render_add_row("addDictKey", [dict_path], "Add setting", row_counter)
             text += "</table>"
         elif isinstance(value, str):
-            pat = re.match(r"^[a-zA-Z_]+\.\S+", value)
-            # Only try entity resolution if the schema type for this arg can be a sensor.
-            # Pure string fields (e.g. gateway_mqtt_host = "mqtt.predbat.com") must not
-            # be treated as HA entity IDs even though they contain a dot.
-            schema_type = APPS_SCHEMA.get(arg, {}).get("type", "")
-            is_pure_string = schema_type and not any(t.startswith("sensor") for t in schema_type.split("|"))
-            if "{" in value:
-                text = self.base.resolve_arg(arg, value, indirect=False, quiet=True)
-                if text is None:
-                    text = '<span style="background-color:#FFAAAA"> {} </p>'.format(html_module.escape(value))
-                else:
-                    text = self.render_type(arg, text, parent_path, row_counter)
-            elif pat and (arg != "service") and not is_pure_string:
-                entity_id = value
-                unit_of_measurement = ""
-                if "$" in entity_id:
-                    entity_id, attribute = entity_id.split("$")
-                    state = self.get_state_wrapper(entity_id=entity_id, attribute=attribute, default=None)
-                else:
-                    state = self.get_state_wrapper(entity_id=entity_id, default=None)
-                    unit_of_measurement = self.get_state_wrapper(entity_id=entity_id, attribute="unit_of_measurement", default="")
-
-                if state is not None:
-                    text = '<a href="./entity?entity_id={}">{}</a> = {}{}'.format(urllib.parse.quote(entity_id, safe=""), html_module.escape(value), html_module.escape(str(state)), html_module.escape(str(unit_of_measurement)))
-                else:
-                    text = '<span style="background-color:#FFAAAA"> {} = ?{} </span>'.format(html_module.escape(value), html_module.escape(str(unit_of_measurement)))
+            details = self.apps_string_details(arg, value)
+            resolved = details.get("resolved", value)
+            if "state" in details:
+                name = html_module.escape(resolved)
+                if "hidden" not in details:
+                    name = '<a href="./entity?entity_id={}">{}</a>'.format(urllib.parse.quote(details["entity_id"], safe=""), name)
+                text = "{} = {}{}".format(name, html_module.escape(details["state"]), html_module.escape(details["unit"]))
+            elif "missing" in details:
+                text = '<span style="background-color:#FFAAAA"> {}{} </span>'.format(html_module.escape(resolved), " = ?" if "entity_id" in details else "")
             else:
-                text = html_module.escape(str(value))
+                text = html_module.escape(resolved)
         else:
             text = html_module.escape(str(value))
         return text
@@ -4179,7 +4554,7 @@ chart.render();
         app.router.add_delete("/api/house/image/{variant}", self.house_page.delete_image)
         app.router.add_get("/ui", self.html_modern_ui_redirect)
         app.router.add_get("/ui/", self.html_modern_ui)
-        for page in ("dash", "plan", "overview", "charts", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme", "kraken_key"):
+        for page in ("dash", "plan", "overview", "charts", "solar", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme", "kraken_key"):
             app.router.add_get("/ui/" + page, self.html_modern_ui)
         # Plugin pages: a flat /ui/plugin?id=<page_id> keeps relative asset and API URLs one level under /ui/
         app.router.add_get("/ui/plugin", self.html_modern_ui)
@@ -4194,13 +4569,18 @@ chart.render();
         """Serve the built React entry point for a modern UI page."""
         return await self.html_modern_ui_asset(request, "predbat_ui.html")
 
+    def modern_ui_file(self, filename):
+        """Return the path of one of the modern interface's files, or None if it isn't there or is a link, which is never served."""
+        asset_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
+        return None if os.path.islink(asset_path) or not os.path.isfile(asset_path) else asset_path
+
     async def html_modern_ui_asset(self, request, filename=None):
         """Serve only flat, prefixed UI assets from the installation directory."""
         filename = filename if filename is not None else request.match_info.get("filename", "")
         if not UI_ASSET_FILENAME_PATTERN.fullmatch(filename):
             raise web.HTTPNotFound()
-        asset_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
-        if os.path.islink(asset_path) or not os.path.isfile(asset_path):
+        asset_path = self.modern_ui_file(filename)
+        if asset_path is None:
             if filename == "predbat_ui.html":
                 return web.Response(status=503, text="Modern web interface files are unavailable")
             raise web.HTTPNotFound()
@@ -4389,6 +4769,8 @@ chart.render();
             "ready": bool(soc_kw_best),
             "generated_at": now_str,
             "soc_max": self.base.soc_max,
+            # Each battery's own SoC in %, only with more than one inverter; one without a usable sensor is left out
+            "inverters": [{"id": inv_id, "data": inv_soc} for inv_id, inv_soc in self.get_inverter_soc_history() if inv_soc],
             "series": {
                 "actual": actual,
                 "optimized": soc_kw_best,
@@ -4405,12 +4787,14 @@ chart.render();
         }
 
     def get_power_chart_data(self):
-        """Return Predbat's optimised power forecast for the modern chart."""
+        """Return today's actual power and Predbat's optimised power forecast for the modern chart."""
         now_str = self.now_utc.strftime(TIME_FORMAT)
         predicted_grid = self.get_entity_results(self.prefix + ".grid_power_best")
         series = {
             "battery": self.get_entity_results(self.prefix + ".battery_power_best"),
             "solar": self.get_entity_results(self.prefix + ".pv_power_best"),
+            # The same forecast less the solar the plan expects to lose to the inverter or export limit
+            "solar_after_clipping": self.get_entity_results(self.prefix + ".pv_power_after_clipping_best"),
             # Prediction stores import as positive, while Predbat's live power
             # convention uses negative import and positive export. Normalise the
             # chart API so forecast and live power use the same direction.
@@ -4420,12 +4804,18 @@ chart.render();
             # each interval's change to kW before drawing it on the power axis.
             "iboost_energy": self.get_entity_results(self.prefix + ".iboost_best"),
         }
+        ready = any(series[key] for key in ("battery", "solar", "grid", "load"))
+        # grid_power is already negative for import, so unlike the classic chart it is not negated. The page asks every
+        # few seconds until there is a forecast, so the history is only read once there is one.
+        entities = {"battery": "battery_power", "solar": "pv_power", "grid": "grid_power", "load": "load_power"}
+        actual = {name: self.get_power_today("{}.{}".format(self.prefix, entity)) for name, entity in entities.items()} if ready else {}
 
         return {
             "chart": "power",
-            "ready": any(series[key] for key in ("battery", "solar", "grid", "load")),
+            "ready": ready,
             "generated_at": now_str,
             "series": series,
+            "actual": actual,
         }
 
     def get_cost_chart_data(self):
@@ -4476,6 +4866,9 @@ chart.render();
             "import": rates_with_current_value(self.prefix + ".rates"),
             "export": rates_with_current_value(self.prefix + ".rates_export"),
             "gas": self.get_entity_results(self.prefix + ".rates_gas"),
+            # time -> [low, high] where the rate source gave a range with its prices (empty when none did)
+            "import_range": self.get_entity_results(self.prefix + ".rates", "results_range"),
+            "export_range": self.get_entity_results(self.prefix + ".rates_export", "results_range"),
             "actual_hourly": prune_today(hourly_history, self.now_utc, self.midnight_utc, prune=False, prune_future=False),
             "actual_today": prune_today(today_history, self.now_utc, self.midnight_utc, prune=False, prune_future=False),
         }
@@ -4632,6 +5025,18 @@ chart.render();
             "inverters": inverters,
         }
 
+    def get_marginal_cost_range(self, grid_import, grid_export):
+        """
+        The (lowest, highest) rate the marginal cost heatmaps are coloured across, green to red.
+
+        It spans the import rates and every marginal cost as well as the grid rates given, so both
+        heatmaps share one scale and a colour means the same in each.
+        """
+        grid_rates = list(grid_import.values()) + list(grid_export.values())
+        range_min = min(getattr(self.base, "rate_min", 0), getattr(self.base, "marginal_costs_min", 0), min(grid_rates) if grid_rates else 0)
+        range_max = max(getattr(self.base, "rate_max", 100), getattr(self.base, "marginal_costs_max", 100), max(grid_rates) if grid_rates else 0)
+        return range_min, range_max
+
     def get_marginal_costs_chart_data(self):
         """Return historical and forecast marginal energy costs."""
         sensor_id = "sensor." + self.prefix + "_marginal_energy_costs"
@@ -4639,6 +5044,9 @@ chart.render();
         matrix = sensor_attrs.get("matrix", {})
         history = self.get_history_with_now_attrs(sensor_id, 7)
         time_labels = list(next(iter(matrix.values()), {}).keys())
+        grid_import = sensor_attrs.get("grid_import", {})
+        grid_export = sensor_attrs.get("grid_export", {})
+        range_min, range_max = self.get_marginal_cost_range(grid_import, grid_export)
 
         def combined_series(history_key, forecast):
             series = prune_today(history_attribute(history, attributes=True, state_key=history_key), self.now_utc, self.midnight_utc, prune=False, prune_past_days=7, prune_future=True)
@@ -4659,6 +5067,8 @@ chart.render();
                     "cheap": self.base.dashboard_values.get("binary_sensor.{}_marginal_rate_now_{}_is_cheap".format(self.prefix, state_name), {}).get("state") == "on",
                     "moderate": self.base.dashboard_values.get("binary_sensor.{}_marginal_rate_now_{}_is_moderate".format(self.prefix, state_name), {}).get("state") == "on",
                     "series": combined_series("rate_now_{}_consumption".format(state_name), forecast),
+                    # The heatmap's row: the forecast windows alone, one per entry in windows.times
+                    "forecast": [forecast.get(time_label) for time_label in time_labels],
                 }
             )
 
@@ -4668,8 +5078,15 @@ chart.render();
             "generated_at": self.now_utc.strftime(TIME_FORMAT),
             "currency_unit": self.currency_symbols[1],
             "levels": levels,
-            "grid_import": combined_series("grid_import_now", sensor_attrs.get("grid_import", {})),
-            "grid_export": combined_series("grid_export_now", sensor_attrs.get("grid_export", {})),
+            "windows": {
+                "times": time_labels,
+                "grid_import": [grid_import.get(time_label) for time_label in time_labels],
+                "grid_export": [grid_export.get(time_label) for time_label in time_labels],
+                "range_min": range_min,
+                "range_max": range_max,
+            },
+            "grid_import": combined_series("grid_import_now", grid_import),
+            "grid_export": combined_series("grid_export_now", grid_export),
         }
 
     def get_carbon_chart_data(self):
@@ -4732,24 +5149,60 @@ chart.render();
             "series": series,
         }
 
-    def get_predheat_chart_data(self):
-        """Return PredHeat temperature history and its current heating forecast."""
+    def get_predheat_chart_data(self, chart="predheat"):
+        """
+        Return one of the PredHeat charts for the modern interface, with the same series as get_predheat_chart():
+        predheat (temperatures and energy), predheat_cost or predheat_calibration.
+
+        "unit" is the unit of the chart's main axis: PredHeat's display unit, which its entities are already
+        in, or the minor currency unit. An "energy_" series is always in kWh.
+        """
         predheat = getattr(self.base, "predheat", None)
         enabled = bool(predheat and self.base.get_arg("predheat_enable", False))
-        series = {name: {} for name in ("internal_actual", "external_actual", "internal_forecast", "external_forecast", "target", "heat_to")}
+        unit = self.currency_symbols[1] if chart == "predheat_cost" else getattr(predheat, "display_unit", None)
+        series = {}
         if enabled:
-            for name in ("internal", "external"):
-                entity = predheat.prefix + "." + name + "_temp"
-                series[name + "_actual"] = prune_today(history_attribute(self.get_history_wrapper(entity, 1, required=False)), self.now_utc, self.midnight_utc, prune=True, prune_past_days=1)
-                # PredHeat publishes directly to entity state, not the Predbat dashboard cache.
-                series[name + "_forecast"] = self.get_state_wrapper(entity, attribute="results", default={}) or {}
-            series["target"] = self.get_state_wrapper(predheat.prefix + ".target_temp", attribute="results", default={}) or {}
-            series["heat_to"] = self.get_state_wrapper(predheat.prefix + ".heat_to_temp", attribute="results", default={}) or {}
+
+            def forecast(name):
+                """What PredHeat predicts from now on. A None point is a gap: heat_to_temp while the heating is off."""
+                results = self.get_state_wrapper(predheat.prefix + "." + name, attribute="results", default=None)
+                return results if isinstance(results, dict) else {}
+
+            def actual(name, hours_ahead=0):
+                """Recorded since midnight yesterday, with a prediction drawn at the time it was for."""
+                return self.get_predheat_history(predheat.prefix + "." + name, prune_past_days=1, offset_minutes=60 * hours_ahead)
+
+            if chart == "predheat_cost":
+                # cost_today is not history: PredHeat publishes the day so far as results, like a forecast
+                series = {"cost_actual": forecast("cost_today"), "cost_forecast": forecast("cost")}
+            else:
+                series = {
+                    "internal_actual": actual("internal_temp"),
+                    "external_actual": actual("external_temp"),
+                    "target_actual": actual("target_temp"),
+                    "volume_actual": actual("volume_temp"),
+                    "energy_actual": actual("heat_energy"),
+                }
+                if chart == "predheat_calibration":
+                    series.update({"internal_h{}".format(hours): actual("internal_temp_h{}".format(hours), hours) for hours in (1, 2, 8)})
+                    series.update({"energy_h{}".format(hours): actual("heat_energy_h{}".format(hours), hours) for hours in (1, 8)})
+                else:
+                    series.update(
+                        {
+                            "internal_forecast": forecast("internal_temp"),
+                            "external_forecast": forecast("external_temp"),
+                            "target": forecast("target_temp"),
+                            "heat_to": forecast("heat_to_temp"),
+                            "volume_forecast": forecast("volume_temp"),
+                            "energy_forecast": forecast("heat_energy"),
+                        }
+                    )
         return {
-            "chart": "predheat",
+            "chart": chart,
             "ready": any(series.values()),
             "enabled": enabled,
             "generated_at": self.now_utc.strftime(TIME_FORMAT),
+            "unit": unit,
             "series": series,
         }
 
@@ -4760,6 +5213,8 @@ chart.render();
             from web_curve_data import curves_chart_data
 
             return web.json_response(curves_chart_data(self.base, self.prefix, self.now_utc))
+        if chart == "pv_calibration":
+            return web.json_response(pv_calibration_chart_data(self.base, self.prefix, self.local_tz, self.now_utc))
         if chart == "battery":
             return web.json_response(self.get_battery_chart_data())
         if chart == "power":
@@ -4782,8 +5237,8 @@ chart.render();
             return web.json_response(self.get_carbon_chart_data())
         if chart == "loadml":
             return web.json_response(self.get_load_ml_chart_data())
-        if chart == "predheat":
-            return web.json_response(self.get_predheat_chart_data())
+        if chart in ("predheat", "predheat_cost", "predheat_calibration"):
+            return web.json_response(self.get_predheat_chart_data(chart))
         return web.json_response({"error": "Unknown chart type"}, status=400)
 
     def get_chart(self, chart):
@@ -4848,15 +5303,14 @@ chart.render();
             # of their own, off until picked in the legend
             inverter_colors = ["#2ca02c", "#ff7f0e", "#17becf", "#8c564b", "#e377c2", "#bcbd22", "#7f7f7f", "#393b79"]
             inverter_series_names = []
-            for inv_id, inv_soc in self.get_inverter_soc_history():
-                if not inv_soc:
-                    continue
+            for inverter in battery_data["inverters"]:
+                inv_id = inverter["id"]
                 name = "Actual Inverter {}".format(inv_id)
                 inverter_series_names.append(name)
                 series_data.append(
                     {
                         "name": name,
-                        "data": inv_soc,
+                        "data": inverter["data"],
                         "opacity": "1.0",
                         "stroke_width": "2",
                         "stroke_curve": "smooth",
@@ -4887,6 +5341,12 @@ chart.render();
                 {"name": "grid forecast", "data": grid_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#eb2323"},
                 {"name": "load forecast", "data": load_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#3291a8"},
             ]
+            # Solar left after the inverter and export limits, only drawn when the plan expects to lose some. It goes
+            # in ahead of the pv forecast, so the forecast is drawn over it and it shows only where the two part.
+            pv_after_clipping = self.get_entity_results(self.prefix + ".pv_power_after_clipping_best")
+            if pv_after_clipping and pv_after_clipping != pv_power_best:
+                position = [series["name"] for series in series_data].index("pv forecast")
+                series_data.insert(position, {"name": "pv forecast after clipping", "data": pv_after_clipping, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#e8972c"})
             text += self.render_chart(series_data, "kW", "Today and Best Forecast Power", now_str)
         elif chart == "Cost":
             series_data = [
@@ -4903,12 +5363,18 @@ chart.render();
             rates_data = self.get_rates_chart_data()
             rates_series = rates_data["series"]
             series_data = [
-                {"name": "Import", "data": rates_series["import"], "opacity": "1.0", "stroke_width": "3", "stroke_curve": "stepline"},
-                {"name": "Export", "data": rates_series["export"], "opacity": "0.2", "stroke_width": "2", "stroke_curve": "stepline", "chart_type": "area"},
+                {"name": "Import", "data": rates_series["import"], "opacity": "1.0", "stroke_width": "3", "stroke_curve": "stepline", "color": RATES_CHART_IMPORT_COLOR},
+                {"name": "Export", "data": rates_series["export"], "opacity": "0.2", "stroke_width": "2", "stroke_curve": "stepline", "chart_type": "area", "color": RATES_CHART_EXPORT_COLOR},
                 {"name": "Gas", "data": rates_series["gas"], "opacity": "0.2", "stroke_width": "2", "stroke_curve": "stepline", "chart_type": "area"},
                 {"name": "Hourly {}/kWh".format(self.currency_symbols[1]), "data": rates_series["actual_hourly"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "stepline"},
                 {"name": "Today {}/kWh".format(self.currency_symbols[1]), "data": rates_series["actual_today"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "stepline"},
             ]
+            # The low/high range a rate source forecast around its prices, shaded behind the rate it belongs to, in
+            # its line's colour. The lines set theirs explicitly: render_chart skips an empty series, so palette
+            # positions would shift when there are no import rates
+            for name, key, color in (("Import forecast range", "import_range", RATES_CHART_IMPORT_COLOR), ("Export forecast range", "export_range", RATES_CHART_EXPORT_COLOR)):
+                if rates_series[key]:
+                    series_data.append({"name": name, "data": rates_series[key], "opacity": "0.15", "stroke_width": "0", "stroke_curve": "stepline", "chart_type": "rangeArea", "color": color})
             text += self.render_chart(series_data, self.currency_symbols[1], "Energy Rates", now_str)
         elif chart == "InDay":
             inday_series = self.get_inday_chart_data()["series"]
@@ -5161,9 +5627,7 @@ chart.render();
             else:
                 grid_import = sensor_attrs.get("grid_import", {})
                 grid_export = sensor_attrs.get("grid_export", {})
-                all_grid_vals = list(grid_import.values()) + list(grid_export.values())
-                range_min = min(getattr(self.base, "rate_min", 0), getattr(self.base, "marginal_costs_min", 0), min(all_grid_vals) if all_grid_vals else 0)
-                range_max = max(getattr(self.base, "rate_max", 100), getattr(self.base, "marginal_costs_max", 100), max(all_grid_vals) if all_grid_vals else 0)
+                range_min, range_max = self.get_marginal_cost_range(grid_import, grid_export)
                 # Status table — cheap/moderate for each level
                 curr = self.currency_symbols[1]
                 text += "<br><h2>Marginal Energy Costs</h2>\n"
@@ -5454,7 +5918,7 @@ chart.render();
             }
             text += "<h3>{} rate grid</h3>\n".format(title)
             text += "<div id='curve_grid_{}' style='width:100%;height:560px;'></div>\n".format(kind)
-            text += "<script>\nvar curve_grid_{}_data = {};\n".format(kind, json.dumps(data))
+            text += "<script>\nvar curve_grid_{}_data = {};\n".format(kind, web_helper.json_for_script(data))
             text += """(function() {{
   var d = curve_grid_{kind}_data;
   var fg = getComputedStyle(document.body).color || '#888';
@@ -5501,101 +5965,22 @@ chart.render();
         """
         text = "<style>.pv-calibration-page p { white-space: normal; }</style>\n"
         text += "<div class='pv-calibration-page' style='max-width:960px;'>\n<br><h2>PV calibration</h2>\n"
-        components = getattr(self.base, "components", None)
-        solar = components.get_component("solar") if components else None
-        if solar is None:
-            text += "<p>Solar forecast component is not running, so there is no PV calibration to show.</p>\n</div>\n"
-            return text
-        # Always a solcast.SolarAPI, whose initialize() sets all of these; evidence and settings are None until it first runs
-        model = solar.pv_calibration_model
-        evidence = solar.pv_calibration_evidence or {}
-        settings = solar.pv_calibration_settings_used or {}
-        overridden = settings.get("overridden") or set()
-        switch_on = self.base.get_arg("metric_pv_calibration_enable", True)
-
-        def when(stamp):
-            """A datetime in local time as YYYY-MM-DD HH:MM, or blank."""
-            if not stamp:
-                return ""
-            return stamp.astimezone(self.local_tz).strftime("%Y-%m-%d %H:%M")
-
-        def setting(key, fmt):
-            """A setting formatted, marked when apps.yaml sets it."""
-            value = settings.get(key)
-            if value is None:
-                return ""
-            return fmt.format(value) + (" (apps.yaml)" if key in overridden else "")
-
-        # The daily scan, or the one just after local midnight that adds yesterday, whichever comes first
-        # (only while that midnight is still ahead: after a failed scan the last success can be days old, and the retry is next)
-        next_scan = solar.pv_calibration_next_scan
-        if next_scan and solar.pv_calibration_last_success:
-            last_local = solar.pv_calibration_last_success.astimezone(self.local_tz)
-            # localize() rather than replace() + normalize(): across a clock change normalize keeps the instant and lands on 23:00 or 01:00
-            next_midnight = self.local_tz.localize(datetime.combine(last_local.date() + timedelta(days=1), datetime.min.time()))
-            if next_midnight > self.now_utc:
-                next_scan = min(next_scan, next_midnight)
-
-        if not switch_on:
-            state, reason = "Off", "switch.{}_metric_pv_calibration_enable is off: the raw forecast is used".format(self.prefix)
-        elif model is None:
-            state, reason = "Waiting", "not enough evidence yet: calibration needs {} valid days".format(PV_CALIBRATION_MIN_DAYS)
-        else:
-            state, reason = "On", ""
-        days_used = (model or {}).get("days_used") or []
-        rows = [
-            ("Calibration", state),
-            ("Reason", reason),
-            ("Days stored", "{} ({} to {})".format(len(evidence), min(evidence), max(evidence)) if evidence else "0"),
-            ("Valid days used", "{} ({} down days skipped)".format(len(days_used), len((model or {}).get("down_days") or [])) if model else ""),
-            ("Day factor applied", "{:.2f}".format(model["total"]) if model else ""),
-            ("Day factor unshrunk", "{:.2f} (days typically within \u00b1{:.0f}% of it)".format(model["raw_total"], 100 * (math.exp(model["spread_day"]) - 1)) if model else ""),
-            ("Half-life", setting("half_life", "{} days")),
-            ("Shrink (day / half-hour)", "{} / {}".format(setting("shrink", "{:.2f}"), setting("shrink_slot", "{:.2f}")) if settings else ""),
-            ("Days kept / daily scan", "{} / {}".format(setting("history_days", "{}"), setting("scan_days", "{}")) if settings else ""),
-            ("Band (worst / best day)", "{:.2f} / {:.2f}".format(solar.pv_calibration_worst_scaling, solar.pv_calibration_best_scaling)),
-            (
-                "Last scan",
-                "{} - {}".format(when(solar.pv_calibration_last_scan), solar.pv_calibration_scan_status) if solar.pv_calibration_last_scan else solar.pv_calibration_scan_status,
-            ),
-            ("Next scan", when(next_scan)),
-        ]
-        ceiling = solar.pv_clipping_ceiling_kw()
-        if ceiling:
-            clipped = sum(record.get("clipped_minutes", 0) for record in evidence.values())
-            rows.append(("Clipping ceiling", "{:.2f} kW ({} minutes at the ceiling taken as the forecast)".format(ceiling, clipped)))
+        data = pv_calibration_chart_data(self.base, self.prefix, self.local_tz, self.now_utc)
         cell = "padding:6px 12px;border:1px solid #555;"
-        text += "<table style='border-collapse:collapse;margin-bottom:16px;font-size:0.95em;'>\n"
-        for label, value in rows:
-            style = cell + ("background:#00B050;color:#fff;" if label == "Calibration" and state == "On" else "")
-            text += "<tr><th style='{}text-align:left;'>{}</th><td style='{}'>{}</td></tr>\n".format(cell, label, style, html_module.escape(str(value)))
-        text += "</table>\n"
-        text += (
-            "<p>Predbat compares each half hour of your actual solar generation with the forecast your provider gave for it, over the last {} days, and calibrates the forecast "
-            "with a day factor and a half-hour shape. Recent days count for more (a day's weight halves every {} days). Each factor only moves as far as the evidence supports: "
-            "when the days scatter either side of the forecast with no consistent direction it stays close to 1, and a consistent difference is corrected. "
-            "The charts show every stored day as a dot - larger for more forecast energy, fainter for older days - against the factor worked out from them before (unshrunk) and after that limit (applied).</p>\n"
-        ).format(settings.get("history_days", PV_CALIBRATION_HISTORY_DAYS), settings.get("half_life", PV_CALIBRATION_HALF_LIFE_DAYS))
-        if model is None:
-            text += "<p>Not enough evidence to calibrate yet: the charts appear once there are {} valid days.</p>\n</div>\n".format(PV_CALIBRATION_MIN_DAYS)
+        if data["rows"]:
+            text += "<table style='border-collapse:collapse;margin-bottom:16px;font-size:0.95em;'>\n"
+            for label, value in data["rows"]:
+                style = cell + ("background:#00B050;color:#fff;" if label == "Calibration" and data["state"] == "On" else "")
+                text += "<tr><th style='{}text-align:left;'>{}</th><td style='{}'>{}</td></tr>\n".format(cell, label, style, html_module.escape(value))
+            text += "</table>\n<p>{}</p>\n".format(data["description"])
+        if data["message"]:
+            text += "<p>{}</p>\n</div>\n".format(data["message"])
             return text
 
-        slot_data = {
-            "points": [[point["minute"], round(point["ratio"], 4), round(point["forecast_kwh"], 4), round(point["weight"], 4)] for point in model["slot_points"]],
-            "raw_adj": {str(minute): round(value, 4) for minute, value in model["raw_adj"].items()},
-            "adj": {str(minute): round(value, 4) for minute, value in model["adj"].items()},
-            # Slots with their own evidence: elsewhere the factor is just the day factor, so the lines are not drawn there
-            "evidence_minutes": sorted(minute for minute, count in Counter(point["minute"] for point in model["slot_points"]).items() if count >= PV_CALIBRATION_MIN_SLOT_POINTS),
-        }
-        day_data = {
-            "points": [[point["day"], round(point["ratio"], 4) if point["ratio"] is not None else None, round(point["forecast_kwh"], 3), bool(point["down"])] for point in model["day_points"]],
-            "raw_total": round(model["raw_total"], 4),
-            "total": round(model["total"], 4),
-        }
         text += '<script src="{}"></script>\n'.format(PLOTLY_GL3D_URL)
         text += "<h3>Half-hour slots</h3>\n<div id='pv_calibration_slots' style='width:100%;height:420px;'></div>\n"
         text += "<h3>Days</h3>\n<div id='pv_calibration_days' style='width:100%;height:320px;'></div>\n"
-        text += "<script>\nvar pv_calibration_slot_data = {};\nvar pv_calibration_day_data = {};\n".format(json.dumps(slot_data), json.dumps(day_data))
+        text += "<script>\nvar pv_calibration_slot_data = {};\nvar pv_calibration_day_data = {};\n".format(web_helper.json_for_script(data["slots"]), web_helper.json_for_script(data["days"]))
         text += """(function() {
   var s = pv_calibration_slot_data, d = pv_calibration_day_data;
   if (typeof Plotly === 'undefined') { document.getElementById('pv_calibration_slots').innerText = 'The chart library could not be loaded.'; return; }
@@ -5627,25 +6012,13 @@ chart.render();
 })();
 </script>
 """
-        # Two-hour bands: mean forecast and actual kWh per valid day, the factors at the band's middle slot, and the number of points
-        used = set(days_used)
-        valid_days = max(len(used), 1)
         small = "padding:4px 8px;border:1px solid #555;"
         text += "<table style='border-collapse:collapse;margin:8px 0 20px 0;font-size:0.9em;'>\n<tr>"
         for heading in ("Time", "Forecast kWh", "Actual kWh", "Unshrunk", "Applied", "Points"):
             text += "<th style='{}'>{}</th>".format(small, heading)
         text += "</tr>\n"
-        slot_minutes = min((b - a for a, b in zip(sorted(model["adj"]), sorted(model["adj"])[1:])), default=30)
-        for band_start in range(0, 24 * 60, 120):
-            band = [point for point in model["slot_points"] if band_start <= point["minute"] < band_start + 120]
-            forecast = sum(point["forecast_kwh"] for point in band) / valid_days
-            actual = sum(point["actual_kwh"] for point in band) / valid_days
-            if forecast < 0.01 and actual < 0.01:
-                continue
-            middle = band_start + 60 - (60 % slot_minutes)
-            text += "<tr><td style='{0}'>{1:02d}:00-{2:02d}:00</td><td style='{0}'>{3:.2f}</td><td style='{0}'>{4:.2f}</td><td style='{0}'>{5:.2f}</td><td style='{0}'>{6:.2f}</td><td style='{0}'>{7}</td></tr>\n".format(
-                small, band_start // 60, (band_start + 120) // 60, forecast, actual, model["raw_adj"].get(middle, model["raw_total"]), model["adj"].get(middle, model["total"]), len(band)
-            )
+        for band in data["bands"]:
+            text += "<tr><td style='{0}'>{time}</td><td style='{0}'>{forecast_kwh:.2f}</td><td style='{0}'>{actual_kwh:.2f}</td><td style='{0}'>{unshrunk:.2f}</td><td style='{0}'>{applied:.2f}</td><td style='{0}'>{points}</td></tr>\n".format(small, **band)
         text += "</table>\n</div>\n"
         return text
 
@@ -5690,8 +6063,7 @@ chart.render();
         unmasked /debug_apps download already exposes the same values behind the same access.
 
         The value is returned as stored, not passed through resolve_value_raw(): a credential is
-        literal text, and one holding a brace ("abc{def", "{0}") makes str.format() in
-        resolve_arg() raise ValueError/IndexError, which would surface as a 500 here.
+        literal text, and one holding a brace is not a template to fill in.
         """
         path = request.query.get("path", "")
         if not path:
@@ -5705,10 +6077,52 @@ chart.render();
             return web.json_response({"success": False, "message": f"{path} is not a single value that can be edited here - edit apps.yaml directly"})
         return web.json_response({"success": True, "value": str(value)})
 
+    def resolve_template(self, value):
+        """
+        Fill in a {template} for display. Returns the text, and the same with any credential masked:
+        the template itself where that can't be filled in. Both are None when the text can't be.
+        """
+        # Filled in twice, as resolve_arg() does. It isn't used here as it also follows +[name], which can name a credential
+        text = masked = value
+        masked_args = MaskedArgs(self.base.args)
+        try:
+            for _repeat in range(2):
+                text = text.format_map(self.base.args) if "{" in text else text
+        except (ValueError, LookupError, AttributeError, TypeError):
+            # Free text can hold a brace that is not a template
+            return None, None
+        try:
+            for _repeat in range(2):
+                masked = masked.format_map(masked_args) if "{" in masked else masked
+        except (ValueError, LookupError, AttributeError, TypeError):
+            # The mask is not the same shape as the credential, such as a list the template takes an item of
+            masked = value
+        return text, masked
+
+    async def html_apps_display(self, request):
+        """
+        Return the HTML the /apps page would show for an edited but not yet saved value.
+
+        The browser asks for this instead of drawing the value itself, so an edited cell gets the
+        same entity link, state and "not found" styling from render_type() as a freshly loaded one.
+        """
+        postdata = await request.post()
+        value = str(postdata.get("value", ""))
+        # A list item is rendered under the name of the setting holding the list, as html_apps() does
+        names = [segment for segment in parse_yaml_path(str(postdata.get("path", ""))) if not segment.startswith("[")]
+        if not names:
+            return web.json_response({"success": False, "message": "No path given"})
+        return web.json_response({"success": True, "html": self.render_type(names[-1], value)})
+
     def resolve_value_raw(self, arg, value):
+        """
+        Return the value the classic Apps page's editor starts from: a {template} filled in, or as
+        written when it names a credential, so that saving an edit cannot write the mask to apps.yaml.
+        """
         if isinstance(value, str) and "{" in value:
-            text = self.base.resolve_arg(arg, value, indirect=False, quiet=True)
-            if text is not None:
+            text, masked = self.resolve_template(value)
+            # Saving an edit of the masked text would lose the credential, so that template is kept as it is
+            if text is not None and text == masked:
                 value = text
             return value
         elif isinstance(value, list):
@@ -5799,7 +6213,7 @@ chart.render();
         for arg in args:
             value = args[arg]
             raw_value = self.resolve_value_raw(arg, value)
-            arg_errors = self.base.arg_errors.get(arg, "")
+            arg_errors = html_module.escape(str(self.base.arg_errors.get(arg, "")), quote=True)
             # The filter box and the editor both read the row back through data-arg-name, so an
             # apps.yaml key holding a quote must not be able to truncate the attribute
             arg_attr = html_module.escape(str(arg), quote=True)
@@ -5828,7 +6242,7 @@ chart.render();
                 )
             row_id += 1
 
-        args = self.base.unmatched_args
+        args = mask_secret_args(self.base.unmatched_args)
         for arg in args:
             value = args[arg]
             raw_value = self.resolve_value_raw(arg, value)
@@ -5877,11 +6291,24 @@ chart.render();
                 if not isinstance(current, list) or index >= len(current):
                     raise KeyError(f"Index '{index}' out of range in path '{path}'")
                 current = current[index]
-            elif key in current:
-                current = current[key]
             else:
-                raise KeyError(f"Key '{key}' not found in path '{path}'")
+                current = current[self._yaml_dict_key(current, key, path)]
         return current
+
+    def _yaml_dict_key(self, container, key, path):
+        """
+        Return the key a path segment names, raising KeyError if there is none. YAML reads a key
+        such as 97 or -10 as a number, while a path is text
+        """
+        if key in container:
+            return key
+        try:
+            number = int(key)
+        except ValueError:
+            number = None
+        if number is None or not isinstance(container, dict) or number not in container:
+            raise KeyError(f"Key '{key}' not found in path '{path}'")
+        return number
 
     def _yaml_path_sort_key(self, path):
         """
@@ -5920,8 +6347,8 @@ chart.render();
             if not isinstance(current, list) or index >= len(current):
                 raise KeyError(f"Index '{index}' out of range in path '{path}'")
             del current[index]
-        elif isinstance(current, dict) and key in current:
-            del current[key]
+        elif isinstance(current, dict):
+            del current[self._yaml_dict_key(current, key, path)]
         else:
             raise KeyError(f"Final key '{key}' not found in path '{path}'")
 
@@ -5961,18 +6388,8 @@ chart.render();
             if not isinstance(current, list) or index >= len(current):
                 raise KeyError(f"Index '{index}' out of range in path '{path}'")
             current[index] = value
-        elif key in current:
-            current[key] = value
         else:
-            # If final key is numerical try it as an integer
-            if key.isdigit():
-                key = int(key)
-                if key not in current:
-                    raise KeyError(f"Final key '{key}' not found in path '{path}'")
-                else:
-                    current[key] = value
-            else:
-                raise KeyError(f"Final key '{key}' not found in path '{path}'")
+            current[self._yaml_dict_key(current, key, path)] = value
 
     def _validate_compare_list(self, compare_list):
         """
@@ -5984,6 +6401,38 @@ chart.render();
         _, problems = check_compare_list(compare_list)
         if problems:
             raise ValueError("; ".join(problems))
+
+    @staticmethod
+    def _setting_value_kind(arg):
+        """
+        Return "number" when a setting's plain values are read as numbers, "text" when only as text,
+        and None when either could be meant
+        """
+        spec = APPS_SCHEMA.get(arg, {})
+        types = set(spec.get("type", "").split("|"))
+        if types <= {"string", "string_list"} and "type" in spec:
+            return "text"
+        if types & {"string", "string_list"}:
+            return None
+        if types & {"integer", "integer_list", "float", "float_list", "int_float_dict"}:
+            return "number"
+        if types & {"sensor", "sensor_list"} and set((spec.get("sensor_type") or "").split("|")) & {"integer", "float"}:
+            return "number"
+        return None
+
+    @staticmethod
+    def _yaml_text(text):
+        """
+        Quote text that apps.yaml would be read back from as something else, such as yes or 12:30:
+        ruamel writes those bare, as they are text in YAML 1.2 but not in the YAML 1.1 Predbat reads
+        """
+        from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+
+        try:
+            loaded = pyyaml.safe_load(text)
+        except (pyyaml.YAMLError, ValueError):  # ValueError: a date that does not exist, such as 2026-02-30
+            return text
+        return text if isinstance(loaded, (str, dict, list)) else DoubleQuotedScalarString(text)
 
     async def html_apps_post(self, request):
         """
@@ -6063,6 +6512,14 @@ chart.render();
                     updated_args.append(f"added {path_or_arg}")
                     continue
 
+                # The browser takes the type from the old value, which is wrong when a rejected value is
+                # corrected: a number typed over a wrong entity name must not be saved as text
+                kind = self._setting_value_kind(self._split_yaml_path(path_or_arg)[0])
+                if change_type in ("string", "entity") and kind == "number" and re.fullmatch(r"-?([0-9]+\.?[0-9]*|\.[0-9]+)", new_value.strip()):
+                    change_type = "numerical"
+                elif change_type == "numerical" and kind == "text":
+                    change_type = "string"
+
                 # Convert the new value to appropriate type
                 try:
                     if change_type == "boolean":
@@ -6091,10 +6548,11 @@ chart.render();
                     return web.json_response({"success": False, "message": f"Refusing to overwrite the credential {path_or_arg} with the redaction placeholder '{SECRET_MASK}' - edit it in apps.yaml or secrets.yaml directly"})
 
                 # Update the value in the YAML data
+                yaml_value = self._yaml_text(converted_value) if isinstance(converted_value, str) else converted_value
                 if is_nested:
                     # Handle nested paths like "battery_charge_low.normal"
                     try:
-                        self._update_nested_yaml_value(data[ROOT_YAML_KEY], path_or_arg, converted_value)
+                        self._update_nested_yaml_value(data[ROOT_YAML_KEY], path_or_arg, yaml_value)
                         self._update_nested_yaml_value(live_args, path_or_arg, converted_value)
                         updated_args.append(f"{path_or_arg}={converted_value}")
                     except (KeyError, TypeError) as e:
@@ -6102,7 +6560,7 @@ chart.render();
                 else:
                     # Handle top-level arguments
                     if path_or_arg in data[ROOT_YAML_KEY]:
-                        data[ROOT_YAML_KEY][path_or_arg] = converted_value
+                        data[ROOT_YAML_KEY][path_or_arg] = yaml_value
                         live_args[path_or_arg] = converted_value
                         updated_args.append(f"{path_or_arg}={converted_value}")
                     else:
@@ -6136,6 +6594,9 @@ chart.render();
                 # self.base.args) never reflects a partially applied batch
                 self.args.clear()
                 self.args.update(live_args)
+                # What was wrong with these settings is checked again on the restart, so don't show it beside the new value
+                changed = {self._split_yaml_path(change.get("path") or key)[0] for key, change in changes.items()}
+                self.base.arg_errors = {arg: message for arg, message in self.base.arg_errors.items() if arg not in changed}
                 # A credential value or the redact_strings/redact_strings_labelled denylists
                 # themselves can change in this batch, so log()'s cached redaction pattern
                 # (log_secrets.py, held on self.base - the PredBat instance, not this web component)
@@ -6224,7 +6685,7 @@ chart.render();
                 unit = self.base.convert_currency_unit(item.get("unit", ""))
                 icon = self.icon2html(item.get("icon", ""))
 
-                if itemtype in ["input_number", "number"] and item.get("step", 1) == 1:
+                if itemtype in ["input_number", "number"] and item.get("step", 1) == 1 and isinstance(value, float) and value.is_integer():
                     value = int(value)
 
                 text += '<tr><td>{}</td><td><a href="./entity?entity_id={}">{}</a></td><td>{}</td><td>{}</td>'.format(icon, entity, friendly, entity, itemtype)
@@ -6305,13 +6766,18 @@ chart.render();
         else:
             actual_no_car = {}
 
+        # Same entries, with the same string ids, as the comparison itself ran on (#5472)
+        compare_list, problems = check_compare_list(self.get_arg("compare_list", []))
         tariffs = []
-        for configured in self.get_arg("compare_list", []):
-            tariff_id = configured.get("id", "")
+        failed_run = False
+        for configured in compare_list:
+            tariff_id = configured["id"]
             result = self.base.comparison.get_comparison(tariff_id) if self.base.comparison else {}
             metric_history = {}
             cost_at_1am = {}
             entity_id = result.get("entity_id")
+            # Published without figures: the comparison ran, but this tariff failed
+            failed_run = failed_run or bool(entity_id and "metric" not in result)
             if entity_id:
                 entity_history = self.get_history_wrapper(entity_id, 28, required=False)
                 metric_history = history_attribute(entity_history, state_key="metric", attributes=True, daily=True, pounds=True)
@@ -6329,11 +6795,11 @@ chart.render();
             tariffs.append(
                 {
                     "id": tariff_id,
-                    "name": configured.get("name", ""),
+                    "name": configured["name"],
                     "date": date,
-                    "true_cost": dp2(result.get("metric", 0) / 100) if result else None,
-                    "cost": dp2(result.get("cost", 0) / 100) if result else None,
-                    "cost10": dp2(result.get("cost10", 0) / 100) if result else None,
+                    "true_cost": dp2(result["metric"] / 100) if "metric" in result else None,
+                    "cost": dp2(result["cost"] / 100) if "cost" in result else None,
+                    "cost10": dp2(result["cost10"] / 100) if "cost10" in result else None,
                     "average7": dp2(average / 100) if average is not None else None,
                     "average_days": average_days,
                     "export_kwh": result.get("export_kwh"),
@@ -6352,7 +6818,8 @@ chart.render();
         return {
             "active": self.get_arg("compare_active", False),
             "configured": bool(tariffs),
-            "ready": any(tariff["date"] for tariff in tariffs),
+            # A failed tariff has no date, but it and its history are still shown when every tariff failed
+            "ready": failed_run or any(tariff["date"] for tariff in tariffs),
             "generated_at": self.now_utc.strftime(TIME_FORMAT),
             "currency_symbol": self.currency_symbols[0],
             "currency_code": self.currency_code,
@@ -6361,6 +6828,7 @@ chart.render();
             "actual": actual,
             "actual_no_car": actual_no_car,
             "tariffs": tariffs,
+            "problems": problems,
         }
 
     async def html_api_compare(self, request):
@@ -6646,6 +7114,68 @@ chart.render();
         except Exception as e:
             return web.json_response({"error": str(e)}, status=500)
 
+    def apps_string_details(self, arg, value):
+        """
+        Return what a string in apps.yaml stands for: the value a {template} resolves to, and the live
+        state of the entity it names. Both the classic and the modern Apps page show this.
+        """
+        details = {}
+        masked = value
+        if "{" in value:
+            value, masked = self.resolve_template(value)
+            if value is None:
+                return {"missing": True}
+            details["resolved"] = masked
+        # Only a setting that can be a sensor names an entity: gateway_mqtt_host = "mqtt.predbat.com" does not
+        types = APPS_SCHEMA.get(arg, {}).get("type", "")
+        if arg == "service" or not re.match(r"^[a-zA-Z_]+\.\S+", value) or (types and not any(item.startswith("sensor") for item in types.split("|"))):
+            return details
+        entity_id, _, attribute = value.partition("$")
+        state = self.get_state_wrapper(entity_id=entity_id, attribute=attribute or None, default=None)
+        details["entity_id"] = masked.partition("$")[0]
+        if masked != value:
+            # The name holds a credential, so it is masked and there is nothing to link to
+            details["hidden"] = True
+        if state is None:
+            details["missing"] = True
+        else:
+            details["state"] = str(state)
+            details["unit"] = "" if attribute else str(self.get_state_wrapper(entity_id=entity_id, attribute="unit_of_measurement", default="") or "")
+        return details
+
+    def apps_node(self, arg, value, path):
+        """
+        Describe one apps.yaml setting, and everything nested in it, for the modern Apps page. The
+        paths are the ones html_apps_post() takes.
+        """
+        if isinstance(value, dict):
+            return {"path": path, "type": "dict", "children": [dict(self.apps_node(key, item, f"{path}.{key}"), key=str(key)) for key, item in value.items()]}
+        if isinstance(value, list):
+            return {"path": path, "type": "list", "children": [self.apps_node(arg, item, f"{path}[{index}]") for index, item in enumerate(value)]}
+        if isinstance(value, bool):
+            return {"path": path, "type": "boolean", "value": value}
+        if isinstance(value, (int, float)) and math.isfinite(value):
+            return {"path": path, "type": "number", "value": value}
+        if value is None and path.endswith("]"):
+            # A blank list item, or a re: pattern that matched nothing, can be filled in without losing its place
+            return {"path": path, "type": "string", "value": ""}
+        if not isinstance(value, str):
+            return {"path": path, "type": "other", "value": str(value)}
+        if value == SECRET_MASK and is_secret_key(arg):
+            return {"path": path, "type": "string", "value": value, "secret": True}
+        return dict(self.apps_string_details(arg, value), path=path, type="string", value=value)
+
+    async def html_api_apps(self, request):
+        """Return the live apps.yaml settings, credentials masked, for the modern Apps page."""
+        return web.json_response(
+            {
+                "settings": [dict(self.apps_node(arg, value, str(arg)), key=str(arg)) for arg, value in mask_secret_args(self.args).items()],
+                "unmatched": [dict(self.apps_node(arg, value, str(arg)), key=str(arg)) for arg, value in mask_secret_args(self.base.unmatched_args).items()],
+                "errors": {str(arg): str(message) for arg, message in dict(self.base.arg_errors).items()},
+                "plain_text_secrets": sorted(str(arg) for arg in self.base.arg_warnings),
+            }
+        )
+
     async def html_api_apps_schema(self, request):
         """Return JSON Schema used by the modern apps.yaml editor."""
         return web.json_response(build_apps_json_schema())
@@ -6714,20 +7244,24 @@ chart.render();
 
     async def html_default(self, request):
         """
-        Redirect to the default page
+        Open the modern interface, or the classic one if this browser chose it from the modern menu.
+
+        The page chooses, not the server, as the choice is kept in the browser. An installation without
+        the modern interface's files always opens the classic one.
         """
         destination = json.dumps(self.default_page).replace("<", "\\u003c")
+        modern_available = json.dumps(self.modern_ui_file("predbat_ui.html") is not None)
         text = """<!doctype html><html><head><title>Predbat</title></head><body>
 <script>
 const key = 'predbat-interface:' + location.pathname;
-let modern = false;
+let classic = new URLSearchParams(location.search).get('ui') === 'classic';
 try {
-    if (new URLSearchParams(location.search).get('ui') === 'classic') localStorage.removeItem(key);
-    modern = localStorage.getItem(key) === 'modern';
+    if (classic) localStorage.setItem(key, 'classic');
+    classic = localStorage.getItem(key) === 'classic';
 } catch {}
-location.replace(modern ? './ui/' : DESTINATION);
+location.replace(MODERN_AVAILABLE && !classic ? './ui/' : DESTINATION);
 </script>
-<a href="./dash">Open Predbat</a></body></html>""".replace("DESTINATION", destination)
+<a href="./dash">Open Predbat</a></body></html>""".replace("MODERN_AVAILABLE", modern_available).replace("DESTINATION", destination)
         return web.Response(text=text, content_type="text/html", headers={"Cache-Control": "no-store"})
 
     def get_grid_power_icon(self):
@@ -6821,7 +7355,20 @@ location.replace(modern ? './ui/' : DESTINATION);
         text += str(dp2(percent)) + "%"
 
         if is_exporting:
-            text += '<span class="mdi mdi-transmission-tower-export"></span>'
+            # Colour the export icon by which kind of export is running - both look identical otherwise, so
+            # freeze export (PV surplus only) reads as if stored capacity were being sold (#5125). An
+            # unrecognised/absent mode keeps the original uncoloured icon.
+            export_status = self.get_state_wrapper("binary_sensor." + self.prefix + "_exporting", attribute="export_status", default=EXPORT_STATUS_NONE)
+            if export_status == EXPORT_STATUS_TARGET:
+                export_class = " export-active"
+                export_title = "Active export - discharging stored battery capacity to the grid"
+            elif export_status == EXPORT_STATUS_FREEZE:
+                export_class = " export-freeze"
+                export_title = "Freeze export - exporting solar surplus only, stored battery capacity is held"
+            else:
+                export_class = ""
+                export_title = "Exporting"
+            text += '<span class="mdi mdi-transmission-tower-export{}" title="{}"></span>'.format(export_class, export_title)
         return text
 
     async def html_api_login(self, request):
@@ -7280,7 +7827,8 @@ location.replace(modern ? './ui/' : DESTINATION);
                 elif value is None or value == "":
                     value = "Not set"
                 else:
-                    value = str(value)
+                    # A setting can refer to a credential by name
+                    value = redact_log_line(str(value), self.base._log_secret_pattern())
                 settings.append({"name": config_key, "required": bool(arg_info.get("required")), "value": value})
 
             result.append(
@@ -7698,12 +8246,15 @@ location.replace(modern ? './ui/' : DESTINATION);
                         display_value = "Not set"
                     elif current_value == "":
                         display_value = "Empty"
+                    else:
+                        # A setting can refer to a credential by name
+                        display_value = redact_log_line(str(current_value), self.base._log_secret_pattern())
 
                     required_text = "Yes" if required else "No"
                     text += f'<tr class="{"required-arg" if required else "optional-arg"}">\n'
                     text += f"<td>{config_key}</td>\n"
                     text += f"<td>{required_text}</td>\n"
-                    text += f"<td>{display_value}</td>\n"
+                    text += f"<td>{html_module.escape(display_value)}</td>\n"
                     text += f"</tr>\n"
 
                 text += f"</table>\n"
@@ -7718,7 +8269,7 @@ location.replace(modern ? './ui/' : DESTINATION);
 
                 # Make entity count clickable only if count > 0
                 if entity_count > 0:
-                    onclick_attr = f"onclick=\"showEntityModal('{event_filter}')\""
+                    onclick_attr = f"onclick=\"showEntityModal('{html_module.escape(web_helper.js_str(event_filter))}')\""
                     style_attr = 'style="cursor: pointer; text-decoration: underline;"'
                     text += f'<p><strong>Entities:</strong> <span class="{count_class}" {style_attr} {onclick_attr}> num_entities: {entity_count}</span></p>\n'
                 else:
@@ -7909,47 +8460,21 @@ document.addEventListener('DOMContentLoaded', function() {
                 # Get current value from self.args
                 current_value = self.args.get(config_key, None)
 
-                # Determine type from APPS_SCHEMA
-                field_type = "text"
-                if config_key in APPS_SCHEMA:
-                    schema_entry = APPS_SCHEMA[config_key]
-                    if isinstance(schema_entry, dict):
-                        schema_type_str = schema_entry.get("type", "text")
-                        if "boolean" in schema_type_str:
-                            field_type = "boolean"
-                        elif "integer" in schema_type_str or "int" in schema_type_str:
-                            field_type = "integer"
-                        elif "float" in schema_type_str:
-                            field_type = "float"
-                        elif "string_list" in schema_type_str:
-                            field_type = "string_list"
-                        elif "dict_list" in schema_type_str or "dict" == schema_type_str:
-                            field_type = "dict"
-                        else:
-                            field_type = "text"
-                else:
-                    # Infer from default value
-                    if isinstance(default, bool):
-                        field_type = "boolean"
-                    elif isinstance(default, int):
-                        field_type = "integer"
-                    elif isinstance(default, float):
-                        field_type = "float"
-                    elif isinstance(default, list):
-                        field_type = "string_list"
-                    elif isinstance(default, dict):
-                        field_type = "dict"
+                field_type = component_field_type(config_key)
 
                 # Check if in required_or list
                 is_required_or = config_key in required_or or arg_name in required_or
 
                 # A credential's registry default can itself be a credential (ha_key defaults to the
-                # add-on's SUPERVISOR_TOKEN), and both editors print the default, so withhold it
+                # add-on's SUPERVISOR_TOKEN), and both editors print the default, so withhold it.
+                # A dictionary (alerts) has no readable form in one line, so it is not sent either.
                 secret = bool(arg_info.get("secret"))
-                if secret:
+                if secret or isinstance(default, dict):
                     default = None
 
-                result_args.append({"config_key": config_key, "required": required, "required_or": is_required_or, "secret": secret, "current_value": current_value, "default": default, "type": field_type})
+                result_args.append(
+                    {"config_key": config_key, "required": required, "required_or": is_required_or, "secret": secret, "current_value": current_value, "default": default, "type": field_type, "options": APPS_SCHEMA.get(config_key, {}).get("allowed")}
+                )
 
             return web.json_response({"success": True, "component_name": component_name, "display_name": display_name, "args": result_args})
 
@@ -7994,22 +8519,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
             # Process changes
             for config_key, new_value in changes.items():
-                # Look up type in APPS_SCHEMA
-                field_type = "text"
-                if config_key in APPS_SCHEMA:
-                    schema_entry = APPS_SCHEMA[config_key]
-                    if isinstance(schema_entry, dict):
-                        schema_type_str = schema_entry.get("type", "text")
-                        if "boolean" in schema_type_str:
-                            field_type = "boolean"
-                        elif "integer" in schema_type_str or "int" in schema_type_str:
-                            field_type = "integer"
-                        elif "float" in schema_type_str:
-                            field_type = "float"
-                        elif "string_list" in schema_type_str:
-                            field_type = "string_list"
-                        elif "dict_list" in schema_type_str or "dict" == schema_type_str:
-                            field_type = "dict"
+                field_type = component_field_type(config_key)
 
                 # Convert value based on type
                 try:
@@ -8025,6 +8535,10 @@ document.addEventListener('DOMContentLoaded', function() {
                     elif field_type == "string_list":
                         # Already should be a list from JSON
                         converted_value = new_value if isinstance(new_value, list) else [new_value]
+                    elif field_type == "integer_list":
+                        # The classic editor sends its one text box: "1, 2, 7"
+                        items = new_value if isinstance(new_value, list) else str(new_value).split(",")
+                        converted_value = [int(item) for item in items]
                     elif field_type == "dict":
                         # Parse JSON/YAML string from frontend
                         if isinstance(new_value, dict):
@@ -8040,6 +8554,10 @@ document.addEventListener('DOMContentLoaded', function() {
                                 yaml_parser = YAML()
                                 stream = StringIO(str(new_value))
                                 converted_value = yaml_parser.load(stream)
+                        # Some, such as dummy_inverter, also take true for the defaults
+                        takes_boolean = "boolean" in APPS_SCHEMA[config_key]["type"].split("|")
+                        if not isinstance(converted_value, (dict, list)) and not (takes_boolean and isinstance(converted_value, bool)):
+                            raise ValueError("expected a dictionary or a list" + (", or true or false" if takes_boolean else ""))
                     else:
                         # String type - always quote strings for safety
                         from ruamel.yaml.scalarstring import DoubleQuotedScalarString
@@ -8048,11 +8566,8 @@ document.addEventListener('DOMContentLoaded', function() {
 
                     data[ROOT_YAML_KEY][config_key] = converted_value
 
-                    # Mask password values in log
-                    log_value = converted_value
-                    if any(sensitive in config_key.lower() for sensitive in ["password", "key", "secret", "token"]):
-                        log_value = "***"
-                    self.log(f"Setting {config_key} = {log_value}")
+                    # The log's own redaction only knows the values already in use, not this new one
+                    self.log(f"Setting {config_key} = {mask_secret_args({config_key: converted_value})[config_key]}")
 
                 except ValueError as e:
                     return web.json_response({"success": False, "message": f"Invalid {field_type} value for {config_key}: {str(e)}"}, status=400)
@@ -8442,9 +8957,7 @@ document.addEventListener('DOMContentLoaded', function() {
             text += "</body></html>\n"
             return web.Response(text=text, content_type="text/html")
 
-        import json as _json
-
-        data_json = _json.dumps(metrics().to_dict())
+        data_json = web_helper.json_for_script(metrics().to_dict())
 
         text = self.get_header("Predbat Metrics", refresh=0)
         text += "<body>\n"

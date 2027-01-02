@@ -5,7 +5,7 @@
   min-height: 0;
   margin-block: 0;
   padding: 1.5rem clamp(0.75rem, 2vw, 2rem);
-  overflow: hidden;
+  overflow: hidden auto;
 }
 
 .log-page {
@@ -53,36 +53,6 @@
   gap: 0.5rem;
 }
 
-.log-page-actions button,
-.log-page-actions a,
-.log-filter button {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0.45rem 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  background: var(--color-surface);
-  color: var(--color-text);
-  font: inherit;
-  font-size: 0.78rem;
-  font-weight: 700;
-  text-decoration: none;
-  cursor: pointer;
-}
-
-.log-page-actions button:hover,
-.log-page-actions a:hover,
-.log-filter button:hover,
-.log-filter button.is-active {
-  border-color: var(--color-current);
-  color: var(--color-current);
-}
-
-.log-filter button.is-active {
-  background: color-mix(in srgb, var(--color-current) 12%, var(--color-surface));
-}
-
 .log-page-toolbar {
   flex-wrap: wrap;
   padding: 0.7rem;
@@ -110,14 +80,61 @@
   white-space: nowrap;
 }
 
+.log-filter {
+  overflow-x: auto;
+  /* Room for the focus outline, which a scrolling row clips */
+  margin: -4px;
+  padding: 4px;
+}
+
+.log-filter .button,
+.log-exclude-button {
+  flex: none;
+}
+
+.log-exclude-clear {
+  margin-right: auto;
+}
+
+.log-exclude {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.log-exclude label {
+  font-weight: 700;
+}
+
+.log-exclude textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--color-field-border);
+  border-radius: 7px;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font: inherit;
+  resize: vertical;
+}
+
+.log-exclude p {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+}
+
 .log-viewer {
   flex: 1;
-  min-height: 0;
+  /* On a very small screen the page scrolls instead of squeezing the log out */
+  min-height: 8rem;
   overflow: auto;
+  /* iOS automatic text sizing enlarges some messages and leaves others alone */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   border: 1px solid var(--color-border);
   border-radius: 10px;
-  background: #0d1117;
-  color: #d1d5db;
+  background: var(--color-console-bg);
+  color: var(--color-console-text);
   font: 0.74rem/1.55 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
@@ -134,12 +151,12 @@
 }
 
 .log-line-number {
-  color: #64748b;
+  color: var(--color-console-muted);
   user-select: none;
 }
 
 .log-line time {
-  color: #94a3b8;
+  color: var(--color-console-muted);
   text-wrap: nowrap;
 }
 
@@ -148,15 +165,15 @@
 }
 
 .log-line.is-error .log-line-message {
-  color: #fca5a5;
+  color: var(--color-console-error);
 }
 
 .log-line.is-warning .log-line-message {
-  color: #fcd34d;
+  color: var(--color-console-warning);
 }
 
 .log-line.is-info .log-line-message {
-  color: #86efac;
+  color: var(--color-console-success);
 }
 
 .log-page-error,
@@ -168,12 +185,19 @@
   border: 1px solid var(--color-danger);
   border-radius: 8px;
   background: var(--color-surface);
-  color: var(--color-danger);
+  color: var(--color-danger-text);
   font-size: 0.8rem;
 }
 
 .log-page-empty {
-  color: #94a3b8;
+  color: var(--color-console-muted);
+}
+
+@media (pointer: coarse) {
+  .log-page-toolbar > input,
+  .log-page-toolbar label {
+    min-height: 44px;
+  }
 }
 
 @media (max-width: 700px) {
@@ -194,6 +218,60 @@
 
   .log-filter {
     width: 100%;
+  }
+}
+
+/* Phone landscape: keep the header and the toolbar to one row each, so the log gets the height. */
+@media (max-height: 500px) {
+  .app-content > main:has(> .log-page) {
+    padding-block: 0.5rem;
+  }
+
+  .log-page {
+    gap: 0.5rem;
+  }
+
+  .log-page-header {
+    align-items: center;
+    flex-direction: row;
+  }
+
+  .log-page-header > div:first-child {
+    flex: none;
+  }
+
+  .log-page-header h1 {
+    font-size: 1.1rem;
+  }
+
+  .log-page-header p {
+    margin-top: 0;
+    font-size: 0.7rem;
+  }
+
+  .log-page-actions {
+    flex-wrap: nowrap;
+    min-width: 0;
     overflow-x: auto;
+    margin: -4px;
+    padding: 4px;
+  }
+
+  .log-page-actions .button {
+    flex: none;
+  }
+
+  .log-page-toolbar {
+    flex-wrap: nowrap;
+    padding: 0.35rem 0.5rem;
+  }
+
+  .log-page-toolbar > input {
+    flex-basis: 6rem;
+    min-width: 6rem;
+  }
+
+  .log-filter {
+    width: auto;
   }
 }

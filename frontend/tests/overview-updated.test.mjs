@@ -141,6 +141,11 @@ test('overview passes the plan time zone to both next action times', () => {
   assert.match(source, /formatActionTime\(actions.next.endsAt, plan.timezone\)/)
 })
 
+test('Overview uses a generic heat-pump card title', () => {
+  assert.match(source, /connector="heatPump"[\s\S]*title="Heat pump"/)
+  assert.doesNotMatch(source, /title="ASHP"/)
+})
+
 test('the overview polls its CSS alignment controls only in development', () => {
   // A wall display shows this page all day; production relies on the ResizeObserver alone.
   assert.match(source, /import\.meta\.env\.DEV \? window\.setInterval\(updatePaths, 250\)/)
@@ -182,4 +187,8 @@ test('multi-car EV card renders one row per car and waits for per-car rows', () 
   const empty = renderToStaticMarkup(React.createElement(card.CarRows, { plan: { num_cars: 3 }, powerFlow: { car: { cars: [], energy_today: 4.2, soc: 68 } }, carStatus: 'Connected' }))
   assert.match(empty, /Energy today: 4\.2 kWh/)
   assert.doesNotMatch(empty, /Combined today/)
+})
+
+test('the solar card links to the full solar forecast when there is one', () => {
+  assert.match(source, /link=\{powerFlow\.pv_forecast_today !== null && <a href="\.\/solar"[^>]*aria-label="View full solar forecast"/)
 })

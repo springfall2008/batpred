@@ -146,6 +146,20 @@ def run_test_plan_json_rate_adjust(my_predbat):
     my_predbat.rate_import_replicated = {}
     my_predbat.rate_export_replicated = {}
 
+    # --- Test 2b: a planned dispatch is marked on the live plan only (#5567) ---
+    print("Test plan JSON output marks smart-charge dispatch slots")
+    saved_io_adjusted = my_predbat.io_adjusted
+    try:
+        my_predbat.io_adjusted = {test_minute: True}
+        for publish in (True, False):
+            _, raw_plan = my_predbat.publish_html_plan(pv_step, pv_step, load_step, load_step, my_predbat.end_record, publish=publish)
+            marked = [row["slot_minute"] for row in raw_plan["rows"] if row.get("import_rate_dispatch")]
+            if marked != ([test_minute] if publish else []):
+                print("ERROR: import_rate_dispatch with publish={} is on {}".format(publish, marked))
+                failed = True
+    finally:
+        my_predbat.io_adjusted = saved_io_adjusted
+
     # --- Test 3: the generic saving tag retains its source event in the JSON row ---
     print("Test plan JSON output identifies the source energy event")
     event_start = (my_predbat.midnight_utc + timedelta(minutes=test_minute - 5)).isoformat()

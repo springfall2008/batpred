@@ -129,7 +129,7 @@ test('battery node shows a charge bolt instead of an arrow, grid keeps its arrow
 test('configured devices stay visible below 100 W and their dots stop', () => {
   const html = renderDiagram({ ...data, car: { ...data.car, power: 99 }, ashp: { power: 99 } })
   assert.match(html, /Car:  Idle/)
-  assert.match(html, /ASHP:  Idle/)
+  assert.match(html, /Heat pump:  Idle/)
   assert.match(html, /flow-car"><path[^>]+is-idle/)
   assert.match(html, /flow-heat-pump"><path[^>]+is-idle/)
   assert.doesNotMatch(html, /type="checkbox"[^>]*checked/)
@@ -139,10 +139,10 @@ test('configured devices stay visible below 100 W and their dots stop', () => {
 })
 test('optional nodes disappear and saved subtraction changes the home reading', () => {
   const minimal = renderDiagram({ ...data, car: { ...data.car, configured: false }, ashp: null })
-  assert.doesNotMatch(minimal, /aria-label="Car:|aria-label="ASHP:|Subtract heat pump/)
+  assert.doesNotMatch(minimal, /aria-label="Car:|aria-label="Heat pump:|Subtract heat pump/)
   const html = renderDiagram(data, 'on')
   assert.match(html, /Home:  900 W/)
-  assert.match(html, /type="checkbox" role="switch" checked/)
+  assert.match(html, /type="checkbox" role="switch"[^>]* checked/)
   assert.doesNotMatch(html, /simple-node-label">Home/)
   assert.match(html, /Grid: Exporting 400 W/)
   assert.match(html, /Battery: Charging 1.0 kW, 55% full/)
@@ -164,4 +164,19 @@ test('outside charging branches at Grid without inflating Home or battery demand
   assert.doesNotMatch(html, /Subtract/)
   assert.equal(resolvePowerFlow(data, false).gridCar, 0)
   assert.match(renderDiagram(data), /M 490 233 L 490 283/)
+})
+
+test('losses are what the readings leave over, and stay hidden when they balance (#4789)', () => {
+  // The figures from the issue: 4017 W battery + 213 W solar, 3330 W exported and 463 W used
+  const exporting = { ...data, losses_available: true, pv_power: 213, battery_power: 4017, battery_charging: false, battery_discharging: true, grid_importing: false, grid_power: 3330, load_power: 463, house_power: 463, car: { ...data.car, configured: false }, ashp: null }
+  assert.equal(resolvePowerFlow(exporting, false).losses, 437)
+  assert.match(renderDiagram(exporting), /Losses: about 437 W/)
+  assert.doesNotMatch(renderDiagram({ ...exporting, grid_power: 3767 }), /Losses/)
+  // Sensors read at different moments can add up to more power out than in
+  assert.doesNotMatch(renderDiagram({ ...exporting, grid_power: 4000 }), /Losses/)
+  // Without a grid sensor the export reads 0, which is not 3767 W of losses
+  assert.doesNotMatch(renderDiagram({ ...exporting, losses_available: false, grid_power: 0 }), /Losses/)
+  // Charging from the grid, with a charger outside the clamp taking its share of the import
+  const charging = { ...exporting, pv_power: 0, battery_power: -1000, battery_charging: true, battery_discharging: false, grid_importing: true, grid_power: -2100, load_power: 500, car: { ...data.car, configured: true, power: 500, inside_clamp: false } }
+  assert.equal(resolvePowerFlow(charging, false).losses, 100)
 })

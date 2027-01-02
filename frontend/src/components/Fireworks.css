@@ -1,0 +1,58 @@
+.overview-fireworks {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  pointer-events: none;
+}
+
+.overview-fireworks span {
+  position: absolute;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+}
+
+/* Only transform and opacity change, so the browser moves a finished picture and never repaints the house */
+.overview-fireworks svg {
+  display: block;
+  width: 100%;
+  opacity: 0;
+  fill: none;
+  stroke-linecap: round;
+  stroke-width: 1.8;
+  animation: overview-firework 8s var(--firework-delay) infinite backwards;
+}
+
+@keyframes overview-firework {
+  0% { opacity: 0; transform: scale(0.05); animation-timing-function: cubic-bezier(0.1, 0.7, 0.3, 1); }
+  2% { opacity: 1; }
+  14% { opacity: 1; transform: scale(1); animation-timing-function: ease-in; }
+  30%, 100% { opacity: 0; transform: translateY(7%) scale(1.06); }
+}
+
+/* On the lawn, in the built-in art's coordinates; the picture is a strip of eight frames */
+.overview-bonfire {
+  position: absolute;
+  top: 55%;
+  left: 18.1333%;
+  width: 13.3333%;
+  height: 19.6667%;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.overview-bonfire img {
+  display: block;
+  width: 800%;
+  max-width: none;
+  height: 100%;
+  animation: overview-bonfire 0.8s steps(8) infinite;
+}
+
+@keyframes overview-bonfire {
+  to { transform: translateX(-100%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overview-fireworks svg { opacity: 0.85; animation: none; }
+  .overview-bonfire img { animation: none; }
+}

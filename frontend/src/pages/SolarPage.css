@@ -1,0 +1,229 @@
+.app-content > main:has(> .solar-page) {
+  max-width: none;
+  margin-block: 0;
+  padding: 1.5rem clamp(0.75rem, 2vw, 2rem);
+}
+
+.solar-page {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.solar-page p,
+.solar-page h1,
+.solar-day h2 {
+  margin: 0;
+}
+
+.solar-page p {
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+}
+
+.solar-page > .plan-summary {
+  margin: 0;
+}
+
+.solar-page-header,
+.solar-day > header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.solar-page-header h1 {
+  color: var(--color-text);
+  font-size: 1.5rem;
+}
+
+.solar-page-header p {
+  margin-top: 0.2rem;
+}
+
+.solar-page-header a,
+.solar-day > header a {
+  flex: none;
+}
+
+.solar-day {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  min-width: 0;
+  padding: 1.5rem;
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+  color: var(--color-text);
+}
+
+.solar-day h2 {
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+
+.solar-day h2 small {
+  margin-left: 0.3rem;
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+  font-weight: 400;
+}
+
+.solar-day-weather {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.9rem;
+}
+
+.solar-day-weather svg {
+  color: var(--color-text-secondary);
+  font-size: 1.4rem;
+}
+
+.solar-page p strong {
+  color: var(--color-text);
+}
+
+.solar-day summary {
+  padding: 0.3rem 0;
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.solar-day details p {
+  margin-bottom: 0.5rem;
+}
+
+.solar-table {
+  /* Wider than this, a figure is hard to follow back to its label */
+  max-width: 60rem;
+  overflow-x: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.solar-table table {
+  width: 100%;
+  /* The same column widths in every day, so the figures line up down the page */
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.solar-table th,
+.solar-table td {
+  padding: 0.5rem 0.65rem;
+  border-bottom: 1px solid var(--color-border);
+  text-align: right;
+}
+
+.solar-table th:first-child {
+  width: 24%;
+  text-align: left;
+}
+
+/* Room for the longest heading, Uncalibrated, on a phone */
+.solar-table th:nth-child(5) {
+  width: 24%;
+}
+
+.solar-table .has-weather th:first-child {
+  width: 14%;
+}
+
+.solar-table .has-weather th:nth-child(5),
+.solar-table .has-weather th:nth-child(6) {
+  width: 21%;
+}
+
+.solar-table thead th {
+  background: var(--color-bg);
+  color: var(--color-text-muted);
+}
+
+.solar-table tbody th {
+  font-weight: 600;
+}
+
+.solar-table td:nth-child(2) {
+  font-weight: 700;
+}
+
+.solar-table tr:last-child > * {
+  border-bottom: 0;
+}
+
+.solar-slot-weather {
+  position: relative;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.1rem 0.4rem;
+}
+
+.solar-slot-weather svg {
+  color: var(--color-text-secondary);
+  font-size: 1rem;
+}
+
+.solar-slot-weather small {
+  font-size: inherit;
+  color: var(--color-charge-text);
+  font-weight: 600;
+}
+
+@media (max-width: 700px) {
+  .solar-page-header {
+    flex-direction: column;
+  }
+
+  .solar-day {
+    padding: 1rem;
+  }
+
+  .solar-table th,
+  .solar-table td {
+    padding: 0.5rem 0.3rem;
+  }
+
+  .solar-table thead th {
+    font-size: 0.65rem;
+  }
+}
+
+@media (max-width: 360px) {
+  .solar-table th,
+  .solar-table td {
+    padding-inline: 0.15rem;
+  }
+
+  .solar-table th:first-child {
+    width: 22%;
+  }
+
+  .solar-table th:nth-child(5) {
+    width: 27%;
+  }
+}
+
+@media (pointer: coarse) {
+  /* 44px targets, without moving what is around them */
+  .solar-page-header a,
+  .solar-day > header a {
+    margin-block: -13px;
+    padding-block: 13px;
+  }
+
+  .solar-day summary {
+    padding: 0.8rem 0;
+  }
+}
