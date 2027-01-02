@@ -12,7 +12,8 @@ Simulated Powerwall runs through the real execute -> teslemetry -> device chain 
 
 Each scenario scripts a freeze charge from 03:00 to 05:30 with a steady 400 W house load and no solar, then
 checks what the battery did: the GH#6046 question is whether a freeze above 80% holds near its level or fills
-the Powerwall to 100% from the grid.
+the Powerwall to 100% from the grid. The charge scenarios run the same window with a target instead, under
+real-rate control, where the backup reserve is what drives the charge (GH#7025).
 """
 
 from tests.teslemetry_sim_harness import PlanWindow, TeslemetryHoldHarness
@@ -114,6 +115,42 @@ def test_teslemetry_sim_real_rate_freeze_in_the_band_holds_near_its_level():
     assert result.band_writes == [], "a reserve in the 81-99 band reached the device: {}".format(result.band_writes)
 
 
+def run_charge(soc_percent, target_percent, **kwargs):
+    """Charge from soc_percent towards target_percent from 03:00 to 05:30 under real-rate control; return the harness and the result over the window."""
+    harness = TeslemetryHoldHarness(soc_percent=soc_percent, windows=[PlanWindow(FREEZE_START, FREEZE_END, target_percent)], tbc_control=False, **kwargs)
+    harness.simulate(FREEZE_START, FREEZE_END + 15)
+    return harness, harness.result(FREEZE_START + 2, FREEZE_END)
+
+
+def test_teslemetry_sim_real_rate_charge_into_the_band_reaches_its_target():
+    """GH#7025: a charge from 70% to 83% reaches 83%, as the plan predicts, and stops there - it neither sticks at the
+    80% the Powerwall makes of an 83% reserve nor fills to 100%."""
+    harness, result = run_charge(70, 83)
+    assert result.band_writes == [], "a reserve in the 81-99 band reached the device: {}".format(result.band_writes)
+    assert 83.0 <= result.soc_max <= 84.0, "charge to 83% peaked at {:.1f}%\n{}".format(result.soc_max, describe(result))
+    assert result.trace[-1].soc_percent >= 82.0, "the window ended at {:.1f}%\n{}".format(result.trace[-1].soc_percent, describe(result))
+    assert any(status == "Hold charging" for _, status in harness.statuses), harness.statuses
+
+
+def test_teslemetry_sim_real_rate_charge_into_the_band_stops_on_a_stale_reading():
+    """Tesla refreshes the SoC about every 5 minutes, in which a 5 kW charge adds 3%. Now that the reserve is no longer
+    what stops the charge, it must stop on the energy measured since the reading, not run on to the next one. That
+    counts up to the last 2-minute poll, 1.2% at 5 kW; going by the reading alone it peaks as high as 86.1%."""
+    peaks = []
+    for offset in range(5):
+        _, result = run_charge(70, 83, reserve_fill_w=5000, percent_refresh_minutes=5, percent_refresh_offset=offset)
+        peaks.append(round(result.soc_max, 1))
+    assert min(peaks) >= 82.5 and max(peaks) <= 85.0, "charge to 83% peaked at {} for refresh offsets 0-4".format(peaks)
+
+
+def test_teslemetry_sim_real_rate_charge_outside_the_band_is_unchanged():
+    """Charges to 80% and to 100% are reserves the Powerwall honours, so they are sent as asked."""
+    for start, target in ((65, 80), (90, 100)):
+        _, result = run_charge(start, target)
+        assert abs(result.trace[-1].soc_percent - target) <= 0.5, "charge to {}% ended at {:.1f}%\n{}".format(target, result.trace[-1].soc_percent, describe(result))
+        assert target in [reserve for _, reserve in result.reserve_writes], result.reserve_writes
+
+
 def run_teslemetry_sim_tests(my_predbat=None):
     """Run every simulated Powerwall scenario, reporting each failure; returns True on failure, as the registry expects."""
     print("**** Running Teslemetry simulated Powerwall tests ****")
@@ -126,6 +163,9 @@ def run_teslemetry_sim_tests(my_predbat=None):
         test_teslemetry_sim_freeze_near_full_tops_up_to_100,
         test_teslemetry_sim_freeze_below_the_band_holds_flat,
         test_teslemetry_sim_real_rate_freeze_in_the_band_holds_near_its_level,
+        test_teslemetry_sim_real_rate_charge_into_the_band_reaches_its_target,
+        test_teslemetry_sim_real_rate_charge_into_the_band_stops_on_a_stale_reading,
+        test_teslemetry_sim_real_rate_charge_outside_the_band_is_unchanged,
     ):
         try:
             test()

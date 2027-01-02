@@ -1641,8 +1641,7 @@ def test_teslemetry_tbc_hold_restarts_after_an_export():
 
 
 def test_teslemetry_real_rate_charge_window_ends_the_hold():
-    """The real-rate charge window sends its target as asked rather than through the hold rule, so it ends the
-    hold itself: a later hold at 88 is held near 88, not topped up towards the freeze's 90 before it."""
+    """A real-rate charge below its target is a charge rather than a hold, so it ends the hold before it: a later hold at 88 is held near 88, not topped up towards the freeze's 90 before it."""
     api = _tbc_api(reserve=90)
     api.tbc_control = False
     api.evaluate_schedule(11 * 60, 90)
@@ -1686,12 +1685,29 @@ def test_teslemetry_real_rate_reserve_hold_in_the_band_uses_the_same_rule():
     assert api.evaluate_schedule(12 * 60, 82.9)["reserve"] == 100
 
 
-def test_teslemetry_real_rate_charge_target_in_the_band_is_not_rounded_down():
-    """A real-rate charge window sends its target as the reserve. That is a charge, not a hold, and must not
-    be rounded down to 80, which would stop the charge short."""
+def test_teslemetry_real_rate_charge_target_in_the_band_charges_on_a_full_reserve():
+    """A real-rate charge to 90% is driven by a 100% reserve, as Tesla snaps 90 to 80 and the charge would stop there
+    (GH#7025). At the target it drops to 80, and any fall below the target charges again, without the 3% a hold allows;
+    targets Tesla honours go as asked."""
     api = _tbc_api(charge={"start_time": "02:00:00", "end_time": "05:00:00", "soc": 90, "enable": 1})
     api.tbc_control = False
-    assert api.evaluate_schedule(3 * 60, 50)["reserve"] == 90
+    assert api.evaluate_schedule(3 * 60, 50) == {"export_rule": "pv_only", "grid_charging": True, "reserve": 100, "mode": "backup"}
+    assert api.evaluate_schedule(3 * 60, 89.9)["reserve"] == 100
+    assert api.evaluate_schedule(3 * 60, 90) == {"export_rule": "pv_only", "grid_charging": False, "reserve": 80, "mode": "backup"}
+    assert api.evaluate_schedule(3 * 60, 89.9) == {"export_rule": "pv_only", "grid_charging": True, "reserve": 100, "mode": "backup"}, "just below the target it charges again"
+    for target in (60, 80, 100):
+        api.schedule["charge"]["soc"] = target
+        assert api.evaluate_schedule(3 * 60, 50)["reserve"] == target
+
+
+def test_teslemetry_real_rate_charge_never_writes_a_reserve_in_the_invalid_band():
+    """Whatever the charge target, and on either side of it, the real-rate charge window asks for no reserve in 81-99."""
+    for target in range(0, 101):
+        for soc in (0, 50, 79, 80, 81, 85, 90, 96, 97, 99, 100):
+            api = _tbc_api(charge={"start_time": "02:00:00", "end_time": "05:00:00", "soc": target, "enable": 1})
+            api.tbc_control = False
+            state = api.evaluate_schedule(3 * 60, soc)
+            assert state["reserve"] <= 80 or state["reserve"] == 100, "target {} at {}% gave {}".format(target, soc, state)
 
 
 def test_teslemetry_tbc_never_writes_a_reserve_in_the_invalid_band():
@@ -2639,8 +2655,8 @@ def test_teslemetry_evaluate_schedule_states():
         "charge": {"start_time": "01:00:00", "end_time": "05:00:00", "soc": 90, "enable": 1},
         "discharge": {"start_time": "17:00:00", "end_time": "19:00:00", "soc": 30, "enable": 1},
     }
-    assert api.evaluate_schedule(2 * 60, 50) == {"export_rule": "pv_only", "grid_charging": True, "reserve": 90, "mode": "backup"}
-    assert api.evaluate_schedule(2 * 60, 90) == {"export_rule": "pv_only", "grid_charging": False, "reserve": 90, "mode": "backup"}
+    assert api.evaluate_schedule(2 * 60, 50) == {"export_rule": "pv_only", "grid_charging": True, "reserve": 100, "mode": "backup"}
+    assert api.evaluate_schedule(2 * 60, 90) == {"export_rule": "pv_only", "grid_charging": False, "reserve": 80, "mode": "backup"}
     assert api.evaluate_schedule(18 * 60, 80) == {"export_rule": "battery_ok", "grid_charging": False, "reserve": 30, "mode": "autonomous"}
     assert api.evaluate_schedule(18 * 60, 30) == {"export_rule": "pv_only", "grid_charging": False, "reserve": 30, "mode": "self_consumption"}
     assert api.evaluate_schedule(12 * 60, 60) == {"export_rule": "pv_only", "grid_charging": True, "reserve": 20, "mode": "self_consumption"}
@@ -2819,7 +2835,7 @@ def test_teslemetry_apply_schedule_asserts_once_settled():
     settle_commits(api)
     posts = [(req[1], req[2]) for req in api.requests_made if req[0] == "POST"]
     assert ("/api/1/energy_sites/123456/operation", {"default_real_mode": "backup"}) in posts
-    assert ("/api/1/energy_sites/123456/backup", {"backup_reserve_percent": 90}) in posts
+    assert ("/api/1/energy_sites/123456/backup", {"backup_reserve_percent": 100}) in posts, "a charge to 90% runs on a 100% reserve"
 
 
 def test_teslemetry_run_asserts_schedule_each_cycle():
@@ -4672,7 +4688,8 @@ def test_teslemetry(my_predbat=None):
     test_teslemetry_tbc_reserve_hold_in_a_charge_window_charges_with_grid_on()
     test_teslemetry_tbc_reserve_band_warning_says_which_way()
     test_teslemetry_real_rate_reserve_hold_in_the_band_uses_the_same_rule()
-    test_teslemetry_real_rate_charge_target_in_the_band_is_not_rounded_down()
+    test_teslemetry_real_rate_charge_target_in_the_band_charges_on_a_full_reserve()
+    test_teslemetry_real_rate_charge_never_writes_a_reserve_in_the_invalid_band()
     test_teslemetry_tbc_hold_level_resets_when_the_kind_of_hold_changes()
     test_teslemetry_tbc_hold_level_resets_when_the_charge_target_changes()
     test_teslemetry_tbc_hold_survives_a_restart_mid_drift()
