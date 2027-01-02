@@ -1170,11 +1170,38 @@ class FakeGrowattDevice:
         return [(set_type, value) for endpoint, set_type, value in self.requests if endpoint == "dispatch"]
 
 
+def _cli_clock(start):
+    """
+    Return a datetime class for growatt.datetime whose now() runs from start at the real clock's pace.
+
+    growatt_write_test() skips any slot with under five minutes left before UTC midnight, so on the
+    real clock the write tests fail whenever they run between 23:55 and 00:00 UTC.
+    """
+    real_start = datetime.now(pytz.utc)
+
+    class CliClock(datetime):
+        """A datetime whose now() is start plus the real time elapsed since the clock was made."""
+
+        @classmethod
+        def now(cls, tz=None):
+            """Return the shifted time in tz, or as naive local time when no timezone is given, as datetime.now() does."""
+            moment = start + (datetime.now(pytz.utc) - real_start)
+            return moment.astimezone(tz) if tz else moment.astimezone().replace(tzinfo=None)
+
+    return CliClock
+
+
+# The write tests run at UTC noon, well clear of the midnight cut-off in build_cli_test_slots()
+CLI_TEST_NOON = datetime(2026, 11, 11, 12, 0, tzinfo=pytz.utc)
+
+
 def _write_test(device, scenarios, tmp_dir, confirm=None, minutes=2):
-    """Run growatt_write_test() against a fake device with sleeps skipped, returning (result, client)."""
+    """Run growatt_write_test() against a fake device with sleeps skipped and a noon UTC clock, returning (result, client)."""
     client, sn = _ready_client()
     client._post = device.post
-    with patch("growatt.asyncio.sleep", new=AsyncMock()), contextlib.redirect_stdout(io.StringIO()) as output:
+    # Move the device's readings by the same amount, so a test that dated them in the past keeps that gap
+    device.clock += CLI_TEST_NOON - datetime.now(pytz.utc)
+    with patch("growatt.datetime", new=_cli_clock(CLI_TEST_NOON)), patch("growatt.asyncio.sleep", new=AsyncMock()), contextlib.redirect_stdout(io.StringIO()) as output:
         result = run_async_local(growatt_write_test(client, sn, scenarios, 1000, minutes, confirm or (lambda prompt: True), tmp_dir, settle_seconds=0))
     client.cli_output = output.getvalue()
     return result, client
@@ -2828,7 +2855,8 @@ def test_growatt_write_test_unconfirmed_writes():
     client._post = device.post
     client.write_slots_verified = AsyncMock(return_value=False)
     output = io.StringIO()
-    with tempfile.TemporaryDirectory() as tmp_dir, patch("growatt.asyncio.sleep", new=AsyncMock()), contextlib.redirect_stdout(output):
+    # A fixed slot, as on the real clock near UTC midnight no slot is built and nothing is written
+    with tempfile.TemporaryDirectory() as tmp_dir, patch("growatt.asyncio.sleep", new=AsyncMock()), patch("growatt.build_cli_test_slots", new=fixed_slots), contextlib.redirect_stdout(output):
         assert not run_async_local(growatt_write_test(client, sn, ["charge"], 1000, 2, lambda prompt: True, tmp_dir, settle_seconds=0))
     text = output.getvalue()
     assert "could not be confirmed by read-back after 2 attempts" in text
@@ -2840,7 +2868,13 @@ def test_growatt_write_test_unconfirmed_writes():
     client, sn = _ready_client()
     client._post = device.post
     output = io.StringIO()
-    with tempfile.TemporaryDirectory() as tmp_dir, patch("growatt.asyncio.sleep", new=AsyncMock()), patch("growatt.cli_slot_end", new=lambda built_utc, slots: datetime(2000, 1, 1, tzinfo=pytz.utc)), contextlib.redirect_stdout(output):
+    with (
+        tempfile.TemporaryDirectory() as tmp_dir,
+        patch("growatt.asyncio.sleep", new=AsyncMock()),
+        patch("growatt.build_cli_test_slots", new=fixed_slots),
+        patch("growatt.cli_slot_end", new=lambda built_utc, slots: datetime(2000, 1, 1, tzinfo=pytz.utc)),
+        contextlib.redirect_stdout(output),
+    ):
         assert not run_async_local(growatt_write_test(client, sn, ["charge"], 1000, 2, lambda prompt: True, tmp_dir, settle_seconds=0))
     text = output.getvalue()
     assert "the slot has ended, so watching stops here" in text
