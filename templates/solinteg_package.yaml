@@ -1,0 +1,120 @@
+# =============================================================================
+# Solinteg <-> Predbat bridge (Home Assistant package)
+#
+# For Solinteg hybrid inverters on the SolaX Modbus integration (plugin
+# "solinteg"): https://github.com/wills106/homeassistant-solax-modbus
+# Used with the Predbat template templates/solinteg.yaml. See the Solinteg
+# section of the Predbat inverter setup docs for the full instructions.
+#
+# Install:
+#   1. Save as <config>/packages/solinteg_package.yaml
+#   2. Make sure configuration.yaml contains:
+#        homeassistant:
+#          packages: !include_dir_named packages
+#   3. Check that the five entity IDs under "variables" exist (Developer Tools
+#      -> States) and change them if yours differ.
+#   4. Restart Home Assistant.
+#
+# Provides:
+#   script.predbat_solinteg_control   -> every *_service entry in apps.yaml
+# =============================================================================
+script:
+  predbat_solinteg_control:
+    alias: Predbat Solinteg control
+    description: >-
+      Called by Predbat's service hooks with the complete state the inverter
+      should be in. The integration sends every write to the inverter, even an
+      unchanged value, so this writes a register only when its value differs:
+      limits first and the working mode last. A failed write ends the run before
+      the mode is changed, and Predbat's next call tries again.
+    icon: mdi:solar-power
+    # A new call replaces an unfinished one. Together with "settle" this drops a
+    # stop that is followed straight away by a start.
+    mode: restart
+    fields:
+      working_mode:
+        name: Working mode
+        required: true
+        selector:
+          text:
+      discharge_current:
+        name: Battery discharge current limit (A)
+        required: true
+        selector:
+          number:
+            min: 0
+            max: 200
+            step: 0.1
+      battery_power:
+        name: EMS BattCtrl battery power (kW, negative charges)
+        selector:
+          number:
+            min: -200
+            max: 200
+            step: 0.01
+      grid_export:
+        name: EMS BattCtrl max grid export (kW)
+        selector:
+          number:
+            min: 0
+            max: 200
+            step: 0.01
+      grid_import:
+        name: EMS BattCtrl max grid import (kW, negative)
+        selector:
+          number:
+            min: -200
+            max: 0
+            step: 0.01
+      settle:
+        name: Seconds to wait before writing (used by stops)
+        selector:
+          number:
+            min: 0
+            max: 30
+    variables:
+      mode_entity: select.solinteg_inverter_working_mode
+      current_entity: number.solinteg_inverter_battery_discharge_current_limit
+      power_entity: number.solinteg_inverter_ems_battctrl_charge_discharge_power_target
+      export_entity: number.solinteg_inverter_ems_battctrl_max_grid_export
+      import_entity: number.solinteg_inverter_ems_battctrl_max_grid_import
+    sequence:
+      - alias: Let a following start replace a stop
+        delay:
+          seconds: "{{ settle | default(0) | int }}"
+      - alias: Wait until the inverter entities are available, else leave it to the next call
+        wait_template: >-
+          {{ [mode_entity, current_entity, power_entity, export_entity, import_entity]
+             | reject('has_value') | list | count == 0 }}
+        timeout:
+          seconds: 60
+        continue_on_timeout: false
+      - alias: Limits, only where different
+        repeat:
+          for_each: >-
+            {{ [{'e': power_entity, 'v': battery_power | default('')},
+                {'e': export_entity, 'v': grid_export | default('')},
+                {'e': import_entity, 'v': grid_import | default('')},
+                {'e': current_entity, 'v': discharge_current | default('')}] }}
+          sequence:
+            - if:
+                - condition: template
+                  value_template: >-
+                    {{ repeat.item.v | string != ''
+                       and (states(repeat.item.e) | float(-9999) - repeat.item.v | float) | abs > 0.005 }}
+              then:
+                - action: number.set_value
+                  target:
+                    entity_id: "{{ repeat.item.e }}"
+                  data:
+                    value: "{{ repeat.item.v }}"
+      - alias: Working mode last, only if different
+        if:
+          - condition: template
+            value_template: "{{ states(mode_entity) != working_mode }}"
+        then:
+          - action: select.select_option
+            target:
+              entity_id: "{{ mode_entity }}"
+            data:
+              option: "{{ working_mode }}"

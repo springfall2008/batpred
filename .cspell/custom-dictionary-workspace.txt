@@ -73,6 +73,7 @@ badjson
 Basepath
 bathighcap
 Batpred
+battctrl
 battemperature
 batteri
 batteryb
@@ -799,6 +800,7 @@ Solax
 solaxcloud
 solaxmodbus
 Solcast
+Solinteg
 soliscloud
 solisx
 solix
